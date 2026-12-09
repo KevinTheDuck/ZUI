@@ -2,6 +2,9 @@
     float2 viewport;
     float scale;
     uint first_instance;
+    // Top-left of the target in logical pixels: nonzero when drawing into a layer.
+    float2 origin;
+    float2 globals_pad;
 };
 
 struct Transform {
@@ -32,7 +35,7 @@ float pixel_scale(Transform t) {
 }
 
 float4 to_ndc(float2 logical) {
-    float2 px = logical * scale;
+    float2 px = (logical - origin) * scale;
     return float4(px.x / viewport.x * 2.0 - 1.0, 1.0 - px.y / viewport.y * 2.0, 0.0, 1.0);
 }
 
@@ -66,8 +69,10 @@ float box_coverage(float2 p, float4 bounds, float4 radii, float px) {
 #endif
 [[vk::binding(CLIP_SLOT, 2)]] StructuredBuffer<Clip> clips : register(CLIP_REGISTER, space2);
 
-float clip_coverage(float2 device_pos, uint index, float scale) {
-    float2 p = device_pos / scale;
+// `frame` is (scale, origin), passed from the vertex stage.
+float clip_coverage(float2 device_pos, uint index, float3 frame) {
+    float scale = frame.x;
+    float2 p = device_pos / scale + frame.yz;
     float coverage = 1.0;
     [loop] for (uint k = 0; k < 16 && index != 0; k++) {
         Clip c = clips[index];

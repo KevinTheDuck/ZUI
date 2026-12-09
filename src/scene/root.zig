@@ -3,6 +3,8 @@ const primitives = @import("primitives.zig");
 pub const Scene = @import("Scene.zig");
 pub const Transform = @import("Transform.zig");
 pub const Atlas = @import("Atlas.zig");
+pub const Path = @import("Path.zig");
+pub const stroke = @import("stroke.zig");
 pub const Bounds = primitives.Bounds;
 pub const Rgba = primitives.Rgba;
 pub const Edges = primitives.Edges;
@@ -19,4 +21,7 @@ test {
     _ = Scene;
     _ = Transform;
     _ = @import("BoundsGrid.zig");
+    _ = Path;
+    _ = stroke;
+    _ = @import("raster.zig");
 }

@@ -23,7 +23,7 @@ struct VsOut {
     nointerpolation float4 bounds : TEXCOORD2;
     nointerpolation float4 corner_radii : TEXCOORD3;
     nointerpolation float4 extra : TEXCOORD4; // opacity, grayscale, clip bits, px
-    nointerpolation float scale : TEXCOORD5;
+    nointerpolation float3 frame : TEXCOORD5;
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
@@ -37,14 +37,14 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.bounds = s.bounds;
     o.corner_radii = s.corner_radii;
     o.extra = float4(s.params.x, asuint(s.params.y) != 0 ? 1.0 : 0.0, s.params.w, pixel_scale(t));
-    o.scale = scale;
+    o.frame = float3(scale, origin);
     return o;
 }
 
 float4 ps_main(VsOut i) : SV_Target0 {
     float4 color = atlas.Sample(atlas_sampler, i.uv);
     if (i.extra.y > 0.5) color.rgb = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
-    float coverage = i.extra.x * clip_coverage(i.position.xy, asuint(i.extra.z), i.scale);
+    float coverage = i.extra.x * clip_coverage(i.position.xy, asuint(i.extra.z), i.frame);
     if (any(i.corner_radii > 0.0)) coverage *= box_coverage(i.local, i.bounds, i.corner_radii, i.extra.w);
     return color * coverage;
 }

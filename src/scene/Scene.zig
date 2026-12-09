@@ -4,6 +4,9 @@ const p = @import("primitives.zig");
 const Transform = @import("Transform.zig");
 const BoundsGrid = @import("BoundsGrid.zig");
 const Atlas = @import("Atlas.zig");
+const Path = @import("Path.zig");
+const stroke = @import("stroke.zig");
+const raster = @import("raster.zig");
 
 const Scene = @This();
 
@@ -18,7 +21,16 @@ batches: std.ArrayList(Batch) = .empty,
 clip_rects: std.ArrayList(p.Bounds) = .empty,
 transform_stack: std.ArrayList(u32) = .empty,
 clip_stack: std.ArrayList(u32) = .empty,
+layers: std.ArrayList(Layer) = .empty,
+layer_stack: std.ArrayList(LayerFrame) = .empty,
+backdrops: std.ArrayList(Backdrop) = .empty,
 grid: BoundsGrid = .{},
+/// Device pixels per logical pixel. Set before adding primitives.
+scale: f32 = 1,
+/// Draw layers inline and skip backdrop blur, for software GPUs.
+reduced_effects: bool = false,
+/// Group opacity folded into primitives when layers are drawn inline.
+opacity: f32 = 1,
 
 pub const Kind = enum { shadow, quad, mono_sprite, poly_sprite };
 
@@ -28,7 +40,39 @@ pub const Batch = struct {
     start: u32,
     count: u32,
     texture: u32 = 0,
+    layer: u32 = 0,
 };
+
+/// An offscreen group, composited into its parent as one image. Layer 0 is the window.
+pub const Layer = struct {
+    /// Screen bounds in logical pixels, on device pixel edges.
+    bounds: p.Bounds,
+    opacity: f32,
+    parent_clip: u32,
+    clip_base: usize,
+};
+
+const LayerFrame = struct {
+    layer: ?u32,
+    opacity: f32,
+};
+
+/// A region of its layer to blur before the primitive using `texture_ids.backdrop | index`.
+pub const Backdrop = struct {
+    /// Screen bounds in logical pixels, on device pixel edges.
+    region: p.Bounds,
+    sigma: f32,
+    layer: u32,
+};
+
+/// Texture ids above the atlas range, read by poly sprites.
+pub const texture_ids = struct {
+    pub const backdrop: u32 = 0x4000_0000;
+    pub const layer: u32 = 0x8000_0000;
+    pub const frozen: u32 = 0xffff_ffff;
+};
+
+const layer_shift = 24;
 
 pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.quads.deinit(gpa);
@@ -42,6 +86,9 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.clip_rects.deinit(gpa);
     self.transform_stack.deinit(gpa);
     self.clip_stack.deinit(gpa);
+    self.layers.deinit(gpa);
+    self.layer_stack.deinit(gpa);
+    self.backdrops.deinit(gpa);
     self.grid.deinit(gpa);
 }
 
@@ -57,6 +104,10 @@ pub fn clear(self: *Scene) void {
     self.clip_rects.clearRetainingCapacity();
     self.transform_stack.clearRetainingCapacity();
     self.clip_stack.clearRetainingCapacity();
+    self.layers.clearRetainingCapacity();
+    self.layer_stack.clearRetainingCapacity();
+    self.backdrops.clearRetainingCapacity();
+    self.opacity = 1;
     self.grid.clear();
 }
 
@@ -66,14 +117,110 @@ fn ensureRoots(self: *Scene, gpa: std.mem.Allocator) !void {
     try self.transforms.append(gpa, .identity);
     try self.clips.append(gpa, std.mem.zeroes(p.Clip));
     try self.clip_rects.append(gpa, .everything);
+    try self.layers.append(gpa, .{ .bounds = .everything, .opacity = 1, .parent_clip = 0, .clip_base = 0 });
+}
+
+fn currentLayer(self: *const Scene) u32 {
+    var i = self.layer_stack.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (self.layer_stack.items[i].layer) |l| return l;
+    }
+    return 0;
 }
 
 fn currentTransform(self: *const Scene) u32 {
     return if (self.transform_stack.items.len == 0) 0 else self.transform_stack.items[self.transform_stack.items.len - 1];
 }
 
+// A layer starts a fresh clip chain; its composite carries the clip outside it.
 fn currentClip(self: *const Scene) u32 {
-    return if (self.clip_stack.items.len == 0) 0 else self.clip_stack.items[self.clip_stack.items.len - 1];
+    const base = if (self.layers.items.len == 0) 0 else self.layers.items[self.currentLayer()].clip_base;
+    return if (self.clip_stack.items.len <= base) 0 else self.clip_stack.items[self.clip_stack.items.len - 1];
+}
+
+fn snapOut(self: *const Scene, b: p.Bounds) p.Bounds {
+    const s = self.scale;
+    const x0 = @floor(b.x * s) / s;
+    const y0 = @floor(b.y * s) / s;
+    return .{ .x = x0, .y = y0, .w = @ceil((b.x + b.w) * s) / s - x0, .h = @ceil((b.y + b.h) * s) / s - y0 };
+}
+
+/// Draws everything added until the matching `popLayer` offscreen, then composites it with
+/// `opacity`, as CSS group opacity. `bounds` must cover the content, shadows included.
+pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity: f32) !void {
+    try self.ensureRoots(gpa);
+    if (self.reduced_effects or self.layers.items.len >= 1 << (32 - layer_shift - 1)) {
+        try self.layer_stack.append(gpa, .{ .layer = null, .opacity = self.opacity });
+        self.opacity *= opacity;
+        return;
+    }
+    const t = self.transforms.items[self.currentTransform()];
+    const parent = self.layers.items[self.currentLayer()].bounds;
+    const parent_clip = self.currentClip();
+    const screen = t.mapBounds(bounds).intersect(self.clip_rects.items[parent_clip]).intersect(parent);
+    try self.layers.append(gpa, .{
+        .bounds = self.snapOut(screen),
+        .opacity = opacity,
+        .parent_clip = parent_clip,
+        .clip_base = self.clip_stack.items.len,
+    });
+    try self.layer_stack.append(gpa, .{ .layer = @intCast(self.layers.items.len - 1), .opacity = self.opacity });
+}
+
+pub fn popLayer(self: *Scene, gpa: std.mem.Allocator) !void {
+    const frame = self.layer_stack.pop() orelse return;
+    self.opacity = frame.opacity;
+    const index = frame.layer orelse return;
+    const layer = self.layers.items[index];
+    if (layer.bounds.isEmpty()) return;
+    const order = try self.placeScreen(gpa, layer.bounds, layer.parent_clip) orelse return;
+    try self.poly_sprites.append(gpa, .{
+        .bounds = layer.bounds,
+        .corner_radii = .{},
+        .uv = .{ 0, 0, 1, 1 },
+        .opacity = layer.opacity * self.opacity,
+        .clip = layer.parent_clip,
+        .order = order,
+        .texture = texture_ids.layer | index,
+    });
+}
+
+/// The frame captured by the renderer's `freezeFrame`, drawn over `bounds` (the window).
+pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) !void {
+    try self.ensureRoots(gpa);
+    const order = try self.place(gpa, bounds) orelse return;
+    try self.poly_sprites.append(gpa, .{
+        .bounds = bounds,
+        .corner_radii = .{},
+        .uv = .{ 0, 0, 1, 1 },
+        .opacity = self.opacity,
+        .transform = self.currentTransform(),
+        .clip = self.currentClip(),
+        .order = order,
+        .texture = texture_ids.frozen,
+    });
+}
+
+/// CSS `backdrop-filter: blur(<sigma>)` behind a rounded box. Draw the box's own background
+/// after it.
+pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners, sigma: f32) !void {
+    try self.ensureRoots(gpa);
+    if (self.reduced_effects) return;
+    const t = self.transforms.items[self.currentTransform()];
+    const layer = self.currentLayer();
+    const region = self.snapOut(t.mapBounds(bounds).intersect(self.layers.items[layer].bounds));
+    if (region.isEmpty()) return;
+    const order = try self.placeScreen(gpa, region, self.currentClip()) orelse return;
+    try self.backdrops.append(gpa, .{ .region = region, .sigma = sigma, .layer = layer });
+    try self.poly_sprites.append(gpa, .{
+        .bounds = region,
+        .corner_radii = radii.fit(region.w, region.h),
+        .uv = .{ 0, 0, 1, 1 },
+        .clip = self.currentClip(),
+        .order = order,
+        .texture = texture_ids.backdrop | @as(u32, @intCast(self.backdrops.items.len - 1)),
+    });
 }
 
 /// Applies `t` to everything added until the matching `popTransform`, inside the current one.
@@ -115,13 +262,21 @@ pub fn popClip(self: *Scene) void {
     _ = self.clip_stack.pop();
 }
 
-/// The draw order for a primitive covering `local`, or null when it is clipped away.
+/// The draw order for a primitive covering `local`, or null when it is clipped away. The layer
+/// index sits in the high bits, so sorting by order also groups by layer.
 fn place(self: *Scene, gpa: std.mem.Allocator, local: p.Bounds) !?u32 {
     const t = self.transforms.items[self.currentTransform()];
     const pad = 1 / @max(t.scaleFactor(), 1e-3);
-    const visible = t.mapBounds(local.outset(pad)).intersect(self.clip_rects.items[self.currentClip()]);
+    return self.placeScreen(gpa, t.mapBounds(local.outset(pad)), self.currentClip());
+}
+
+fn placeScreen(self: *Scene, gpa: std.mem.Allocator, screen: p.Bounds, clip: u32) !?u32 {
+    const layer = self.currentLayer();
+    const visible = screen.intersect(self.clip_rects.items[clip]).intersect(self.layers.items[layer].bounds);
     if (visible.isEmpty()) return null;
-    return try self.grid.insert(gpa, visible);
+    const order = try self.grid.insert(gpa, visible);
+    std.debug.assert(order < 1 << layer_shift);
+    return layer << layer_shift | order;
 }
 
 pub const ColorStop = struct {
@@ -177,7 +332,7 @@ pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: Qua
         .corner_radii = opts.corner_radii.fit(bounds.w, bounds.h),
         .transform = self.currentTransform(),
         .clip = self.currentClip(),
-        .opacity = opts.opacity,
+        .opacity = opts.opacity * self.opacity,
         .order = order,
     };
     if (opts.gradient) |g| if (g.stops.len > 0) {
@@ -240,6 +395,7 @@ pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOpt
         };
         covered = shadow.bounds.outset(1.5 * opts.blur);
     }
+    shadow.color.a *= self.opacity;
     shadow.transform = self.currentTransform();
     shadow.clip = self.currentClip();
     shadow.order = try self.place(gpa, covered) orelse return;
@@ -252,13 +408,124 @@ pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
     try self.ensureRoots(gpa);
     try self.mono_sprites.append(gpa, .{
         .bounds = bounds,
-        .color = .from(color),
+        .color = .from(color.withAlpha(color.a * self.opacity)),
         .uv = tile.uv,
         .transform = self.currentTransform(),
         .clip = self.currentClip(),
         .order = try self.place(gpa, bounds) orelse return,
         .texture = tile.texture,
     });
+}
+
+pub const PathFill = struct {
+    color: Color,
+    rule: Path.FillRule = .nonzero,
+};
+
+pub const PathStroke = struct {
+    color: Color,
+    style: stroke.Style = .{},
+};
+
+/// Fills `path`, in local coordinates, with a solid color.
+pub fn fillPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathFill) !void {
+    try self.addPath(gpa, atlas, path, .{ .fill = opts.rule }, opts.color);
+}
+
+/// Strokes `path`, in local coordinates; the width scales with the transform.
+pub fn strokePath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathStroke) !void {
+    try self.addPath(gpa, atlas, path, .{ .stroke = opts.style }, opts.color);
+}
+
+const PathStyle = union(enum) {
+    fill: Path.FillRule,
+    stroke: stroke.Style,
+};
+
+// Paths rasterize to coverage masks in device pixels, cached in the mono atlas by shape, style,
+// transform and position within a sixteenth of a pixel, and draw as mono sprites.
+fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, style: PathStyle, color: Color) !void {
+    try self.ensureRoots(gpa);
+    if (path.verbs.items.len == 0) return;
+    const t = Transform.scale(self.scale, self.scale).mul(self.transforms.items[self.currentTransform()]);
+    const ix = @floor(t.tx);
+    const iy = @floor(t.ty);
+    var m = t;
+    m.tx = @round((t.tx - ix) * 16) / 16;
+    m.ty = @round((t.ty - iy) * 16) / 16;
+    const key: Atlas.Key = .{ .kind = .mono, .id = pathKey(path, style, m) };
+    const tile = atlas.get(key) orelse try rasterizePath(gpa, atlas, key, path, style, m) orelse return;
+    const s = self.scale;
+    const bounds: p.Bounds = .{
+        .x = (ix + @as(f32, @floatFromInt(tile.origin[0]))) / s,
+        .y = (iy + @as(f32, @floatFromInt(tile.origin[1]))) / s,
+        .w = @as(f32, @floatFromInt(tile.size[0])) / s,
+        .h = @as(f32, @floatFromInt(tile.size[1])) / s,
+    };
+    const clip = self.currentClip();
+    try self.mono_sprites.append(gpa, .{
+        .bounds = bounds,
+        .color = .from(color.withAlpha(color.a * self.opacity)),
+        .uv = tile.uv,
+        .transform = 0,
+        .clip = clip,
+        .order = try self.placeScreen(gpa, bounds, clip) orelse return,
+        .texture = tile.texture,
+    });
+}
+
+fn pathKey(path: *const Path, style: PathStyle, m: Transform) u64 {
+    var h = std.hash.Wyhash.init(0x9a7e);
+    h.update(std.mem.asBytes(&path.hash()));
+    h.update(std.mem.asBytes(&[_]f32{ m.a, m.b, m.c, m.d, m.tx, m.ty }));
+    switch (style) {
+        .fill => |rule| h.update(&.{ 0, @backingInt(rule) }),
+        .stroke => |st| {
+            h.update(&.{ 1, @backingInt(st.cap), @backingInt(st.join) });
+            h.update(std.mem.asBytes(&[_]f32{ st.width, st.miter_limit, st.dash_offset }));
+            h.update(std.mem.sliceAsBytes(st.dash));
+        },
+    }
+    return h.final();
+}
+
+/// Paths bigger than this in device pixels are not drawn.
+const max_path_size = 2048;
+
+fn rasterizePath(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, path: *const Path, style: PathStyle, m: Transform) !?Atlas.Tile {
+    const tolerance = 0.25;
+    var lines: Path.Polylines = .{};
+    defer lines.deinit(gpa);
+    const rule: Path.FillRule = switch (style) {
+        .fill => |rule| blk: {
+            try path.flatten(gpa, m, tolerance, &lines);
+            break :blk rule;
+        },
+        .stroke => |st| blk: {
+            // Stroke in local units, so widths follow the transform, then map to device pixels.
+            const k = @max(@sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d), 1e-3);
+            var center: Path.Polylines = .{};
+            defer center.deinit(gpa);
+            try path.flatten(gpa, .identity, tolerance / k, &center);
+            try stroke.stroke(gpa, &center, st, tolerance / k, &lines);
+            for (lines.points.items) |*q| q.* = m.apply(q[0], q[1]);
+            break :blk .nonzero;
+        },
+    };
+    const b = lines.bounds() orelse return null;
+    const x0 = @floor(b[0]);
+    const y0 = @floor(b[1]);
+    const fw = @ceil(b[2]) - x0;
+    const fh = @ceil(b[3]) - y0;
+    if (!(fw >= 1 and fh >= 1 and fw <= max_path_size and fh <= max_path_size)) return null;
+    const w: u32 = @intFromFloat(fw);
+    const h: u32 = @intFromFloat(fh);
+    const mask = try raster.coverage(gpa, &lines, rule, .{ x0, y0 }, w, h);
+    defer gpa.free(mask);
+    return atlas.insert(key, .{ .width = w, .height = h, .pixels = mask, .origin = .{ @intFromFloat(x0), @intFromFloat(y0) } }) catch |err| switch (err) {
+        error.AtlasFull => null,
+        else => |e| e,
+    };
 }
 
 pub const ImageOptions = struct {
@@ -275,7 +542,7 @@ pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
         .bounds = bounds,
         .corner_radii = opts.corner_radii.fit(bounds.w, bounds.h),
         .uv = tile.uv,
-        .opacity = opts.opacity,
+        .opacity = opts.opacity * self.opacity,
         .grayscale = @intFromBool(opts.grayscale),
         .transform = self.currentTransform(),
         .clip = self.currentClip(),
@@ -329,8 +596,9 @@ pub fn finish(self: *Scene, gpa: std.mem.Allocator) !void {
             const list = self.items(kind);
             const start = next[k];
             const texture = textureOf(list[start]);
-            while (next[k] < list.len and list[next[k]].order <= limit and textureOf(list[next[k]]) == texture) next[k] += 1;
-            try self.batches.append(gpa, .{ .kind = kind, .start = @intCast(start), .count = @intCast(next[k] - start), .texture = texture });
+            const layer = list[start].order >> layer_shift;
+            while (next[k] < list.len and list[next[k]].order <= limit and textureOf(list[next[k]]) == texture and list[next[k]].order >> layer_shift == layer) next[k] += 1;
+            try self.batches.append(gpa, .{ .kind = kind, .start = @intCast(start), .count = @intCast(next[k] - start), .texture = texture, .layer = layer });
         };
     }
 }
@@ -400,8 +668,8 @@ test "sprites batch per texture" {
     var scene: Scene = .{};
     defer scene.deinit(gpa);
     const page = [2]Atlas.Tile{
-        .{ .kind = .mono, .texture = 0, .uv = .{ 0, 0, 0.1, 0.1 } },
-        .{ .kind = .mono, .texture = 1, .uv = .{ 0, 0, 0.1, 0.1 } },
+        .{ .kind = .mono, .texture = 0, .uv = .{ 0, 0, 0.1, 0.1 }, .size = .{ 10, 10 }, .origin = .{ 0, 0 } },
+        .{ .kind = .mono, .texture = 1, .uv = .{ 0, 0, 0.1, 0.1 }, .size = .{ 10, 10 }, .origin = .{ 0, 0 } },
     };
     for (0..4) |i| try scene.addMonoSprite(gpa, .{ .x = @floatFromInt(i * 20), .y = 0, .w = 10, .h = 10 }, page[i % 2], .white);
     try scene.finish(gpa);
@@ -409,6 +677,40 @@ test "sprites batch per texture" {
         .{ .kind = .mono_sprite, .start = 0, .count = 2, .texture = 0 },
         .{ .kind = .mono_sprite, .start = 2, .count = 2, .texture = 1 },
     }, scene.batches.items);
+}
+
+test "layers composite into their parent after their content" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    const b: p.Bounds = .{ .x = 10.3, .y = 10, .w = 50, .h = 50 };
+    try scene.addQuad(gpa, b, .{});
+    try scene.pushLayer(gpa, b, 0.5);
+    try scene.addQuad(gpa, b, .{});
+    try scene.addQuad(gpa, b, .{});
+    try scene.popLayer(gpa);
+    try scene.finish(gpa);
+    try std.testing.expectEqual(@as(usize, 2), scene.layers.items.len);
+    try std.testing.expectEqual(@as(f32, 10), scene.layers.items[1].bounds.x);
+    try std.testing.expectEqual(@as(f32, 51), scene.layers.items[1].bounds.w);
+    try std.testing.expectEqualSlices(Batch, &.{
+        .{ .kind = .quad, .start = 0, .count = 1, .layer = 0 },
+        .{ .kind = .poly_sprite, .start = 0, .count = 1, .texture = texture_ids.layer | 1, .layer = 0 },
+        .{ .kind = .quad, .start = 1, .count = 2, .layer = 1 },
+    }, scene.batches.items);
+}
+
+test "reduced effects fold group opacity into primitives" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{ .reduced_effects = true };
+    defer scene.deinit(gpa);
+    const b: p.Bounds = .{ .x = 0, .y = 0, .w = 10, .h = 10 };
+    try scene.pushLayer(gpa, b, 0.5);
+    try scene.addQuad(gpa, b, .{ .opacity = 0.5 });
+    try scene.addBackdropBlur(gpa, b, .{}, 4);
+    try scene.popLayer(gpa);
+    try std.testing.expectEqual(@as(f32, 0.25), scene.quads.items[0].opacity);
+    try std.testing.expectEqual(@as(usize, 0), scene.poly_sprites.items.len);
 }
 
 test "spread grows bounds and rounded corners only" {

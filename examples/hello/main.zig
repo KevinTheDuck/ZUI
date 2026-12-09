@@ -60,8 +60,9 @@ pub fn main() !void {
         if (dirty) {
             const scale = window.scale();
             const px = window.sizePx();
+            scene.scale = scale;
             try build(&scene, gpa, @as(f32, @floatFromInt(px[0])) / scale, @as(f32, @floatFromInt(px[1])) / scale);
-            try renderer.draw(&scene, dark.bg, scale);
+            try renderer.draw(&scene, dark.bg);
             dirty = false;
         }
     }

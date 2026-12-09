@@ -19,7 +19,8 @@ struct VsOut {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
     nointerpolation float4 color : TEXCOORD1;
-    nointerpolation float2 extra : TEXCOORD2; // clip bits, scale
+    nointerpolation float clip : TEXCOORD2;
+    nointerpolation float3 frame : TEXCOORD3;
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
@@ -29,11 +30,12 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.position = to_ndc(apply(transforms[s.misc.x], s.bounds.xy + corner * s.bounds.zw));
     o.uv = s.uv.xy + corner * s.uv.zw;
     o.color = premultiply(s.color);
-    o.extra = float2(asfloat(s.misc.y), scale);
+    o.clip = asfloat(s.misc.y);
+    o.frame = float3(scale, origin);
     return o;
 }
 
 float4 ps_main(VsOut i) : SV_Target0 {
     float coverage = atlas.Sample(atlas_sampler, i.uv).r;
-    return i.color * (coverage * clip_coverage(i.position.xy, asuint(i.extra.x), i.extra.y));
+    return i.color * (coverage * clip_coverage(i.position.xy, asuint(i.clip), i.frame));
 }

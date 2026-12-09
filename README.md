@@ -12,10 +12,11 @@ from a Tauri webview to a fully native app. ZUI's scope is what that app needs t
 1:1 visual parity and smoother motion than the web version; it is a general library, not a
 B2Course component.
 
-> **Status: M1 scene and renderer.** The documents below are the plan. The renderer draws
-> rounded, bordered, gradient-filled quads, outer and inset shadows, clipped and transformed,
-> plus atlas sprites, through SDL_GPU; `examples/card` matches a Chromium screenshot of the
-> B2Course course card. CSS-exact easing, color parsing and `color-mix` are in place.
+> **Status: M1 done; M2 text next.** The documents below are the plan. The renderer draws
+> rounded, bordered, gradient-filled quads, outer and inset shadows, atlas sprites, vector paths,
+> layers with group opacity and backdrop blur, clipped and transformed, through SDL_GPU, with a
+> reduced-effects mode on software GPUs. `examples/card` and `examples/effects` match Chromium
+> screenshots (`examples/parity.sh`). CSS-exact easing, color parsing and `color-mix` are in place.
 
 ## Goals
 

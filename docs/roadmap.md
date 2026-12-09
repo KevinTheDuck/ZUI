@@ -47,18 +47,25 @@ library on top of it.
 **Exit:** a hand-built scene of the Library page's course card (panel, sheen, shadow, chips,
 progress bar) matches a browser screenshot of the same card within the parity threshold.
 
-**Status (exit met; four items left):**
+**Status: done.**
 
-- Done: quads with linear, radial and repeating gradients over the background color, opacity;
-  outer and inset shadows (outer ones never paint under their box); rounded clip chains;
-  affine transforms; draw orders from a bounds grid with batching by kind and atlas page; the
-  atlas (shelf packing, 1024² pages, least-recently-used page eviction) with mono and poly
-  sprites; HiDPI through a device scale; offscreen `snapshot` to PNG.
-- Exit: `examples/card/parity.sh` renders the card in Chromium and in ZUI on the same measured
+- Quads with linear, radial and repeating gradients over the background color, opacity; outer
+  and inset shadows (outer ones never paint under their box); rounded clip chains; affine
+  transforms; draw orders from a bounds grid with batching by kind and atlas page; the atlas
+  (shelf packing, 1024² pages, least-recently-used page eviction) with mono and poly sprites;
+  HiDPI through a device scale; offscreen `snapshot` to PNG.
+- Paths: fill (nonzero, even-odd) and stroke (caps, joins, miter limit, dashes), rasterized to
+  exact-area coverage masks and cached in the atlas.
+- Layers for group opacity, backdrop blur (Gaussian, mirrored edges, as Chromium), and a frozen
+  copy of the last frame for the theme reveal.
+- Software adapters (llvmpipe/lavapipe, SwiftShader, WARP) are detected by device name;
+  `Scene.reduced_effects` then folds group opacity into primitives and skips backdrop blur.
+- Exit: `examples/parity.sh card` renders the card in Chromium and in ZUI on the same measured
   boxes, with text hidden. 0.004% of pixels at 1× and 0.001% at 2× differ by more than 2%,
   all on curved 1px border antialiasing. The threshold for this card is 0.1%.
-- Left: paths (fill, stroke, dash), backdrop blur, layers (group opacity, the theme reveal),
-  software adapter detection and its reduced-effects mode.
+- `examples/parity.sh effects` checks group opacity, backdrop blur and SVG paths the same way:
+  0.029% at 1× and 0.017% at 2×, on path edges and dash ends (Skia measures dashes along the
+  curve, ZUI along its flattening). The blurred badge is within 26/255 of Chromium's.
 
 ## M2 · Text
 

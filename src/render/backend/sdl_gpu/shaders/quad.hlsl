@@ -31,7 +31,8 @@ struct VsOut {
     nointerpolation float4 corner_radii : TEXCOORD5;
     nointerpolation float4 paint_geometry : TEXCOORD6;
     nointerpolation uint4 paint : TEXCOORD7;
-    nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, scale
+    nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, unused
+    nointerpolation float3 frame : TEXCOORD9;
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
@@ -50,7 +51,8 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.corner_radii = q.corner_radii;
     o.paint_geometry = q.paint_geometry;
     o.paint = q.paint;
-    o.extra = float4(px, asfloat(q.misc.y), asfloat(q.misc.x), scale);
+    o.extra = float4(px, asfloat(q.misc.y), asfloat(q.misc.x), 0.0);
+    o.frame = float3(scale, origin);
     return o;
 }
 
@@ -111,5 +113,5 @@ float4 ps_main(VsOut i) : SV_Target0 {
         color = lerp(border, fill, inside);
     }
 
-    return color * (outer * i.extra.y * clip_coverage(i.position.xy, asuint(i.extra.z), i.extra.w));
+    return color * (outer * i.extra.y * clip_coverage(i.position.xy, asuint(i.extra.z), i.frame));
 }

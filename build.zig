@@ -16,7 +16,7 @@ const features = [_]Feature{
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
-const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite" };
+const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite", "blur" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -48,6 +48,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);
     addExample(b, "sprites", zui, target, optimize);
+    addExample(b, "effects", zui, target, optimize);
     addShaderStep(b);
 }
 

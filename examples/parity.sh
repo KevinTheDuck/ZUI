@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Renders the course card in Chromium and in ZUI at each scale and compares them.
-# Needs chromium and ImageMagick. Usage: examples/card/parity.sh [out-dir]
+# Renders an example's reference.html in Chromium and the example in ZUI at each scale, and
+# compares them. Needs chromium and ImageMagick. Usage: examples/parity.sh <example> [out-dir]
 set -euo pipefail
 export LC_ALL=C
 
-here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
-out="${1:-$root/zig-out/parity}"
+name="$1"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+here="$root/examples/$name"
+out="${2:-$root/zig-out/parity/$name}"
 zig="${ZIG:-zig}"
 fuzz="2%"
 mkdir -p "$out"
 
-(cd "$root" && "$zig" build card)
+(cd "$root" && "$zig" build "$name")
+size=$(grep -o 'name="zui-size" content="[0-9,]*"' "$here/reference.html" | grep -o '[0-9]*,[0-9]*')
 
 for scale in 1 2; do
   page="file://$here/reference.html"
+  args=()
   chromium --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=$scale \
-    --dump-dom "$page" 2>/dev/null | grep -o '<pre id="rects"[^>]*>[^<]*' | sed 's/.*>//' > "$out/rects-$scale.json"
+    --dump-dom "$page" 2>/dev/null | grep -o '<pre id="rects"[^>]*>[^<]*' | sed 's/.*>//' > "$out/rects-$scale.json" || true
+  if [ -s "$out/rects-$scale.json" ]; then args=(--rects "$out/rects-$scale.json"); fi
   chromium --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=$scale \
-    --window-size=768,302 --screenshot="$out/chromium-$scale.png" "$page" >/dev/null 2>&1
-  "$root/zig-out/bin/card" --out "$out/zui-$scale.png" --scale $scale --rects "$out/rects-$scale.json"
+    --window-size=$size --screenshot="$out/chromium-$scale.png" "$page" >/dev/null 2>&1
+  "$root/zig-out/bin/$name" --out "$out/zui-$scale.png" --scale $scale "${args[@]}"
 
   total=$(magick identify -format "%[fx:w*h]" "$out/chromium-$scale.png")
   off=$(magick compare -metric AE -fuzz $fuzz "$out/chromium-$scale.png" "$out/zui-$scale.png" null: 2>&1 | cut -d' ' -f1 || true)

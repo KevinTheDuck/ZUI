@@ -70,7 +70,7 @@ pub fn main(init: std.process.Init) !void {
         defer renderer.deinit();
         try build(&scene, gpa, rects, scale);
         const px = [2]u32{ @intFromFloat(@as(f32, @floatFromInt(size[0])) * scale), @intFromFloat(@as(f32, @floatFromInt(size[1])) * scale) };
-        const pixels = try renderer.snapshot(gpa, &scene, px, t.bg, scale);
+        const pixels = try renderer.snapshot(gpa, &scene, px, t.bg);
         defer gpa.free(pixels);
         const file = try std.Io.Dir.cwd().createFile(init.io, path, .{});
         defer file.close(init.io);
@@ -94,7 +94,7 @@ pub fn main(init: std.process.Init) !void {
         };
         if (dirty and platform.pollEvent() == null) {
             try build(&scene, gpa, rects, window.scale());
-            try renderer.draw(&scene, t.bg, window.scale());
+            try renderer.draw(&scene, t.bg);
             dirty = false;
         }
     }
@@ -109,6 +109,7 @@ fn snap(b: Box, scale: f32) Bounds {
 
 fn build(scene: *Scene, gpa: std.mem.Allocator, r: Rects, scale: f32) !void {
     scene.clear();
+    scene.scale = scale;
 
     const card = snap(r.card[0], scale);
     const card_box: Scene.Box = .{ .bounds = card, .radii = .all(12), .border = .all(1) };

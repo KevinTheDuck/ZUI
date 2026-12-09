@@ -23,7 +23,7 @@ struct VsOut {
     nointerpolation float4 box_radii : TEXCOORD4;
     nointerpolation float4 color : TEXCOORD5;
     nointerpolation float4 extra : TEXCOORD6; // sigma, px, inset, clip bits
-    nointerpolation float scale : TEXCOORD7;
+    nointerpolation float3 frame : TEXCOORD7;
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
@@ -45,7 +45,7 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.box_radii = s.box_radii;
     o.color = premultiply(s.color);
     o.extra = float4(sigma, px, inset ? 1.0 : 0.0, s.params.w);
-    o.scale = scale;
+    o.frame = float3(scale, origin);
     return o;
 }
 
@@ -96,5 +96,5 @@ float4 ps_main(VsOut i) : SV_Target0 {
     float shape = blurred_box(i.local, i.bounds, i.corner_radii, sigma, px);
     float box = box_coverage(i.local, i.box, i.box_radii, px);
     float alpha = i.extra.z > 0.5 ? (1.0 - shape) * box : shape * (1.0 - box);
-    return i.color * (alpha * clip_coverage(i.position.xy, asuint(i.extra.w), i.scale));
+    return i.color * (alpha * clip_coverage(i.position.xy, asuint(i.extra.w), i.frame));
 }

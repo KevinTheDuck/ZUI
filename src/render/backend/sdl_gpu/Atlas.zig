@@ -73,8 +73,11 @@ fn getFn(ptr: *anyopaque, key: Key) ?Tile {
     return tile;
 }
 
-fn insertFn(ptr: *anyopaque, key: Key, w: u32, h: u32, pixels: []const u8) Error!Tile {
+fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
     const self: *Atlas = @ptrCast(@alignCast(ptr));
+    const w = bitmap.width;
+    const h = bitmap.height;
+    const pixels = bitmap.pixels;
     if (getFn(ptr, key)) |tile| return tile;
     const bpp: u32 = if (key.kind == .mono) 1 else 4;
     std.debug.assert(pixels.len == w * h * bpp);
@@ -97,6 +100,8 @@ fn insertFn(ptr: *anyopaque, key: Key, w: u32, h: u32, pixels: []const u8) Error
         .kind = key.kind,
         .texture = spot.page,
         .uv = .{ @as(f32, @floatFromInt(spot.x + 1)) / size, @as(f32, @floatFromInt(spot.y + 1)) / size, @as(f32, @floatFromInt(w)) / size, @as(f32, @floatFromInt(h)) / size },
+        .size = .{ w, h },
+        .origin = bitmap.origin,
     };
     self.tiles.putAssumeCapacity(key, tile);
     return tile;

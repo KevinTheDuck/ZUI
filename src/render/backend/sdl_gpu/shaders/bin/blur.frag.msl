@@ -1,0 +1,43 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _19
+{
+    float2 _m0;
+    float _m1;
+    float _m2;
+};
+
+struct ps_main_out
+{
+    float4 m_117 [[color(0)]];
+};
+
+struct ps_main_in
+{
+    float2 m_113 [[user(locn0)]];
+};
+
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], constant _19& _21 [[buffer(0)]], texture2d<float> _34 [[texture(0)]], sampler _34Smplr [[sampler(0)]])
+{
+    ps_main_out out = {};
+    int _132 = int(ceil(3.0 * _21._m1));
+    float4 _202;
+    float _203;
+    _203 = 1.0;
+    _202 = _34.sample(_34Smplr, in.m_113);
+    for (int _201 = 1; _201 <= _132; )
+    {
+        float _155 = exp(float(-(_201 * _201)) / ((2.0 * _21._m1) * _21._m1));
+        float2 _163 = _21._m0 * float(_201);
+        _203 += (2.0 * _155);
+        _202 += ((_34.sample(_34Smplr, (in.m_113 + _163)) + _34.sample(_34Smplr, (in.m_113 - _163))) * _155);
+        _201++;
+        continue;
+    }
+    out.m_117 = _202 / float4(_203);
+    return out;
+}
+

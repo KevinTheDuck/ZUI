@@ -189,9 +189,9 @@ animated layout properties invalidate just their subtree.
 | `Shadow` | analytic Gaussian of a rounded box (Evan Wallace's approach, as GPUI) | outer and inset; spread; several per element, drawn under or over the quad |
 | `MonoSprite` | atlas sample × color | glyphs, icons |
 | `PolySprite` | atlas sample | images, color emoji, rasterized SVG |
-| `Path` | coverage from triangles | vector fills and strokes, dashes; tessellated on the CPU and cached by (path, scale) |
-| `Backdrop` | dual Kawase blur | copies the region behind the element, blurs, composites under it |
-| `Layer` | composite | offscreen target: group opacity, transforms of complex subtrees, frozen leaving elements, the theme reveal |
+| `Path` | mono sprite | vector fills (nonzero, even-odd) and strokes with caps, joins and dashes; flattened and stroked on the CPU, rasterized to an exact-area coverage mask and cached in the atlas by (path, style, transform, sixteenth-pixel offset) |
+| `Backdrop` | separable Gaussian | copies the region behind the element (downsampled past σ = 8 device px), blurs it with mirrored edges as Chromium does, and draws it under the element as a rounded poly sprite |
+| `Layer` | poly sprite | offscreen target composited into its parent: group opacity, transforms of complex subtrees, frozen leaving elements |
 
 Every primitive carries a `transform` index (2×3 affine in a storage buffer) and a `clip`
 index (rounded rectangle, intersected up the tree). General transforms on subtrees are
@@ -203,7 +203,8 @@ Primitives get a draw order as in GPUI: one more than the highest order of anyth
 earlier that overlaps it, found through a uniform grid of screen bounds (`BoundsGrid`). A
 primitive that overlaps nothing shares the lowest order, so whole panels of non-overlapping quads
 batch into one draw. The scene is sorted by (layer, order, kind, atlas page) and each run is one
-instanced draw. A typical B2Course screen should be 10–40 draws. Primitives outside their clip
+instanced draw; the layer index sits in the high bits of the order. Layers render innermost
+first into their own targets, and the window's frame last. A typical B2Course screen should be 10–40 draws. Primitives outside their clip
 are dropped before ordering.
 
 Clips are rounded rectangles chained to their parent clip and evaluated per fragment, so nested
@@ -237,15 +238,17 @@ CSS specifies. Edges are antialiased analytically in the SDF over one device pix
 ### Theme reveal
 
 `window.reveal(.{ .circle = .{ .center = click, .duration_ms = 500, .ease = … } }, commit)`
-keeps the last presented frame as a texture, runs `commit` (the theme change), renders the new
-frame, and composites new-over-old through a circular mask for the duration. This is the View
+keeps the last presented frame as a texture (`Renderer.freezeFrame`), runs `commit` (the theme
+change), and for the duration draws the frozen frame (`Scene.addFrozenFrame`) with the new frame
+over it inside a circular clip. This is the View
 Transitions effect at the cost of one extra full-screen texture sample per frame.
 
 ### Without a GPU
 
 SDL_GPU uses Vulkan on Linux, D3D12 on Windows and Metal on macOS. Machines without a GPU driver
-get Mesa's lavapipe (Linux) or WARP (Windows); ZUI detects a software adapter and disables
-backdrop blur and reduces layer use. A CPU scene renderer can be added behind the same scene
+get Mesa's lavapipe (Linux) or WARP (Windows); ZUI detects a software adapter by its device name
+(`Renderer.isSoftware`) and builds scenes with `reduced_effects`, which skips backdrop blur and
+draws layers inline with their opacity folded into each primitive. A CPU scene renderer can be added behind the same scene
 format if that is not enough.
 
 ## 7. Text

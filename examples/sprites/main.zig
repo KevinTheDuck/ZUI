@@ -29,11 +29,11 @@ pub fn main(init: std.process.Init) !void {
         scene.clear();
         for (0..10) |j| {
             const id = frame * 10 + j + 1000;
-            const tile = atlas.get(.{ .kind = .mono, .id = id }) orelse try atlas.insert(.{ .kind = .mono, .id = id }, 200, 200, &filler);
+            const tile = atlas.get(.{ .kind = .mono, .id = id }) orelse try atlas.insert(.{ .kind = .mono, .id = id }, .{ .width = 200, .height = 200, .pixels = &filler });
             try scene.addMonoSprite(gpa, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, tile, .transparent);
         }
         try scene.finish(gpa);
-        const pixels = try renderer.snapshot(gpa, &scene, .{ 4, 4 }, .black, 1);
+        const pixels = try renderer.snapshot(gpa, &scene, .{ 4, 4 }, .black);
         gpa.free(pixels);
     }
 
@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
     scene.popClip();
     try scene.finish(gpa);
 
-    const pixels = try renderer.snapshot(gpa, &scene, size, .black, 1);
+    const pixels = try renderer.snapshot(gpa, &scene, size, .black);
     defer gpa.free(pixels);
     const file = try std.Io.Dir.cwd().createFile(init.io, args[1], .{});
     defer file.close(init.io);
@@ -77,7 +77,7 @@ fn ringTile(gpa: std.mem.Allocator, atlas: Atlas, n: u32) !Atlas.Tile {
         const d = @abs(@sqrt(dx * dx + dy * dy) - r * 0.35);
         px[y * n + x] = @intFromFloat(std.math.clamp(r * 0.08 - d + 0.5, 0, 1) * 255);
     };
-    return atlas.insert(.{ .kind = .mono, .id = 1 }, n, n, px);
+    return atlas.insert(.{ .kind = .mono, .id = 1 }, .{ .width = n, .height = n, .pixels = px });
 }
 
 fn imageTile(gpa: std.mem.Allocator, atlas: Atlas, n: u32) !Atlas.Tile {
@@ -91,5 +91,5 @@ fn imageTile(gpa: std.mem.Allocator, atlas: Atlas, n: u32) !Atlas.Tile {
         px[i + 2] = @intCast(y * 255 / n);
         px[i + 3] = 255;
     };
-    return atlas.insert(.{ .kind = .poly, .id = 2 }, n, n, px);
+    return atlas.insert(.{ .kind = .poly, .id = 2 }, .{ .width = n, .height = n, .pixels = px });
 }

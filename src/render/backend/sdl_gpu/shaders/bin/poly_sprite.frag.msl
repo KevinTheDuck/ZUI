@@ -3,7 +3,7 @@
 
 using namespace metal;
 
-struct _148
+struct _156
 {
     float4 _m0;
     float4 _m1;
@@ -11,96 +11,96 @@ struct _148
     float4 _m3;
 };
 
-struct _150
+struct _158
 {
-    _148 _m0[1];
+    _156 _m0[1];
 };
 
 struct ps_main_out
 {
-    float4 m_324 [[color(0)]];
+    float4 m_331 [[color(0)]];
 };
 
 struct ps_main_in
 {
-    float2 m_304 [[user(locn0)]];
-    float2 m_307 [[user(locn1)]];
-    float4 m_310 [[user(locn2), flat]];
-    float4 m_313 [[user(locn3), flat]];
-    float4 m_316 [[user(locn4), flat]];
-    float m_320 [[user(locn5), flat]];
+    float2 m_311 [[user(locn0)]];
+    float2 m_314 [[user(locn1)]];
+    float4 m_317 [[user(locn2), flat]];
+    float4 m_320 [[user(locn3), flat]];
+    float4 m_323 [[user(locn4), flat]];
+    float3 m_327 [[user(locn5), flat]];
 };
 
-fragment ps_main_out ps_main(ps_main_in in [[stage_in]], const device _150& _152 [[buffer(0)]], texture2d<float> _226 [[texture(0)]], sampler _226Smplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], const device _158& _160 [[buffer(0)]], texture2d<float> _234 [[texture(0)]], sampler _234Smplr [[sampler(0)]], float4 gl_FragCoord [[position]])
 {
     ps_main_out out = {};
-    float4 _370 = _226.sample(_226Smplr, in.m_307);
-    float4 _749;
-    if (in.m_316.y > 0.5)
+    float4 _377 = _234.sample(_234Smplr, in.m_314);
+    float4 _763;
+    if (in.m_323.y > 0.5)
     {
-        float _377 = dot(_370.xyz, float3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875));
-        float4 _718 = _370;
-        _718.x = _377;
-        _718.y = _377;
-        _718.z = _377;
-        _749 = _718;
+        float _384 = dot(_377.xyz, float3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875));
+        float4 _732 = _377;
+        _732.x = _384;
+        _732.y = _384;
+        _732.z = _384;
+        _763 = _732;
     }
     else
     {
-        _749 = _370;
+        _763 = _377;
     }
-    uint _390 = as_type<uint>(in.m_316.z);
-    float2 _432 = gl_FragCoord.xy / float2(in.m_320);
-    float _700;
-    _700 = 1.0;
-    float _490;
-    uint _493;
-    for (uint _698 = 0u, _699 = _390; (_698 < 16u) && (_699 != 0u); _700 = _490, _699 = _493, _698++)
+    uint _397 = as_type<uint>(in.m_323.z);
+    float2 _445 = (gl_FragCoord.xy / float2(in.m_327.x)) + in.m_327.yz;
+    float _713;
+    _713 = 1.0;
+    float _503;
+    uint _506;
+    for (uint _711 = 0u, _712 = _397; (_711 < 16u) && (_712 != 0u); _713 = _503, _712 = _506, _711++)
     {
-        float _455 = _432.x;
-        float _460 = _432.y;
-        float2 _510 = _152._m0[_699]._m2.zw * 0.5;
-        float2 _516 = (float2((_152._m0[_699]._m0.x * _455) + (_152._m0[_699]._m0.z * _460), (_152._m0[_699]._m0.y * _455) + (_152._m0[_699]._m0.w * _460)) + _152._m0[_699]._m1.xy) - (_152._m0[_699]._m2.xy + _510);
-        float _704;
+        float _468 = _445.x;
+        float _473 = _445.y;
+        float2 _523 = _160._m0[_712]._m2.zw * 0.5;
+        float2 _529 = (float2((_160._m0[_712]._m0.x * _468) + (_160._m0[_712]._m0.z * _473), (_160._m0[_712]._m0.y * _468) + (_160._m0[_712]._m0.w * _473)) + _160._m0[_712]._m1.xy) - (_160._m0[_712]._m2.xy + _523);
+        float _717;
         do
         {
-            if (_516.x < 0.0)
+            if (_529.x < 0.0)
             {
-                _704 = (_516.y < 0.0) ? _152._m0[_699]._m3.x : _152._m0[_699]._m3.w;
+                _717 = (_529.y < 0.0) ? _160._m0[_712]._m3.x : _160._m0[_712]._m3.w;
                 break;
             }
-            _704 = (_516.y < 0.0) ? _152._m0[_699]._m3.y : _152._m0[_699]._m3.z;
+            _717 = (_529.y < 0.0) ? _160._m0[_712]._m3.y : _160._m0[_712]._m3.z;
             break;
         } while(false);
-        float2 _564 = (abs(_516) - _510) + float2(_704);
-        _490 = _700 * fast::clamp(0.5 - (((length(fast::max(_564, float2(0.0))) + fast::min(fast::max(_564.x, _564.y), 0.0)) - _704) * (_152._m0[_699]._m1.w * in.m_320)), 0.0, 1.0);
-        _493 = as_type<uint>(_152._m0[_699]._m1.z);
+        float2 _577 = (abs(_529) - _523) + float2(_717);
+        _503 = _713 * fast::clamp(0.5 - (((length(fast::max(_577, float2(0.0))) + fast::min(fast::max(_577.x, _577.y), 0.0)) - _717) * (_160._m0[_712]._m1.w * in.m_327.x)), 0.0, 1.0);
+        _506 = as_type<uint>(_160._m0[_712]._m1.z);
     }
-    float _397 = in.m_316.x * _700;
-    float _703;
-    if (any(in.m_313 > float4(0.0)))
+    float _404 = in.m_323.x * _713;
+    float _716;
+    if (any(in.m_320 > float4(0.0)))
     {
-        float2 _588 = in.m_310.zw * 0.5;
-        float2 _594 = in.m_304 - (in.m_310.xy + _588);
-        float _701;
+        float2 _601 = in.m_317.zw * 0.5;
+        float2 _607 = in.m_311 - (in.m_317.xy + _601);
+        float _714;
         do
         {
-            if (_594.x < 0.0)
+            if (_607.x < 0.0)
             {
-                _701 = (_594.y < 0.0) ? in.m_313.x : in.m_313.w;
+                _714 = (_607.y < 0.0) ? in.m_320.x : in.m_320.w;
                 break;
             }
-            _701 = (_594.y < 0.0) ? in.m_313.y : in.m_313.z;
+            _714 = (_607.y < 0.0) ? in.m_320.y : in.m_320.z;
             break;
         } while(false);
-        float2 _642 = (abs(_594) - _588) + float2(_701);
-        _703 = _397 * fast::clamp(0.5 - (((length(fast::max(_642, float2(0.0))) + fast::min(fast::max(_642.x, _642.y), 0.0)) - _701) * in.m_316.w), 0.0, 1.0);
+        float2 _655 = (abs(_607) - _601) + float2(_714);
+        _716 = _404 * fast::clamp(0.5 - (((length(fast::max(_655, float2(0.0))) + fast::min(fast::max(_655.x, _655.y), 0.0)) - _714) * in.m_323.w), 0.0, 1.0);
     }
     else
     {
-        _703 = _397;
+        _716 = _404;
     }
-    out.m_324 = _749 * _703;
+    out.m_331 = _763 * _716;
     return out;
 }
 
