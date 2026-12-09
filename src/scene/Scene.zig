@@ -3,11 +3,14 @@ const Color = @import("core").Color;
 const p = @import("primitives.zig");
 const Transform = @import("Transform.zig");
 const BoundsGrid = @import("BoundsGrid.zig");
+const Atlas = @import("Atlas.zig");
 
 const Scene = @This();
 
 quads: std.ArrayList(p.Quad) = .empty,
 shadows: std.ArrayList(p.Shadow) = .empty,
+mono_sprites: std.ArrayList(p.MonoSprite) = .empty,
+poly_sprites: std.ArrayList(p.PolySprite) = .empty,
 stops: std.ArrayList(p.Stop) = .empty,
 transforms: std.ArrayList(Transform) = .empty,
 clips: std.ArrayList(p.Clip) = .empty,
@@ -17,18 +20,21 @@ transform_stack: std.ArrayList(u32) = .empty,
 clip_stack: std.ArrayList(u32) = .empty,
 grid: BoundsGrid = .{},
 
-pub const Kind = enum { shadow, quad };
+pub const Kind = enum { shadow, quad, mono_sprite, poly_sprite };
 
-/// A run of primitives of one kind, contiguous in that kind's array after `finish`.
+/// A run of primitives of one kind and texture, contiguous in that kind's array after `finish`.
 pub const Batch = struct {
     kind: Kind,
     start: u32,
     count: u32,
+    texture: u32 = 0,
 };
 
 pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.quads.deinit(gpa);
     self.shadows.deinit(gpa);
+    self.mono_sprites.deinit(gpa);
+    self.poly_sprites.deinit(gpa);
     self.stops.deinit(gpa);
     self.transforms.deinit(gpa);
     self.clips.deinit(gpa);
@@ -42,6 +48,8 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
 pub fn clear(self: *Scene) void {
     self.quads.clearRetainingCapacity();
     self.shadows.clearRetainingCapacity();
+    self.mono_sprites.clearRetainingCapacity();
+    self.poly_sprites.clearRetainingCapacity();
     self.stops.clearRetainingCapacity();
     self.transforms.clearRetainingCapacity();
     self.clips.clearRetainingCapacity();
@@ -238,36 +246,107 @@ pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOpt
     try self.shadows.append(gpa, shadow);
 }
 
-/// Sorts primitives by draw order and groups them into batches. Call once after the last add.
-pub fn finish(self: *Scene, gpa: std.mem.Allocator) !void {
-    std.mem.sortUnstable(p.Quad, self.quads.items, {}, byOrder(p.Quad));
-    std.mem.sortUnstable(p.Shadow, self.shadows.items, {}, byOrder(p.Shadow));
-    self.batches.clearRetainingCapacity();
-    var next: [2]u32 = .{ 0, 0 };
-    const lens = [2]usize{ self.shadows.items.len, self.quads.items.len };
-    while (next[0] < lens[0] or next[1] < lens[1]) {
-        const k: usize = if (next[1] >= lens[1]) 0 else if (next[0] >= lens[0]) 1 else if (self.orderAt(.shadow, next[0]) <= self.orderAt(.quad, next[1])) 0 else 1;
-        const other = 1 - k;
-        const limit = if (next[other] < lens[other]) self.orderAt(@fromBackingInt(@intCast(other)), next[other]) else std.math.maxInt(u32);
-        const start = next[k];
-        while (next[k] < lens[k] and self.orderAt(@fromBackingInt(@intCast(k)), next[k]) <= limit) next[k] += 1;
-        try self.batches.append(gpa, .{ .kind = @fromBackingInt(@intCast(k)), .start = start, .count = next[k] - start });
-    }
+/// Atlas coverage in `tile` tinted with `color`, as a glyph or a mask icon.
+pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) !void {
+    std.debug.assert(tile.kind == .mono);
+    try self.ensureRoots(gpa);
+    try self.mono_sprites.append(gpa, .{
+        .bounds = bounds,
+        .color = .from(color),
+        .uv = tile.uv,
+        .transform = self.currentTransform(),
+        .clip = self.currentClip(),
+        .order = try self.place(gpa, bounds) orelse return,
+        .texture = tile.texture,
+    });
 }
 
-fn orderAt(self: *const Scene, kind: Kind, i: usize) u32 {
+pub const ImageOptions = struct {
+    corner_radii: p.Corners = .{},
+    opacity: f32 = 1,
+    grayscale: bool = false,
+};
+
+/// The image in `tile` stretched over `bounds`.
+pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, opts: ImageOptions) !void {
+    std.debug.assert(tile.kind == .poly);
+    try self.ensureRoots(gpa);
+    try self.poly_sprites.append(gpa, .{
+        .bounds = bounds,
+        .corner_radii = opts.corner_radii.fit(bounds.w, bounds.h),
+        .uv = tile.uv,
+        .opacity = opts.opacity,
+        .grayscale = @intFromBool(opts.grayscale),
+        .transform = self.currentTransform(),
+        .clip = self.currentClip(),
+        .order = try self.place(gpa, bounds) orelse return,
+        .texture = tile.texture,
+    });
+}
+
+const kinds = std.enums.values(Kind);
+
+fn Item(comptime kind: Kind) type {
     return switch (kind) {
-        .shadow => self.shadows.items[i].order,
-        .quad => self.quads.items[i].order,
+        .shadow => p.Shadow,
+        .quad => p.Quad,
+        .mono_sprite => p.MonoSprite,
+        .poly_sprite => p.PolySprite,
     };
 }
 
-fn byOrder(comptime T: type) fn (void, T, T) bool {
-    return struct {
-        fn less(_: void, a: T, b: T) bool {
-            return a.order < b.order;
+fn items(self: *Scene, comptime kind: Kind) []Item(kind) {
+    return switch (kind) {
+        .shadow => self.shadows.items,
+        .quad => self.quads.items,
+        .mono_sprite => self.mono_sprites.items,
+        .poly_sprite => self.poly_sprites.items,
+    };
+}
+
+/// Sorts primitives by draw order and groups them into batches. Call once after the last add.
+pub fn finish(self: *Scene, gpa: std.mem.Allocator) !void {
+    inline for (kinds) |kind| std.mem.sortUnstable(Item(kind), self.items(kind), {}, less(Item(kind)));
+    self.batches.clearRetainingCapacity();
+    var next: [kinds.len]usize = @splat(0);
+    while (true) {
+        var pick: ?usize = null;
+        var lowest: u32 = std.math.maxInt(u32);
+        var limit: u32 = std.math.maxInt(u32);
+        inline for (kinds, 0..) |kind, k| {
+            const list = self.items(kind);
+            if (next[k] < list.len) {
+                const order = list[next[k]].order;
+                if (order < lowest) {
+                    limit = lowest;
+                    lowest = order;
+                    pick = k;
+                } else if (order < limit) limit = order;
+            }
         }
-    }.less;
+        const k = pick orelse break;
+        inline for (kinds, 0..) |kind, i| if (i == k) {
+            const list = self.items(kind);
+            const start = next[k];
+            const texture = textureOf(list[start]);
+            while (next[k] < list.len and list[next[k]].order <= limit and textureOf(list[next[k]]) == texture) next[k] += 1;
+            try self.batches.append(gpa, .{ .kind = kind, .start = @intCast(start), .count = @intCast(next[k] - start), .texture = texture });
+        };
+    }
+}
+
+fn textureOf(item: anytype) u32 {
+    return if (@hasField(@TypeOf(item), "texture")) item.texture else 0;
+}
+
+// Sprites of one order sort by texture so they batch per atlas page.
+fn less(comptime T: type) fn (void, T, T) bool {
+    return struct {
+        fn f(_: void, a: T, b: T) bool {
+            if (a.order != b.order) return a.order < b.order;
+            return textureOf(a) < textureOf(b);
+        }
+    }.f;
 }
 
 test "non-overlapping primitives share a batch" {
@@ -314,6 +393,22 @@ test "clipped-away primitives are dropped" {
     scene.popClip();
     try std.testing.expectEqual(@as(usize, 1), scene.quads.items.len);
     try std.testing.expectEqual(@as(u32, 1), scene.quads.items[0].clip);
+}
+
+test "sprites batch per texture" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    const page = [2]Atlas.Tile{
+        .{ .kind = .mono, .texture = 0, .uv = .{ 0, 0, 0.1, 0.1 } },
+        .{ .kind = .mono, .texture = 1, .uv = .{ 0, 0, 0.1, 0.1 } },
+    };
+    for (0..4) |i| try scene.addMonoSprite(gpa, .{ .x = @floatFromInt(i * 20), .y = 0, .w = 10, .h = 10 }, page[i % 2], .white);
+    try scene.finish(gpa);
+    try std.testing.expectEqualSlices(Batch, &.{
+        .{ .kind = .mono_sprite, .start = 0, .count = 2, .texture = 0 },
+        .{ .kind = .mono_sprite, .start = 2, .count = 2, .texture = 1 },
+    }, scene.batches.items);
 }
 
 test "spread grows bounds and rounded corners only" {

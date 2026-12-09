@@ -16,6 +16,8 @@ pub const Program = struct {
 
 pub const quad = program("quad");
 pub const shadow = program("shadow");
+pub const mono_sprite = program("mono_sprite");
+pub const poly_sprite = program("poly_sprite");
 
 fn program(comptime name: []const u8) Program {
     return .{ .vert = stage(name, "vert", "vs_main"), .frag = stage(name, "frag", "ps_main") };

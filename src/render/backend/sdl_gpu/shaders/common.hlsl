@@ -59,7 +59,12 @@ float box_coverage(float2 p, float4 bounds, float4 radii, float px) {
 }
 
 #ifdef WITH_CLIPS
-[[vk::binding(0, 2)]] StructuredBuffer<Clip> clips : register(t0, space2);
+// Fragment storage buffers come after sampled textures, so sprite shaders move the clips.
+#ifndef CLIP_SLOT
+#define CLIP_SLOT 0
+#define CLIP_REGISTER t0
+#endif
+[[vk::binding(CLIP_SLOT, 2)]] StructuredBuffer<Clip> clips : register(CLIP_REGISTER, space2);
 
 float clip_coverage(float2 device_pos, uint index, float scale) {
     float2 p = device_pos / scale;

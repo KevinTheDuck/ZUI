@@ -66,7 +66,7 @@ pub fn main(init: std.process.Init) !void {
     defer scene.deinit(gpa);
 
     if (out) |path| {
-        var renderer = try zui.render.Renderer.initHeadless();
+        var renderer = try zui.render.Renderer.initHeadless(gpa);
         defer renderer.deinit();
         try build(&scene, gpa, rects, scale);
         const px = [2]u32{ @intFromFloat(@as(f32, @floatFromInt(size[0])) * scale), @intFromFloat(@as(f32, @floatFromInt(size[1])) * scale) };
@@ -83,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
 
     const window = try zui.platform.Window.open(.{ .title = "zui card", .width = size[0], .height = size[1] });
     defer window.close();
-    var renderer = try zui.render.Renderer.init(window);
+    var renderer = try zui.render.Renderer.init(gpa, window);
     defer renderer.deinit();
     var dirty = true;
     while (true) {

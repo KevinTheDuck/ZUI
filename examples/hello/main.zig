@@ -41,7 +41,7 @@ pub fn main() !void {
     defer platform.deinit();
     const window = try zui.platform.Window.open(.{ .title = "zui hello", .width = 900, .height = 520 });
     defer window.close();
-    var renderer = try zui.render.Renderer.init(window);
+    var renderer = try zui.render.Renderer.init(gpa, window);
     defer renderer.deinit();
     std.debug.print("video: {s}, gpu: {s}\n", .{ platform.videoDriver(), renderer.driverName() });
 

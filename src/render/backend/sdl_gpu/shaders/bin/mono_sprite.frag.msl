@@ -1,0 +1,65 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _148
+{
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
+};
+
+struct _150
+{
+    _148 _m0[1];
+};
+
+struct ps_main_out
+{
+    float4 m_267 [[color(0)]];
+};
+
+struct ps_main_in
+{
+    float2 m_257 [[user(locn0)]];
+    float4 m_260 [[user(locn1), flat]];
+    float2 m_263 [[user(locn2), flat]];
+};
+
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], const device _150& _152 [[buffer(0)]], texture2d<float> _226 [[texture(0)]], sampler _226Smplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+{
+    ps_main_out out = {};
+    float4 _308 = _226.sample(_226Smplr, in.m_257);
+    uint _315 = as_type<uint>(in.m_263.x);
+    float2 _338 = gl_FragCoord.xy / float2(in.m_263.y);
+    float _514;
+    _514 = 1.0;
+    float _396;
+    uint _399;
+    for (uint _512 = 0u, _513 = _315; (_512 < 16u) && (_513 != 0u); _514 = _396, _513 = _399, _512++)
+    {
+        float _361 = _338.x;
+        float _366 = _338.y;
+        float2 _416 = _152._m0[_513]._m2.zw * 0.5;
+        float2 _422 = (float2((_152._m0[_513]._m0.x * _361) + (_152._m0[_513]._m0.z * _366), (_152._m0[_513]._m0.y * _361) + (_152._m0[_513]._m0.w * _366)) + _152._m0[_513]._m1.xy) - (_152._m0[_513]._m2.xy + _416);
+        float _515;
+        do
+        {
+            if (_422.x < 0.0)
+            {
+                _515 = (_422.y < 0.0) ? _152._m0[_513]._m3.x : _152._m0[_513]._m3.w;
+                break;
+            }
+            _515 = (_422.y < 0.0) ? _152._m0[_513]._m3.y : _152._m0[_513]._m3.z;
+            break;
+        } while(false);
+        float2 _470 = (abs(_422) - _416) + float2(_515);
+        _396 = _514 * fast::clamp(0.5 - (((length(fast::max(_470, float2(0.0))) + fast::min(fast::max(_470.x, _470.y), 0.0)) - _515) * (_152._m0[_513]._m1.w * in.m_263.y)), 0.0, 1.0);
+        _399 = as_type<uint>(_152._m0[_513]._m1.z);
+    }
+    out.m_267 = in.m_260 * (_308.x * _514);
+    return out;
+}
+

@@ -1,24 +1,27 @@
 const std = @import("std");
 const c = @import("sdl3");
 const Color = @import("core").Color;
-const Scene = @import("scene").Scene;
+const scene_mod = @import("scene");
+const Scene = scene_mod.Scene;
 const Window = @import("platform").Window;
 const shaders = @import("shaders.zig");
+const Atlas = @import("Atlas.zig");
 
 const Renderer = @This();
 
 device: *c.SDL_GPUDevice,
 window: ?*c.SDL_Window,
 format: c.SDL_GPUTextureFormat,
-quad_pipeline: *c.SDL_GPUGraphicsPipeline,
-shadow_pipeline: *c.SDL_GPUGraphicsPipeline,
+pipelines: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline),
+sampler: *c.SDL_GPUSampler,
+atlas_pages: Atlas,
 buffers: [buffer_count]Storage = @splat(.{}),
 upload: ?*c.SDL_GPUTransferBuffer = null,
 upload_capacity: u32 = 0,
 
 pub const Error = error{ GpuDevice, ClaimWindow, Shader, Pipeline, Buffer, Texture, Frame };
 
-const Buffer = enum { shadows, quads, transforms, clips, stops };
+const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops };
 const buffer_count = @typeInfo(Buffer).@"enum".field_names.len;
 
 const Globals = extern struct {
@@ -27,41 +30,75 @@ const Globals = extern struct {
     first_instance: u32 = 0,
 };
 
+const Layout = struct { program: shaders.Program, primitives: Buffer, frag_storage: u32, samplers: u32 };
+
+const layouts = std.EnumArray(Scene.Kind, Layout).init(.{
+    .shadow = .{ .program = shaders.shadow, .primitives = .shadows, .frag_storage = 1, .samplers = 0 },
+    .quad = .{ .program = shaders.quad, .primitives = .quads, .frag_storage = 2, .samplers = 0 },
+    .mono_sprite = .{ .program = shaders.mono_sprite, .primitives = .mono_sprites, .frag_storage = 1, .samplers = 1 },
+    .poly_sprite = .{ .program = shaders.poly_sprite, .primitives = .poly_sprites, .frag_storage = 1, .samplers = 1 },
+});
+
 /// A renderer that presents to `window`.
-pub fn init(window: Window) Error!Renderer {
+pub fn init(gpa: std.mem.Allocator, window: Window) Error!Renderer {
     const device = c.SDL_CreateGPUDevice(shaders.formats, false, null) orelse return error.GpuDevice;
     errdefer c.SDL_DestroyGPUDevice(device);
     if (!c.SDL_ClaimWindowForGPUDevice(device, window.handle)) return error.ClaimWindow;
     errdefer c.SDL_ReleaseWindowFromGPUDevice(device, window.handle);
-    return create(device, window.handle, c.SDL_GetGPUSwapchainTextureFormat(device, window.handle));
+    return create(gpa, device, window.handle, c.SDL_GetGPUSwapchainTextureFormat(device, window.handle));
 }
 
 /// A renderer without a window, for `snapshot`.
-pub fn initHeadless() Error!Renderer {
+pub fn initHeadless(gpa: std.mem.Allocator) Error!Renderer {
     const device = c.SDL_CreateGPUDevice(shaders.formats, false, null) orelse return error.GpuDevice;
     errdefer c.SDL_DestroyGPUDevice(device);
-    return create(device, null, c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    return create(gpa, device, null, c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
 }
 
-fn create(device: *c.SDL_GPUDevice, window: ?*c.SDL_Window, format: c.SDL_GPUTextureFormat) Error!Renderer {
-    const quad = try createPipeline(device, format, shaders.quad, 2, 2);
-    errdefer c.SDL_ReleaseGPUGraphicsPipeline(device, quad);
-    const shadow = try createPipeline(device, format, shaders.shadow, 2, 1);
-    return .{ .device = device, .window = window, .format = format, .quad_pipeline = quad, .shadow_pipeline = shadow };
+fn create(gpa: std.mem.Allocator, device: *c.SDL_GPUDevice, window: ?*c.SDL_Window, format: c.SDL_GPUTextureFormat) Error!Renderer {
+    var pipelines: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline) = undefined;
+    var made: usize = 0;
+    errdefer for (pipelines.values[0..made]) |pl| c.SDL_ReleaseGPUGraphicsPipeline(device, pl);
+    for (std.enums.values(Scene.Kind)) |kind| {
+        pipelines.set(kind, try createPipeline(device, format, layouts.get(kind)));
+        made += 1;
+    }
+    var info = std.mem.zeroes(c.SDL_GPUSamplerCreateInfo);
+    info.min_filter = c.SDL_GPU_FILTER_LINEAR;
+    info.mag_filter = c.SDL_GPU_FILTER_LINEAR;
+    info.mipmap_mode = c.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    info.address_mode_u = c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    info.address_mode_v = c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    info.address_mode_w = c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    const sampler = c.SDL_CreateGPUSampler(device, &info) orelse return error.Pipeline;
+    return .{
+        .device = device,
+        .window = window,
+        .format = format,
+        .pipelines = pipelines,
+        .sampler = sampler,
+        .atlas_pages = .init(gpa, device),
+    };
 }
 
 pub fn deinit(self: *Renderer) void {
     _ = c.SDL_WaitForGPUIdle(self.device);
     for (&self.buffers) |*b| b.release(self.device);
     if (self.upload) |u| c.SDL_ReleaseGPUTransferBuffer(self.device, u);
-    c.SDL_ReleaseGPUGraphicsPipeline(self.device, self.quad_pipeline);
-    c.SDL_ReleaseGPUGraphicsPipeline(self.device, self.shadow_pipeline);
+    self.atlas_pages.deinit();
+    c.SDL_ReleaseGPUSampler(self.device, self.sampler);
+    for (self.pipelines.values) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.device, pl);
     if (self.window) |w| c.SDL_ReleaseWindowFromGPUDevice(self.device, w);
     c.SDL_DestroyGPUDevice(self.device);
 }
 
 pub fn driverName(self: *const Renderer) [*:0]const u8 {
     return c.SDL_GetGPUDeviceDriver(self.device);
+}
+
+/// The sprite atlas. Valid while the renderer stays at this address.
+pub fn atlas(self: *Renderer) scene_mod.Atlas {
+    return self.atlas_pages.interface();
 }
 
 /// Draws a finished scene to the window and presents it.
@@ -137,6 +174,10 @@ fn unpremultiply(pixels: []u8) void {
     }
 }
 
+fn buffer(self: *const Renderer, which: Buffer) ?*c.SDL_GPUBuffer {
+    return self.buffers[@backingInt(which)].buffer;
+}
+
 fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, texture: *c.SDL_GPUTexture, size: [2]u32, clear: Color, scale: f32) Error!void {
     try self.uploadScene(cmd, scene);
 
@@ -150,37 +191,31 @@ fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, te
 
     // SV_InstanceID ignores a draw's first instance on D3D12, so the batch offset is a uniform.
     var globals: Globals = .{ .viewport = .{ @floatFromInt(size[0]), @floatFromInt(size[1]) }, .scale = scale };
-    const transforms = self.buffers[@backingInt(Buffer.transforms)].buffer;
-    const clips = self.buffers[@backingInt(Buffer.clips)].buffer;
-    const stops = self.buffers[@backingInt(Buffer.stops)].buffer;
+    const frag = [_]?*c.SDL_GPUBuffer{ self.buffer(.clips), self.buffer(.stops) };
     for (scene.batches.items) |batch| {
-        switch (batch.kind) {
-            .quad => {
-                c.SDL_BindGPUGraphicsPipeline(pass, self.quad_pipeline);
-                const vert = [_]?*c.SDL_GPUBuffer{ self.buffers[@backingInt(Buffer.quads)].buffer, transforms };
-                const frag = [_]?*c.SDL_GPUBuffer{ clips, stops };
-                c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
-                c.SDL_BindGPUFragmentStorageBuffers(pass, 0, &frag, frag.len);
-            },
-            .shadow => {
-                c.SDL_BindGPUGraphicsPipeline(pass, self.shadow_pipeline);
-                const vert = [_]?*c.SDL_GPUBuffer{ self.buffers[@backingInt(Buffer.shadows)].buffer, transforms };
-                c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
-                c.SDL_BindGPUFragmentStorageBuffers(pass, 0, &clips, 1);
-            },
+        const layout = layouts.get(batch.kind);
+        c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.get(batch.kind));
+        const vert = [_]?*c.SDL_GPUBuffer{ self.buffer(layout.primitives), self.buffer(.transforms) };
+        c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
+        c.SDL_BindGPUFragmentStorageBuffers(pass, 0, &frag, layout.frag_storage);
+        if (layout.samplers > 0) {
+            const binding: c.SDL_GPUTextureSamplerBinding = .{ .texture = self.atlas_pages.texture(batch.texture), .sampler = self.sampler };
+            c.SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         }
         globals.first_instance = batch.start;
         c.SDL_PushGPUVertexUniformData(cmd, 0, &globals, @sizeOf(Globals));
         c.SDL_DrawGPUPrimitives(pass, 6, batch.count, 0, 0);
     }
     c.SDL_EndGPURenderPass(pass);
+    self.atlas_pages.endFrame();
 }
 
 fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene) Error!void {
-    if (scene.batches.items.len == 0) return;
     var data: [buffer_count][]const u8 = undefined;
     data[@backingInt(Buffer.shadows)] = std.mem.sliceAsBytes(scene.shadows.items);
     data[@backingInt(Buffer.quads)] = std.mem.sliceAsBytes(scene.quads.items);
+    data[@backingInt(Buffer.mono_sprites)] = std.mem.sliceAsBytes(scene.mono_sprites.items);
+    data[@backingInt(Buffer.poly_sprites)] = std.mem.sliceAsBytes(scene.poly_sprites.items);
     data[@backingInt(Buffer.transforms)] = std.mem.sliceAsBytes(scene.transforms.items);
     data[@backingInt(Buffer.clips)] = std.mem.sliceAsBytes(scene.clips.items);
     data[@backingInt(Buffer.stops)] = std.mem.sliceAsBytes(scene.stops.items);
@@ -191,6 +226,10 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
         try storage.ensure(self.device, @intCast(@max(bytes.len, 1)));
         total += @intCast(bytes.len);
     }
+
+    const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Buffer;
+    defer c.SDL_EndGPUCopyPass(copy);
+    self.atlas_pages.flush(copy) catch return error.Buffer;
     if (total == 0) return;
     try self.ensureUpload(total);
 
@@ -202,7 +241,6 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
     }
     c.SDL_UnmapGPUTransferBuffer(self.device, self.upload);
 
-    const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Buffer;
     offset = 0;
     for (data, self.buffers) |bytes, storage| {
         if (bytes.len > 0) {
@@ -212,7 +250,6 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
         }
         offset += @intCast(bytes.len);
     }
-    c.SDL_EndGPUCopyPass(copy);
 }
 
 fn ensureUpload(self: *Renderer, bytes: u32) Error!void {
@@ -247,10 +284,10 @@ fn growTo(bytes: u32) u32 {
     return @max(std.math.ceilPowerOfTwoAssert(u32, bytes), 4096);
 }
 
-fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, program: shaders.Program, vert_storage: u32, frag_storage: u32) Error!*c.SDL_GPUGraphicsPipeline {
-    const vert = try createShader(device, program.vert, c.SDL_GPU_SHADERSTAGE_VERTEX, vert_storage, 1);
+fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, layout: Layout) Error!*c.SDL_GPUGraphicsPipeline {
+    const vert = try createShader(device, layout.program.vert, c.SDL_GPU_SHADERSTAGE_VERTEX, 2, 1, 0);
     defer c.SDL_ReleaseGPUShader(device, vert);
-    const frag = try createShader(device, program.frag, c.SDL_GPU_SHADERSTAGE_FRAGMENT, frag_storage, 0);
+    const frag = try createShader(device, layout.program.frag, c.SDL_GPU_SHADERSTAGE_FRAGMENT, layout.frag_storage, 0, layout.samplers);
     defer c.SDL_ReleaseGPUShader(device, frag);
 
     var target = std.mem.zeroes(c.SDL_GPUColorTargetDescription);
@@ -274,7 +311,7 @@ fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, prog
     return c.SDL_CreateGPUGraphicsPipeline(device, &info) orelse error.Pipeline;
 }
 
-fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUShaderStage, storage_buffers: u32, uniform_buffers: u32) Error!*c.SDL_GPUShader {
+fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUShaderStage, storage_buffers: u32, uniform_buffers: u32, samplers: u32) Error!*c.SDL_GPUShader {
     const available = c.SDL_GetGPUShaderFormats(device);
     var info = std.mem.zeroes(c.SDL_GPUShaderCreateInfo);
     const code = if (available & c.SDL_GPU_SHADERFORMAT_SPIRV != 0) blk: {
@@ -293,5 +330,6 @@ fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUS
     info.stage = kind;
     info.num_storage_buffers = storage_buffers;
     info.num_uniform_buffers = uniform_buffers;
+    info.num_samplers = samplers;
     return c.SDL_CreateGPUShader(device, &info) orelse error.Shader;
 }

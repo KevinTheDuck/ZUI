@@ -16,7 +16,7 @@ const features = [_]Feature{
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
-const shader_programs = [_][]const u8{ "quad", "shadow" };
+const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -47,6 +47,7 @@ pub fn build(b: *std.Build) void {
 
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);
+    addExample(b, "sprites", zui, target, optimize);
     addShaderStep(b);
 }
 
@@ -92,7 +93,7 @@ fn addShaderStep(b: *std.Build) void {
     for (shader_programs) |program| {
         const src = b.path(b.fmt("{s}/{s}.hlsl", .{ shader_dir, program }));
         for (stages) |st| {
-            const spv = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "--target-env=vulkan1.0", "-O" });
+            const spv = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "--target-env=vulkan1.0", "-O", "-fauto-combined-image-sampler" });
             spv.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
             const spv_out = spv.addOutputFileArg("shader.spv");
             spv.addFileArg(src);

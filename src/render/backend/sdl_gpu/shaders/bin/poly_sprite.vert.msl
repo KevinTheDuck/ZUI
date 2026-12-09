@@ -1,0 +1,110 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct _71
+{
+    float2 _m0;
+    float _m1;
+    uint _m2;
+};
+
+struct _122
+{
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
+    uint4 _m4;
+};
+
+struct _124
+{
+    _122 _m0[1];
+};
+
+struct _150
+{
+    float4 _m0;
+    float4 _m1;
+};
+
+struct _152
+{
+    _150 _m0[1];
+};
+
+constant spvUnsafeArray<float2, 6> _172 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0) });
+
+struct vs_main_out
+{
+    float2 m_256 [[user(locn0)]];
+    float2 m_259 [[user(locn1)]];
+    float4 m_262 [[user(locn2)]];
+    float4 m_265 [[user(locn3)]];
+    float4 m_268 [[user(locn4)]];
+    float m_272 [[user(locn5)]];
+    float4 gl_Position [[position]];
+};
+
+vertex vs_main_out vs_main(constant _71& _73 [[buffer(0)]], const device _124& _126 [[buffer(1)]], const device _152& _154 [[buffer(2)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+{
+    vs_main_out out = {};
+    uint _298 = _73._m2 + gl_InstanceIndex;
+    uint _313 = as_type<uint>(_126._m0[_298]._m3.z);
+    float2 _331 = _126._m0[_298]._m0.xy + (_172[gl_VertexIndex] * _126._m0[_298]._m0.zw);
+    float _377 = _331.x;
+    float _382 = _331.y;
+    float2 _407 = (float2((_154._m0[_313]._m0.x * _377) + (_154._m0[_313]._m0.z * _382), (_154._m0[_313]._m0.y * _377) + (_154._m0[_313]._m0.w * _382)) + _154._m0[_313]._m1.xy) * _73._m1;
+    out.gl_Position = float4(((_407.x / _73._m0.x) * 2.0) - 1.0, 1.0 - ((_407.y / _73._m0.y) * 2.0), 0.0, 1.0);
+    out.m_256 = _331;
+    out.m_259 = _126._m0[_298]._m2.xy + (_172[gl_VertexIndex] * _126._m0[_298]._m2.zw);
+    out.m_262 = _126._m0[_298]._m0;
+    out.m_265 = _126._m0[_298]._m1;
+    out.m_268 = float4(_126._m0[_298]._m3.x, float(as_type<uint>(_126._m0[_298]._m3.y) != 0u), _126._m0[_298]._m3.w, _73._m1 * sqrt(abs((_154._m0[_313]._m0.x * _154._m0[_313]._m0.w) - (_154._m0[_313]._m0.y * _154._m0[_313]._m0.z))));
+    out.m_272 = _73._m1;
+    return out;
+}
+

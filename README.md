@@ -12,9 +12,10 @@ from a Tauri webview to a fully native app. ZUI's scope is what that app needs t
 1:1 visual parity and smoother motion than the web version; it is a general library, not a
 B2Course component.
 
-> **Status: M0 toolchain spike.** The documents below are the plan. The code opens an SDL3
-> window and draws rounded, bordered, shadowed quads through SDL_GPU (`zig build run-hello`),
-> with CSS-exact easing, CSS color parsing and `color-mix`.
+> **Status: M1 scene and renderer.** The documents below are the plan. The renderer draws
+> rounded, bordered, gradient-filled quads, outer and inset shadows, clipped and transformed,
+> plus atlas sprites, through SDL_GPU; `examples/card` matches a Chromium screenshot of the
+> B2Course course card. CSS-exact easing, color parsing and `color-mix` are in place.
 
 ## Goals
 

@@ -47,6 +47,19 @@ library on top of it.
 **Exit:** a hand-built scene of the Library page's course card (panel, sheen, shadow, chips,
 progress bar) matches a browser screenshot of the same card within the parity threshold.
 
+**Status (exit met; four items left):**
+
+- Done: quads with linear, radial and repeating gradients over the background color, opacity;
+  outer and inset shadows (outer ones never paint under their box); rounded clip chains;
+  affine transforms; draw orders from a bounds grid with batching by kind and atlas page; the
+  atlas (shelf packing, 1024² pages, least-recently-used page eviction) with mono and poly
+  sprites; HiDPI through a device scale; offscreen `snapshot` to PNG.
+- Exit: `examples/card/parity.sh` renders the card in Chromium and in ZUI on the same measured
+  boxes, with text hidden. 0.004% of pixels at 1× and 0.001% at 2× differ by more than 2%,
+  all on curved 1px border antialiasing. The threshold for this card is 0.1%.
+- Left: paths (fill, stroke, dash), backdrop blur, layers (group opacity, the theme reveal),
+  software adapter detection and its reduced-effects mode.
+
 ## M2 · Text
 
 - FreeType/HarfBuzz font system, bundled fonts, fallback lookup per OS, color emoji.

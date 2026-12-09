@@ -2,12 +2,15 @@ const primitives = @import("primitives.zig");
 
 pub const Scene = @import("Scene.zig");
 pub const Transform = @import("Transform.zig");
+pub const Atlas = @import("Atlas.zig");
 pub const Bounds = primitives.Bounds;
 pub const Rgba = primitives.Rgba;
 pub const Edges = primitives.Edges;
 pub const Corners = primitives.Corners;
 pub const Quad = primitives.Quad;
 pub const Shadow = primitives.Shadow;
+pub const MonoSprite = primitives.MonoSprite;
+pub const PolySprite = primitives.PolySprite;
 pub const Clip = primitives.Clip;
 pub const Stop = primitives.Stop;
 

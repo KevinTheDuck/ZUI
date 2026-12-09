@@ -158,6 +158,31 @@ pub const Shadow = extern struct {
     _pad: [3]u32 = .{ 0, 0, 0 },
 };
 
+/// Atlas coverage tinted with one color.
+pub const MonoSprite = extern struct {
+    bounds: Bounds,
+    color: Rgba,
+    uv: [4]f32,
+    transform: u32 = 0,
+    clip: u32 = 0,
+    order: u32 = 0,
+    texture: u32 = 0,
+};
+
+/// A premultiplied RGBA atlas image.
+pub const PolySprite = extern struct {
+    bounds: Bounds,
+    corner_radii: Corners,
+    uv: [4]f32,
+    opacity: f32 = 1,
+    grayscale: u32 = 0,
+    transform: u32 = 0,
+    clip: u32 = 0,
+    order: u32 = 0,
+    texture: u32 = 0,
+    _pad: [2]u32 = .{ 0, 0 },
+};
+
 /// A rounded rectangle in the space of `inverse`'s source transform, chained to `parent`.
 pub const Clip = extern struct {
     inverse: [4]f32,
@@ -174,6 +199,8 @@ comptime {
     std.debug.assert(@sizeOf(Shadow) == 112);
     std.debug.assert(@sizeOf(Clip) == 64);
     std.debug.assert(@sizeOf(Stop) == 32);
+    std.debug.assert(@sizeOf(MonoSprite) == 64);
+    std.debug.assert(@sizeOf(PolySprite) == 80);
 }
 
 test "radii shrink together when they overflow a side" {

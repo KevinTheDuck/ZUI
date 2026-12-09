@@ -199,10 +199,27 @@ therefore free unless group opacity needs a layer.
 
 ### Batching and draw order
 
-Primitives get a draw order from a bounds tree as in GPUI: a primitive that overlaps nothing
-drawn earlier shares the lowest order, so whole panels of non-overlapping quads batch into one
-draw. The scene is sorted by (layer, order, kind) and each run of one kind is one instanced
-draw. A typical B2Course screen should be 10–40 draws.
+Primitives get a draw order as in GPUI: one more than the highest order of anything drawn
+earlier that overlaps it, found through a uniform grid of screen bounds (`BoundsGrid`). A
+primitive that overlaps nothing shares the lowest order, so whole panels of non-overlapping quads
+batch into one draw. The scene is sorted by (layer, order, kind, atlas page) and each run is one
+instanced draw. A typical B2Course screen should be 10–40 draws. Primitives outside their clip
+are dropped before ordering.
+
+Clips are rounded rectangles chained to their parent clip and evaluated per fragment, so nested
+`overflow: hidden` stays exact under transforms. Each primitive carries a transform index
+(2×3 affine) and a clip index into per-frame storage buffers.
+
+### Matching Chromium's geometry
+
+Two Chromium rules the element layer must reproduce, found by the course-card parity check:
+
+- **Pixel snapping.** Chromium paints a box at its layout rectangle rounded to device pixels
+  (each edge rounded), not at fractional positions. Untransformed boxes snap; transformed ones
+  do not.
+- **Background positioning.** A background image (gradient) is laid out in the padding box and
+  repeats under the border, so a vertical sheen shows its far end on the top border and its
+  start on the bottom border.
 
 ### Shaders
 
@@ -214,8 +231,8 @@ them and CI checks they are current.
 ### Color and antialiasing
 
 Colors are blended in sRGB space with premultiplied alpha, like browsers, so translucent tokens
-(`rgba(255,255,255,0.075)` lines) look the same. Edges are antialiased analytically in the SDF
-(one pixel of coverage computed from screen-space derivatives); no MSAA.
+(`rgba(255,255,255,0.075)` lines) look the same. Gradient stops interpolate premultiplied, as
+CSS specifies. Edges are antialiased analytically in the SDF over one device pixel; no MSAA.
 
 ### Theme reveal
 
