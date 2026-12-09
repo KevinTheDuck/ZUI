@@ -52,9 +52,5 @@ zig build test
 
 ## Layout
 
-| Path | Contents |
-| --- | --- |
-| `src/root.zig` | Module root and the planned module map |
-| `src/easing.zig` | CSS timing functions (cubic-bezier solved as WebKit does, steps, springs) |
-| `src/color.zig` | Color parsing (hex, `rgb()`, `rgba()`) and `color-mix(in srgb, …)` |
-| `docs/` | Design documents |
+Feature-first: each folder in `src/` is one feature and one Zig module, with its allowed
+imports declared in `build.zig`, so an undeclared import does not compile.
