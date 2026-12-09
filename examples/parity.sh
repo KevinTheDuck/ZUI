@@ -18,10 +18,10 @@ size=$(grep -o 'name="zui-size" content="[0-9,]*"' "$here/reference.html" | grep
 for scale in 1 2; do
   page="file://$here/reference.html"
   args=()
-  chromium --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=$scale \
+  chromium --headless --disable-gpu --hide-scrollbars --virtual-time-budget=3000 --force-device-scale-factor=$scale \
     --dump-dom "$page" 2>/dev/null | grep -o '<pre id="rects"[^>]*>[^<]*' | sed 's/.*>//' > "$out/rects-$scale.json" || true
   if [ -s "$out/rects-$scale.json" ]; then args=(--rects "$out/rects-$scale.json"); fi
-  chromium --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=$scale \
+  chromium --headless --disable-gpu --hide-scrollbars --virtual-time-budget=3000 --force-device-scale-factor=$scale \
     --window-size=$size --screenshot="$out/chromium-$scale.png" "$page" >/dev/null 2>&1
   "$root/zig-out/bin/$name" --out "$out/zui-$scale.png" --scale $scale "${args[@]}"
 

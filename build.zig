@@ -4,6 +4,8 @@ const Feature = struct {
     name: []const u8,
     deps: []const []const u8 = &.{},
     sdl: bool = false,
+    /// Imports FreeType and HarfBuzz as `fonts`.
+    fonts: bool = false,
 };
 
 /// Ordered: a feature may only depend on features listed before it.
@@ -13,6 +15,7 @@ const features = [_]Feature{
     .{ .name = "scene", .deps = &.{"core"} },
     .{ .name = "platform", .sdl = true },
     .{ .name = "render", .deps = &.{ "core", "scene", "platform" }, .sdl = true },
+    .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
@@ -22,6 +25,8 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const sdl = b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3");
+    const fonts = addFontLibraries(b, target, optimize);
+    const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
     const test_step = b.step("test", "Run every feature's tests");
 
     var modules: [features.len]*std.Build.Module = undefined;
@@ -33,6 +38,10 @@ pub fn build(b: *std.Build) void {
         });
         for (f.deps) |dep| mod.addImport(dep, modules[indexOf(dep, i)]);
         if (f.sdl) mod.addImport("sdl3", sdl);
+        if (f.fonts) {
+            mod.addImport("fonts", fonts);
+            mod.addImport("bundled_fonts", bundled_fonts);
+        }
         modules[i] = mod;
         const tests = b.addTest(.{ .name = f.name, .root_module = mod });
         test_step.dependOn(&b.addRunArtifact(tests).step);
@@ -44,12 +53,54 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     for (features, modules) |f, mod| zui.addImport(f.name, mod);
+    zui.addImport("bundled_fonts", bundled_fonts);
 
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);
     addExample(b, "sprites", zui, target, optimize);
     addExample(b, "effects", zui, target, optimize);
+    addExample(b, "text", zui, target, optimize);
     addShaderStep(b);
+}
+
+const freetype_sources = [_][]const u8{
+    "src/autofit/autofit.c", "src/base/ftbase.c",       "src/base/ftbbox.c",     "src/base/ftbitmap.c",
+    "src/base/ftdebug.c",    "src/base/ftglyph.c",      "src/base/ftinit.c",     "src/base/ftmm.c",
+    "src/base/ftsynth.c",    "src/base/ftsystem.c",     "src/cff/cff.c",         "src/gzip/ftgzip.c",
+    "src/psaux/psaux.c",     "src/pshinter/pshinter.c", "src/psnames/psnames.c", "src/sfnt/sfnt.c",
+    "src/smooth/smooth.c",   "src/truetype/truetype.c",
+};
+
+/// FreeType and HarfBuzz built from source, as one translated-C module.
+fn addFontLibraries(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const ft = b.dependency("freetype", .{}).path("freetype-2.14.3");
+    const hb = b.dependency("harfbuzz", .{}).path("src");
+    const config = b.path("src/text/c");
+    const lib_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    lib_mod.addIncludePath(config);
+    lib_mod.addIncludePath(ft.path(b, "include"));
+    lib_mod.addCSourceFiles(.{
+        .root = ft,
+        .files = &freetype_sources,
+        .flags = &.{ "-DFT2_BUILD_LIBRARY", "-DFT_CONFIG_MODULES_H=<zui_ftmodule.h>", "-fno-sanitize=undefined" },
+    });
+    lib_mod.addCSourceFiles(.{
+        .root = hb,
+        .files = &.{"harfbuzz.cc"},
+        .flags = &.{
+            "-DHAVE_FREETYPE=1",       "-DHAVE_FT_GET_VAR_BLEND_COORDINATES=1", "-DHAVE_FT_SET_VAR_BLEND_COORDINATES=1",
+            "-DHAVE_FT_DONE_MM_VAR=1", "-DHAVE_FT_GET_TRANSFORM=1",             "-fno-exceptions",
+            "-fno-rtti",               "-fno-sanitize=undefined",
+        },
+    });
+    const lib = b.addLibrary(.{ .name = "zui_fonts", .linkage = .static, .root_module = lib_mod });
+
+    const tc = b.addTranslateC(.{ .root_source_file = config.path(b, "fonts.h"), .target = target, .optimize = optimize, .link_libc = true });
+    tc.addIncludePath(ft.path(b, "include"));
+    tc.addIncludePath(hb);
+    const mod = tc.createModule();
+    mod.linkLibrary(lib);
+    return mod;
 }
 
 fn indexOf(name: []const u8, before: usize) usize {

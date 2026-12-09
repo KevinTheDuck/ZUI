@@ -77,6 +77,21 @@ progress bar) matches a browser screenshot of the same card within the parity th
 **Exit:** a paragraph, a heading and a code block in Outfit and JetBrains Mono at 13/14/16 px
 match browser screenshots; 10,000 cached lines lay out in under 1 ms.
 
+**Status (exit met; started):**
+
+- Done: FreeType 2.14.3 and HarfBuzz 15.2.0 built from source; Outfit and JetBrains Mono
+  bundled (`zui.bundled_fonts`); variable weights; HarfBuzz shaping; light-hinted glyphs at
+  quarter-pixel positions with Skia's mask gamma, cached in the atlas; greedy line breaking
+  with a subset of UAX #14; `white-space` normal, nowrap, pre and pre-wrap; letter spacing;
+  ellipsis and line clamp; Chromium's vertical metrics; hit testing and caret positions; a
+  two-frame layout cache.
+- Exit: `examples/parity.sh text` (heading, paragraph, code block, light-theme panel with clamp
+  and ellipsis) differs from Chromium on 0.153% of pixels at 1× and 0.082% at 2×. Lines wrap
+  identically and glyph positions match; what is left is rasterization detail inside glyphs.
+  `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast).
+- Left: system font fallback and the bundled Noto subset, color emoji, the full UAX #14 table,
+  rich text (spans of several styles in one paragraph), selection across runs and copy.
+
 ## M3 · Core: reactive views, style, layout, input
 
 - App, Window, entities (slot map), signals, derived values, views, auto-tracking, view caching.

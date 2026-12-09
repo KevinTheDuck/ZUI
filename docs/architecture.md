@@ -257,14 +257,22 @@ format if that is not enough.
   JetBrains Mono, IBM Plex Mono and Fira Code instead of loading Google Fonts). Missing glyphs
   fall back to system fonts found through fontconfig, CoreText or DirectWrite, then to a bundled
   Noto subset.
-- **Shaping**: HarfBuzz, per run of one font and script.
-- **Line breaking**: UAX #14 opportunities, greedy fill as browsers do; ellipsis and line clamp
-  at layout time. Bidirectional text is out of scope for 0.4 (B2Course content is LTR).
-- **Rasterization**: grayscale coverage, 4 horizontal subpixel positions per glyph, stored in an
-  atlas with shelf packing and LRU eviction. Hinting `light` with gamma and contrast tuned to
-  match Chrome/WebKit's grayscale output, verified by the parity harness.
-- **Line layout cache**: shaped lines keyed by (text hash, style, width), kept while used in the
-  last two frames. A static lesson re-renders without shaping anything.
+- **Shaping**: HarfBuzz, per run of one font and script. Variable fonts get their `wght` axis
+  set per weight.
+- **Line breaking**: UAX #14 opportunities, greedy fill as browsers do, with trailing spaces
+  hanging past the line end; ellipsis and line clamp at layout time. The pair rules are
+  implemented over character ranges (Latin, Greek, Cyrillic, CJK, code); the full property
+  table is still to come. Bidirectional text is out of scope for 0.4 (B2Course content is LTR).
+- **Rasterization**: what Chromium on Linux does with fontconfig's `hintslight`, found by the
+  text parity check. Advances stay unrounded at every scale, glyphs sit at quarter-pixel
+  positions on a whole-pixel baseline, outlines get FreeType's light hinting (vertical only),
+  and coverage goes through Skia's mask gamma (exponent 1.2, contrast 0.2), a table per text
+  luminance level that thickens light text on dark and thins dark text on light. Glyphs are
+  cached in the mono atlas by (font, glyph, size, subpixel offset, luminance level).
+- **Line layout cache**: layouts keyed by (text hash, style, width, scale), kept while used in
+  the last two frames. A static lesson re-renders without shaping anything.
+- **Vertical metrics**: as Blink, ascent and descent are rounded to device pixels and half the
+  leading, floored, goes above the text.
 - **Hit testing and selection**: index ↔ position on every laid-out line; `SelectionArea`
   joins many text runs (a whole lesson) into one selectable range with copy and a selection
   bounding box (for "Ask about this").

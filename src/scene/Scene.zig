@@ -462,6 +462,30 @@ fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path
         .w = @as(f32, @floatFromInt(tile.size[0])) / s,
         .h = @as(f32, @floatFromInt(tile.size[1])) / s,
     };
+    try self.addMaskAt(gpa, bounds, tile, color);
+}
+
+/// Where local (0, 0) lands in device pixels, when the current transform is a translation.
+pub fn deviceOrigin(self: *Scene) ?[2]f32 {
+    if (self.transforms.items.len == 0) return .{ 0, 0 };
+    const t = self.transforms.items[self.currentTransform()];
+    if (!t.isTranslation()) return null;
+    return .{ t.tx * self.scale, t.ty * self.scale };
+}
+
+/// A mono tile drawn pixel for pixel with its origin at whole device pixel `at`, as glyphs are.
+pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, color: Color) !void {
+    try self.ensureRoots(gpa);
+    const s = self.scale;
+    try self.addMaskAt(gpa, .{
+        .x = (at[0] + @as(f32, @floatFromInt(tile.origin[0]))) / s,
+        .y = (at[1] + @as(f32, @floatFromInt(tile.origin[1]))) / s,
+        .w = @as(f32, @floatFromInt(tile.size[0])) / s,
+        .h = @as(f32, @floatFromInt(tile.size[1])) / s,
+    }, tile, color);
+}
+
+fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) !void {
     const clip = self.currentClip();
     try self.mono_sprites.append(gpa, .{
         .bounds = bounds,

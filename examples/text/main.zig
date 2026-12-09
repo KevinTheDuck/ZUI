@@ -1,0 +1,147 @@
+//! B2Course lesson typography: a heading, a paragraph, a code block and a light panel with
+//! clamped and truncated text, matching `reference.html` for `parity.sh`. Without arguments it
+//! opens a window; `--out text.png --scale 2` renders headless, `--bench` times the line cache.
+
+const std = @import("std");
+const zui = @import("zui");
+
+const Color = zui.Color;
+const Scene = zui.scene.Scene;
+const Atlas = zui.scene.Atlas;
+const text = zui.text;
+
+const size = [2]u32{ 760, 400 };
+const bg = Color.hex("#0d0d0d");
+
+const paragraph = "Every allocation in Zig goes through an allocator you pass in, so a function's signature tells you whether it may allocate. This lesson builds a small arena, then a general-purpose allocator with leak checks, and wires both into the build system so tests catch mistakes early.";
+const code =
+    \\const std = @import("std");
+    \\
+    \\pub fn main() !void {
+    \\    var arena = std.heap.ArenaAllocator.init(gpa);
+    \\    defer arena.deinit();
+    \\}
+;
+
+const Faces = struct {
+    ui: text.Fonts.FontId,
+    ui_medium: text.Fonts.FontId,
+    ui_semibold: text.Fonts.FontId,
+    mono: text.Fonts.FontId,
+};
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    var out: ?[]const u8 = null;
+    var scale: f32 = 1;
+    var bench = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--out") and i + 1 < args.len) {
+            i += 1;
+            out = args[i];
+        } else if (std.mem.eql(u8, args[i], "--scale") and i + 1 < args.len) {
+            i += 1;
+            scale = try std.fmt.parseFloat(f32, args[i]);
+        } else if (std.mem.eql(u8, args[i], "--bench")) {
+            bench = true;
+        }
+    }
+
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", zui.bundled_fonts.outfit);
+    const jetbrains = try fonts.addFamily("JetBrains Mono", zui.bundled_fonts.jetbrains_mono);
+    const faces: Faces = .{
+        .ui = try fonts.font(outfit, 400),
+        .ui_medium = try fonts.font(outfit, 500),
+        .ui_semibold = try fonts.font(outfit, 600),
+        .mono = try fonts.font(jetbrains, 400),
+    };
+    var cache: text.Cache = .{};
+    defer cache.deinit(gpa);
+
+    if (bench) return runBench(gpa, init.io, &fonts, &cache, faces);
+
+    var platform = try zui.platform.Platform.init();
+    defer platform.deinit();
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+
+    if (out) |path| {
+        var renderer = try zui.render.Renderer.initHeadless(gpa);
+        defer renderer.deinit();
+        scene.scale = scale;
+        try build(&scene, gpa, renderer.atlas(), &fonts, &cache, faces);
+        const px = [2]u32{ @intFromFloat(@as(f32, @floatFromInt(size[0])) * scale), @intFromFloat(@as(f32, @floatFromInt(size[1])) * scale) };
+        const pixels = try renderer.snapshot(gpa, &scene, px, bg);
+        defer gpa.free(pixels);
+        const file = try std.Io.Dir.cwd().createFile(init.io, path, .{});
+        defer file.close(init.io);
+        var buf: [64 * 1024]u8 = undefined;
+        var w = file.writer(init.io, &buf);
+        try zui.core.png.writeRgba(&w.interface, px[0], px[1], pixels);
+        try w.interface.flush();
+        return;
+    }
+
+    const window = try zui.platform.Window.open(.{ .title = "zui text", .width = size[0], .height = size[1] });
+    defer window.close();
+    var renderer = try zui.render.Renderer.init(gpa, window);
+    defer renderer.deinit();
+    var dirty = true;
+    while (true) {
+        const event = if (dirty) platform.pollEvent() else platform.waitEvent();
+        if (event) |e| switch (e) {
+            .quit, .close_requested => return,
+            .resized, .scale_changed, .exposed => dirty = true,
+        };
+        if (dirty and platform.pollEvent() == null) {
+            scene.scale = window.scale();
+            try build(&scene, gpa, renderer.atlas(), &fonts, &cache, faces);
+            try renderer.draw(&scene, bg);
+            cache.endFrame(gpa);
+            dirty = false;
+        }
+    }
+}
+
+fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts, cache: *text.Cache, f: Faces) !void {
+    scene.clear();
+    const s = scene.scale;
+    const Block = struct { x: f32, y: f32, str: []const u8, style: text.Layout.Style, opts: text.Layout.Options = .{}, color: Color };
+    const blocks = [_]Block{
+        .{ .x = 24, .y = 20, .str = "Allocators and the build system", .style = .{ .font = f.ui_medium, .size = 18.2, .line_height = 18.2 * 1.3 }, .opts = .{ .width = 440 }, .color = .hex("#f2f2f2") },
+        .{ .x = 24, .y = 56, .str = paragraph, .style = .{ .font = f.ui, .size = 14, .line_height = 14 * 1.72, .letter_spacing = 14 * 0.004 }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
+        .{ .x = 24, .y = 210, .str = code, .style = .{ .font = f.mono, .size = 13, .line_height = 13 * 1.7, .white_space = .pre }, .color = .hex("#f2f2f2") },
+        .{ .x = 506, .y = 36, .str = "Light theme text is dark on a pale panel, which Chromium renders with another contrast curve.", .style = .{ .font = f.ui, .line_height = 14 * 1.72 }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
+        .{ .x = 506, .y = 196, .str = "This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.", .style = .{ .font = f.ui, .line_height = 14 * 1.72 }, .opts = .{ .width = 214, .max_lines = 2, .ellipsis = true }, .color = .hex("#474747") },
+        .{ .x = 506, .y = 262, .str = "A single line that is too long for its box", .style = .{ .font = f.ui_semibold, .line_height = 14 * 1.72, .white_space = .nowrap }, .opts = .{ .width = 214, .ellipsis = true }, .color = .hex("#0d0d0d") },
+    };
+    try scene.addQuad(gpa, .{ .x = 490, .y = 20, .w = 246, .h = 360 }, .{ .background = .hex("#f2f2f0") });
+    for (blocks) |b| {
+        var opts = b.opts;
+        opts.scale = s;
+        const layout = try cache.get(gpa, fonts, b.str, b.style, opts);
+        try layout.draw(fonts, scene, gpa, atlas, .{ b.x, b.y }, b.color);
+    }
+    try scene.finish(gpa);
+}
+
+/// Lays out 10,000 distinct lines once, then times laying them out again from the cache.
+fn runBench(gpa: std.mem.Allocator, io: std.Io, fonts: *text.Fonts, cache: *text.Cache, f: Faces) !void {
+    const n = 10_000;
+    var lines: [n][32]u8 = undefined;
+    var lens: [n]usize = undefined;
+    for (0..n) |i| lens[i] = (try std.fmt.bufPrint(&lines[i], "Cached line number {d} here", .{i})).len;
+    const style: text.Layout.Style = .{ .font = f.ui, .line_height = 24 };
+    for (0..n) |i| _ = try cache.get(gpa, fonts, lines[i][0..lens[i]], style, .{ .width = 400 });
+    var best: u64 = std.math.maxInt(u64);
+    for (0..5) |_| {
+        const start = std.Io.Clock.awake.now(io);
+        for (0..n) |i| _ = try cache.get(gpa, fonts, lines[i][0..lens[i]], style, .{ .width = 400 });
+        best = @min(best, @as(u64, @intCast(start.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())));
+    }
+    std.debug.print("{d} cached lines: {d:.3} ms\n", .{ n, @as(f64, @floatFromInt(best)) / 1e6 });
+}
