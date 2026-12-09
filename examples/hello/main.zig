@@ -80,6 +80,7 @@ fn build(scene: *Scene, gpa: std.mem.Allocator, w: f32, h: f32) !void {
     const half = w / 2;
     try side(scene, gpa, dark, .{ .x = 0, .y = 0, .w = half, .h = h });
     try side(scene, gpa, light, .{ .x = half, .y = 0, .w = w - half, .h = h });
+    try scene.finish(gpa);
 }
 
 fn side(scene: *Scene, gpa: std.mem.Allocator, theme: Theme, area: zui.scene.Bounds) !void {
@@ -87,7 +88,7 @@ fn side(scene: *Scene, gpa: std.mem.Allocator, theme: Theme, area: zui.scene.Bou
 
     const panel: zui.scene.Bounds = .{ .x = area.x + (area.w - 320) / 2, .y = area.y + (area.h - 200) / 2, .w = 320, .h = 200 };
     const panel_radii: zui.scene.Corners = .all(12);
-    for (theme.shadows) |s| try scene.addShadow(gpa, panel, panel_radii, s);
+    for (theme.shadows) |s| try scene.addShadow(gpa, .{ .bounds = panel, .radii = panel_radii }, s);
     try scene.addQuad(gpa, panel, .{
         .background = theme.panel,
         .border_color = theme.line,

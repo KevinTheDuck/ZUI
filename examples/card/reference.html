@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Generated from B2Course frontend/src/styles; one Library course card, dark theme, text hidden. -->
+<style>
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  background: var(--bg, #0d0d0d);
+}
+
+.app {
+  --bg: #0d0d0d;
+  --dot: rgba(255, 255, 255, 0.06);
+  --panel: #151515;
+  --panel-2: #1b1b1b;
+  --panel-3: #252525;
+  --thumb: #2e2e2e;
+  --hover: rgba(255, 255, 255, 0.045);
+  --line: rgba(255, 255, 255, 0.075);
+  --line-2: rgba(255, 255, 255, 0.13);
+  --fg: #f2f2f2;
+  --fg-2: #b3b3b3;
+  --fg-3: #8e8e8e;
+  --accent: #ffffff;
+  --accent-ink: #0d0d0d;
+  --ok: #5be38a;
+  --warn: #fefa3d;
+  --err: #ff6b78;
+  --info: #6db5ff;
+  --pink: #ff5de7;
+  --ok-ink: #6eea98;
+  --err-ink: #ff8d97;
+  --info-ink: #8cc5ff;
+  --warn-ink: #fefa3d;
+  --shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 14px 34px rgba(0, 0, 0, 0.42);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0) 42%);
+  --code-bg: #101010;
+  --scrim: rgba(0, 0, 0, 0.55);
+  --c-kw: #7fbfff;
+  --c-ty: #7fe3c4;
+  --c-str: #f2e58a;
+  --c-num: #ffb27a;
+  --c-com: #7f7f7f;
+  --c-fn: #ffffff;
+  --c-attr: #ff9bea;
+  --c-pre: #ff9bea;
+  --font-ui: 'Outfit', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --fs: 14px;
+  --cfs: 13px;
+  --d: 1;
+  /* Corner radius scale. Every rounded element uses one of these steps, so the Corner radius
+     setting (sharp, soft, round) changes all of them together. */
+  --r-xs: 5px;    /* kbd, inline code, checkboxes, progress bars */
+  --r-sm: 8px;    /* menu items, list rows, segment buttons, tooltips */
+  --r-md: 10px;   /* buttons, inputs, code blocks, inner cards */
+  --r: 12px;      /* panels and cards */
+  --r-lg: 16px;   /* dialogs */
+  --r-xl: 20px;   /* the sidebar capsule */
+  --r-pill: 999px; /* chips, badges, search, toggles */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  position: relative;
+  height: 100vh;
+  width: 100vw;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
+  font-family: var(--font-ui);
+  font-size: var(--fs);
+  color: var(--fg);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.panel {
+  position: relative;
+  background: var(--sheen), var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  box-shadow: var(--shadow);
+  transition: border-color 0.28s var(--ease), box-shadow 0.28s var(--ease);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: calc(36px * var(--d));
+  min-height: 30px;
+  padding: 0 calc(14px * var(--d));
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.93em;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s, transform 0.18s var(--spring), filter 0.2s, box-shadow 0.2s;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+  font-weight: 500;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--fg-2);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 0.8em;
+  color: var(--fg-2);
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.btn.sm { height: 30px; min-height: 28px; padding: 0 10px; font-size: 0.88em; gap: 6px; }
+
+.btn.xs { height: 24px; min-height: 24px; padding: 0 8px; font-size: 0.8em; gap: 4px; }
+
+.chip.info { color: var(--info-ink); border-color: color-mix(in srgb, var(--info) 35%, transparent); }
+
+.mono { font-family: var(--font-code); }
+
+.muted { color: var(--fg-2); }
+
+.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.course-card {
+  display: flex;
+  gap: 18px;
+  padding: 16px;
+  flex-wrap: wrap;
+  transition: transform 0.25s var(--ease), border-color 0.25s;
+}
+
+.course-body {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.course-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.course-actions-main,
+.course-actions-util {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cover {
+  position: relative;
+  flex: 0 0 190px;
+  height: 220px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: #0a0a0a;
+  isolation: isolate;
+}
+
+.cover .b { position: absolute; border-radius: 50%; transition: transform 1.2s var(--ease); }
+
+.cover-t { position: absolute; left: 16px; bottom: 14px; right: 16px; color: #fff; z-index: 2; }
+
+.bar { height: 6px; border-radius: var(--r-xs); background: var(--panel-3); overflow: hidden; }
+
+.bar > span { display: block; height: 100%; border-radius: var(--r-xs); background: var(--fg); transition: width 0.8s var(--ease); }
+
+.course-progress-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 0.84em; margin-bottom: 5px; }
+
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* Parity harness: text is out of scope until M2. */
+.app * { color: transparent !important; }
+.app { padding: 24px; }
+.lib-list { width: 720px; margin-top: 0; }
+</style>
+</head>
+<body>
+<div class="app" data-theme="dark">
+<div class="lib-list">
+<article class="panel course-card">
+  <div class="cover">
+    <span class="b" style="width: 210px; height: 210px; left: -50px; top: 0px; background: radial-gradient(circle, #6db5ff 0%, transparent 70%); opacity: 0.78"></span>
+    <span class="b" style="width: 190px; height: 190px; right: -60px; top: 70px; background: radial-gradient(circle, #ff5de7 0%, transparent 70%); opacity: 0.65"></span>
+    <span class="b" style="width: 130px; height: 130px; left: 40px; bottom: -40px; background: radial-gradient(circle, #fefa3d 0%, transparent 70%); opacity: 0.5"></span>
+    <div class="cover-t"><div class="mono" style="font-size: 12px; opacity: 0.78">Zig</div><div style="font-size: 26px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.12">Zig in Depth</div></div>
+  </div>
+  <div class="course-body">
+    <div>
+      <h2 style="margin: 0 0 4px; font-size: 1.3em; font-weight: 500; line-height: 1.25">Zig in Depth: Systems Programming</h2>
+      <div class="muted" style="font-size: 0.88em; font-weight: 300">B2Course · 12 chapters · v1.2.0</div>
+    </div>
+    <div class="chips"><span class="chip info">Update available</span></div>
+    <p class="muted clamp" style="margin: 0; font-size: 0.88em; line-height: 1.5">Learn allocators, comptime, error handling and the build system by writing real programs, from a first CLI to a small HTTP server.</p>
+    <div class="course-progress">
+      <div class="course-progress-meta"><span class="muted">5 of 12 chapters · 2h 10m</span><span class="mono">40%</span></div>
+      <div class="bar"><span style="width: 40%"></span></div>
+    </div>
+    <div class="course-actions">
+      <div class="course-actions-main">
+        <button type="button" class="btn sm btn-primary">Continue</button>
+        <button type="button" class="btn sm">Overview</button>
+      </div>
+      <div class="course-actions-util">
+        <button type="button" class="btn xs btn-ghost">Update</button>
+      </div>
+    </div>
+  </div>
+</article>
+</div>
+</div>
+<script>
+const r = (el) => { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; };
+const all = (sel) => [...document.querySelectorAll(sel)].map(r);
+const out = {
+  card: all('.course-card'), cover: all('.cover'), blobs: all('.cover .b'), chip: all('.chip'),
+  bar: all('.bar'), fill: all('.bar > span'), buttons: all('.btn'), actions: all('.course-actions'),
+};
+const pre = document.createElement('pre');
+pre.id = 'rects';
+pre.textContent = JSON.stringify(out);
+pre.style.display = 'none';
+document.body.appendChild(pre);
+</script>
+</body>
+</html>

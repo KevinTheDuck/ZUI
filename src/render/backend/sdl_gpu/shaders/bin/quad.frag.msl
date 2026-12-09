@@ -3,63 +3,211 @@
 
 using namespace metal;
 
+struct _175
+{
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
+};
+
+struct _177
+{
+    _175 _m0[1];
+};
+
+struct _292
+{
+    float4 _m0;
+    float4 _m1;
+};
+
+struct _294
+{
+    _292 _m0[1];
+};
+
+constant float4 _1414 = {};
+
 struct ps_main_out
 {
-    float4 m_252 [[color(0)]];
+    float4 m_628 [[color(0)]];
 };
 
 struct ps_main_in
 {
-    float4 m_236 [[user(locn0), flat]];
-    float4 m_239 [[user(locn1), flat]];
-    float4 m_242 [[user(locn2), flat]];
-    float4 m_245 [[user(locn3), flat]];
-    float4 m_248 [[user(locn4), flat]];
+    float2 m_598 [[user(locn0)]];
+    float4 m_601 [[user(locn1), flat]];
+    float4 m_604 [[user(locn2), flat]];
+    float4 m_607 [[user(locn3), flat]];
+    float4 m_610 [[user(locn4), flat]];
+    float4 m_613 [[user(locn5), flat]];
+    float4 m_616 [[user(locn6), flat]];
+    uint4 m_620 [[user(locn7)]];
+    float4 m_624 [[user(locn8), flat]];
 };
 
-fragment ps_main_out ps_main(ps_main_in in [[stage_in]], float4 gl_FragCoord [[position]])
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], const device _177& _179 [[buffer(0)]], const device _294& _296 [[buffer(1)]], float4 gl_FragCoord [[position]])
 {
     ps_main_out out = {};
-    float2 _308 = in.m_236.zw * 0.5;
-    float2 _315 = gl_FragCoord.xy - (in.m_236.xy + _308);
-    float _541;
+    float2 _855 = in.m_601.zw * 0.5;
+    float2 _861 = in.m_598 - (in.m_601.xy + _855);
+    float _1394;
     do
     {
-        if (_315.x < 0.0)
+        if (_861.x < 0.0)
         {
-            _541 = (_315.y < 0.0) ? in.m_248.x : in.m_248.w;
+            _1394 = (_861.y < 0.0) ? in.m_613.x : in.m_613.w;
             break;
         }
-        _541 = (_315.y < 0.0) ? in.m_248.y : in.m_248.z;
+        _1394 = (_861.y < 0.0) ? in.m_613.y : in.m_613.z;
         break;
     } while(false);
-    float2 _452 = (abs(_315) - _308) + float2(_541);
-    float _543;
-    if (any(in.m_245 > float4(0.0)))
+    float2 _909 = (abs(_861) - _855) + float2(_1394);
+    float4 _737 = float4(in.m_601.xy + float2(in.m_610.w, in.m_610.x), fast::max(in.m_601.zw - float2(in.m_610.y + in.m_610.w, in.m_610.x + in.m_610.z), float2(0.0)));
+    float4 _1422;
+    if (in.m_620.x != 0u)
     {
-        float2 _339 = in.m_236.xy + float2(in.m_245.w, in.m_245.x);
-        float2 _352 = (in.m_236.xy + in.m_236.zw) - float2(in.m_245.y, in.m_245.z);
-        float2 _363 = gl_FragCoord.xy - ((_339 + _352) * 0.5);
-        float4 _388 = fast::max(in.m_248 - float4(fast::max(in.m_245.w, in.m_245.x), fast::max(in.m_245.x, in.m_245.y), fast::max(in.m_245.y, in.m_245.z), fast::max(in.m_245.z, in.m_245.w)), float4(0.0));
-        float _542;
+        float2 _748 = in.m_598 - _737.xy;
+        float2 _751 = fast::max(_737.zw, float2(0.001000000047497451305389404296875));
+        float2 _759 = _748 - (floor(_748 / _751) * _751);
+        float4 _1408;
         do
         {
-            if (_363.x < 0.0)
+            float _1395;
+            if ((in.m_620.x & 255u) == 1u)
             {
-                _542 = (_363.y < 0.0) ? _388.x : _388.w;
+                float2 _948 = in.m_616.zw - in.m_616.xy;
+                _1395 = dot(_759 - in.m_616.xy, _948) / fast::max(dot(_948, _948), 9.9999999747524270787835121154785e-07);
+            }
+            else
+            {
+                _1395 = length((_759 - in.m_616.xy) / fast::max(in.m_616.zw, float2(9.9999999747524270787835121154785e-07)));
+            }
+            float _1396;
+            if ((in.m_620.x & 256u) != 0u)
+            {
+                float _985 = ((device float*)&_296._m0[(in.m_620.y + in.m_620.z) - 1u]._m1)[0u] - ((device float*)&_296._m0[in.m_620.y]._m1)[0u];
+                float _1397;
+                if (_985 > 0.0)
+                {
+                    _1397 = ((device float*)&_296._m0[in.m_620.y]._m1)[0u] + (fract((_1395 - ((device float*)&_296._m0[in.m_620.y]._m1)[0u]) / _985) * _985);
+                }
+                else
+                {
+                    _1397 = _1395;
+                }
+                _1396 = _1397;
+            }
+            else
+            {
+                _1396 = _1395;
+            }
+            float4 _1080 = float4(_296._m0[in.m_620.y]._m0.xyz * _296._m0[in.m_620.y]._m0.w, _296._m0[in.m_620.y]._m0.w);
+            if (_1396 <= ((device float*)&_296._m0[in.m_620.y]._m1)[0u])
+            {
+                _1408 = _1080;
                 break;
             }
-            _542 = (_363.y < 0.0) ? _388.y : _388.z;
+            float4 _1401;
+            _1401 = _1080;
+            float _1035;
+            float4 _1093;
+            bool _1402;
+            float4 _1409;
+            uint _1398 = 1u;
+            float _1399 = ((device float*)&_296._m0[in.m_620.y]._m1)[0u];
+            for (;;)
+            {
+                if (_1398 < in.m_620.z)
+                {
+                    uint _1022 = in.m_620.y + _1398;
+                    _1093 = float4(_296._m0[_1022]._m0.xyz * _296._m0[_1022]._m0.w, _296._m0[_1022]._m0.w);
+                    _1035 = fast::max(_296._m0[_1022]._m1.x, _1399);
+                    if (_1396 <= _1035)
+                    {
+                        _1409 = mix(_1401, _1093, float4((_1035 > _1399) ? ((_1396 - _1399) / (_1035 - _1399)) : 1.0));
+                        _1402 = true;
+                        break;
+                    }
+                    _1399 = _1035;
+                    _1398++;
+                    _1401 = _1093;
+                    continue;
+                }
+                else
+                {
+                    _1409 = _1414;
+                    _1402 = false;
+                    break;
+                }
+            }
+            if (_1402)
+            {
+                _1408 = _1409;
+                break;
+            }
+            _1408 = _1401;
             break;
         } while(false);
-        float2 _502 = (abs(_363) - fast::max((_352 - _339) * 0.5, float2(0.0))) + float2(_542);
-        _543 = fast::clamp(0.5 - ((length(fast::max(_502, float2(0.0))) + fast::min(fast::max(_502.x, _502.y), 0.0)) - _542), 0.0, 1.0);
+        _1422 = _1408 + (in.m_604 * (1.0 - _1408.w));
     }
     else
     {
-        _543 = 1.0;
+        _1422 = in.m_604;
     }
-    out.m_252 = mix(in.m_242 + (in.m_239 * (1.0 - in.m_242.w)), in.m_239, float4(_543)) * fast::clamp(0.5 - ((length(fast::max(_452, float2(0.0))) + fast::min(fast::max(_452.x, _452.y), 0.0)) - _541), 0.0, 1.0);
+    float4 _1425;
+    if (any(in.m_610 > float4(0.0)))
+    {
+        float4 _807 = fast::max(in.m_613 - float4(fast::max(in.m_610.w, in.m_610.x), fast::max(in.m_610.x, in.m_610.y), fast::max(in.m_610.y, in.m_610.z), fast::max(in.m_610.z, in.m_610.w)), float4(0.0));
+        float2 _1105 = _737.zw * 0.5;
+        float2 _1111 = in.m_598 - (_737.xy + _1105);
+        float _1423;
+        do
+        {
+            if (_1111.x < 0.0)
+            {
+                _1423 = (_1111.y < 0.0) ? _807.x : _807.w;
+                break;
+            }
+            _1423 = (_1111.y < 0.0) ? _807.y : _807.z;
+            break;
+        } while(false);
+        float2 _1159 = (abs(_1111) - _1105) + float2(_1423);
+        _1425 = mix(in.m_607 + (_1422 * (1.0 - in.m_607.w)), _1422, float4(fast::clamp(0.5 - (((length(fast::max(_1159, float2(0.0))) + fast::min(fast::max(_1159.x, _1159.y), 0.0)) - _1423) * in.m_624.x), 0.0, 1.0)));
+    }
+    else
+    {
+        _1425 = _1422;
+    }
+    uint _835 = as_type<uint>(in.m_624.z);
+    float2 _1186 = gl_FragCoord.xy / float2(in.m_624.w);
+    float _1428;
+    _1428 = 1.0;
+    float _1244;
+    uint _1247;
+    for (uint _1426 = 0u, _1427 = _835; (_1426 < 16u) && (_1427 != 0u); _1428 = _1244, _1427 = _1247, _1426++)
+    {
+        float _1209 = _1186.x;
+        float _1214 = _1186.y;
+        float2 _1264 = _179._m0[_1427]._m2.zw * 0.5;
+        float2 _1270 = (float2((_179._m0[_1427]._m0.x * _1209) + (_179._m0[_1427]._m0.z * _1214), (_179._m0[_1427]._m0.y * _1209) + (_179._m0[_1427]._m0.w * _1214)) + _179._m0[_1427]._m1.xy) - (_179._m0[_1427]._m2.xy + _1264);
+        float _1429;
+        do
+        {
+            if (_1270.x < 0.0)
+            {
+                _1429 = (_1270.y < 0.0) ? _179._m0[_1427]._m3.x : _179._m0[_1427]._m3.w;
+                break;
+            }
+            _1429 = (_1270.y < 0.0) ? _179._m0[_1427]._m3.y : _179._m0[_1427]._m3.z;
+            break;
+        } while(false);
+        float2 _1318 = (abs(_1270) - _1264) + float2(_1429);
+        _1244 = _1428 * fast::clamp(0.5 - (((length(fast::max(_1318, float2(0.0))) + fast::min(fast::max(_1318.x, _1318.y), 0.0)) - _1429) * (_179._m0[_1427]._m1.w * in.m_624.w)), 0.0, 1.0);
+        _1247 = as_type<uint>(_179._m0[_1427]._m1.z);
+    }
+    out.m_628 = _1425 * ((fast::clamp(0.5 - (((length(fast::max(_909, float2(0.0))) + fast::min(fast::max(_909.x, _909.y), 0.0)) - _1394) * in.m_624.x), 0.0, 1.0) * in.m_624.y) * _1428);
     return out;
 }
 

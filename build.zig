@@ -46,6 +46,7 @@ pub fn build(b: *std.Build) void {
     for (features, modules) |f, mod| zui.addImport(f.name, mod);
 
     addExample(b, "hello", zui, target, optimize);
+    addExample(b, "card", zui, target, optimize);
     addShaderStep(b);
 }
 
