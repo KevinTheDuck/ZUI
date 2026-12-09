@@ -15,11 +15,26 @@ library on top of it.
 - Cross-compile from Linux to `x86_64-linux`, `aarch64-linux`, `x86_64-windows`,
   `aarch64-macos`, `x86_64-macos` (macOS needs the SDK frameworks; decide between building on
   a macOS CI runner and an SDK path).
-- Shader pipeline: one HLSL file → SPIR-V, MSL, DXIL with SDL_shadercross; blobs committed.
+- Shader pipeline: one HLSL file → SPIR-V, MSL, DXIL; blobs committed.
 - `examples/hello`: a window that draws one rounded, bordered, shadowed quad, on Wayland, X11,
   Windows and macOS, and idles at 0% CPU.
 
 **Exit:** the CI matrix builds and runs `hello` on the three OSes (screenshot artifact).
+
+**Status (local spike done, CI pending):**
+
+- SDL3 3.4.18 from `allyourcodebase/SDL3` tag `1.0.13+3.4.18` (newer tags need Zig 0.18-dev).
+- Shaders: SDL_shadercross is not packaged, so `zig build shaders` runs `glslc` (HLSL to
+  SPIR-V), `spirv-cross` (MSL) and `dxc` (DXIL). The blobs are committed; DXIL is untested on
+  D3D12.
+- `hello` draws rounded, bordered, shadowed quads in paint-order batches, on Wayland and X11
+  through Vulkan, with 0 CPU ticks over 3 s idle.
+- Cross-compile: `x86_64-linux`, `aarch64-linux` and `x86_64-windows` link. Both macOS targets
+  compile but fail to link SDL3 without the SDK frameworks, so macOS builds on a macOS runner.
+- FreeType 2.14.3 and HarfBuzz 14.4.0 from `allyourcodebase` build for all five targets.
+  Zig's HTTP client fails TLS to `download.savannah.gnu.org`, so the FreeType tarball needs a
+  mirror.
+- CI waits for a GitHub remote.
 
 ## M1 · Scene and renderer
 

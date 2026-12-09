@@ -1,0 +1,65 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct ps_main_out
+{
+    float4 m_252 [[color(0)]];
+};
+
+struct ps_main_in
+{
+    float4 m_236 [[user(locn0), flat]];
+    float4 m_239 [[user(locn1), flat]];
+    float4 m_242 [[user(locn2), flat]];
+    float4 m_245 [[user(locn3), flat]];
+    float4 m_248 [[user(locn4), flat]];
+};
+
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], float4 gl_FragCoord [[position]])
+{
+    ps_main_out out = {};
+    float2 _308 = in.m_236.zw * 0.5;
+    float2 _315 = gl_FragCoord.xy - (in.m_236.xy + _308);
+    float _541;
+    do
+    {
+        if (_315.x < 0.0)
+        {
+            _541 = (_315.y < 0.0) ? in.m_248.x : in.m_248.w;
+            break;
+        }
+        _541 = (_315.y < 0.0) ? in.m_248.y : in.m_248.z;
+        break;
+    } while(false);
+    float2 _452 = (abs(_315) - _308) + float2(_541);
+    float _543;
+    if (any(in.m_245 > float4(0.0)))
+    {
+        float2 _339 = in.m_236.xy + float2(in.m_245.w, in.m_245.x);
+        float2 _352 = (in.m_236.xy + in.m_236.zw) - float2(in.m_245.y, in.m_245.z);
+        float2 _363 = gl_FragCoord.xy - ((_339 + _352) * 0.5);
+        float4 _388 = fast::max(in.m_248 - float4(fast::max(in.m_245.w, in.m_245.x), fast::max(in.m_245.x, in.m_245.y), fast::max(in.m_245.y, in.m_245.z), fast::max(in.m_245.z, in.m_245.w)), float4(0.0));
+        float _542;
+        do
+        {
+            if (_363.x < 0.0)
+            {
+                _542 = (_363.y < 0.0) ? _388.x : _388.w;
+                break;
+            }
+            _542 = (_363.y < 0.0) ? _388.y : _388.z;
+            break;
+        } while(false);
+        float2 _502 = (abs(_363) - fast::max((_352 - _339) * 0.5, float2(0.0))) + float2(_542);
+        _543 = fast::clamp(0.5 - ((length(fast::max(_502, float2(0.0))) + fast::min(fast::max(_502.x, _502.y), 0.0)) - _542), 0.0, 1.0);
+    }
+    else
+    {
+        _543 = 1.0;
+    }
+    out.m_252 = mix(in.m_242 + (in.m_239 * (1.0 - in.m_242.w)), in.m_239, float4(_543)) * fast::clamp(0.5 - ((length(fast::max(_452, float2(0.0))) + fast::min(fast::max(_452.x, _452.y), 0.0)) - _541), 0.0, 1.0);
+    return out;
+}
+

@@ -207,7 +207,7 @@ draw. A typical B2Course screen should be 10–40 draws.
 ### Shaders
 
 One HLSL source per pipeline under `shaders/`, compiled offline to SPIR-V (Vulkan), MSL
-(Metal) and DXIL (D3D12) with SDL_shadercross. The compiled blobs are committed and embedded
+(Metal) and DXIL (D3D12) with `glslc`, `spirv-cross` and `dxc`. The compiled blobs are committed and embedded
 with `@embedFile`, so building ZUI needs no shader compiler; `zig build shaders` regenerates
 them and CI checks they are current.
 

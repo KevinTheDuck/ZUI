@@ -1,0 +1,70 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct ps_main_out
+{
+    float4 m_314 [[color(0)]];
+};
+
+struct ps_main_in
+{
+    float4 m_300 [[user(locn0), flat]];
+    float4 m_303 [[user(locn1), flat]];
+    float4 m_306 [[user(locn2), flat]];
+    float m_310 [[user(locn3), flat]];
+};
+
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], float4 gl_FragCoord [[position]])
+{
+    ps_main_out out = {};
+    float _459;
+    float2 _367 = in.m_300.zw * 0.5;
+    float2 _376 = gl_FragCoord.xy - (in.m_300.xy + _367);
+    float _597;
+    do
+    {
+        _459 = _376.x;
+        if (_459 < 0.0)
+        {
+            _597 = (_376.y < 0.0) ? in.m_303.x : in.m_303.w;
+            break;
+        }
+        _597 = (_376.y < 0.0) ? in.m_303.y : in.m_303.z;
+        break;
+    } while(false);
+    float _382 = _367.x;
+    float _384 = _367.y;
+    float _386 = fast::min(_597, fast::min(_382, _384));
+    float _388 = _376.y;
+    float _391 = _388 - _384;
+    float _396 = _388 + _384;
+    float _402 = fast::clamp((-3.0) * in.m_310, _391, _396);
+    float _411 = fast::clamp(3.0 * in.m_310, _391, _396) - _402;
+    float _412 = _411 * 0.25;
+    float _416 = _402 + (_411 * 0.125);
+    float _599;
+    _599 = 0.0;
+    int _598 = 0;
+    float _600 = _416;
+    for (; _598 < 4; )
+    {
+        float _494 = fast::min((_384 - _386) - abs(_388 - _600), 0.0);
+        float _508 = (_382 - _386) + sqrt(fast::max(0.0, (_386 * _386) - (_494 * _494)));
+        float2 _518 = (float2(_459) + float2(-_508, _508)) * (0.707106769084930419921875 / in.m_310);
+        float2 _534 = sign(_518);
+        float2 _536 = abs(_518);
+        float2 _550 = float2(1.0) + ((float2(0.2783930003643035888671875) + ((float2(0.23038899898529052734375) + ((_536 * _536) * 0.07810799777507781982421875)) * _536)) * _536);
+        float2 _553 = _550 * _550;
+        float2 _522 = float2(0.5) + ((_534 - (_534 / (_553 * _553))) * 0.5);
+        float _565 = _600 * _600;
+        _600 += _412;
+        _599 += (((_522.y - _522.x) * (exp((-_565) / ((2.0 * in.m_310) * in.m_310)) / (2.5066282749176025390625 * in.m_310))) * _412);
+        _598++;
+        continue;
+    }
+    out.m_314 = in.m_306 * _599;
+    return out;
+}
+

@@ -12,8 +12,9 @@ from a Tauri webview to a fully native app. ZUI's scope is what that app needs t
 1:1 visual parity and smoother motion than the web version; it is a general library, not a
 B2Course component.
 
-> **Status: design.** The documents below are the plan. The code is a build skeleton with the
-> first dependency-free pieces (CSS-exact easing, CSS color parsing and `color-mix`).
+> **Status: M0 toolchain spike.** The documents below are the plan. The code opens an SDL3
+> window and draws rounded, bordered, shadowed quads through SDL_GPU (`zig build run-hello`),
+> with CSS-exact easing, CSS color parsing and `color-mix`.
 
 ## Goals
 
