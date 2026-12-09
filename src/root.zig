@@ -1,4 +1,4 @@
-//! weft: a GPU-accelerated, declarative UI library for Zig.
+//! ZUI: a GPU-accelerated, declarative UI library for Zig.
 //!
 //! Status: design stage. See docs/architecture.md. Only the dependency-free foundations below
 //! exist so far; the rest of the module map is listed so the layout of the library is visible

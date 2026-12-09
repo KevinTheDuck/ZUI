@@ -1,6 +1,6 @@
 # Architecture
 
-weft combines three things: GPUI's rendering model (state in entities, a fresh element tree per
+ZUI combines three things: GPUI's rendering model (state in entities, a fresh element tree per
 frame, a batched GPU scene), Vue's authoring model (reactive state that tracks its own readers,
 styles with transitions, enter/leave animations) and SDL3's reach (one platform and GPU layer for
 Linux, Windows and macOS).
@@ -8,7 +8,7 @@ Linux, Windows and macOS).
 ```
  app code      views (render fns) · stores (signals) · actions & keymaps
  ───────────────────────────────────────────────────────────────────────────────
- weft          reactive ─► element tree ─► style resolve ─► layout ─► paint ─► scene
+ ZUI           reactive ─► element tree ─► style resolve ─► layout ─► paint ─► scene
                (signals,     (per-frame       (tokens,       (flex,     (prims,
                 views)        arena)           variants,      grid,      layers)
                                                transitions)   text)        │
@@ -208,7 +208,7 @@ draw. A typical B2Course screen should be 10–40 draws.
 
 One HLSL source per pipeline under `shaders/`, compiled offline to SPIR-V (Vulkan), MSL
 (Metal) and DXIL (D3D12) with SDL_shadercross. The compiled blobs are committed and embedded
-with `@embedFile`, so building weft needs no shader compiler; `zig build shaders` regenerates
+with `@embedFile`, so building ZUI needs no shader compiler; `zig build shaders` regenerates
 them and CI checks they are current.
 
 ### Color and antialiasing
@@ -227,7 +227,7 @@ Transitions effect at the cost of one extra full-screen texture sample per frame
 ### Without a GPU
 
 SDL_GPU uses Vulkan on Linux, D3D12 on Windows and Metal on macOS. Machines without a GPU driver
-get Mesa's lavapipe (Linux) or WARP (Windows); weft detects a software adapter and disables
+get Mesa's lavapipe (Linux) or WARP (Windows); ZUI detects a software adapter and disables
 backdrop blur and reduces layer use. A CPU scene renderer can be added behind the same scene
 format if that is not enough.
 
@@ -290,7 +290,7 @@ The animation system owns values in motion. Everything is driven by one clock pe
   multi-stroke sequences with a pending state exposed to the app (B2Course's leader key and
   which-key HUD are built on this), capture and bubble phases.
 - **Window chrome**: `.window_region = .drag` / `.minimize` / `.maximize` / `.close` on
-  elements; weft passes these to SDL3's hit-test callback so the custom title bar drags and
+  elements; ZUI passes these to SDL3's hit-test callback so the custom title bar drags and
   snaps natively, including Windows Aero snap and Wayland interactive move.
 
 ## 10. Platform layer

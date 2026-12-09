@@ -1,16 +1,16 @@
 # API sketch
 
-How code written with weft reads, shown by porting real pieces of B2Course. These are design
+How code written with ZUI reads, shown by porting real pieces of B2Course. These are design
 targets, not working code yet; names may change while building M1–M3 (see roadmap.md).
 
 ## A window and a root view
 
 ```zig
 const std = @import("std");
-const w = @import("weft");
+const zui = @import("zui");
 
 pub fn main() !void {
-    var app = try w.App.init(std.heap.smp_allocator, .{ .name = "B2Course", .id = "com.b2course.desktop" });
+    var app = try zui.App.init(std.heap.smp_allocator, .{ .name = "B2Course", .id = "com.b2course.desktop" });
     defer app.deinit();
 
     try app.fonts.addBundled(@embedFile("fonts/Outfit.ttf"));
@@ -44,7 +44,7 @@ pub fn main() !void {
 The CSS-subset compiler emits (or one writes by hand):
 
 ```zig
-pub const btn: w.Style = .{
+pub const btn: zui.Style = .{
     .display = .flex, .align_items = .center, .justify_content = .center, .gap = .px(8),
     .height = .d(36), .padding = .xy(.d(14), .zero),
     .radius = .all(.token(.r_md)), .border = .all(1, .token(.line)),
@@ -58,7 +58,7 @@ pub const btn: w.Style = .{
     .active = &.{ .transform = .scale(0.95) },
     .disabled = &.{ .opacity = 0.45, .transform = .identity, .cursor = .default },
 };
-pub const btn_sm: w.Style = .{ .height = .px(30), .padding = .xy(.px(10), .zero), .font_size = .em(0.88), .gap = .px(6) };
+pub const btn_sm: zui.Style = .{ .height = .px(30), .padding = .xy(.px(10), .zero), .font_size = .em(0.88), .gap = .px(6) };
 ```
 
 The hover colour, the press scale with its spring, and the disabled state come from the style.
@@ -67,13 +67,13 @@ No code is needed to animate them.
 ## A view
 
 ```zig
-const ui = w.ui;
+const ui = zui.ui;
 const cls = @import("styles/classes.zig");
 
 pub const StepNav = struct {
     courses: *CoursesStore,
 
-    pub fn render(self: *StepNav, cx: *w.RenderCx) *w.Element {
+    pub fn render(self: *StepNav, cx: *zui.RenderCx) *zui.Element {
         const idx = self.courses.current_step_idx.get(cx); // tracked: re-render when it changes
         const steps = self.courses.steps.get(cx);
         const pct = self.courses.chapter_completion_pct.get(cx);
@@ -98,7 +98,7 @@ pub const StepNav = struct {
             }).child(ui.icon(cx, .next, 16)));
     }
 
-    fn step(self: *StepNav, cx: *w.EventCx, _: *const w.Click, delta: i32) void {
+    fn step(self: *StepNav, cx: *zui.EventCx, _: *const zui.Click, delta: i32) void {
         self.courses.selectStep(cx, self.courses.current_step_idx.peek() +% delta);
     }
 };
@@ -141,11 +141,11 @@ with the class carrying
 The toast (`ToastBanner.vue`, `<Transition enter-active-class="…" leave-active-class="leave-toast">`):
 
 ```zig
-pub const toast_in = w.keyframes(.{
+pub const toast_in = zui.keyframes(.{
     .{ 0.0, .{ .opacity = 0, .transform = .{ .translate = .{ .x = .pct(-50), .y = .px(12) }, .scale = 0.96 } } },
     .{ 1.0, .{ .opacity = 1, .transform = .{ .translate = .{ .x = .pct(-50), .y = .zero } } } },
 });
-pub const toast_out = w.keyframes(.{
+pub const toast_out = zui.keyframes(.{
     .{ 1.0, .{ .opacity = 0, .transform = .{ .translate = .{ .x = .pct(-50), .y = .px(-10) }, .scale = 0.96 } } },
 });
 
@@ -164,7 +164,7 @@ and fades up and out over 200 ms.
 
 ## Implicit layout transitions
 
-`SlidePanel.vue` animates `width` over 0.46 s. In weft, the width is just state:
+`SlidePanel.vue` animates `width` over 0.46 s. In ZUI, the width is just state:
 
 ```zig
 ui.div(cx, .{
@@ -188,7 +188,7 @@ ui.div(cx, .{
     .on_drag = cx.bind(self, Studio.dragSplit, .{}),
 })
 
-fn dragSplit(self: *Studio, cx: *w.EventCx, d: *const w.Drag) void {
+fn dragSplit(self: *Studio, cx: *zui.EventCx, d: *const zui.Drag) void {
     const avail = cx.boundsOf(.of("studio")).width;
     const pct = self.drag_start_pct + (d.start.x - d.pos.x) / avail * 100;
     self.ws_width_pct.set(cx, std.math.clamp(@round(pct), 30, 72));
@@ -200,7 +200,7 @@ fn dragSplit(self: *Studio, cx: *w.EventCx, d: *const w.Drag) void {
 ## Theme change with the circle reveal
 
 ```zig
-fn pickPack(self: *ThemeStrips, cx: *w.EventCx, click: *const w.Click, id: PackId) void {
+fn pickPack(self: *ThemeStrips, cx: *zui.EventCx, click: *const zui.Click, id: PackId) void {
     if (id == self.settings.theme_pack.peek()) return;
     cx.window.reveal(.{ .circle = .{ .center = click.pos, .ms = 500, .ease = .cubic(0.22, 1, 0.36, 1) } },
         cx.bind(self.settings, Settings.setThemePack, .{id}));
@@ -210,9 +210,9 @@ fn pickPack(self: *ThemeStrips, cx: *w.EventCx, click: *const w.Click, id: PackI
 ## Keymaps and the vim layer
 
 ```zig
-pub const Actions = w.actions(.{ "toggle_rail", "toggle_zen", "open_palette", "open_settings", "save", "run_tests", "step_next", "step_prev" });
+pub const Actions = zui.actions(.{ "toggle_rail", "toggle_zen", "open_palette", "open_settings", "save", "run_tests", "step_next", "step_prev" });
 
-pub const keymap = w.keymap(&.{
+pub const keymap = zui.keymap(&.{
     .{ "ctrl-\\", .toggle_rail, null },
     .{ "ctrl-shift-h", .toggle_zen, null },
     .{ "ctrl-k", .open_palette, null },
@@ -241,5 +241,5 @@ ui.header(cx, .{ .class = &.{cls.topbar}, .window_region = .drag })
 ui.markdown(cx, .{ .source = step.body, .code_style = theme.code, .on_link = cx.bind(self, Reader.openLink, .{}) })
 ui.selectionArea(cx, .{ .on_change = cx.bind(self, Reader.selectionChanged, .{}) }).child(...)
 ui.svg(cx, .{ .data = diagram_svg, .fit = .contain, .zoom = self.zoom.get(cx) })
-w.editor.CodeEditor.el(cx, .{ .buffer = buf, .language = .cpp, .vim = settings.vim, .diagnostics = diags })
+zui.editor.CodeEditor.el(cx, .{ .buffer = buf, .language = .cpp, .vim = settings.vim, .diagnostics = diags })
 ```

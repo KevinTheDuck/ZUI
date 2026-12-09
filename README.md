@@ -1,14 +1,14 @@
-# weft
+# ZUI
 
 A GPU-accelerated, declarative UI library for Zig.
 
-weft follows GPUI's model (state in entities, a fresh element tree each frame, a batched GPU
+ZUI follows GPUI's model (state in entities, a fresh element tree each frame, a batched GPU
 scene of SDF primitives) with Vue's ergonomics (reactive signals that track their readers,
 styles with transitions, enter/leave animations) on top of SDL3, for Linux (Wayland and X11),
 Windows and macOS.
 
 Its first user is [B2Course](https://github.com/KevinTheDuck/B2Course), whose 0.4 release moves
-from a Tauri webview to a fully native app. weft's scope is what that app needs to render with
+from a Tauri webview to a fully native app. ZUI's scope is what that app needs to render with
 1:1 visual parity and smoother motion than the web version; it is a general library, not a
 B2Course component.
 
@@ -30,13 +30,13 @@ B2Course component.
 
 - A browser engine. No HTML, no runtime CSS selectors, no JavaScript.
 - Mobile and web targets (for now).
-- Native look-and-feel widgets. weft draws its own.
+- Native look-and-feel widgets. ZUI draws its own.
 
 ## Documents
 
 | Document | Contents |
 | --- | --- |
-| [docs/requirements.md](docs/requirements.md) | What B2Course's UI uses, feature by feature, and what weft must provide |
+| [docs/requirements.md](docs/requirements.md) | What B2Course's UI uses, feature by feature, and what ZUI must provide |
 | [docs/research.md](docs/research.md) | Why the webview is slow, what GPUI does, the Zig ecosystem, and the decisions taken |
 | [docs/architecture.md](docs/architecture.md) | The frame pipeline, reactivity, styles, layout, renderer, text, animation, input, platform |
 | [docs/api.md](docs/api.md) | What application code looks like, by porting real B2Course components |

@@ -71,7 +71,7 @@ usable GPU ([zed#63936](https://github.com/zed-industries/zed/pull/63936),
 
 **Where GPUI falls short of what B2Course needs.**
 
-| Gap | Why it matters here | weft's answer |
+| Gap | Why it matters here | ZUI's answer |
 | --- | --- | --- |
 | No implicit transitions: animating a hover color or a width means writing an animator | B2Course has ~100 CSS transitions | styles carry `transition` specs; a changed value animates by itself |
 | No leave animations: an element removed from the tree is gone that frame | 24 `<Transition>`s with leave animations | presence: removed keyed children keep painting while they leave |
@@ -87,7 +87,7 @@ usable GPU ([zed#63936](https://github.com/zed-industries/zed/pull/63936),
 | [DVUI](https://github.com/david-vanderson/dvui) ([devlog](https://david-vanderson.github.io/log/2026)) | The most mature Zig GUI. Immediate mode; backends SDL2/SDL3/raylib/web and a new `wio` backend (OpenGL); AccessKit integration | Good for tools; immediate mode and its widget styling do not reach this design's look or motion. Worth reading for its AccessKit and SDL3 integration |
 | [wio](https://codeberg.org/y0z0ng/wio) | Zig platform abstraction: windows, events, clipboard, dialogs, GL/Vulkan WSI, recent Metal work | Promising, pure Zig, young; no published parity matrix for Wayland/macOS/Windows. Candidate for a later platform backend |
 | [SDL3](https://wiki.libsdl.org/CategoryGPU) via [allyourcodebase/SDL3](https://github.com/allyourcodebase/SDL3) or [castholm's port](https://ziggit.dev/t/sdl3-ported-to-the-zig-build-system-with-example-games/7606) | Windows/input/IME/clipboard/file dialogs/hit testing on all platforms; SDL_GPU: Vulkan, Metal, D3D12. Builds with `zig build`, cross-compiles | First platform and GPU backend (decision below) |
-| [Clay](https://github.com/nicbarker/clay) | C layout library, flexbox-like, microsecond layout | Not CSS-compatible (no grid, different sizing semantics): parity would drift. weft writes its own CSS-semantics layout, borrowing Taffy's algorithms |
+| [Clay](https://github.com/nicbarker/clay) | C layout library, flexbox-like, microsecond layout | Not CSS-compatible (no grid, different sizing semantics): parity would drift. ZUI writes its own CSS-semantics layout, borrowing Taffy's algorithms |
 | Slint-zig | Zig bindings to Slint (Rust) | Brings a Rust toolchain and its own markup; no |
 | Ghostty (Zig terminal) | Not a library, but its font stack (FreeType + HarfBuzz + fontconfig, CoreText) is Zig-built and MIT | Reference for building and binding the text stack |
 
@@ -105,7 +105,7 @@ usable GPU ([zed#63936](https://github.com/zed-industries/zed/pull/63936),
 | Markdown | write a parser; md4c (C); cmark-gfm | **md4c**: small, fast, CommonMark + tables, a SAX-style API that maps directly onto building elements |
 | Syntax highlighting (editor) | port CodeMirror's Lezer grammars; tree-sitter | **tree-sitter** (C, builds with Zig, grammars exist for every language B2Course highlights) |
 | SVG (diagrams, icons, theme textures) | own parser; nanosvg; PlutoSVG; resvg | **PlutoSVG/plutovg** (C, MIT): rasterize to textures, re-rasterize after zoom settles. Icons are rasterized per pixel size into the atlas, as GPUI does |
-| Mermaid | keep a webview for it; JS engine; native port | **[merman](https://docs.rs/crate/merman/latest)** (Rust reimplementation pinned to Mermaid 11, with a C ABI, `merman-ffi`) linked as a static library; [mmdr](https://github.com/1jehuang/mermaid-rs-renderer) as the alternative. This is the one Rust dependency and lives in B2Course, not in weft |
+| Mermaid | keep a webview for it; JS engine; native port | **[merman](https://docs.rs/crate/merman/latest)** (Rust reimplementation pinned to Mermaid 11, with a C ABI, `merman-ffi`) linked as a static library; [mmdr](https://github.com/1jehuang/mermaid-rs-renderer) as the alternative. This is the one Rust dependency and lives in B2Course, not in ZUI |
 | Accessibility | none; AccessKit | **AccessKit (C bindings)**, designed in from the start (roles and labels on elements), shipped after 0.4 |
 | Styling API | Tailwind-like chain; CSS strings; typed structs | **Typed style structs with decl literals** plus composable classes, and a build-time tool that compiles a CSS subset (tokens, classes, keyframes) to Zig to make porting the existing stylesheets mechanical |
 

@@ -1,16 +1,16 @@
 # Requirements: what B2Course's UI needs
 
-weft is a general library, but its first job is to render B2Course 0.4 at 1:1 parity with the
+ZUI is a general library, but its first job is to render B2Course 0.4 at 1:1 parity with the
 Vue 3 frontend of 0.3.6, faster. This file is the inventory that "parity" is measured against.
 It was taken from `frontend/src` (about 19,000 lines: 45 Vue components, 5 stylesheets of
 4,300 lines) and `packages/plugin-sdk`.
 
-Each row says what the web app uses, how much, and what weft must provide. **P0** blocks the
+Each row says what the web app uses, how much, and what ZUI must provide. **P0** blocks the
 first ported screen, **P1** blocks 0.4, **P2** can follow 0.4.
 
 ## Visual styling
 
-| Web feature | Use in B2Course | weft feature | Pri |
+| Web feature | Use in B2Course | ZUI feature | Pri |
 | --- | --- | --- | --- |
 | CSS custom properties as theme tokens | ~45 tokens × dark/light × 9 theme packs, plus custom packs derived at runtime (`customTheme.ts`) | `Theme` struct of typed tokens; packs as data; custom pack derivation ported to Zig | P0 |
 | Root data attributes switching tokens (`data-theme`, `-pack`, `-accent`, `-uifont`, `-codefont`, `-uisize`, `-codesize`, `-density`, `-radius`, `-motion`, `-grid`, `-zen`, `-cursor`, `-wrap`) | 14 settings | `Settings → Theme` resolution; one frame re-render on change | P0 |
@@ -35,7 +35,7 @@ first ported screen, **P1** blocks 0.4, **P2** can follow 0.4.
 
 ## Layout
 
-| Web feature | Use | weft feature | Pri |
+| Web feature | Use | ZUI feature | Pri |
 | --- | --- | --- | --- |
 | Flexbox: direction, wrap, grow/shrink/basis, align, justify, gap, min/max sizes | the main layout model | full CSS flexbox | P0 |
 | CSS Grid | 32 uses, all explicit tracks: `px`, `fr`, `minmax(0, 1fr)`, `minmax(280px, 1fr)`, `repeat(n, …)`, `auto` | grid with explicit tracks and spans; no auto-fill, no named areas needed | P0 |
@@ -54,7 +54,7 @@ first ported screen, **P1** blocks 0.4, **P2** can follow 0.4.
 The reason for the port. The web app has 22 `@keyframes`, 101 `transition:` declarations,
 24 Vue `<Transition>`s, staggered entrances and a circular theme reveal.
 
-| Web feature | Use | weft feature | Pri |
+| Web feature | Use | ZUI feature | Pri |
 | --- | --- | --- | --- |
 | `transition:` on paint properties (color, background, border, shadow, opacity, transform) | ~100 | implicit transitions: changing a styled value animates it | P0 |
 | `transition:` on layout properties (`width` of side panels 0.46s, `left`, `top`, `max-height`, `margin`) | ~20 | animated layout inputs, relayout of the affected subtree per frame | P0 |
@@ -70,7 +70,7 @@ The reason for the port. The web app has 22 `@keyframes`, 101 `transition:` decl
 
 ## Text
 
-| Web feature | Use | weft feature | Pri |
+| Web feature | Use | ZUI feature | Pri |
 | --- | --- | --- | --- |
 | Web fonts: Outfit, Inter, Space Grotesk (UI); JetBrains Mono, IBM Plex Mono, Fira Code (code) | loaded from Google Fonts at runtime today | bundled font files (all OFL); fallback to system fonts for missing glyphs | P0 |
 | Font weights 300–600 | everywhere | weight selection (static or variable fonts) | P0 |
@@ -83,7 +83,7 @@ The reason for the port. The web app has 22 `@keyframes`, 101 `transition:` decl
 
 ## Interaction
 
-| Web feature | Use | weft feature | Pri |
+| Web feature | Use | ZUI feature | Pri |
 | --- | --- | --- | --- |
 | `:hover`, `:active`, `:focus-visible`, `:disabled` | all controls | interaction states as style variants | P0 |
 | Global keyboard handling, capture phase, vim layer (`engine.ts`), leader key, which-key HUD, `:` command bar | app-wide | actions, keymaps, key contexts, multi-key sequences with pending state | P0 |
@@ -98,8 +98,8 @@ The reason for the port. The web app has 22 `@keyframes`, 101 `transition:` decl
 
 | Today | Use | 0.4 replacement | Pri |
 | --- | --- | --- | --- |
-| CodeMirror 6 + `@replit/codemirror-vim` + 8 language modes + lint | studio editor | `weft.editor`: rope buffer, tree-sitter highlighting, vim mode, diagnostics, line numbers, active line, cursor shapes, wrap | P1 |
-| Mermaid 11 (lazy-loaded) | diagrams | Mermaid → SVG in native code (merman), then weft's SVG image with pan and zoom | P1 |
+| CodeMirror 6 + `@replit/codemirror-vim` + 8 language modes + lint | studio editor | `zui.editor`: rope buffer, tree-sitter highlighting, vim mode, diagnostics, line numbers, active line, cursor shapes, wrap | P1 |
+| Mermaid 11 (lazy-loaded) | diagrams | Mermaid → SVG in native code (merman), then ZUI's SVG image with pan and zoom | P1 |
 | Inline SVG icons (`AppIcon.vue`) | everywhere | icon set as vector paths, rasterized into the atlas per size | P0 |
 | Frontend plugins: JS modules mounting into a DOM element (`registerBlock`, `registerWorkspacePane`) | `interview-drill` | not a library concern: B2Course needs a native plugin UI contract (see the 0.4 plan) | P1 |
 
