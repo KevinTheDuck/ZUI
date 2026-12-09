@@ -1,0 +1,122 @@
+# Roadmap
+
+Milestones are ordered so the riskiest assumptions are tested first and B2Course can start
+porting screens as soon as the core exists (after M3). Each milestone has an exit check that a
+person can run.
+
+## M0 · Toolchain spike
+
+Prove the dependency stack builds with Zig 0.17.1 for all release targets before writing the
+library on top of it.
+
+- Package as Zig dependencies (vendored where upstream lacks a 0.17-compatible build):
+  SDL3 (with SDL_GPU), FreeType, HarfBuzz, md4c, PlutoSVG/plutovg, tree-sitter + grammars
+  (C, C++, Go, Python, Rust, JS/TS, JSON, YAML, Markdown, Zig).
+- Cross-compile from Linux to `x86_64-linux`, `aarch64-linux`, `x86_64-windows`,
+  `aarch64-macos`, `x86_64-macos` (macOS needs the SDK frameworks; decide between building on
+  a macOS CI runner and an SDK path).
+- Shader pipeline: one HLSL file → SPIR-V, MSL, DXIL with SDL_shadercross; blobs committed.
+- `examples/hello`: a window that draws one rounded, bordered, shadowed quad, on Wayland, X11,
+  Windows and macOS, and idles at 0% CPU.
+
+**Exit:** the CI matrix builds and runs `hello` on the three OSes (screenshot artifact).
+
+## M1 · Scene and renderer
+
+- Primitives: quad (radii, borders, solid/linear/radial/repeating paints), shadow (outer,
+  inset), mono and poly sprites, paths (fill, stroke, dash), backdrop blur, layers.
+- Transforms and rounded clips; bounds-tree draw order; instanced batching.
+- Atlas (shelf packing, eviction), HiDPI and fractional scale.
+- Software adapter detection (lavapipe/WARP) and its reduced-effects mode.
+
+**Exit:** a hand-built scene of the Library page's course card (panel, sheen, shadow, chips,
+progress bar) matches a browser screenshot of the same card within the parity threshold.
+
+## M2 · Text
+
+- FreeType/HarfBuzz font system, bundled fonts, fallback lookup per OS, color emoji.
+- Line layout cache, UAX #14 breaking, ellipsis, line clamp, letter spacing, weights.
+- Hit testing, caret positions, selection across runs, copy.
+- Gamma/contrast tuning against Chrome and WebKit grayscale rendering.
+
+**Exit:** a paragraph, a heading and a code block in Outfit and JetBrains Mono at 13/14/16 px
+match browser screenshots; 10,000 cached lines lay out in under 1 ms.
+
+## M3 · Core: reactive views, style, layout, input
+
+- App, Window, entities (slot map), signals, derived values, views, auto-tracking, view caching.
+- Elements and the element state map; frame arenas.
+- Style resolution with tokens, classes, variants; the `Theme` type.
+- Layout: flexbox, the grid subset, absolute, overlay, block; layout cache.
+- Hitboxes, hover/active/focus, focus handles, actions, keymaps, key contexts, sequences.
+- Inspector overlay and Tracy zones.
+- Headless test platform and snapshot tests.
+- `tools/csszig` (CSS subset → Zig) with its "not translated" report.
+
+**Exit:** the B2Course shell (side rail, top bar, empty Library) renders from styles compiled
+out of `tokens.css`, `layout.css` and `primitives.css`, with all 9 theme packs, both modes,
+densities and radii switching live.
+
+## M4 · Animation
+
+- Transitions (paint and layout properties, delays, per-index delays, retargeting).
+- Keyframes with iteration, direction, fill; comptime keyframe definitions.
+- Presence (enter/leave, `out_in`), leave layers.
+- Window reveal (circle), reduced motion, visibility-gated scheduling, occlusion.
+
+**Exit:** every animation in the requirements' motion table runs in the shell and its pages at
+the display's refresh rate with frame CPU under 2 ms, recorded with Tracy on the slowest
+target machine (the Linux laptop where WebKitGTK stutters today).
+
+## M5 · Components and rich content
+
+- Kit: button, icon button, segmented control, select, checkbox/toggle, text input, text area,
+  scroll view, split pane, modal/sheet, slide panel, toast, tooltip, menu, command palette,
+  pager.
+- Markdown view (md4c) with code blocks, tables, links; code view with token colors.
+- SVG image with pan and zoom; icon set (from `AppIcon.vue`'s paths).
+- IME composition, clipboard, drag and drop (files in).
+
+**Exit:** Library, Course, Plugins and Settings screens ported in B2Course pass the parity
+harness.
+
+## M6 · Editor
+
+- Rope buffer, undo tree, multi-cursor-free selections, soft wrap, line numbers, active line.
+- tree-sitter incremental highlighting mapped to `--c-*` tokens.
+- Vim mode: normal/insert/visual/visual-line, motions, operators, counts, text objects,
+  registers, `.` repeat, search, `:` commands registered by the app; cursor shapes.
+- Diagnostics (lint gutter and underlines), search panel.
+
+**Exit:** the Studio screen with a C++ lab edits, saves, runs tests and shows diagnostics; the
+vim test-suite (ported from `engine.test.ts` plus editor cases) passes.
+
+## M7 · Platform polish (needed for B2Course 0.4)
+
+- Client-side title bar on Windows and Linux (drag, snap, double-click maximize), traffic
+  lights on macOS.
+- File dialogs (portal on Linux), open URL, app data dirs, single-instance hook,
+  light/dark system theme following.
+- Window state persistence (size, position, maximized).
+
+**Exit:** B2Course 0.4 release candidates installed and used on Linux (Wayland + X11,
+NVIDIA + Intel/AMD), Windows 11 and macOS.
+
+## After 0.4
+
+- AccessKit accessibility tree.
+- Bidirectional text.
+- CPU scene renderer, if software Vulkan/D3D12 turn out not to be enough.
+- Optional native platform backends (AppKit first) where SDL3 limits the app.
+- Multiple windows, menus, system tray.
+
+## Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| SDL3 or a C dependency does not build with Zig 0.17.x | blocks everything | M0 first; vendor and patch build scripts; the zig-gamedev and allyourcodebase ports are references |
+| Text does not look like the browser's | parity fails visibly on every screen | bundled fonts and one rasterizer everywhere; gamma tuning in M2 against screenshots |
+| Editor + vim is the largest single piece | delays 0.4 | M6 can start right after M2 in parallel with M3–M5; scope vim to what `@replit/codemirror-vim` users touch |
+| Mermaid parity and per-pack theme colors | diagrams look different | merman's theme variables; fall back to the course's own SVG; check with the parity harness |
+| Wayland diversity (compositors, NVIDIA) | the original motivation | SDL3's Wayland backend, tested on Hyprland/GNOME/KDE in M7; X11 fallback |
+| Scope creep into a browser | never finishes | the cascade is local, no selectors at runtime, the CSS compiler rejects what is not in requirements.md |

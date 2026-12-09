@@ -1,0 +1,339 @@
+# Architecture
+
+weft combines three things: GPUI's rendering model (state in entities, a fresh element tree per
+frame, a batched GPU scene), Vue's authoring model (reactive state that tracks its own readers,
+styles with transitions, enter/leave animations) and SDL3's reach (one platform and GPU layer for
+Linux, Windows and macOS).
+
+```
+ app code      views (render fns) · stores (signals) · actions & keymaps
+ ───────────────────────────────────────────────────────────────────────────────
+ weft          reactive ─► element tree ─► style resolve ─► layout ─► paint ─► scene
+               (signals,     (per-frame       (tokens,       (flex,     (prims,
+                views)        arena)           variants,      grid,      layers)
+                                               transitions)   text)        │
+               anim (timelines, presence) ─── feeds values into style ──┘   │
+               text (FreeType, HarfBuzz, atlas, line cache)                │
+ ───────────────────────────────────────────────────────────────────────────┼───
+ backends      Platform: SDL3 (Wayland, X11, Win32, Cocoa)        GPU: SDL_GPU ◄┘
+                                                                   (Vulkan, Metal, D3D12)
+```
+
+## 1. The frame
+
+A frame is produced only when something asked for one: an input event, a signal write, a
+running visible animation, a window resize, or an async result. Idle windows cost nothing.
+
+1. **Events.** Platform events are dispatched against the *previous* frame's hitboxes and focus
+   tree (as in GPUI), so hover and click targets are exact without waiting for layout.
+2. **Update.** Handlers write signals. Each write marks the views that read that signal as
+   dirty and schedules a frame.
+3. **Render.** Dirty views run `render`, which returns an element tree allocated in the frame
+   arena. Clean views reuse their previous subtree, layout and scene range (view caching).
+4. **Style.** Each element's style is resolved: classes in order, then inline style, then the
+   active state variant (`hover`, `active`, `focus_visible`, `disabled`, `selected`), with token
+   references looked up in the current `Theme`. If a resolved value differs from last frame and
+   the element has a `transition` for that property, the animation system takes over the value.
+5. **Layout.** Only subtrees whose inputs changed are laid out again (per-node cache keyed by
+   style hash and constraints, as in Taffy). Text is measured through the line layout cache.
+6. **Prepaint.** Final bounds are known: hitboxes are registered, scroll offsets clamped,
+   container queries and layout callbacks run (a view whose query result changed is re-rendered
+   in the same frame, at most twice).
+7. **Paint.** Elements append primitives to the scene. Leaving elements (presence) replay their
+   frozen primitives with the animated transform and opacity.
+8. **Render.** The scene is sorted into batches and submitted with one instanced draw per batch.
+   The swapchain presents with vsync; frame pacing comes from presentation feedback.
+
+## 2. Reactivity (the Vue part)
+
+```zig
+const Courses = struct {
+    list: Signal([]const Course),
+    current_id: Signal(?CourseId),
+    current: Derived(?*const Course),   // recomputed only when list or current_id change
+};
+```
+
+- **`Signal(T)`** holds a value. `get(cx)` returns it and, when called during a view's
+  `render`, records that view as a reader. `set(cx, v)` / `update(cx, f)` store the value,
+  compare (for types that support `eql` or are plain data), and dirty the readers.
+- **`Derived(T)`** is a memoized function of other signals (Vue `computed`). It records its own
+  dependencies the same way, and is recomputed lazily on the next `get` after a dependency
+  changed.
+- **Views** are structs with `pub fn render(self: *Self, cx: *RenderCx) *Element`. A view is
+  re-rendered when a signal it read changed, when its own fields were mutated through
+  `cx.notify()`, or when its parent passed it different props.
+- **Stores** are app-global entities (like Pinia stores): `cx.global(CoursesStore)`.
+- **Effects** (`cx.watch(signal, handler)`) run after the update phase, for side effects such
+  as persisting settings.
+
+Dependency tracking is a list of `(signal id, view id)` edges rebuilt on each render of a view,
+so a branch that stops reading a signal stops depending on it, as in Vue. Entities live in a
+generational slot map; handles are 64-bit ids, so a stale handle is detected instead of
+dangling.
+
+**Handlers without closures.** Zig has no closures, so event handlers are *bound methods*: a
+function pointer, the receiving entity's id, and a small argument tuple copied into the frame
+arena. A comptime-generated trampoline restores the types:
+
+```zig
+.on_click = cx.bind(self, Studio.selectStep, .{ idx })
+// fn selectStep(self: *Studio, cx: *EventCx, ev: *const Click, idx: usize) void
+```
+
+**Async.** `cx.spawn(self, Studio.loadChapter, .{ id })` runs work on the background executor
+(built on `std.Io`); its result is delivered to a method on the foreground thread, which writes
+signals. UI code never blocks the frame.
+
+## 3. Elements
+
+Elements are plain data in the frame arena: kind, key, style reference, children, handlers,
+accessibility info. The built-in kinds are deliberately few:
+
+| Element | Purpose |
+| --- | --- |
+| `div` | box: layout container, background, border, shadow, clip, scroll, events |
+| `text` | a run of styled text, or rich text (spans) |
+| `img` | raster image or rasterized SVG |
+| `icon` | an icon from the icon set, tinted with the text color |
+| `path` | vector path: fill, stroke, dash, dash offset |
+| `canvas` | custom paint callback (heatmap, progress rings, diagram overlays) |
+| `view` | an embedded child view (its own render and cache boundary) |
+| `overlay` | portal into the window's overlay layer (modals, menus, toasts, tooltips) |
+| `presence` | keyed children with enter/leave animations |
+| `custom` | any struct implementing the element interface (editor, markdown, scroll view) |
+
+The **element interface** mirrors GPUI's: `requestLayout`, `prepaint`, `paint`, plus optional
+`a11y`. Components that need retained per-element state across frames (scroll position, text
+input cursor, animation state) keep it in an **element state map** keyed by the element's
+*global id*: the path of keys from the view root. Keys are explicit for list items
+(`.key = item.id`) and positional otherwise.
+
+## 4. Style
+
+A `Style` is a struct of optional properties, so styles merge field by field (the cascade):
+
+```zig
+pub const Style = struct {
+    display: ?Display = null,          // flex, grid, block, none
+    flex: ?FlexProps = null, grid: ?GridProps = null,
+    width: ?Len = null, height: ?Len = null, min_width: ?Len = null, ...
+    padding: ?Edges(Len) = null, margin: ?Edges(Len) = null, gap: ?Gap = null,
+    position: ?Position = null, inset: ?Edges(Len) = null, z: ?i16 = null,
+    overflow: ?Overflow = null,
+    background: ?[]const Paint = null, // layered: solid, linear, radial, repeating, image
+    border: ?Border = null, radius: ?Corners(Len) = null,
+    shadow: ?[]const Shadow = null,    // several, outer or inset
+    opacity: ?f32 = null, transform: ?Transform = null, backdrop_blur: ?Len = null,
+    font: ?FontRef = null, font_size: ?Len = null, weight: ?u16 = null, color: ?ColorRef = null,
+    line_height: ?f32 = null, letter_spacing: ?Len = null, text_overflow: ?TextOverflow = null,
+    line_clamp: ?u8 = null, white_space: ?WhiteSpace = null, cursor: ?Cursor = null,
+    transition: ?[]const Transition = null,
+    // state variants, merged on top when the state applies
+    hover: ?*const Style = null, active: ?*const Style = null,
+    focus_visible: ?*const Style = null, disabled: ?*const Style = null,
+    selected: ?*const Style = null,
+};
+```
+
+- **Lengths** are `px`, `d` (px × density, for `calc(Npx * var(--d))`), `em` (× font size),
+  `pct`, `fr`, `auto`, and `min/max` of two lengths. Resolved at style time.
+- **Colors and paints** reference theme tokens (`.token(.panel)`) or literal colors;
+  `color-mix` is computed when the theme is built, so painting never mixes colors.
+- **Classes** are `const` styles, composed in order: `.class = &.{ cls.btn, cls.sm }`.
+- **Theme** is a struct of tokens (colors, syntax colors, fonts, sizes, radii, easings, shadow
+  sets, background layers). A theme change swaps the struct and re-renders once.
+- **The cascade is local.** There are no descendant selectors at runtime. The web app's
+  descendant rules (`.app[data-theme=light] .x`, `.strip.open .label`) become either theme
+  data or explicit props passed to children. This keeps style resolution O(own classes).
+
+### Porting aid: the CSS-subset compiler
+
+`tools/csszig` (a Zig program run by `zig build`) reads a CSS subset and emits Zig: tokens per
+theme selector, one `Style` const per class, `@keyframes` as keyframe tracks, and a report of
+every declaration it could not translate. It accepts class selectors, compound classes, the
+state pseudo-classes, `:nth-child(n)` (as stagger index), root attribute selectors (as theme
+variants), `var()`, `calc()` with lengths and `var(--d)`, `color-mix()`, gradients and
+`@keyframes`. It does not accept general descendant selectors; those are rewritten by hand
+during the port. This makes the existing 4,300 lines of CSS the source for most of the native
+styles, so visual parity starts from the same numbers.
+
+## 5. Layout
+
+CSS semantics, Taffy's algorithms, in Zig:
+
+- **Flexbox**: the full algorithm (wrap, grow/shrink/basis, min/max clamping, `align-*`,
+  `justify-*`, gaps, `order`, auto margins).
+- **Grid**: explicit track lists only: `px`, `fr`, `auto`, `minmax(a, b)`, `repeat(n, …)`;
+  item placement by line numbers or auto (row-major) with spans. That covers all 32 grids in
+  B2Course.
+- **Block flow** for rich text: paragraphs, lists, headings, code blocks, tables; inline
+  formatting is done by the text system.
+- **Absolute** positioning with insets relative to the containing block; **overlay** layer for
+  `position: fixed` and teleported content.
+- **Text measurement** callback with caching by (text id, style, available width).
+- **Scroll containers** lay out content unconstrained on the scroll axis.
+- **Container queries**: an element may declare breakpoints on its own width; prepaint compares
+  the new width with last frame's and re-renders the owning view if a breakpoint was crossed.
+
+Each node caches its last result keyed by (style hash, known dimensions, available space);
+animated layout properties invalidate just their subtree.
+
+## 6. Scene and GPU renderer
+
+### Primitives
+
+| Primitive | Shader | Notes |
+| --- | --- | --- |
+| `Quad` | rounded-box SDF | per-corner radii, per-side border width and color, background paint (solid, linear, radial, repeating; up to 8 stops in a storage buffer), opacity, transform, clip |
+| `Shadow` | analytic Gaussian of a rounded box (Evan Wallace's approach, as GPUI) | outer and inset; spread; several per element, drawn under or over the quad |
+| `MonoSprite` | atlas sample × color | glyphs, icons |
+| `PolySprite` | atlas sample | images, color emoji, rasterized SVG |
+| `Path` | coverage from triangles | vector fills and strokes, dashes; tessellated on the CPU and cached by (path, scale) |
+| `Backdrop` | dual Kawase blur | copies the region behind the element, blurs, composites under it |
+| `Layer` | composite | offscreen target: group opacity, transforms of complex subtrees, frozen leaving elements, the theme reveal |
+
+Every primitive carries a `transform` index (2×3 affine in a storage buffer) and a `clip`
+index (rounded rectangle, intersected up the tree). General transforms on subtrees are
+therefore free unless group opacity needs a layer.
+
+### Batching and draw order
+
+Primitives get a draw order from a bounds tree as in GPUI: a primitive that overlaps nothing
+drawn earlier shares the lowest order, so whole panels of non-overlapping quads batch into one
+draw. The scene is sorted by (layer, order, kind) and each run of one kind is one instanced
+draw. A typical B2Course screen should be 10–40 draws.
+
+### Shaders
+
+One HLSL source per pipeline under `shaders/`, compiled offline to SPIR-V (Vulkan), MSL
+(Metal) and DXIL (D3D12) with SDL_shadercross. The compiled blobs are committed and embedded
+with `@embedFile`, so building weft needs no shader compiler; `zig build shaders` regenerates
+them and CI checks they are current.
+
+### Color and antialiasing
+
+Colors are blended in sRGB space with premultiplied alpha, like browsers, so translucent tokens
+(`rgba(255,255,255,0.075)` lines) look the same. Edges are antialiased analytically in the SDF
+(one pixel of coverage computed from screen-space derivatives); no MSAA.
+
+### Theme reveal
+
+`window.reveal(.{ .circle = .{ .center = click, .duration_ms = 500, .ease = … } }, commit)`
+keeps the last presented frame as a texture, runs `commit` (the theme change), renders the new
+frame, and composites new-over-old through a circular mask for the duration. This is the View
+Transitions effect at the cost of one extra full-screen texture sample per frame.
+
+### Without a GPU
+
+SDL_GPU uses Vulkan on Linux, D3D12 on Windows and Metal on macOS. Machines without a GPU driver
+get Mesa's lavapipe (Linux) or WARP (Windows); weft detects a software adapter and disables
+backdrop blur and reduces layer use. A CPU scene renderer can be added behind the same scene
+format if that is not enough.
+
+## 7. Text
+
+- **Fonts**: FreeType loads bundled fonts (B2Course ships Outfit, Inter, Space Grotesk,
+  JetBrains Mono, IBM Plex Mono and Fira Code instead of loading Google Fonts). Missing glyphs
+  fall back to system fonts found through fontconfig, CoreText or DirectWrite, then to a bundled
+  Noto subset.
+- **Shaping**: HarfBuzz, per run of one font and script.
+- **Line breaking**: UAX #14 opportunities, greedy fill as browsers do; ellipsis and line clamp
+  at layout time. Bidirectional text is out of scope for 0.4 (B2Course content is LTR).
+- **Rasterization**: grayscale coverage, 4 horizontal subpixel positions per glyph, stored in an
+  atlas with shelf packing and LRU eviction. Hinting `light` with gamma and contrast tuned to
+  match Chrome/WebKit's grayscale output, verified by the parity harness.
+- **Line layout cache**: shaped lines keyed by (text hash, style, width), kept while used in the
+  last two frames. A static lesson re-renders without shaping anything.
+- **Hit testing and selection**: index ↔ position on every laid-out line; `SelectionArea`
+  joins many text runs (a whole lesson) into one selectable range with copy and a selection
+  bounding box (for "Ask about this").
+- **Input**: `TextInput` and `TextArea` build on the same layout with a caret, selection,
+  undo, clipboard, and IME composition through SDL3's text editing events and
+  `SDL_SetTextInputArea`.
+
+## 8. Animation
+
+The animation system owns values in motion. Everything is driven by one clock per window
+(the presentation time of the frame being built), so all animations in a frame agree.
+
+- **Transitions** (CSS `transition`). When a resolved style property of a keyed element
+  changes, and a transition covers that property, an `Animated` record keyed by
+  (element global id, property) interpolates from the *current* value to the new one with the
+  given duration, delay and easing. Retargeting mid-flight starts from the current value, as
+  CSS does. Layout properties (width, insets, gaps, grid tracks) are allowed and mark the
+  subtree for relayout while running.
+- **Keyframes** (CSS `@keyframes`). Comptime tracks of style properties at offsets, with
+  duration, delay, `per_index_delay` (stagger), iteration count (`infinite`), direction and fill
+  mode. Attached to an element as `.animation = …`, started on mount.
+- **Presence** (Vue `<Transition>`). A `presence` element diffs its keyed children against last
+  frame. New children play their `enter` animation. Removed children are *not* rendered again:
+  their last painted primitives are kept in a layer and replayed with the `leave` animation,
+  then dropped. `mode = .out_in` delays enters until leaves finish (the breadcrumbs).
+- **Springs** for gesture-driven motion (dragging a split, flinging a scroll), with velocity
+  carried across retargets.
+- **Easing** is CSS-exact (`src/easing.zig`).
+- **Scheduling**. A running animation requests the next frame only if its element was visible
+  last frame (intersects its clip and the window). An off-screen spinner costs nothing. Windows
+  that are minimized or fully occluded stop all animation frames.
+- **Reduced motion** sets a global time scale of 0: transitions and enter/leave jump to their
+  end state; infinite animations stop.
+
+## 9. Input, focus, actions
+
+- **Pointer**: hitboxes from the previous frame, topmost first; `hover`/`active` states per
+  element; pointer capture during drags; cursor shape from the hit element's style.
+- **Scroll**: smooth wheel scrolling with per-device deltas, momentum on touchpads (from the
+  platform's phases), scrollbars that appear per the theme, `scrollIntoView` with animation.
+- **Focus**: focus handles, tab order, `focus_visible` set only after keyboard navigation.
+- **Actions and keymaps** (GPUI): typed actions, bindings per key context (`Studio > Editor`),
+  multi-stroke sequences with a pending state exposed to the app (B2Course's leader key and
+  which-key HUD are built on this), capture and bubble phases.
+- **Window chrome**: `.window_region = .drag` / `.minimize` / `.maximize` / `.close` on
+  elements; weft passes these to SDL3's hit-test callback so the custom title bar drags and
+  snaps natively, including Windows Aero snap and Wayland interactive move.
+
+## 10. Platform layer
+
+```zig
+pub const Platform = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable, // windows, events, clipboard, cursor, IME rect, dialogs, open URL,
+                           // display scale, theme (light/dark), app dirs, timers, wakeups
+};
+```
+
+The first implementation is SDL3. It runs the event loop on the main thread and uses
+`SDL_WaitEventTimeout` with a wake event from the executor, so the process sleeps when idle.
+A native backend can replace SDL3 on one platform without touching anything above this
+interface.
+
+## 11. Threads and memory
+
+- **Main thread**: platform events, update, render, layout, paint, GPU submission. A frame is
+  a few milliseconds of single-threaded work; this keeps the core free of locks.
+- **Background executor** (`std.Io`): I/O, backend calls, file parsing, glyph rasterization of
+  large runs, SVG rasterization, Mermaid layout. Results come back as foreground tasks.
+- **Memory**: two frame arenas (current, previous) swapped each frame; entities in slot maps;
+  atlases and caches with explicit budgets and LRU eviction. No allocation in steady-state
+  painting.
+
+## 12. Accessibility
+
+Elements carry `role`, `label`, `value`, `state` (B2Course already writes `aria-*` everywhere,
+so the information exists). The accessibility tree is built from the element tree each frame
+and diffed into AccessKit updates. Implementation follows 0.4; the API is there from the start
+so components are written with it.
+
+## 13. Testing and tooling
+
+- **Headless platform**: a test `Platform` and an offscreen render target; tests drive
+  synthetic events and advance a fake clock.
+- **Snapshot tests**: render a view at a fixed size, scale and theme to PNG and compare.
+- **Parity harness** (B2Course side): the same screen rendered by the 0.3.x web build in a
+  headless browser and by the native app, with the same fonts, size and data, compared per
+  region. Thresholds are per screen; the report shows overlays. This is how "1:1" is checked.
+- **Inspector**: an in-app overlay (toggle with a key) showing element bounds, resolved style,
+  layout values, layers, draw-call count and frame timings. Porting a screen is mostly done in
+  this inspector next to the browser's devtools.
+- **Profiling**: Tracy zones around every phase.
