@@ -1,8 +1,7 @@
 //! System fonts, by family name and for characters no registered family has. On Linux it asks
 //! fontconfig the way Chromium does: a named family must match exactly, while a generic one
 //! (`sans-serif`, `system-ui`) takes what fontconfig picks; a character gets the first TrueType or
-//! CFF file with it among the fonts sorted for a pattern of just that character
-//! (`gfx::GetFallbackFontForChar`). fontconfig is loaded at run time, so it is optional. Other
+//! CFF file with it among all fonts, sorted once for the locale (`gfx::GetFallbackFontForChar`). fontconfig is loaded at run time, so it is optional. Other
 //! systems find nothing yet.
 
 const std = @import("std");
@@ -13,7 +12,6 @@ pub const Match = struct {
     family: []u8,
     path: [:0]u8,
     index: u32,
-    bold: bool,
 };
 
 pub const Lookup = if (builtin.os.tag == .linux) Fontconfig else None;
@@ -41,26 +39,23 @@ const FontSet = extern struct {
 };
 const match_pattern = 0;
 const result_match = 0;
-const weight_medium = 100;
 
 const Fontconfig = struct {
     lib: std.DynLib,
     config: *Config,
     fn_: Fns,
+    /// All fonts sorted for the text locale and for the emoji script, made on first use.
+    sorted: [2]?*FontSet = .{ null, null },
 
     const Fns = struct {
         FcInitLoadConfigAndFonts: *const fn () callconv(.c) ?*Config,
         FcConfigDestroy: *const fn (*Config) callconv(.c) void,
         FcPatternCreate: *const fn () callconv(.c) ?*Pattern,
         FcPatternDestroy: *const fn (*Pattern) callconv(.c) void,
-        FcPatternAddCharSet: *const fn (*Pattern, [*:0]const u8, *CharSet) callconv(.c) c_int,
         FcPatternAddBool: *const fn (*Pattern, [*:0]const u8, c_int) callconv(.c) c_int,
         FcPatternGetString: *const fn (*Pattern, [*:0]const u8, c_int, *?[*:0]const u8) callconv(.c) c_int,
         FcPatternGetInteger: *const fn (*Pattern, [*:0]const u8, c_int, *c_int) callconv(.c) c_int,
         FcPatternGetCharSet: *const fn (*Pattern, [*:0]const u8, c_int, *?*CharSet) callconv(.c) c_int,
-        FcCharSetCreate: *const fn () callconv(.c) ?*CharSet,
-        FcCharSetDestroy: *const fn (*CharSet) callconv(.c) void,
-        FcCharSetAddChar: *const fn (*CharSet, u32) callconv(.c) c_int,
         FcCharSetHasChar: *const fn (*CharSet, u32) callconv(.c) c_int,
         FcConfigSubstitute: *const fn (*Config, *Pattern, c_int) callconv(.c) c_int,
         FcDefaultSubstitute: *const fn (*Pattern) callconv(.c) void,
@@ -89,6 +84,7 @@ const Fontconfig = struct {
     }
 
     pub fn close(self: *Fontconfig) void {
+        for (self.sorted) |set| if (set) |x| self.fn_.FcFontSetDestroy(x);
         self.fn_.FcConfigDestroy(self.config);
         self.lib.close();
     }
@@ -97,20 +93,7 @@ const Fontconfig = struct {
     /// emoji presentation.
     pub fn find(self: *Fontconfig, gpa: std.mem.Allocator, cp: u21, emoji: bool) !?Match {
         const f = &self.fn_;
-        const charset = f.FcCharSetCreate() orelse return error.OutOfMemory;
-        defer f.FcCharSetDestroy(charset);
-        _ = f.FcCharSetAddChar(charset, cp);
-        const pattern = f.FcPatternCreate() orelse return error.OutOfMemory;
-        defer f.FcPatternDestroy(pattern);
-        _ = f.FcPatternAddCharSet(pattern, "charset", charset);
-        _ = f.FcPatternAddBool(pattern, "scalable", 1);
-        if (emoji) _ = f.FcPatternAddString(pattern, "lang", "und-zsye");
-        _ = f.FcConfigSubstitute(self.config, pattern, match_pattern);
-        f.FcDefaultSubstitute(pattern);
-        var result: c_int = 0;
-        const set = f.FcFontSort(self.config, pattern, 0, null, &result) orelse return null;
-        defer f.FcFontSetDestroy(set);
-
+        const set = try self.sortedFor(emoji) orelse return null;
         for (set.fonts[0..@intCast(set.nfont)]) |font| {
             if (!self.usable(font)) continue;
             var cs: ?*CharSet = null;
@@ -119,6 +102,24 @@ const Fontconfig = struct {
             return self.match(gpa, font);
         }
         return null;
+    }
+
+    /// Chromium's locale for text without a `lang`, and its locale for color emoji.
+    const locales = [2][*:0]const u8{ "en-US", "und-Zsye" };
+
+    fn sortedFor(self: *Fontconfig, emoji: bool) !?*FontSet {
+        const slot = &self.sorted[@intFromBool(emoji)];
+        if (slot.*) |set| return set;
+        const f = &self.fn_;
+        const pattern = f.FcPatternCreate() orelse return error.OutOfMemory;
+        defer f.FcPatternDestroy(pattern);
+        _ = f.FcPatternAddString(pattern, "lang", locales[@intFromBool(emoji)]);
+        _ = f.FcPatternAddBool(pattern, "scalable", 1);
+        _ = f.FcConfigSubstitute(self.config, pattern, match_pattern);
+        f.FcDefaultSubstitute(pattern);
+        var result: c_int = 0;
+        slot.* = f.FcFontSort(self.config, pattern, 0, null, &result);
+        return slot.*;
     }
 
     /// The installed family `name` at `weight` (100–900), or what fontconfig picks for a generic.
@@ -171,8 +172,6 @@ const Fontconfig = struct {
         if (f.FcPatternGetString(font, "family", 0, &fam) != result_match) return null;
         var index: c_int = 0;
         _ = f.FcPatternGetInteger(font, "index", 0, &index);
-        var weight: c_int = 0;
-        _ = f.FcPatternGetInteger(font, "weight", 0, &weight);
         const name = try gpa.dupe(u8, std.mem.span(fam.?));
         errdefer gpa.free(name);
         return .{
@@ -180,7 +179,6 @@ const Fontconfig = struct {
             .path = try gpa.dupeSentinel(u8, std.mem.span(file.?), 0),
             // Named instances of variable fonts are in the high bits.
             .index = @intCast(index & 0xffff),
-            .bold = weight > weight_medium,
         };
     }
 };

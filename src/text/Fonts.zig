@@ -1,6 +1,7 @@
 //! Font families loaded from memory or files, shaped with HarfBuzz and rasterized with FreeType
 //! into the mono atlas. A font is one family at one weight; variable fonts get their `wght` axis
-//! set. Characters a font lacks come from the fallback families, then from the system.
+//! set, and bold a family cannot reach is synthesized as Chromium does, by stroking outlines.
+//! Characters a font lacks come from the fallback families, then from the system.
 
 const std = @import("std");
 const c = @import("fonts");
@@ -57,7 +58,26 @@ const Family = struct {
     fallbacks: []Fallback = &.{},
     blob: *c.hb_blob_t,
     face: *c.hb_face_t,
+    /// The face's own weight, and the range of its `wght` axis if it is variable.
+    weight: u16,
+    wght: ?[2]f32,
+
+    /// The weight the face reaches when asked for `weight`.
+    fn reach(f: Family, weight: u16) f32 {
+        const w: f32 = @floatFromInt(weight);
+        return if (f.wght) |r| std.math.clamp(w, r[0], r[1]) else @floatFromInt(f.weight);
+    }
 };
+
+/// The weight from which CSS counts text as bold, and Chromium synthesizes bold.
+const bold_threshold = 600;
+
+/// The width of Skia's fake bold stroke at `px` device pixels: a 24th of the size up to 9 px, a
+/// 32nd from 36 px, interpolated in between.
+fn boldStroke(px: f32) f32 {
+    const t = std.math.clamp((px - 9) / (36 - 9), 0, 1);
+    return px * std.math.lerp(1.0 / 24.0, 1.0 / 32.0, t);
+}
 
 pub const Font = struct {
     family: FamilyId,
@@ -75,6 +95,8 @@ pub const Font = struct {
     char_size: c.FT_F26Dot6 = 0,
     /// Color glyphs: bitmaps (CBDT, sbix) or layers (COLR) drawn into the color atlas.
     color: bool,
+    /// Synthetic bold: outlines are stroked and filled, as Skia does for fonts Fontations loads.
+    embolden: bool = false,
 };
 
 /// One shaped glyph in font units.
@@ -147,6 +169,10 @@ fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path:
     errdefer self.gpa.free(owned_name);
     const owned_path = if (path) |p| try self.gpa.dupe(u8, p) else null;
     errdefer if (owned_path) |p| self.gpa.free(p);
+    const probe = c.hb_font_create(face) orelse return error.OutOfMemory;
+    defer c.hb_font_destroy(probe);
+    var axis: c.hb_ot_var_axis_info_t = undefined;
+    const variable = c.hb_ot_var_find_axis_info(face, tag("wght"), &axis) != 0;
     try self.families.append(self.gpa, .{
         .name = owned_name,
         .data = @as([*]const u8, @ptrCast(ptr))[0..len],
@@ -154,6 +180,8 @@ fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path:
         .path = owned_path,
         .blob = blob,
         .face = face,
+        .weight = @intFromFloat(std.math.clamp(c.hb_style_get_value(probe, c.HB_STYLE_TAG_WEIGHT), 1, 1000)),
+        .wght = if (variable) .{ axis.min_value, axis.max_value } else null,
     });
     return @fromBackingInt(@intCast(self.families.items.len - 1));
 }
@@ -197,33 +225,62 @@ pub fn has(self: *const Fonts, id: FontId, cp: u21) bool {
     return c.hb_font_get_nominal_glyph(self.get(id).hb, cp, &gid) != 0;
 }
 
+/// The system fonts found for one run of text, in order. Blink asks the system only for the first
+/// character no font has yet, and tries each font it found on all the characters still missing.
+pub const Found = struct {
+    fonts: [16]FontId = undefined,
+    len: u8 = 0,
+};
+
 /// A font at `id`'s weight for `cp`, which `id` lacks: from its family's fallbacks in order, then
-/// the system, then the last-resort families; null when none has it.
-pub fn fallback(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
+/// the system fonts already `found` for the run, then the system, then the last-resort families;
+/// null when none has it.
+pub fn fallback(self: *Fonts, id: FontId, cp: u21, found: *Found) Error!?FontId {
     const weight = self.get(id).weight;
     const fam_id = self.get(id).family;
     var i: usize = 0;
     while (i < self.families.items[@backingInt(fam_id)].fallbacks.len) : (i += 1) {
         const fb = self.families.items[@backingInt(fam_id)].fallbacks[i];
-        const fam = switch (fb) {
-            .family => |x| x,
-            .system => |name| try self.namedSystemFamily(name, weight) orelse continue,
+        const f = switch (fb) {
+            .family => |fam| try self.font(fam, weight),
+            .system => |name| blk: {
+                const fam = try self.namedSystemFamily(name, weight) orelse continue;
+                // Chromium fakes bold for an installed face more than 200 lighter than asked.
+                const face = self.families.items[@backingInt(fam)].reach(weight);
+                break :blk try self.fontWith(fam, weight, @as(f32, @floatFromInt(weight)) > face + 200);
+            },
         };
-        const f = try self.font(fam, weight);
+        if (self.has(f, cp)) return f;
+    }
+    for (found.fonts[0..found.len]) |f| {
         if (self.has(f, cp)) return f;
     }
     // Chromium asks for emoji characters drawn as text (❤ without VS16) in the emoji script too,
     // so they come out in color when no family in the list has them.
     const sys = if (unicode_data.in(&unicode_data.emoji, cp)) try self.systemEmojiFamily(cp) else try self.systemFamily(cp);
     if (sys) |fam| {
-        const f = try self.font(fam, weight);
-        if (self.has(f, cp)) return f;
+        if (try self.systemFallback(fam, weight, cp)) |f| {
+            if (found.len < found.fonts.len) {
+                found.fonts[found.len] = f;
+                found.len += 1;
+            }
+            return f;
+        }
     }
     for (self.last_resort.items) |fam| {
         const f = try self.font(fam, weight);
         if (self.has(f, cp)) return f;
     }
     return null;
+}
+
+/// The system's pick for `cp` at `weight`. fontconfig picks per character without regard to
+/// weight, so mostly a regular face, which Chromium makes bold synthetically for bold text.
+fn systemFallback(self: *Fonts, fam: FamilyId, weight: u16, cp: u21) Error!?FontId {
+    // fontconfig's FC_WEIGHT_BOLD, which Chromium counts a fallback face bold from.
+    const bold = self.families.items[@backingInt(fam)].weight >= 700;
+    const f = try self.fontWith(fam, weight, weight >= bold_threshold and !bold);
+    return if (self.has(f, cp)) f else null;
 }
 
 /// Sets the family emoji are drawn with before the system's, such as a bundled color font.
@@ -303,10 +360,18 @@ pub fn family(self: *const Fonts, name: []const u8) ?FamilyId {
     return null;
 }
 
-/// The font for `family` at `weight` (100–900), created on first use.
+/// The font for `family` at `weight` (100–900), created on first use. Bold the family cannot
+/// reach is synthesized as Chromium does for a web font: for a static face lighter than 600, or a
+/// variable one that goes no heavier than 400.
 pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
+    const f = self.families.items[@backingInt(fam)];
+    const reachable = if (f.wght) |r| r[1] > 400 else false;
+    return self.fontWith(fam, weight, weight >= bold_threshold and f.weight < bold_threshold and !reachable);
+}
+
+fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, synthetic_bold: bool) Error!FontId {
     for (self.fonts.items, 0..) |f, i| {
-        if (f.family == fam and f.weight == weight) return @fromBackingInt(@intCast(i));
+        if (f.family == fam and f.weight == weight and f.embolden == synthetic_bold) return @fromBackingInt(@intCast(i));
     }
     const data = self.families.items[@backingInt(fam)].data;
     var ft: c.FT_Face = null;
@@ -335,6 +400,8 @@ pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
         .line_gap = @floatFromInt(extents.line_gap),
         .space = @floatFromInt(c.hb_font_get_glyph_h_advance(hb, space_gid)),
         .color = ft.*.face_flags & c.FT_FACE_FLAG_COLOR != 0,
+        // FreeType leaves color bitmaps as they are.
+        .embolden = synthetic_bold and ft.*.face_flags & c.FT_FACE_FLAG_COLOR == 0,
     });
     return @fromBackingInt(@intCast(self.fonts.items.len - 1));
 }
@@ -414,6 +481,13 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     if (c.FT_Load_Glyph(f.ft, gid, flags) != 0) return null;
     const slot = f.ft.*.glyph;
     if (slot.*.format != c.FT_GLYPH_FORMAT_OUTLINE) return null;
+    if (f.embolden) {
+        // FreeType grows the hinted outline right and up by the stroke; moving it back by half
+        // grows it evenly on every side, as Skia's stroke-and-fill does.
+        const stroke: c.FT_Pos = @intFromFloat(@round(boldStroke(px) * 64));
+        _ = c.FT_Outline_Embolden(&slot.*.outline, stroke);
+        c.FT_Outline_Translate(&slot.*.outline, -@divTrunc(stroke, 2), -@divTrunc(stroke, 2));
+    }
     if (sub != 0) c.FT_Outline_Translate(&slot.*.outline, @as(c.FT_Pos, sub) * (64 / subpixel_steps), 0);
     if (c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL) != 0) return null;
     const bm = slot.*.bitmap;
@@ -727,4 +801,43 @@ test "color emoji scale from their bitmap strike into the color atlas" {
         try std.testing.expect(mem.last.?[i - 1] <= mem.last.?[i] and mem.last.?[i - 3] <= mem.last.?[i]);
     }
     try std.testing.expect(opaque_pixels > 100);
+}
+
+test "bold a family cannot reach is synthesized by stroking its outlines" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const bundled = @import("bundled_fonts");
+    const symbols = try fonts.addFamily("Noto Sans Symbols 2", bundled.noto_sans_symbols2);
+    const outfit = try fonts.addFamily("Outfit", bundled.outfit);
+    try std.testing.expect(!fonts.get(try fonts.font(outfit, 700)).embolden);
+    try std.testing.expect(!fonts.get(try fonts.font(symbols, 500)).embolden);
+    const regular = try fonts.font(symbols, 400);
+    const bold = try fonts.font(symbols, 700);
+    try std.testing.expect(fonts.get(bold).embolden);
+
+    // The outline grows evenly on every side, while the advance stays.
+    var shaped: std.ArrayList(Shaped) = .empty;
+    defer shaped.deinit(gpa);
+    try fonts.shape(regular, "\u{2654}", &shaped);
+    try fonts.shape(bold, "\u{2654}", &shaped);
+    try std.testing.expectEqual(shaped.items[0].advance, shaped.items[1].advance);
+    var mem: TestAtlas = .{ .gpa = gpa };
+    defer if (mem.last) |l| gpa.free(l);
+    var ink: [2]f64 = .{ 0, 0 };
+    var center: [2][2]f64 = undefined;
+    for ([_]FontId{ regular, bold }, 0..) |f, i| {
+        const tile = try fonts.glyph(mem.atlas(), f, shaped.items[0].id, 48, 0, 0) orelse return error.TestUnexpectedResult;
+        var sum: [2]f64 = .{ 0, 0 };
+        for (0..tile.size[1]) |y| for (0..tile.size[0]) |x| {
+            const v: f64 = @floatFromInt(mem.last.?[y * tile.size[0] + x]);
+            ink[i] += v;
+            sum[0] += v * @as(f64, @floatFromInt(@as(i32, tile.origin[0]) + @as(i32, @intCast(x))));
+            sum[1] += v * @as(f64, @floatFromInt(@as(i32, tile.origin[1]) + @as(i32, @intCast(y))));
+        };
+        center[i] = .{ sum[0] / ink[i], sum[1] / ink[i] };
+    }
+    try std.testing.expect(ink[1] > ink[0] * 11 / 10);
+    try std.testing.expectApproxEqAbs(center[0][0], center[1][0], 0.2);
+    try std.testing.expectApproxEqAbs(center[0][1], center[1][1], 0.2);
 }

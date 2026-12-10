@@ -187,8 +187,9 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
 
         var ri = first;
         var sub = seg_start;
+        var found: Fonts.Found = .{};
         while (sub < seg_end) {
-            const item = try itemize(fonts, a.font, shaped_text, sub, seg_end);
+            const item = try itemize(fonts, a.font, shaped_text, sub, seg_end, &found);
             shaped.clearRetainingCapacity();
             try fonts.shape(item.font, shaped_text[sub..item.end], &shaped);
             const item_font = fonts.get(item.font);
@@ -271,7 +272,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
 /// sequences, `primary` where it has the characters, else a fallback font, kept for the following
 /// characters while it has them, as Chromium reshapes a run of missing glyphs with the font found
 /// for its first character.
-fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, end: u32) !struct { font: Fonts.FontId, end: u32 } {
+fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, end: u32, found: *Fonts.Found) !struct { font: Fonts.FontId, end: u32 } {
     var i = start;
     var current: ?Fonts.FontId = null;
     while (i < end) {
@@ -296,7 +297,7 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
         else if (current != null and current.? != primary and fonts.has(current.?, cp))
             current.?
         else
-            try fonts.fallback(primary, cp) orelse primary;
+            try fonts.fallback(primary, cp, found) orelse primary;
         if (current) |cur| {
             if (f != cur) break;
         }

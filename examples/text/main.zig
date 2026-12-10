@@ -1,9 +1,9 @@
 //! B2Course lesson typography: a heading, a paragraph, a code block, rich text spans, lines of
-//! characters Outfit lacks and of color emoji, and a light panel with clamped and truncated
-//! text, with a selection from the paragraph into the code block, matching `reference.html` for
-//! `parity.sh`. Without arguments it opens a window where text can be selected by dragging,
-//! double and triple clicks, shift-click, Ctrl+A, and copied with Ctrl+C; `--out text.png
-//! --scale 2` renders headless, `--bench` times the line cache.
+//! characters Outfit lacks, of synthetic bold and of color emoji, and a light panel with clamped
+//! and truncated text, with a selection from the paragraph into the code block, matching
+//! `reference.html` for `parity.sh`. Without arguments it opens a window where text can be
+//! selected by dragging, double and triple clicks, shift-click, Ctrl+A, and copied with Ctrl+C;
+//! `--out text.png --scale 2` renders headless, `--bench` times the line cache.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -31,7 +31,9 @@ const Faces = struct {
     ui: text.Fonts.FontId,
     ui_medium: text.Fonts.FontId,
     ui_semibold: text.Fonts.FontId,
+    ui_bold: text.Fonts.FontId,
     mono: text.Fonts.FontId,
+    symbols_bold: text.Fonts.FontId,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -62,12 +64,16 @@ pub fn main(init: std.process.Init) !void {
     try fonts.setFallbacks(jetbrains, &.{.{ .system = "monospace" }});
     // For systems without a font lookup or without a font for a character.
     try fonts.addLastResort(try fonts.addFamily("Noto Sans", zui.bundled_fonts.noto_sans));
-    try fonts.addLastResort(try fonts.addFamily("Noto Sans Symbols 2", zui.bundled_fonts.noto_sans_symbols2));
+    const symbols = try fonts.addFamily("Noto Sans Symbols 2", zui.bundled_fonts.noto_sans_symbols2);
+    try fonts.addLastResort(symbols);
     const faces: Faces = .{
         .ui = try fonts.font(outfit, 400),
         .ui_medium = try fonts.font(outfit, 500),
         .ui_semibold = try fonts.font(outfit, 600),
+        .ui_bold = try fonts.font(outfit, 700),
         .mono = try fonts.font(jetbrains, 400),
+        // Only a regular face: bold is synthesized.
+        .symbols_bold = try fonts.font(symbols, 700),
     };
     var cache: text.Cache = .{};
     defer cache.deinit(gpa);
@@ -164,6 +170,8 @@ fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts
         .{ .x = 506, .y = 196, .str = "This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.", .style = .{ .font = f.ui, .line_height = .{ .factor = 1.72 } }, .opts = .{ .width = 214, .max_lines = 2, .ellipsis = true }, .color = .hex("#474747") },
         .{ .x = 506, .y = 262, .str = "A single line that is too long for its box", .style = .{ .font = f.ui_semibold, .line_height = .{ .factor = 1.72 }, .white_space = .nowrap }, .opts = .{ .width = 214, .ellipsis = true }, .color = .hex("#0d0d0d") },
         .{ .x = 24, .y = 424, .str = "Fallback: 中文字幕, Ελληνικά, кириллица, ✓ and → arrows", .style = .{ .font = f.ui }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
+        .{ .x = 506, .y = 404, .str = "Bold: \u{1D11E} \u{2C80} \u{2A01} \u{2654} \u{222E} \u{1F650}", .style = .{ .font = f.ui_bold }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
+        .{ .x = 506, .y = 428, .str = "\u{2654}\u{2655}\u{2656}\u{2657} \u{26C0}\u{26C1} \u{1F650}\u{1F651}", .style = .{ .font = f.symbols_bold }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
         .{ .x = 24, .y = 448, .str = "Emoji: \u{1F44D}\u{1F3FD} \u{1F389} \u{2764}\u{FE0F} \u{1F1EF}\u{1F1F5} 1\u{FE0F}\u{20E3} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{2705} and text \u{2764}", .style = .{ .font = f.ui, .size = 16 }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
     };
     const Rich = struct { x: f32, y: f32, spans: []const text.Layout.Span, style: text.Layout.Style, width: f32, color: Color };
