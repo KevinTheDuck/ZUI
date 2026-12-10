@@ -1,7 +1,7 @@
 //! B2Course lesson typography: a heading, a paragraph, a code block, rich text spans, lines of
-//! characters Outfit lacks, of synthetic bold and of color emoji, and a light panel with clamped
-//! and truncated text, with a selection from the paragraph into the code block, matching
-//! `reference.html` for `parity.sh`. Without arguments it opens a window where text can be
+//! characters Outfit lacks, of synthetic bold, of COLRv1 paints and of color emoji, and a light
+//! panel with clamped and truncated text, with a selection from the paragraph into the code
+//! block, matching `reference.html` for `parity.sh`. Without arguments it opens a window where text can be
 //! selected by dragging, double and triple clicks, shift-click, Ctrl+A, and copied with Ctrl+C;
 //! `--out text.png --scale 2` renders headless, `--bench` times the line cache.
 
@@ -17,6 +17,8 @@ const size = [2]u32{ 760, 480 };
 const bg = Color.hex("#0d0d0d");
 const selection_color = Color.hex("#7aa2f7").withAlpha(0.3);
 
+const colr_gradients = "\u{F0500}\u{F0501}\u{F0502}\u{F0503}\u{F0505}\u{F0507}\u{F0218}";
+const colr_paints = "\u{F0300}\u{F0A0E}\u{F0A0D}\u{F0A0B}\u{F0A13}\u{F0A05}\u{F0230}";
 const paragraph = "Every allocation in Zig goes through an allocator you pass in, so a function's signature tells you whether it may allocate. This lesson builds a small arena, then a general-purpose allocator with leak checks, and wires both into the build system so tests catch mistakes early.";
 const code =
     \\const std = @import("std");
@@ -34,6 +36,7 @@ const Faces = struct {
     ui_bold: text.Fonts.FontId,
     mono: text.Fonts.FontId,
     symbols_bold: text.Fonts.FontId,
+    colr: text.Fonts.FontId,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -66,6 +69,7 @@ pub fn main(init: std.process.Init) !void {
     try fonts.addLastResort(try fonts.addFamily("Noto Sans", zui.bundled_fonts.noto_sans));
     const symbols = try fonts.addFamily("Noto Sans Symbols 2", zui.bundled_fonts.noto_sans_symbols2);
     try fonts.addLastResort(symbols);
+    const colr = try fonts.addFamily("COLRv1 Test", zui.bundled_fonts.colrv1_test);
     const faces: Faces = .{
         .ui = try fonts.font(outfit, 400),
         .ui_medium = try fonts.font(outfit, 500),
@@ -74,6 +78,7 @@ pub fn main(init: std.process.Init) !void {
         .mono = try fonts.font(jetbrains, 400),
         // Only a regular face: bold is synthesized.
         .symbols_bold = try fonts.font(symbols, 700),
+        .colr = try fonts.font(colr, 400),
     };
     var cache: text.Cache = .{};
     defer cache.deinit(gpa);
@@ -172,6 +177,9 @@ fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts
         .{ .x = 24, .y = 424, .str = "Fallback: 中文字幕, Ελληνικά, кириллица, ✓ and → arrows", .style = .{ .font = f.ui }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
         .{ .x = 506, .y = 404, .str = "Bold: \u{1D11E} \u{2C80} \u{2A01} \u{2654} \u{222E} \u{1F650}", .style = .{ .font = f.ui_bold }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
         .{ .x = 506, .y = 428, .str = "\u{2654}\u{2655}\u{2656}\u{2657} \u{26C0}\u{26C1} \u{1F650}\u{1F651}", .style = .{ .font = f.symbols_bold }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
+        // COLRv1: linear, radial and sweep gradients in each extend mode, then transforms and blend modes.
+        .{ .x = 506, .y = 112, .str = colr_gradients, .style = .{ .font = f.colr, .size = 26 }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
+        .{ .x = 506, .y = 148, .str = colr_paints, .style = .{ .font = f.colr, .size = 26 }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
         .{ .x = 24, .y = 448, .str = "Emoji: \u{1F44D}\u{1F3FD} \u{1F389} \u{2764}\u{FE0F} \u{1F1EF}\u{1F1F5} 1\u{FE0F}\u{20E3} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{2705} and text \u{2764}", .style = .{ .font = f.ui, .size = 16 }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
     };
     const Rich = struct { x: f32, y: f32, spans: []const text.Layout.Span, style: text.Layout.Style, width: f32, color: Color };

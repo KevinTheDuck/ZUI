@@ -307,11 +307,15 @@ format if that is not enough.
 - **Color emoji**: emoji presentation sequences (emoji by default or with VS16, flags, keycaps,
   skin tones, tag and ZWJ sequences) go to the color emoji font before the text's own fonts:
   one set with `Fonts.setEmojiFamily`, else the system's for the emoji script. Bitmap strikes
-  (CBDT, sbix) come from HarfBuzz as PNG, decoded by `core.png`; COLR layers come from FreeType.
-  They scale as Skia draws them, from the nearest mipmap level with bilinear filtering, advance
-  by the strike's whole-pixel advance scaled, sit at quarter pixels like other glyphs, and go
-  into the color atlas. The emoji property tables are generated from the system's ICU by
-  `tools/unicode.zig`.
+  (CBDT, sbix) come from HarfBuzz as PNG, decoded by `core.png`; COLRv0 layers come from
+  FreeType. They scale as Skia draws them, from the nearest mipmap level with bilinear
+  filtering, advance by the strike's whole-pixel advance scaled, sit at quarter pixels like
+  other glyphs, and go into the color atlas. COLRv1 paint graphs (linear, radial and sweep
+  gradients in every extend mode, transforms, clips and blend modes) are painted by HarfBuzz's
+  rasterizer, `hb-raster`, and sit on the whole pixel left of their quarter-pixel position, as
+  Chromium draws them; glyphs of such a font without paint are drawn as text. Google's COLRv1
+  test font is bundled for the tests and the text example. The emoji property tables are
+  generated from the system's ICU by `tools/unicode.zig`.
 - **Line layout cache**: layouts keyed by (spans, style, width, scale), kept while used in
   the last two frames. A static lesson re-renders without shaping anything.
 - **Vertical metrics**: as Blink, ascent and descent are rounded to device pixels and half the

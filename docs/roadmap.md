@@ -90,20 +90,23 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   clipboard and primary selection; pointer, key, clipboard and cursor support in the platform;
   font fallback through CSS-like family lists and fontconfig, as Chromium on Linux picks fonts,
   with files and collection faces loaded from the system, and the bundled Noto Sans and Noto
-  Sans Symbols 2 as last resorts; color emoji from bitmap strikes and COLR layers, with emoji
-  sequences segmented as Chromium does; synthetic bold as Chromium fakes it; a PNG decoder.
+  Sans Symbols 2 as last resorts; color emoji from bitmap strikes, COLR layers and COLRv1 paint
+  graphs, with emoji sequences segmented as Chromium does; synthetic bold as Chromium fakes it; a PNG decoder.
 - Exit: `examples/parity.sh text` (heading, paragraph, code block, rich text with inline code
   and a larger span, a line of CJK, Greek, Cyrillic and symbols from fallback fonts, a line of
-  color emoji with skin tone, flag, keycap and ZWJ sequences, two lines of synthetic bold,
-  light-theme panel with clamp and ellipsis, a selection from the paragraph into the code block)
-  differs from Chromium on 0.178% of pixels at 1× and 0.103% at 2×; the emoji line alone on
-  0.10% and 0.04%, the bold lines on 0.35% and 0.21%. Lines wrap
+  color emoji with skin tone, flag, keycap and ZWJ sequences, two lines of synthetic bold, two
+  lines of COLRv1 gradients, transforms and blend modes, light-theme panel with clamp and
+  ellipsis, a selection from the paragraph into the code block) differs from Chromium on 0.184%
+  of pixels at 1× and 0.104% at 2×; the emoji line alone on 0.10% and 0.04%, the bold lines on
+  0.35% and 0.21%, the COLRv1 lines on 0.15% and 0.04%. Noto Color Emoji's COLRv1 build in
+  place of the system's bitmap font differs on 0.47% and 0.14% of its emoji, at their edges,
+  where HarfBuzz and Skia antialias differently. Lines wrap
   identically and glyph positions match; what is left is rasterization detail inside glyphs.
   `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast). Break opportunities
   agree with ICU on random strings of every Line_Break class, and with where Chromium wraps
   9,387 random strings of ASCII, Latin-1, CJK, Hangul, Indic, Hebrew and emoji in all but 5
   (shaping clusters, and lines Blink's restarted ICU sees as starting the text).
-- Left: CoreText and DirectWrite fallback, COLRv1 emoji fonts.
+- Left: CoreText and DirectWrite fallback.
 
 ## M3 · Core: reactive views, style, layout, input
 

@@ -33,6 +33,8 @@ system_found: std.AutoHashMapUnmanaged(u21, ?FamilyId) = .empty,
 system_emoji: std.AutoHashMapUnmanaged(u21, ?FamilyId) = .empty,
 /// Tried first for emoji, before the system's color emoji font.
 emoji_family: ?FamilyId = null,
+/// Paints COLRv1 glyphs, made on first use.
+painter: ?*c.hb_raster_paint_t = null,
 
 pub const FamilyId = enum(u16) { _ };
 pub const FontId = enum(u16) { _ };
@@ -131,6 +133,7 @@ pub fn deinit(self: *Fonts) void {
         freeFallbacks(self.gpa, f.fallbacks);
     }
     if (self.lookup) |*l| l.close();
+    if (self.painter) |p| c.hb_raster_paint_destroy(p);
     self.system_found.deinit(self.gpa);
     self.system_emoji.deinit(self.gpa);
     self.system_named.deinit(self.gpa);
@@ -471,7 +474,10 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     if (atlas.get(key)) |tile| return tile;
 
     const f = &self.fonts.items[@backingInt(id)];
-    if (f.color) return self.colorGlyph(atlas, f, id, gid, px, sub);
+    // Glyphs of a COLRv1 font without paint, such as its digits, are drawn as text.
+    const face = self.families.items[@backingInt(f.family)].face;
+    if (f.color and !(c.hb_ot_color_has_paint(face) != 0 and c.hb_ot_color_glyph_has_paint(face, gid) == 0))
+        return self.colorGlyph(atlas, f, id, gid, px, sub);
     const size: c.FT_F26Dot6 = @intFromFloat(@round(px * 64));
     if (f.char_size != size) {
         if (c.FT_Set_Char_Size(f.ft, 0, size, 72, 72) != 0) return error.FontLoad;
@@ -513,9 +519,6 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     };
 }
 
-/// A color glyph at `px` shifted right by `sub` quarter pixels, premultiplied RGBA in the color
-/// atlas. Bitmap strikes scale as Skia draws them: from the mipmap level nearest the scale, with
-/// bilinear filtering, onto the pixels whose centers the scaled bitmap covers.
 /// The bitmap strike a font without outlines draws `px` from, in pixels per em: the smallest
 /// strike at least as big, else the biggest, as Skia chooses; null for scalable fonts.
 pub fn strikeFor(self: *const Fonts, id: FontId, px: f32) ?f32 {
@@ -531,12 +534,26 @@ pub fn strikeFor(self: *const Fonts, id: FontId, px: f32) ?f32 {
     return @as(f32, @floatFromInt(sizes[fit orelse biggest].y_ppem)) / 64;
 }
 
-fn colorGlyph(self: *Fonts, atlas: Atlas, f: *Font, id: FontId, gid: u32, px: f32, sub: u8) Error!?Atlas.Tile {
+/// A color glyph at `px` shifted right by `sub` quarter pixels, premultiplied RGBA in the color
+/// atlas. Bitmap strikes scale as Skia draws them: from the mipmap level nearest the scale, with
+/// bilinear filtering, onto the pixels whose centers the scaled bitmap covers. COLRv1 glyphs are
+/// painted by HarfBuzz and not shifted.
+fn colorGlyph(self: *Fonts, atlas: Atlas, f: *Font, id: FontId, gid: u32, px: f32, sub_asked: u8) Error!?Atlas.Tile {
+    // Chromium draws COLRv1 glyphs at the whole pixel left of their quarter-pixel position.
+    const painted_font = c.hb_ot_color_has_paint(self.families.items[@backingInt(f.family)].face) != 0;
+    const sub = if (painted_font) 0 else sub_asked;
     var h = std.hash.Wyhash.init(0xc010);
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub }));
     const key: Atlas.Key = .{ .kind = .poly, .id = h.final() };
     if (atlas.get(key)) |tile| return tile;
 
+    if (painted_font) {
+        const painted = (try self.paintGlyph(f, gid, px)) orelse return null;
+        defer self.gpa.free(painted.pixels);
+        return insertColor(atlas, key, painted.w, painted.h, painted.pixels, .{ @intFromFloat(painted.left), @intFromFloat(-painted.top) });
+    }
+
+    const shift = @as(f32, @floatFromInt(sub)) / subpixel_steps;
     const strike = self.strikeFor(id, px) orelse px;
     const bitmap = (try self.colorBitmap(f, gid, strike, px)) orelse return null;
     defer self.gpa.free(bitmap.pixels);
@@ -547,7 +564,6 @@ fn colorGlyph(self: *Fonts, atlas: Atlas, f: *Font, id: FontId, gid: u32, px: f3
     const top = bitmap.top;
 
     const scale = px / strike;
-    const shift = @as(f32, @floatFromInt(sub)) / subpixel_steps;
     if (scale == 1 and sub == 0) return insertColor(atlas, key, w, rows, src, .{ @intFromFloat(left), @intFromFloat(-top) });
 
     // Skia picks the level with a half-level sharpening bias, rounding to the nearest.
@@ -668,6 +684,49 @@ fn colorBitmap(self: *Fonts, f: *Font, gid: u32, strike: f32, px: f32) Error!?Co
         .h = rows,
         .left = @floatFromInt(slot.*.bitmap_left),
         .top = @floatFromInt(slot.*.bitmap_top),
+    };
+}
+
+/// A COLRv1 glyph painted by HarfBuzz at `px`: its paint graph of gradients, transforms, clips
+/// and blend modes.
+fn paintGlyph(self: *Fonts, f: *Font, gid: u32, px: f32) Error!?ColorBitmap {
+    const p = self.painter orelse blk: {
+        const p = c.hb_raster_paint_create_or_fail() orelse return error.OutOfMemory;
+        self.painter = p;
+        break :blk p;
+    };
+    const k = px / f.upem;
+    c.hb_raster_paint_set_transform(p, k, 0, 0, k, 0, 0);
+    var ext: c.hb_glyph_extents_t = undefined;
+    if (c.hb_font_get_glyph_extents(f.hb, gid, &ext) == 0) return null;
+    if (c.hb_raster_paint_set_glyph_extents(p, &ext) == 0) return null;
+    if (c.hb_raster_paint_glyph_or_fail(p, f.hb, gid) == 0) {
+        c.hb_raster_paint_clear(p);
+        return null;
+    }
+    const image = c.hb_raster_paint_render(p) orelse return null;
+    defer c.hb_raster_image_destroy(image);
+    var e: c.hb_raster_extents_t = undefined;
+    c.hb_raster_image_get_extents(image, &e);
+    const buf = c.hb_raster_image_get_buffer(image) orelse return null;
+    if (e.width == 0 or e.height == 0) return null;
+    // HarfBuzz gives premultiplied BGRA rows bottom up; the atlas takes RGBA rows top down.
+    const w: usize = e.width;
+    const h: usize = e.height;
+    const out = try self.gpa.alloc(u8, w * h * 4);
+    for (0..h) |y| {
+        const row = buf + (h - 1 - y) * @as(usize, e.stride);
+        for (0..w) |x| {
+            const s = row[x * 4 ..][0..4];
+            out[(y * w + x) * 4 ..][0..4].* = .{ s[2], s[1], s[0], s[3] };
+        }
+    }
+    return .{
+        .pixels = out,
+        .w = w,
+        .h = h,
+        .left = @floatFromInt(e.x_origin),
+        .top = @floatFromInt(e.y_origin + @as(i32, @intCast(e.height))),
     };
 }
 
@@ -801,6 +860,36 @@ test "color emoji scale from their bitmap strike into the color atlas" {
         try std.testing.expect(mem.last.?[i - 1] <= mem.last.?[i] and mem.last.?[i - 3] <= mem.last.?[i]);
     }
     try std.testing.expect(opaque_pixels > 100);
+}
+
+test "COLRv1 glyphs are painted with their gradients" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const fam = try fonts.addFamily("COLRv1 Test", @import("bundled_fonts").colrv1_test);
+    const f = try fonts.font(fam, 400);
+    try std.testing.expect(fonts.get(f).color);
+    var shaped: std.ArrayList(Shaped) = .empty;
+    defer shaped.deinit(gpa);
+    var mem: TestAtlas = .{ .gpa = gpa };
+    defer if (mem.last) |l| gpa.free(l);
+    // A repeating linear gradient, a sweep, and a radial gradient.
+    for ([_][]const u8{ "\u{F0100}", "\u{F0200}", "\u{F0503}" }) |text| {
+        shaped.clearRetainingCapacity();
+        try fonts.shape(f, text, &shaped);
+        const tile = try fonts.glyph(mem.atlas(), f, shaped.items[0].id, 64, 0, 0) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(Atlas.Kind.poly, tile.kind);
+        try std.testing.expect(tile.size[0] > 20 and tile.size[1] > 20);
+        var colors: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer colors.deinit(gpa);
+        var i: usize = 0;
+        while (i < mem.last.?.len) : (i += 4) {
+            const px = mem.last.?[i..][0..4];
+            try std.testing.expect(px[0] <= px[3] and px[1] <= px[3] and px[2] <= px[3]);
+            if (px[3] != 0) try colors.put(gpa, std.mem.readInt(u32, px, .little), {});
+        }
+        try std.testing.expect(colors.count() > 16);
+    }
 }
 
 test "bold a family cannot reach is synthesized by stroking its outlines" {

@@ -86,7 +86,8 @@ fn addFontLibraries(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     });
     lib_mod.addCSourceFiles(.{
         .root = hb,
-        .files = &.{"harfbuzz.cc"},
+        // hb-raster paints COLRv1 glyphs.
+        .files = &.{ "harfbuzz.cc", "hb-raster-image.cc", "hb-raster-draw.cc", "hb-raster-paint.cc" },
         .flags = &.{
             "-DHAVE_FREETYPE=1",       "-DHAVE_FT_GET_VAR_BLEND_COORDINATES=1", "-DHAVE_FT_SET_VAR_BLEND_COORDINATES=1",
             "-DHAVE_FT_DONE_MM_VAR=1", "-DHAVE_FT_GET_TRANSFORM=1",             "-fno-exceptions",
