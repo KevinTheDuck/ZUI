@@ -4,6 +4,13 @@ pub const Platform = @import("backend/sdl3/Platform.zig");
 pub const Window = @import("backend/sdl3/Window.zig");
 pub const Event = event.Event;
 pub const WindowId = event.WindowId;
+pub const Pointer = event.Pointer;
+pub const Button = event.Button;
+pub const MouseButton = event.MouseButton;
+pub const Key = event.Key;
+pub const KeyCode = event.KeyCode;
+pub const Mods = event.Mods;
+pub const Cursor = event.Cursor;
 
 test {
     _ = Platform;

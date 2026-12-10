@@ -72,6 +72,7 @@ fn handle(event: Event, dirty: *bool) bool {
     switch (event) {
         .quit, .close_requested => return false,
         .resized, .scale_changed, .exposed => dirty.* = true,
+        else => {},
     }
     return true;
 }

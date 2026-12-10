@@ -37,6 +37,8 @@ pub const Font = struct {
     ascent: f32,
     descent: f32,
     line_gap: f32,
+    /// The advance of a space, which a selected line break highlights.
+    space: f32,
     /// The FreeType size last set, in 26.6 pixels.
     char_size: c.FT_F26Dot6 = 0,
 };
@@ -110,6 +112,8 @@ pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
     c.hb_font_set_variations(hb, &variation, 1);
     var extents: c.hb_font_extents_t = undefined;
     _ = c.hb_font_get_h_extents(hb, &extents);
+    var space_gid: c.hb_codepoint_t = 0;
+    _ = c.hb_font_get_nominal_glyph(hb, ' ', &space_gid);
 
     try self.fonts.append(self.gpa, .{
         .family = fam,
@@ -120,6 +124,7 @@ pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
         .ascent = @floatFromInt(extents.ascender),
         .descent = @floatFromInt(-extents.descender),
         .line_gap = @floatFromInt(extents.line_gap),
+        .space = @floatFromInt(c.hb_font_get_glyph_h_advance(hb, space_gid)),
     });
     return @fromBackingInt(@intCast(self.fonts.items.len - 1));
 }

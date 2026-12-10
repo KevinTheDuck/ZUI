@@ -12,6 +12,7 @@ const text = zui.text;
 
 const size = [2]u32{ 760, 480 };
 const bg = Color.hex("#0d0d0d");
+const selection_color = Color.hex("#7aa2f7").withAlpha(0.3);
 
 const paragraph = "Every allocation in Zig goes through an allocator you pass in, so a function's signature tells you whether it may allocate. This lesson builds a small arena, then a general-purpose allocator with leak checks, and wires both into the build system so tests catch mistakes early.";
 const code =
@@ -61,6 +62,10 @@ pub fn main(init: std.process.Init) !void {
     };
     var cache: text.Cache = .{};
     defer cache.deinit(gpa);
+    var selection: text.Selection = .{};
+    defer selection.deinit(gpa);
+    selection.anchor = .{ .item = 1, .index = 100 };
+    selection.focus = .{ .item = 2, .index = 70 };
 
     if (bench) return runBench(gpa, init.io, &fonts, &cache, faces);
 
@@ -73,7 +78,7 @@ pub fn main(init: std.process.Init) !void {
         var renderer = try zui.render.Renderer.initHeadless(gpa);
         defer renderer.deinit();
         scene.scale = scale;
-        try build(&scene, gpa, renderer.atlas(), &fonts, &cache, faces);
+        try build(&scene, gpa, renderer.atlas(), &fonts, &cache, faces, &selection);
         const px = [2]u32{ @intFromFloat(@as(f32, @floatFromInt(size[0])) * scale), @intFromFloat(@as(f32, @floatFromInt(size[1])) * scale) };
         const pixels = try renderer.snapshot(gpa, &scene, px, bg);
         defer gpa.free(pixels);
@@ -96,10 +101,40 @@ pub fn main(init: std.process.Init) !void {
         if (event) |e| switch (e) {
             .quit, .close_requested => return,
             .resized, .scale_changed, .exposed => dirty = true,
+            .mouse_down => |b| if (b.button == .left) {
+                selection.press(.{ b.x, b.y }, b.clicks, b.mods.shift);
+                dirty = true;
+            },
+            .mouse_moved => |m| {
+                platform.setCursor(if (selection.over(.{ m.x, m.y })) .text else .default);
+                if (selection.dragging) {
+                    selection.drag(.{ m.x, m.y });
+                    dirty = true;
+                }
+            },
+            .mouse_up => |b| if (b.button == .left and selection.dragging) {
+                selection.release();
+                const copied = try selection.text(gpa);
+                defer gpa.free(copied);
+                if (copied.len > 0) try platform.setPrimarySelection(gpa, copied);
+            },
+            .key_down => |k| {
+                if (k.mods.primary() and k.code == zui.platform.KeyCode.char('c')) {
+                    const copied = try selection.text(gpa);
+                    defer gpa.free(copied);
+                    if (copied.len > 0) try platform.setClipboardText(gpa, copied);
+                } else if (k.mods.primary() and k.code == zui.platform.KeyCode.char('a')) {
+                    selection.selectAll();
+                    dirty = true;
+                } else if (k.code == .escape) {
+                    selection.clear();
+                    dirty = true;
+                }
+            },
         };
-        if (dirty and platform.pollEvent() == null) {
+        if (dirty and event == null) {
             scene.scale = window.scale();
-            try build(&scene, gpa, renderer.atlas(), &fonts, &cache, faces);
+            try build(&scene, gpa, renderer.atlas(), &fonts, &cache, faces, &selection);
             try renderer.draw(&scene, bg);
             cache.endFrame(gpa);
             dirty = false;
@@ -107,8 +142,9 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts, cache: *text.Cache, f: Faces) !void {
+fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts, cache: *text.Cache, f: Faces, selection: *text.Selection) !void {
     scene.clear();
+    selection.begin();
     const s = scene.scale;
     const Block = struct { x: f32, y: f32, str: []const u8, style: text.Layout.Style, opts: text.Layout.Options = .{}, color: Color };
     const blocks = [_]Block{
@@ -137,16 +173,20 @@ fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts
         } },
     };
     try scene.addQuad(gpa, .{ .x = 490, .y = 20, .w = 246, .h = 440 }, .{ .background = .hex("#f2f2f0") });
-    for (blocks) |b| {
+    // Laid out first so the selection, drawn under the text, can span every paragraph.
+    var colors: [blocks.len + rich.len]Color = undefined;
+    for (blocks, 0..) |b, i| {
         var opts = b.opts;
         opts.scale = s;
-        const layout = try cache.get(gpa, fonts, b.str, b.style, opts);
-        try layout.draw(fonts, scene, gpa, atlas, .{ b.x, b.y }, b.color);
+        try selection.add(gpa, try cache.get(gpa, fonts, b.str, b.style, opts), .{ b.x, b.y });
+        colors[i] = b.color;
     }
-    for (rich) |r| {
-        const layout = try cache.getSpans(gpa, fonts, r.spans, r.style, .{ .width = r.width, .scale = s });
-        try layout.draw(fonts, scene, gpa, atlas, .{ r.x, r.y }, r.color);
+    for (rich, blocks.len..) |r, i| {
+        try selection.add(gpa, try cache.getSpans(gpa, fonts, r.spans, r.style, .{ .width = r.width, .scale = s }), .{ r.x, r.y });
+        colors[i] = r.color;
     }
+    try selection.draw(scene, gpa, selection_color);
+    for (selection.items.items, colors) |it, color| try it.layout.draw(fonts, scene, gpa, atlas, it.origin, color);
     try scene.finish(gpa);
 }
 

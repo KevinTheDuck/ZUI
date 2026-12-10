@@ -91,6 +91,7 @@ pub fn main(init: std.process.Init) !void {
         if (event) |e| switch (e) {
             .quit, .close_requested => return,
             .resized, .scale_changed, .exposed => dirty = true,
+            else => {},
         };
         if (dirty and platform.pollEvent() == null) {
             try build(&scene, gpa, rects, window.scale());

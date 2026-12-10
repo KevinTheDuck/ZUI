@@ -1,3 +1,5 @@
+const builtin = @import("builtin");
+
 pub const WindowId = u32;
 
 pub const Event = union(enum) {
@@ -6,4 +8,72 @@ pub const Event = union(enum) {
     resized: WindowId,
     scale_changed: WindowId,
     exposed: WindowId,
+    mouse_moved: Pointer,
+    mouse_down: Button,
+    mouse_up: Button,
+    key_down: Key,
 };
+
+/// Positions are logical pixels from the window's top-left.
+pub const Pointer = struct {
+    window: WindowId,
+    x: f32,
+    y: f32,
+    mods: Mods,
+};
+
+pub const Button = struct {
+    window: WindowId,
+    x: f32,
+    y: f32,
+    button: MouseButton,
+    /// 1 for a single click, 2 for a double click, and so on.
+    clicks: u8,
+    mods: Mods,
+};
+
+pub const MouseButton = enum { left, middle, right, other };
+
+pub const Key = struct {
+    window: WindowId,
+    code: KeyCode,
+    mods: Mods,
+    repeat: bool,
+};
+
+/// The key as the keyboard layout names it: printable keys are their lowercase codepoint.
+pub const KeyCode = enum(u32) {
+    backspace = 0x08,
+    tab = 0x09,
+    enter = 0x0d,
+    escape = 0x1b,
+    delete = 0x7f,
+    home = 0x4000004a,
+    page_up = 0x4000004b,
+    end = 0x4000004d,
+    page_down = 0x4000004e,
+    right = 0x4000004f,
+    left = 0x40000050,
+    down = 0x40000051,
+    up = 0x40000052,
+    _,
+
+    pub fn char(comptime ch: u8) KeyCode {
+        return @enumFromInt(ch);
+    }
+};
+
+pub const Mods = packed struct(u8) {
+    shift: bool = false,
+    ctrl: bool = false,
+    alt: bool = false,
+    super: bool = false,
+    _: u4 = 0,
+
+    /// The shortcut modifier: Command on macOS, Control elsewhere.
+    pub fn primary(self: Mods) bool {
+        return if (builtin.os.tag == .macos) self.super else self.ctrl;
+    }
+};
+
+pub const Cursor = enum { default, text, pointer };

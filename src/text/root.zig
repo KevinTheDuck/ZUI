@@ -1,11 +1,13 @@
 pub const Fonts = @import("Fonts.zig");
 pub const Layout = @import("Layout.zig");
 pub const Cache = @import("Cache.zig");
+pub const Selection = @import("Selection.zig");
 
 test {
     _ = Fonts;
     _ = Layout;
     _ = Cache;
+    _ = Selection;
     _ = @import("breaks.zig");
     _ = @import("gamma.zig");
 }

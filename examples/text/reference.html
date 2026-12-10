@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="zui-size" content="760,480">
-<!-- B2Course lesson typography at fixed positions, for examples/parity.sh. -->
+<!-- B2Course lesson typography at fixed positions with a selection, for examples/parity.sh. -->
 <style>
 @font-face { font-family: 'Outfit'; src: url('../../assets/fonts/outfit/Outfit%5Bwght%5D.ttf'); font-weight: 100 900; }
 @font-face { font-family: 'JetBrains Mono'; src: url('../../assets/fonts/jetbrains-mono/JetBrainsMono%5Bwght%5D.ttf'); font-weight: 100 800; }
@@ -25,6 +25,7 @@ div, pre { position: absolute; margin: 0; box-sizing: border-box; }
 .rich a { color: #7aa2f7; }
 .mixed { left: 506px; top: 312px; width: 214px; line-height: 1.72; color: #0d0d0d; }
 .mixed span { font-size: 20px; font-weight: 500; }
+::selection { background: color-mix(in srgb, #7aa2f7 30%, transparent); }
 </style>
 </head>
 <body>
@@ -42,5 +43,15 @@ pub fn main() !void {
 <div class="ui one">A single line that is too long for its box</div>
 <div class="ui rich">Call <code>defer arena.deinit()</code> right after <b>init</b> so the memory is freed on every path, even when a later step returns an <a>error</a>.</div>
 <div class="ui mixed">Mixed sizes: a <span>larger phrase</span> lifts only its own line while the rest keep their height.</div>
+<script>
+function at(el, offset) {
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode()); offset -= n.length) if (offset <= n.length) return [n, offset];
+}
+const range = document.createRange();
+range.setStart(...at(document.querySelector('.p'), 100));
+range.setEnd(...at(document.querySelector('.code'), 70));
+getSelection().addRange(range);
+</script>
 </body>
 </html>

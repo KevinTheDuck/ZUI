@@ -279,9 +279,13 @@ format if that is not enough.
 - **Vertical metrics**: as Blink, ascent and descent are rounded to device pixels and half the
   leading, floored, goes above the text. A line box spans the paragraph's strut and every span
   on the line, aligned at the baseline, so a larger span grows only its own line.
-- **Hit testing and selection**: index ↔ position on every laid-out line; `SelectionArea`
-  joins many text runs (a whole lesson) into one selectable range with copy and a selection
-  bounding box (for "Ask about this").
+- **Hit testing and selection**: index ↔ position on every laid-out line. `text.Selection`
+  joins many paragraphs in document order (a whole lesson) into one selectable range: a press
+  picks the nearest paragraph and caret, two clicks select a word and three a paragraph, and a
+  drag extends by the same unit. The highlight follows Chromium: each line's part fills the
+  line box, hanging spaces included, and a selected line break adds a space's width. It gives
+  the selected text (paragraphs joined by newlines) for the clipboard and primary selection,
+  and its bounding box (for "Ask about this"). M3's `SelectionArea` element wraps it.
 - **Input**: `TextInput` and `TextArea` build on the same layout with a caret, selection,
   undo, clipboard, and IME composition through SDL3's text editing events and
   `SDL_SetTextInputArea`.

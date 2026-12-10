@@ -84,6 +84,8 @@ pub const Run = struct {
     px: f32,
     letter_spacing: f32,
     color: ?Color,
+    /// Logical pixels a selected line break highlights after the line.
+    space: f32,
     /// Device pixels from the top of its line-height box to the baseline, and below it.
     above: f32,
     below: f32,
@@ -273,6 +275,7 @@ fn makeRun(fonts: *Fonts, style: Style, sp: Span, start: u32, scale: f32) Run {
         .px = px,
         .letter_spacing = sp.letter_spacing orelse style.letter_spacing,
         .color = sp.color,
+        .space = f.space * k / scale,
         .above = above,
         .below = lh - above,
     };
@@ -436,6 +439,75 @@ pub fn caret(self: *const Layout, index: u32) [2]f32 {
         if (g.cluster >= index) return .{ g.x, line.top };
     }
     return .{ line.width, line.top };
+}
+
+/// The highlight of text[start..end] as Chromium paints a selection: each line's part spans the
+/// line box, hanging spaces included, plus a space's width for a selected line break.
+/// `continues` says the selection goes on past this layout, selecting its last line break too.
+pub fn selectionRects(self: *const Layout, start: u32, end: u32, continues: bool, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
+    const len: u32 = @intCast(self.text.items.len);
+    for (self.lines.items, 0..) |line, i| {
+        if (start > line.text_end or end < line.text_start) continue;
+        const last = i + 1 == self.lines.items.len;
+        const hard = line.text_end < len and self.text.items[line.text_end] == '\n';
+        const newline = (hard and end > line.text_end) or (last and continues);
+        const a = @max(start, line.text_start);
+        const b = @min(end, line.text_end);
+        const x0 = self.xIn(line, a);
+        var x1 = self.xIn(line, b);
+        if (newline) x1 += self.runs.items[self.runAt(line.text_end)].space;
+        if (x1 <= x0) continue;
+        try out.append(gpa, .{ .x = x0, .y = line.top, .w = x1 - x0, .h = line.height });
+    }
+}
+
+/// The x of the cluster at `index` within `line`, or the end of its last glyph.
+fn xIn(self: *const Layout, line: Line, index: u32) f32 {
+    const glyphs = self.glyphs.items[line.glyph_start..line.glyph_end];
+    for (glyphs) |g| {
+        if (g.cluster >= index) return g.x;
+    }
+    return if (glyphs.len > 0) glyphs[glyphs.len - 1].x + glyphs[glyphs.len - 1].advance else 0;
+}
+
+/// The span run holding byte `index`, or the one before it, or the paragraph's.
+fn runAt(self: *const Layout, index: u32) u32 {
+    var found: u32 = 0;
+    for (self.runs.items[1..], 1..) |r, i| {
+        if (r.text_start >= r.text_end) continue;
+        if (r.text_start > index) break;
+        found = @intCast(i);
+    }
+    return found;
+}
+
+/// The word, run of spaces or punctuation mark around byte `index`, for double-click selection.
+pub fn wordAt(self: *const Layout, index: u32) [2]u32 {
+    const text = self.text.items;
+    if (text.len == 0) return .{ 0, 0 };
+    var i = @min(index, @as(u32, @intCast(text.len - 1)));
+    // At the end of a word, select that word rather than what follows.
+    if (index > 0 and (index == text.len or (wordClass(text[index]) != .word and wordClass(text[index - 1]) == .word))) i = index - 1;
+    while (i > 0 and text[i] & 0xC0 == 0x80) i -= 1;
+    const class = wordClass(text[i]);
+    if (class == .punct) {
+        var e = i + 1;
+        while (e < text.len and text[e] & 0xC0 == 0x80) e += 1;
+        return .{ i, e };
+    }
+    var a = i;
+    while (a > 0 and wordClass(text[a - 1]) == class) a -= 1;
+    var b = i;
+    while (b < text.len and wordClass(text[b]) == class) b += 1;
+    return .{ a, b };
+}
+
+const WordClass = enum { word, space, punct };
+
+fn wordClass(ch: u8) WordClass {
+    if (ch >= 0x80 or std.ascii.isAlphanumeric(ch) or ch == '_') return .word;
+    if (isSpace(ch)) return .space;
+    return .punct;
 }
 
 /// Adds the glyphs to `scene` with the layout's top-left at `origin`, in each span's color or `color`.
