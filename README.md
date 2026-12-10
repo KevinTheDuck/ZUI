@@ -16,8 +16,8 @@ B2Course component.
 > rounded, bordered, gradient-filled quads, outer and inset shadows, atlas sprites, vector paths,
 > layers with group opacity and backdrop blur, clipped and transformed, through SDL_GPU, with a
 > reduced-effects mode on software GPUs. Text is shaped with HarfBuzz, rasterized with FreeType
-> as Chromium does, wrapped, clamped and cached, in one style or as rich text spans, and
-> selectable across paragraphs with copy. `examples/card`, `examples/effects` and
+> as Chromium does, with system font fallback, wrapped, clamped and cached, in one style or as
+> rich text spans, and selectable across paragraphs with copy. `examples/card`, `examples/effects` and
 > `examples/text` match Chromium screenshots (`examples/parity.sh`). CSS-exact easing, color
 > parsing and `color-mix` are in place.
 

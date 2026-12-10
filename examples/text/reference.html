@@ -9,10 +9,10 @@
 @font-face { font-family: 'JetBrains Mono'; src: url('../../assets/fonts/jetbrains-mono/JetBrainsMono%5Bwght%5D.ttf'); font-weight: 100 800; }
 html, body { margin: 0; height: 100%; background: #0d0d0d; }
 div, pre { position: absolute; margin: 0; box-sizing: border-box; }
-.ui { font-family: 'Outfit'; font-size: 14px; }
+.ui { font-family: 'Outfit', system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; }
 .h { left: 24px; top: 20px; width: 440px; font-weight: 500; font-size: 18.2px; line-height: 1.3; color: #f2f2f2; }
 .p { left: 24px; top: 56px; width: 440px; line-height: 1.72; letter-spacing: 0.004em; color: #eaeaea; }
-.code { left: 24px; top: 210px; font-family: 'JetBrains Mono'; font-size: 13px; line-height: 1.7; color: #f2f2f2; white-space: pre; }
+.code { left: 24px; top: 210px; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.7; color: #f2f2f2; white-space: pre; }
 .panel { left: 490px; top: 20px; width: 246px; height: 440px; background: #f2f2f0; }
 .lp { left: 506px; top: 36px; width: 214px; line-height: 1.72; color: #0d0d0d; }
 .clamp { left: 506px; top: 196px; width: 214px; line-height: 1.72; color: #474747; display: -webkit-box;
@@ -20,11 +20,12 @@ div, pre { position: absolute; margin: 0; box-sizing: border-box; }
 .one { left: 506px; top: 262px; width: 214px; line-height: 1.72; color: #0d0d0d; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rich { left: 24px; top: 362px; width: 440px; line-height: 1.72; color: #eaeaea; }
-.rich code { font-family: 'JetBrains Mono'; font-size: 12.5px; color: #e5c07b; }
+.rich code { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #e5c07b; }
 .rich b { font-weight: 600; color: #ffffff; }
 .rich a { color: #7aa2f7; }
 .mixed { left: 506px; top: 312px; width: 214px; line-height: 1.72; color: #0d0d0d; }
 .mixed span { font-size: 20px; font-weight: 500; }
+.fb { left: 24px; top: 424px; width: 440px; color: #eaeaea; }
 ::selection { background: color-mix(in srgb, #7aa2f7 30%, transparent); }
 </style>
 </head>
@@ -41,6 +42,7 @@ pub fn main() !void {
 <div class="ui lp">Light theme text is dark on a pale panel, which Chromium renders with another contrast curve.</div>
 <div class="ui clamp">This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.</div>
 <div class="ui one">A single line that is too long for its box</div>
+<div class="ui fb">Fallback: 中文字幕, Ελληνικά, кириллица, ✓ and → arrows</div>
 <div class="ui rich">Call <code>defer arena.deinit()</code> right after <b>init</b> so the memory is freed on every path, even when a later step returns an <a>error</a>.</div>
 <div class="ui mixed">Mixed sizes: a <span>larger phrase</span> lifts only its own line while the rest keep their height.</div>
 <script>

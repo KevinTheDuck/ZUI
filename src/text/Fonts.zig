@@ -1,10 +1,12 @@
-//! Font families loaded from memory, shaped with HarfBuzz and rasterized with FreeType into the
-//! mono atlas. A font is one family at one weight; variable fonts get their `wght` axis set.
+//! Font families loaded from memory or files, shaped with HarfBuzz and rasterized with FreeType
+//! into the mono atlas. A font is one family at one weight; variable fonts get their `wght` axis
+//! set. Characters a font lacks come from the fallback families, then from the system.
 
 const std = @import("std");
 const c = @import("fonts");
 const Atlas = @import("scene").Atlas;
 const gamma = @import("gamma.zig");
+const system = @import("system.zig");
 
 const Fonts = @This();
 
@@ -14,15 +16,37 @@ families: std.ArrayList(Family) = .empty,
 fonts: std.ArrayList(Font) = .empty,
 buffer: *c.hb_buffer_t,
 gamma_tables: [gamma.levels]?[256]u8 = @splat(null),
+/// System families found by name and weight; null when not installed.
+system_named: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
+/// Whether to ask the system for families and characters.
+use_system: bool = true,
+lookup: ?system.Lookup = null,
+lookup_tried: bool = false,
+/// The system family found per character, or null when none has it.
+system_found: std.AutoHashMapUnmanaged(u21, ?FamilyId) = .empty,
 
 pub const FamilyId = enum(u16) { _ };
 pub const FontId = enum(u16) { _ };
 
 pub const Error = error{ OutOfMemory, FontLoad, UnknownFamily };
 
+/// A family to fall back to, like an entry after the first in a CSS `font-family` list.
+pub const Fallback = union(enum) {
+    family: FamilyId,
+    /// An installed family by name, or a generic: `sans-serif`, `serif`, `monospace`, `system-ui`.
+    system: []const u8,
+};
+
 const Family = struct {
+    /// Owned.
     name: []const u8,
     data: []const u8,
+    /// The face in a collection.
+    index: u32,
+    /// The file it was loaded from, owned; null for data the caller keeps.
+    path: ?[]const u8,
+    /// Tried in order for characters its fonts lack, before the system. Owned.
+    fallbacks: []Fallback = &.{},
     blob: *c.hb_blob_t,
     face: *c.hb_face_t,
 };
@@ -70,7 +94,13 @@ pub fn deinit(self: *Fonts) void {
     for (self.families.items) |f| {
         c.hb_face_destroy(f.face);
         c.hb_blob_destroy(f.blob);
+        self.gpa.free(f.name);
+        if (f.path) |p| self.gpa.free(p);
+        freeFallbacks(self.gpa, f.fallbacks);
     }
+    if (self.lookup) |*l| l.close();
+    self.system_found.deinit(self.gpa);
+    self.system_named.deinit(self.gpa);
     c.hb_buffer_destroy(self.buffer);
     _ = c.FT_Done_FreeType(self.library);
     self.fonts.deinit(self.gpa);
@@ -79,13 +109,138 @@ pub fn deinit(self: *Fonts) void {
 
 /// Registers a TrueType or OpenType font file kept alive by the caller, such as an `@embedFile`.
 pub fn addFamily(self: *Fonts, name: []const u8, data: []const u8) Error!FamilyId {
+    return self.addFamilyAt(name, data, 0);
+}
+
+/// Registers face `index` of a font collection (.ttc) kept alive by the caller.
+pub fn addFamilyAt(self: *Fonts, name: []const u8, data: []const u8, index: u32) Error!FamilyId {
     const blob = c.hb_blob_create(data.ptr, @intCast(data.len), c.HB_MEMORY_MODE_READONLY, null, null) orelse return error.OutOfMemory;
+    return self.addBlob(name, blob, index, null);
+}
+
+/// Registers face `index` of a font file, read once and kept until `deinit`.
+pub fn addFamilyFile(self: *Fonts, name: []const u8, path: [:0]const u8, index: u32) Error!FamilyId {
+    const blob = c.hb_blob_create_from_file_or_fail(path) orelse return error.FontLoad;
+    return self.addBlob(name, blob, index, path);
+}
+
+fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path: ?[]const u8) Error!FamilyId {
     errdefer c.hb_blob_destroy(blob);
-    const face = c.hb_face_create(blob, 0) orelse return error.OutOfMemory;
+    const face = c.hb_face_create(blob, index) orelse return error.OutOfMemory;
     errdefer c.hb_face_destroy(face);
     if (c.hb_face_get_glyph_count(face) == 0) return error.FontLoad;
-    try self.families.append(self.gpa, .{ .name = name, .data = data, .blob = blob, .face = face });
+    var len: c_uint = 0;
+    const ptr = c.hb_blob_get_data(blob, &len);
+    const owned_name = try self.gpa.dupe(u8, name);
+    errdefer self.gpa.free(owned_name);
+    const owned_path = if (path) |p| try self.gpa.dupe(u8, p) else null;
+    errdefer if (owned_path) |p| self.gpa.free(p);
+    try self.families.append(self.gpa, .{
+        .name = owned_name,
+        .data = @as([*]const u8, @ptrCast(ptr))[0..len],
+        .index = index,
+        .path = owned_path,
+        .blob = blob,
+        .face = face,
+    });
     return @fromBackingInt(@intCast(self.families.items.len - 1));
+}
+
+/// Sets the families tried for characters `fam` lacks, in order, before the system's choice per
+/// character. B2Course's `'Outfit', system-ui, sans-serif` is Outfit with
+/// `&.{ .{ .system = "system-ui" }, .{ .system = "sans-serif" } }`.
+pub fn setFallbacks(self: *Fonts, fam: FamilyId, list: []const Fallback) Error!void {
+    const copy = try self.gpa.alloc(Fallback, list.len);
+    var n: usize = 0;
+    errdefer freeFallbacks(self.gpa, copy[0..n]);
+    for (list) |fb| {
+        copy[n] = switch (fb) {
+            .family => fb,
+            .system => |name| .{ .system = try self.gpa.dupe(u8, name) },
+        };
+        n += 1;
+    }
+    const f = &self.families.items[@backingInt(fam)];
+    freeFallbacks(self.gpa, f.fallbacks);
+    f.fallbacks = copy;
+}
+
+fn freeFallbacks(gpa: std.mem.Allocator, list: []Fallback) void {
+    for (list) |fb| switch (fb) {
+        .family => {},
+        .system => |name| gpa.free(name),
+    };
+    gpa.free(list);
+}
+
+/// Whether the font maps `cp` to a glyph.
+pub fn has(self: *const Fonts, id: FontId, cp: u21) bool {
+    var gid: c.hb_codepoint_t = 0;
+    return c.hb_font_get_nominal_glyph(self.get(id).hb, cp, &gid) != 0;
+}
+
+/// A font at `id`'s weight for `cp`, which `id` lacks: from its family's fallbacks in order,
+/// then the system; null when none has it.
+pub fn fallback(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
+    const weight = self.get(id).weight;
+    const fam_id = self.get(id).family;
+    var i: usize = 0;
+    while (i < self.families.items[@backingInt(fam_id)].fallbacks.len) : (i += 1) {
+        const fb = self.families.items[@backingInt(fam_id)].fallbacks[i];
+        const fam = switch (fb) {
+            .family => |x| x,
+            .system => |name| try self.namedSystemFamily(name, weight) orelse continue,
+        };
+        const f = try self.font(fam, weight);
+        if (self.has(f, cp)) return f;
+    }
+    const fam = try self.systemFamily(cp) orelse return null;
+    const f = try self.font(fam, weight);
+    return if (self.has(f, cp)) f else null;
+}
+
+fn systemLookup(self: *Fonts) ?*system.Lookup {
+    if (!self.use_system) return null;
+    if (!self.lookup_tried) {
+        self.lookup_tried = true;
+        self.lookup = system.Lookup.open();
+    }
+    return if (self.lookup) |*l| l else null;
+}
+
+fn systemFamily(self: *Fonts, cp: u21) Error!?FamilyId {
+    if (self.system_found.get(cp)) |found| return found;
+    const lookup = self.systemLookup() orelse return null;
+    const found = try self.loadMatch(try lookup.find(self.gpa, cp));
+    try self.system_found.put(self.gpa, cp, found);
+    return found;
+}
+
+fn namedSystemFamily(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyId {
+    var h = std.hash.Wyhash.init(weight);
+    h.update(name);
+    const key = h.final();
+    if (self.system_named.get(key)) |found| return found;
+    const lookup = self.systemLookup() orelse return null;
+    const found = try self.loadMatch(try lookup.family(self.gpa, name, weight));
+    try self.system_named.put(self.gpa, key, found);
+    return found;
+}
+
+/// The family for a system font file, loaded once.
+fn loadMatch(self: *Fonts, match: ?system.Match) Error!?FamilyId {
+    const m = match orelse return null;
+    defer {
+        self.gpa.free(m.family);
+        self.gpa.free(m.path);
+    }
+    for (self.families.items, 0..) |f, i| {
+        if (f.index == m.index and f.path != null and std.mem.eql(u8, f.path.?, m.path)) return @fromBackingInt(@intCast(i));
+    }
+    return self.addFamilyFile(m.family, m.path, m.index) catch |err| switch (err) {
+        error.FontLoad => null,
+        else => |e| return e,
+    };
 }
 
 pub fn family(self: *const Fonts, name: []const u8) ?FamilyId {
@@ -102,7 +257,8 @@ pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
     }
     const data = self.families.items[@backingInt(fam)].data;
     var ft: c.FT_Face = null;
-    if (c.FT_New_Memory_Face(self.library, data.ptr, @intCast(data.len), 0, &ft) != 0) return error.FontLoad;
+    const index = self.families.items[@backingInt(fam)].index;
+    if (c.FT_New_Memory_Face(self.library, data.ptr, @intCast(data.len), @intCast(index), &ft) != 0) return error.FontLoad;
     errdefer _ = c.FT_Done_Face(ft);
     setWeight(self.library, ft, weight);
 

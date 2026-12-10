@@ -254,9 +254,18 @@ format if that is not enough.
 ## 7. Text
 
 - **Fonts**: FreeType loads bundled fonts (B2Course ships Outfit, Inter, Space Grotesk,
-  JetBrains Mono, IBM Plex Mono and Fira Code instead of loading Google Fonts). Missing glyphs
-  fall back to system fonts found through fontconfig, CoreText or DirectWrite, then to a bundled
-  Noto subset.
+  JetBrains Mono, IBM Plex Mono and Fira Code instead of loading Google Fonts), font files and
+  faces of collections.
+- **Fallback**: as Chromium on Linux. Each family has a list like the rest of a CSS
+  `font-family`: registered families (a bundled Noto subset) and system families by name, where
+  a named family must be installed and a generic (`sans-serif`, `system-ui`, `monospace`) takes
+  what fontconfig picks. Characters none of them has go to fontconfig with the query of
+  `gfx::GetFallbackFontForChar`, asked for the first character of each run of missing ones; the
+  font found stays while it has the characters that follow, and combining marks and joiners stay
+  with the character before. With `line-height: normal`, fallback fonts' metrics count toward the
+  line box as in Blink. fontconfig is opened at run time, so it is optional. Still to come:
+  CoreText and DirectWrite lookup, synthetic bold for fallback fonts without a bold face, and
+  Blink's serif default for stacks without a generic family (B2Course's stacks all end in one).
 - **Shaping**: HarfBuzz, per run of one font and script. Variable fonts get their `wght` axis
   set per weight.
 - **Rich text**: a paragraph is a list of spans that inherit the paragraph's style where unset

@@ -87,13 +87,17 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   two-frame layout cache; rich text, with spans of their own font, size, line height, letter
   spacing and color wrapping as one paragraph; selection across paragraphs (drag, double and
   triple click, shift-click, select all) with Chromium's highlight, its bounds and copy to the
-  clipboard and primary selection; pointer, key, clipboard and cursor support in the platform.
+  clipboard and primary selection; pointer, key, clipboard and cursor support in the platform;
+  font fallback through CSS-like family lists and fontconfig, as Chromium on Linux picks fonts,
+  with files and collection faces loaded from the system.
 - Exit: `examples/parity.sh text` (heading, paragraph, code block, rich text with inline code
-  and a larger span, light-theme panel with clamp and ellipsis, a selection from the paragraph
-  into the code block) differs from Chromium on 0.157% of pixels at 1× and 0.086% at 2×. Lines wrap
+  and a larger span, a line of CJK, Greek, Cyrillic and symbols from fallback fonts,
+  light-theme panel with clamp and ellipsis, a selection from the paragraph into the code block)
+  differs from Chromium on 0.165% of pixels at 1× and 0.095% at 2×. Lines wrap
   identically and glyph positions match; what is left is rasterization detail inside glyphs.
   `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast).
-- Left: system font fallback and the bundled Noto subset, color emoji, the full UAX #14 table.
+- Left: the bundled Noto subset, CoreText and DirectWrite fallback, synthetic bold, color emoji,
+  the full UAX #14 table.
 
 ## M3 · Core: reactive views, style, layout, input
 

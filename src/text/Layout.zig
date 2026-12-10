@@ -79,6 +79,7 @@ pub const Options = struct {
 pub const Run = struct {
     text_start: u32,
     text_end: u32,
+    /// Its own font; glyphs for characters the font lacks may come from a fallback font.
     font: Fonts.FontId,
     /// Device pixels per em.
     px: f32,
@@ -89,10 +90,13 @@ pub const Run = struct {
     /// Device pixels from the top of its line-height box to the baseline, and below it.
     above: f32,
     below: f32,
+    /// `line-height: normal`, where fallback fonts' own metrics count too.
+    normal: bool,
 };
 
 pub const Glyph = struct {
     id: u32,
+    font: Fonts.FontId,
     /// Byte offset of its cluster in `text`.
     cluster: u32,
     run: u32,
@@ -180,27 +184,33 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
         defer first = last + 1;
         if (seg_start == seg_end) continue;
 
-        shaped.clearRetainingCapacity();
-        try fonts.shape(a.font, shaped_text[seg_start..seg_end], &shaped);
-        const k = a.px / fonts.get(a.font).upem / opts.scale;
-        try self.glyphs.ensureUnusedCapacity(gpa, shaped.items.len);
         var ri = first;
-        for (shaped.items, 0..) |g, i| {
-            const cluster = seg_start + g.cluster;
-            while (ri < last and cluster >= self.runs.items[ri].text_end) ri += 1;
-            // Chromium keeps advances unrounded and places glyphs at quarter pixels.
-            var advance = g.advance * k;
-            const last_of_cluster = i + 1 == shaped.items.len or shaped.items[i + 1].cluster != g.cluster;
-            if (last_of_cluster) advance += self.runs.items[ri].letter_spacing;
-            self.glyphs.appendAssumeCapacity(.{
-                .id = g.id,
-                .cluster = cluster,
-                .run = @intCast(ri),
-                .x = pen,
-                .advance = advance,
-                .offset = .{ g.offset[0] * k, g.offset[1] * k },
-            });
-            pen += advance;
+        var sub = seg_start;
+        while (sub < seg_end) {
+            const item = try itemize(fonts, a.font, shaped_text, sub, seg_end);
+            shaped.clearRetainingCapacity();
+            try fonts.shape(item.font, shaped_text[sub..item.end], &shaped);
+            const k = a.px / fonts.get(item.font).upem / opts.scale;
+            try self.glyphs.ensureUnusedCapacity(gpa, shaped.items.len);
+            for (shaped.items, 0..) |g, i| {
+                const cluster = sub + g.cluster;
+                while (ri < last and cluster >= self.runs.items[ri].text_end) ri += 1;
+                // Chromium keeps advances unrounded and places glyphs at quarter pixels.
+                var advance = g.advance * k;
+                const last_of_cluster = i + 1 == shaped.items.len or shaped.items[i + 1].cluster != g.cluster;
+                if (last_of_cluster) advance += self.runs.items[ri].letter_spacing;
+                self.glyphs.appendAssumeCapacity(.{
+                    .id = g.id,
+                    .font = item.font,
+                    .cluster = cluster,
+                    .run = @intCast(ri),
+                    .x = pen,
+                    .advance = advance,
+                    .offset = .{ g.offset[0] * k, g.offset[1] * k },
+                });
+                pen += advance;
+            }
+            sub = item.end;
         }
     }
     const total = pen;
@@ -248,26 +258,68 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
         if (g.cluster == std.math.maxInt(u32)) g.cluster = len;
     }
 
-    self.verticalMetrics();
+    self.verticalMetrics(fonts);
     self.width = 0;
     for (self.lines.items) |line| self.width = @max(self.width, line.width);
 }
 
+/// The longest piece of text[start..end] drawn in one font: `primary` where it has the
+/// characters, else a fallback font, kept for the following characters while it has them, as
+/// Chromium reshapes a run of missing glyphs with the font found for its first character.
+fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, end: u32) !struct { font: Fonts.FontId, end: u32 } {
+    var i = start;
+    var current: ?Fonts.FontId = null;
+    while (i < end) {
+        const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
+        const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
+        const f = if (current != null and joinsPrevious(cp))
+            current.?
+        else if (cp == ' ' or fonts.has(primary, cp))
+            primary
+        else if (current != null and current.? != primary and fonts.has(current.?, cp))
+            current.?
+        else
+            try fonts.fallback(primary, cp) orelse primary;
+        if (current) |cur| {
+            if (f != cur) break;
+        }
+        current = f;
+        i += n;
+    }
+    return .{ .font = current orelse primary, .end = i };
+}
+
+/// Combining marks, joiners and variation selectors stay in the font of the character before.
+fn joinsPrevious(cp: u21) bool {
+    return switch (cp) {
+        0x0300...0x036F, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20FF, 0xFE20...0xFE2F => true,
+        0x200C, 0x200D, 0xFE00...0xFE0F, 0xE0100...0xE01EF => true,
+        else => false,
+    };
+}
+
 // Blink rounds ascent and descent to device pixels and puts half the leading, floored, above.
+fn boxMetrics(f: *const Fonts.Font, px: f32, line_height: ?f32) [2]f32 {
+    const k = px / f.upem;
+    const ascent = @round(f.ascent * k);
+    const descent = @round(f.descent * k);
+    const lh = line_height orelse ascent + descent + @round(f.line_gap * k);
+    const above = ascent + @floor((lh - (ascent + descent)) / 2);
+    return .{ above, lh - above };
+}
+
 fn makeRun(fonts: *Fonts, style: Style, sp: Span, start: u32, scale: f32) Run {
     const font = sp.font orelse style.font;
     const size = sp.size orelse style.size;
     const f = fonts.get(font);
     const px = size * scale;
     const k = px / f.upem;
-    const ascent = @round(f.ascent * k);
-    const descent = @round(f.descent * k);
-    const lh = switch (sp.line_height orelse style.line_height) {
-        .normal => ascent + descent + @round(f.line_gap * k),
+    const line_height: ?f32 = switch (sp.line_height orelse style.line_height) {
+        .normal => null,
         .px => |h| @round(h * scale * 64) / 64,
         .factor => |m| @round(m * size * scale * 64) / 64,
     };
-    const above = ascent + @floor((lh - (ascent + descent)) / 2);
+    const box = boxMetrics(f, px, line_height);
     return .{
         .text_start = start,
         .text_end = start,
@@ -276,8 +328,9 @@ fn makeRun(fonts: *Fonts, style: Style, sp: Span, start: u32, scale: f32) Run {
         .letter_spacing = sp.letter_spacing orelse style.letter_spacing,
         .color = sp.color,
         .space = f.space * k / scale,
-        .above = above,
-        .below = lh - above,
+        .above = box[0],
+        .below = box[1],
+        .normal = line_height == null,
     };
 }
 
@@ -389,26 +442,34 @@ fn addEllipsis(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, line: *Line
     line.glyph_end = self.glyphAt(end);
     line.text_end = end;
     self.glyphs.shrinkRetainingCapacity(line.glyph_end);
-    try self.glyphs.append(gpa, .{ .id = g.id, .cluster = std.math.maxInt(u32), .run = 0, .x = x, .advance = ew, .offset = .{ 0, 0 } });
+    try self.glyphs.append(gpa, .{ .id = g.id, .font = root.font, .cluster = std.math.maxInt(u32), .run = 0, .x = x, .advance = ew, .offset = .{ 0, 0 } });
     line.glyph_end += 1;
     line.width = x + ew - (if (line.glyph_start < self.glyphs.items.len) self.glyphs.items[line.glyph_start].x else 0);
 }
 
 /// A line box spans the paragraph's strut and every run with glyphs on the line, aligned at the
 /// baseline.
-fn verticalMetrics(self: *Layout) void {
+fn verticalMetrics(self: *Layout, fonts: *Fonts) void {
     const s = self.scale;
     const root = self.runs.items[0];
     var top: f32 = 0;
     for (self.lines.items) |*line| {
         var above = root.above;
         var below = root.below;
-        var seen: u32 = 0;
+        var seen_run: u32 = 0;
+        var seen_font = root.font;
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
-            if (g.run == seen) continue;
-            seen = g.run;
-            above = @max(above, self.runs.items[g.run].above);
-            below = @max(below, self.runs.items[g.run].below);
+            if (g.run == seen_run and g.font == seen_font) continue;
+            seen_run = g.run;
+            seen_font = g.font;
+            const run = self.runs.items[g.run];
+            above = @max(above, run.above);
+            below = @max(below, run.below);
+            if (run.normal and g.font != run.font) {
+                const box = boxMetrics(fonts.get(g.font), run.px, null);
+                above = @max(above, box[0]);
+                below = @max(below, box[1]);
+            }
         }
         line.top = top / s;
         line.baseline = (top + above) / s;
@@ -534,10 +595,10 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
                 const q = @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps;
                 const ix = @floor(q);
                 const sub: u8 = @intFromFloat((q - ix) * Fonts.subpixel_steps);
-                const tile = try fonts.glyph(atlas, run.font, g.id, run.px, sub, lum) orelse continue;
+                const tile = try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum) orelse continue;
                 try scene.addMask(gpa, .{ ix, y }, tile, fill);
             } else {
-                const tile = try fonts.glyph(atlas, run.font, g.id, run.px, 0, lum) orelse continue;
+                const tile = try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum) orelse continue;
                 const bounds: scene_mod.Bounds = .{
                     .x = lx + @as(f32, @floatFromInt(tile.origin[0])) / s,
                     .y = ly + @as(f32, @floatFromInt(tile.origin[1])) / s,
@@ -664,4 +725,35 @@ test "a larger span grows only its own line and wrapping crosses spans" {
     try testing.expectApproxEqAbs(@as(f32, 21), b.height, 1.0 / 64.0);
     try testing.expectEqual(@as(u32, 3), layout.glyphs.items[b.glyph_start].run);
     try testing.expectEqual(a.top + a.height + b.height, layout.lines.items[2].top);
+}
+
+test "characters a font lacks come from the fallback families" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    fonts.use_system = false;
+    const mono = try fonts.addFamily("JetBrains Mono", @import("bundled_fonts").jetbrains_mono);
+    try fonts.setFallbacks(fonts.get(font).family, &.{.{ .family = mono }});
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "a\u{2500}\u{2500}b", .{ .font = font }, .{});
+    const g = layout.glyphs.items;
+    try testing.expectEqual(@as(usize, 4), g.len);
+    try testing.expectEqual(font, g[0].font);
+    try testing.expect(g[1].font != font and g[1].id != 0);
+    try testing.expectEqual(g[1].font, g[2].font);
+    try testing.expectEqual(font, g[3].font);
+    try testing.expectEqual(@as(u32, 7), g[3].cluster);
+}
+
+test "the system supplies characters no family has" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "Zig \u{4E2D}\u{6587}", .{ .font = font, .size = 16 }, .{});
+    const cjk = layout.glyphs.items[layout.glyphs.items.len - 1];
+    if (cjk.font == font) return error.SkipZigTest;
+    try testing.expect(cjk.id != 0);
+    try testing.expectEqual(cjk.font, layout.glyphs.items[layout.glyphs.items.len - 2].font);
+    try testing.expect(layout.lines.items[0].height >= 16);
 }
