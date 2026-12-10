@@ -5,12 +5,15 @@ pub const scene = @import("scene");
 pub const platform = @import("platform");
 pub const render = @import("render");
 pub const text = @import("text");
+pub const style = @import("style");
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;
 pub const Easing = anim.Easing;
 pub const Signal = reactive.Signal;
 pub const Derived = reactive.Derived;
+pub const Style = style.Style;
+pub const Theme = style.Theme;
 
 test {
     _ = core;
@@ -18,4 +21,5 @@ test {
     _ = reactive;
     _ = scene;
     _ = text;
+    _ = style;
 }

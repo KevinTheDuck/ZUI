@@ -1,0 +1,163 @@
+//! A set of CSS properties, each optional, so styles merge property by property. Classes are
+//! `const` styles. An element's style is, as CSS specificity orders it: its classes in order,
+//! then their variants for the states it is in (`.btn:hover` beats a later class's base), then
+//! its own style and own variants, as inline style beats class rules.
+
+const std = @import("std");
+const v = @import("values.zig");
+
+const Style = @This();
+
+display: ?v.Display = null,
+position: ?v.Position = null,
+inset: v.Edges(v.Len) = .{},
+z: ?i16 = null,
+
+width: ?v.Len = null,
+height: ?v.Len = null,
+min_width: ?v.Len = null,
+min_height: ?v.Len = null,
+max_width: ?v.Len = null,
+max_height: ?v.Len = null,
+padding: v.Edges(v.Len) = .{},
+margin: v.Edges(v.Len) = .{},
+
+flex_direction: ?v.FlexDirection = null,
+flex_wrap: ?v.FlexWrap = null,
+flex_grow: ?f32 = null,
+flex_shrink: ?f32 = null,
+flex_basis: ?v.Len = null,
+order: ?i16 = null,
+align_items: ?v.Align = null,
+align_self: ?v.Align = null,
+align_content: ?v.Justify = null,
+justify_content: ?v.Justify = null,
+justify_items: ?v.Align = null,
+justify_self: ?v.Align = null,
+/// Both gaps; `row_gap` and `column_gap` override one.
+gap: ?v.Len = null,
+row_gap: ?v.Len = null,
+column_gap: ?v.Len = null,
+grid_template_columns: ?[]const v.Track = null,
+grid_template_rows: ?[]const v.Track = null,
+grid_column: ?v.Place = null,
+grid_row: ?v.Place = null,
+
+/// Both axes; `overflow_x` and `overflow_y` override one.
+overflow: ?v.Overflow = null,
+overflow_x: ?v.Overflow = null,
+overflow_y: ?v.Overflow = null,
+
+background: ?[]const v.Paint = null,
+border: v.Border = .{},
+radius: v.Corners(v.Len) = .{},
+shadow: ?v.Shadows = null,
+opacity: ?f32 = null,
+transform: ?v.Transform = null,
+backdrop_blur: ?f32 = null,
+
+font: ?v.FontRef = null,
+font_size: ?v.Len = null,
+weight: ?u16 = null,
+color: ?v.ColorRef = null,
+line_height: ?v.LineHeight = null,
+letter_spacing: ?v.Len = null,
+text_align: ?v.TextAlign = null,
+white_space: ?v.WhiteSpace = null,
+text_overflow: ?v.TextOverflow = null,
+line_clamp: ?u8 = null,
+text_transform: ?v.TextTransform = null,
+
+cursor: ?v.Cursor = null,
+pointer_events: ?bool = null,
+user_select: ?bool = null,
+transition: ?[]const v.Transition = null,
+
+hover: ?*const Style = null,
+focus_visible: ?*const Style = null,
+selected: ?*const Style = null,
+active: ?*const Style = null,
+disabled: ?*const Style = null,
+
+/// The states an element can be in; variants apply in this order, so `disabled` wins.
+pub const States = packed struct(u8) {
+    hover: bool = false,
+    focus_visible: bool = false,
+    selected: bool = false,
+    active: bool = false,
+    disabled: bool = false,
+    _: u3 = 0,
+};
+
+const variants = [_][]const u8{ "hover", "focus_visible", "selected", "active", "disabled" };
+
+/// Sets every property `src` sets.
+pub fn merge(dst: *Style, src: *const Style) void {
+    inline for (@typeInfo(Style).@"struct".field_names) |name| {
+        if (comptime isVariant(name)) continue;
+        mergeField(@FieldType(Style, name), &@field(dst, name), &@field(src, name));
+    }
+}
+
+fn mergeField(comptime F: type, dst: *F, src: *const F) void {
+    switch (@typeInfo(F)) {
+        .optional => if (src.*) |x| {
+            dst.* = x;
+        },
+        .@"struct" => inline for (@typeInfo(F).@"struct".field_names) |name| {
+            mergeField(@FieldType(F, name), &@field(dst, name), &@field(src, name));
+        },
+        else => @compileError("style properties are optional: " ++ @typeName(F)),
+    }
+}
+
+fn isVariant(name: []const u8) bool {
+    for (variants) |x| if (std.mem.eql(u8, x, name)) return true;
+    return false;
+}
+
+/// The cascaded style of an element with these classes and own style, in these states.
+pub fn cascade(classes: []const Style, own: ?*const Style, states: States) Style {
+    var out: Style = .{};
+    for (classes) |*c| out.merge(c);
+    for (classes) |*c| out.mergeVariants(c, states);
+    if (own) |s| {
+        out.merge(s);
+        out.mergeVariants(s, states);
+    }
+    return out;
+}
+
+fn mergeVariants(self: *Style, s: *const Style, states: States) void {
+    inline for (variants) |name| {
+        if (@field(states, name)) {
+            if (@field(s, name)) |variant| self.merge(variant);
+        }
+    }
+}
+
+test "classes merge in order, variants on top, own style last" {
+    const btn: Style = .{
+        .height = .px(36),
+        .padding = .xy(.px(14), .zero),
+        .opacity = 1,
+        .hover = &.{ .opacity = 0.8 },
+        .disabled = &.{ .opacity = 0.45 },
+    };
+    const sm: Style = .{ .height = .px(30), .opacity = 0.9 };
+    var s = cascade(&.{ btn, sm }, null, .{});
+    try std.testing.expectEqual(@as(f32, 30), s.height.?.calc.px);
+    try std.testing.expectEqual(@as(f32, 0.9), s.opacity.?);
+    try std.testing.expectEqual(@as(f32, 14), s.padding.left.?.calc.px);
+
+    s = cascade(&.{ btn, sm }, null, .{ .hover = true });
+    try std.testing.expectEqual(@as(f32, 0.8), s.opacity.?);
+    s = cascade(&.{ btn, sm }, null, .{ .hover = true, .disabled = true });
+    try std.testing.expectEqual(@as(f32, 0.45), s.opacity.?);
+
+    const own: Style = .{ .padding = .{ .top = .px(2) }, .opacity = 0.5 };
+    s = cascade(&.{btn}, &own, .{ .hover = true });
+    try std.testing.expectEqual(@as(f32, 0.5), s.opacity.?);
+    try std.testing.expectEqual(@as(f32, 2), s.padding.top.?.calc.px);
+    try std.testing.expectEqual(@as(f32, 14), s.padding.right.?.calc.px);
+}

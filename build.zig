@@ -17,6 +17,7 @@ const features = [_]Feature{
     .{ .name = "platform", .sdl = true },
     .{ .name = "render", .deps = &.{ "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
+    .{ .name = "style", .deps = &.{ "core", "anim", "text" } },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";

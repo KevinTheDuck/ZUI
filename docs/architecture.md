@@ -30,9 +30,10 @@ running visible animation, a window resize, or an async result. Idle windows cos
    dirty and schedules a frame.
 3. **Render.** Dirty views run `render`, which returns an element tree allocated in the frame
    arena. Clean views reuse their previous subtree, layout and scene range (view caching).
-4. **Style.** Each element's style is resolved: classes in order, then inline style, then the
-   active state variant (`hover`, `active`, `focus_visible`, `disabled`, `selected`), with token
-   references looked up in the current `Theme`. If a resolved value differs from last frame and
+4. **Style.** Each element's style is resolved as CSS specificity orders it: classes in order,
+   then their variants for the states the element is in (`hover`, `focus_visible`, `selected`,
+   `active`, `disabled`), then its own style and own variants, with token references looked up
+   in the current `Theme`. If a resolved value differs from last frame and
    the element has a `transition` for that property, the animation system takes over the value.
 5. **Layout.** Only subtrees whose inputs changed are laid out again (per-node cache keyed by
    style hash and constraints, as in Taffy). Text is measured through the line layout cache.
@@ -138,11 +139,18 @@ pub const Style = struct {
 
 - **Lengths** are `px`, `d` (px × density, for `calc(Npx * var(--d))`), `em` (× font size),
   `pct`, `fr`, `auto`, and `min/max` of two lengths. Resolved at style time.
-- **Colors and paints** reference theme tokens (`.token(.panel)`) or literal colors;
-  `color-mix` is computed when the theme is built, so painting never mixes colors.
+- **Colors and paints** reference theme tokens or literal colors; `color-mix()` and
+  `currentColor` are resolved with the computed style, so painting never mixes colors.
 - **Classes** are `const` styles, composed in order: `.class = &.{ cls.btn, cls.sm }`.
-- **Theme** is a struct of tokens (colors, syntax colors, fonts, sizes, radii, easings, shadow
-  sets, background layers). A theme change swaps the struct and re-renders once.
+- **Tokens** are typed indices (`ColorToken`, `LenToken`, `EaseToken`, `FontToken`,
+  `ShadowToken`, `PaintToken`) that the app names, one per CSS custom property; the generated
+  styles refer to them (`.{ .token = tok.panel_2 }`).
+- **Theme** holds the tokens' values, composed by the app from parts that switch on their own:
+  a palette per pack and mode, radii per corner setting, sizes per font-size setting, and the
+  density factor. A theme change swaps the struct and re-renders once.
+- **Computed style** (`Computed.compute`) turns a cascaded style into values: tokens looked up,
+  em, density and viewport units in pixels, inherited properties taken from the parent;
+  percentages stay for layout. Paints, shadows and grid tracks go to the frame arena.
 - **The cascade is local.** There are no descendant selectors at runtime. The web app's
   descendant rules (`.app[data-theme=light] .x`, `.strip.open .label`) become either theme
   data or explicit props passed to children. This keeps style resolution O(own classes).

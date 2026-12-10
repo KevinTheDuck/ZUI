@@ -1,0 +1,425 @@
+//! An element's style with every value known except what layout decides: tokens looked up, em,
+//! density and viewport units turned into pixels, colors mixed, and inherited properties taken
+//! from the parent, as CSS computes values. Percentages stay as such for layout.
+
+const std = @import("std");
+const core = @import("core");
+const text = @import("text");
+const v = @import("values.zig");
+const Style = @import("Style.zig");
+const Theme = @import("Theme.zig");
+const Color = core.Color;
+const Length = v.Length;
+
+const Computed = @This();
+
+display: v.Display = .block,
+position: v.Position = .static,
+inset: Sides(Length) = .all(.auto_),
+z: ?i16 = null,
+
+width: Length = .auto_,
+height: Length = .auto_,
+/// Auto: a flex item's content-based minimum.
+min_width: Length = .auto_,
+min_height: Length = .auto_,
+/// Auto: none.
+max_width: Length = .auto_,
+max_height: Length = .auto_,
+padding: Sides(Length) = .all(.zero),
+margin: Sides(Length) = .all(.zero),
+border: Sides(f32) = .all(0),
+
+flex_direction: v.FlexDirection = .row,
+flex_wrap: v.FlexWrap = .nowrap,
+flex_grow: f32 = 0,
+flex_shrink: f32 = 1,
+flex_basis: Length = .auto_,
+order: i16 = 0,
+align_items: v.Align = .stretch,
+align_self: v.Align = .auto,
+align_content: v.Justify = .stretch,
+justify_content: v.Justify = .start,
+justify_items: v.Align = .stretch,
+justify_self: v.Align = .auto,
+row_gap: Length = .zero,
+column_gap: Length = .zero,
+grid_template_columns: []const Track = &.{},
+grid_template_rows: []const Track = &.{},
+grid_column: v.Place = .{},
+grid_row: v.Place = .{},
+
+overflow_x: v.Overflow = .visible,
+overflow_y: v.Overflow = .visible,
+
+background: []const Fill = &.{},
+border_color: Color = .transparent,
+/// Top-left, top-right, bottom-right, bottom-left; percentages of the box.
+radius: [4]Length = @splat(.zero),
+shadows: []const Shadow = &.{},
+opacity: f32 = 1,
+transform: Transform = .{},
+backdrop_blur: f32 = 0,
+transitions: []const v.Transition = &.{},
+
+// Inherited.
+font: []const []const u8 = &.{},
+font_size: f32 = 16,
+weight: u16 = 400,
+color: Color = .black,
+line_height: text.Layout.LineHeight = .normal,
+letter_spacing: f32 = 0,
+text_align: v.TextAlign = .start,
+white_space: v.WhiteSpace = .normal,
+text_transform: v.TextTransform = .none,
+cursor: v.Cursor = .default,
+pointer_events: bool = true,
+user_select: bool = true,
+
+text_overflow: v.TextOverflow = .clip,
+line_clamp: u8 = 0,
+
+pub fn Sides(comptime T: type) type {
+    return struct {
+        top: T,
+        right: T,
+        bottom: T,
+        left: T,
+
+        pub fn all(x: T) @This() {
+            return .{ .top = x, .right = x, .bottom = x, .left = x };
+        }
+    };
+}
+
+pub const ColorStop = struct { color: Color, at: ?Length };
+
+pub const Fill = union(enum) {
+    solid: Color,
+    linear: struct { deg: f32, stops: []const ColorStop, repeating: bool },
+    radial: struct { circle: bool, size: ?[2]Length, at: [2]Length, stops: []const ColorStop, repeating: bool },
+};
+
+pub const Shadow = struct { x: f32, y: f32, blur: f32, spread: f32, color: Color, inset: bool };
+
+pub const Transform = struct {
+    x: Length = .zero,
+    y: Length = .zero,
+    sx: f32 = 1,
+    sy: f32 = 1,
+    deg: f32 = 0,
+
+    pub fn isIdentity(t: Transform) bool {
+        return t.x.px == 0 and t.x.pct == 0 and t.y.px == 0 and t.y.pct == 0 and t.sx == 1 and t.sy == 1 and t.deg == 0;
+    }
+};
+
+pub const Sizing = union(enum) { len: Length, fr: f32, auto, min_content, max_content };
+
+pub const Track = union(enum) {
+    len: Length,
+    fr: f32,
+    auto,
+    min_content,
+    max_content,
+    minmax: struct { min: Sizing, max: Sizing },
+};
+
+pub const Context = struct {
+    theme: *const Theme,
+    /// Holds the computed paints, shadows and tracks: the frame arena.
+    arena: std.mem.Allocator,
+    /// The window's logical size, for `vw` and `vh`.
+    viewport: [2]f32,
+};
+
+pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{OutOfMemory}!Computed {
+    var c: Computed = .{};
+    if (parent) |p| {
+        c.font = p.font;
+        c.font_size = p.font_size;
+        c.weight = p.weight;
+        c.color = p.color;
+        c.line_height = p.line_height;
+        c.letter_spacing = p.letter_spacing;
+        c.text_align = p.text_align;
+        c.white_space = p.white_space;
+        c.text_transform = p.text_transform;
+        c.cursor = p.cursor;
+        c.pointer_events = p.pointer_events;
+        c.user_select = p.user_select;
+    }
+    const parent_size = c.font_size;
+    if (s.font_size) |fs| c.font_size = fontSize(fs, parent_size, cx);
+    const em = c.font_size;
+    if (s.font) |f| c.font = switch (f) {
+        .token => |t| cx.theme.font(t),
+        .stack => |stack| stack,
+    };
+    if (s.weight) |w| c.weight = w;
+    // `currentColor` in `color` is the inherited color.
+    if (s.color) |col| c.color = resolveColor(col, c.color, cx.theme);
+    if (s.line_height) |lh| c.line_height = switch (lh) {
+        .normal => .normal,
+        .factor => |f| .{ .factor = f },
+        .len => |l| .{ .px = length(l, em, cx).of(em) },
+    };
+    if (s.letter_spacing) |l| c.letter_spacing = length(l, em, cx).px;
+    set(&c.text_align, s.text_align);
+    set(&c.white_space, s.white_space);
+    set(&c.text_transform, s.text_transform);
+    set(&c.cursor, s.cursor);
+    set(&c.pointer_events, s.pointer_events);
+    set(&c.user_select, s.user_select);
+    set(&c.text_overflow, s.text_overflow);
+    set(&c.line_clamp, s.line_clamp);
+
+    set(&c.display, s.display);
+    set(&c.position, s.position);
+    set(&c.z, s.z);
+    c.inset = sides(s.inset, c.inset, em, cx);
+    inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "flex_basis" }) |name| {
+        if (@field(s, name)) |l| @field(c, name) = length(l, em, cx);
+    }
+    c.padding = sides(s.padding, c.padding, em, cx);
+    c.margin = sides(s.margin, c.margin, em, cx);
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (@field(s.border.width, side)) |w| @field(c.border, side) = w;
+    }
+
+    set(&c.flex_direction, s.flex_direction);
+    set(&c.flex_wrap, s.flex_wrap);
+    set(&c.flex_grow, s.flex_grow);
+    set(&c.flex_shrink, s.flex_shrink);
+    set(&c.order, s.order);
+    set(&c.align_items, s.align_items);
+    set(&c.align_self, s.align_self);
+    set(&c.align_content, s.align_content);
+    set(&c.justify_content, s.justify_content);
+    set(&c.justify_items, s.justify_items);
+    set(&c.justify_self, s.justify_self);
+    if (s.row_gap orelse s.gap) |g| c.row_gap = length(g, em, cx);
+    if (s.column_gap orelse s.gap) |g| c.column_gap = length(g, em, cx);
+    if (s.grid_template_columns) |t| c.grid_template_columns = try tracks(t, em, cx);
+    if (s.grid_template_rows) |t| c.grid_template_rows = try tracks(t, em, cx);
+    set(&c.grid_column, s.grid_column);
+    set(&c.grid_row, s.grid_row);
+
+    if (s.overflow_x orelse s.overflow) |o| c.overflow_x = o;
+    if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;
+
+    if (s.background) |layers| c.background = try fillList(layers, c.color, em, cx);
+    if (s.border.color) |col| c.border_color = resolveColor(col, c.color, cx.theme);
+    inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }, 0..) |corner, i| {
+        if (@field(s.radius, corner)) |l| c.radius[i] = length(l, em, cx);
+    }
+    if (s.shadow) |sh| c.shadows = try shadowList(switch (sh) {
+        .list => |l| l,
+        .token => |t| cx.theme.shadow(t),
+    }, c.color, cx);
+    set(&c.opacity, s.opacity);
+    if (s.transform) |t| c.transform = .{ .x = length(t.x, em, cx), .y = length(t.y, em, cx), .sx = t.sx, .sy = t.sy, .deg = t.deg };
+    set(&c.backdrop_blur, s.backdrop_blur);
+    set(&c.transitions, s.transition);
+    return c;
+}
+
+fn set(dst: anytype, src: anytype) void {
+    if (src) |x| dst.* = x;
+}
+
+pub fn length(l: v.Len, em: f32, cx: Context) Length {
+    return switch (l) {
+        .auto => .auto_,
+        .calc => |c| .{
+            .px = c.px + c.d * cx.theme.density + c.em * em + c.vw * cx.viewport[0] / 100 +
+                c.vh * cx.viewport[1] / 100 + if (c.token) |t| cx.theme.length(t) else 0,
+            .pct = c.pct,
+        },
+    };
+}
+
+/// `font-size` takes em and % of the parent's size.
+fn fontSize(l: v.Len, parent: f32, cx: Context) f32 {
+    const r = length(l, parent, cx);
+    return if (r.auto) parent else r.of(parent);
+}
+
+fn sides(e: v.Edges(v.Len), base: Sides(Length), em: f32, cx: Context) Sides(Length) {
+    var out = base;
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (@field(e, side)) |l| @field(out, side) = length(l, em, cx);
+    }
+    return out;
+}
+
+/// A color reference against the theme, with `current` as `currentColor`.
+pub fn resolveColor(ref: v.ColorRef, current: Color, theme: *const Theme) Color {
+    return switch (ref) {
+        .color => |c| c,
+        .token => |t| theme.color(t),
+        .current => current,
+        .mix => |m| mix(m, current, theme),
+    };
+}
+
+/// CSS Color 5 `color-mix()`: percentages that sum under 100% scale the alpha.
+fn mix(m: *const v.Mix, current: Color, theme: *const Theme) Color {
+    const a = resolveColor(m.a, current, theme);
+    const b = resolveColor(m.b, current, theme);
+    const pb = m.b_pct orelse 100 - m.a_pct;
+    const sum = m.a_pct + pb;
+    if (sum <= 0) return .transparent;
+    var out = Color.mix(a, m.a_pct / sum, b);
+    if (sum < 100) out.a *= sum / 100;
+    return out;
+}
+
+fn fillList(layers: []const v.Paint, current: Color, em: f32, cx: Context) error{OutOfMemory}![]const Fill {
+    var n: usize = 0;
+    for (layers) |p| n += if (p == .token) cx.theme.paint(p.token).len else 1;
+    const out = try cx.arena.alloc(Fill, n);
+    var i: usize = 0;
+    for (layers) |p| {
+        const expanded: []const v.Paint = if (p == .token) cx.theme.paint(p.token) else (&p)[0..1];
+        for (expanded) |q| {
+            out[i] = try fill(q, current, em, cx);
+            i += 1;
+        }
+    }
+    return out;
+}
+
+fn fill(p: v.Paint, current: Color, em: f32, cx: Context) error{OutOfMemory}!Fill {
+    return switch (p) {
+        .solid => |c| .{ .solid = resolveColor(c, current, cx.theme) },
+        .linear => |g| .{ .linear = .{ .deg = g.deg, .stops = try stops(g.stops, current, em, cx), .repeating = g.repeating } },
+        .radial => |g| .{ .radial = .{
+            .circle = g.circle,
+            .size = if (g.size) |sz| .{ length(sz[0], em, cx), length(sz[1], em, cx) } else null,
+            .at = .{ length(g.at[0], em, cx), length(g.at[1], em, cx) },
+            .stops = try stops(g.stops, current, em, cx),
+            .repeating = g.repeating,
+        } },
+        // Tokens are expanded by `fillList`; a token inside a token's paints is not.
+        .token => .{ .solid = .transparent },
+    };
+}
+
+fn stops(list: []const v.Stop, current: Color, em: f32, cx: Context) error{OutOfMemory}![]const ColorStop {
+    const out = try cx.arena.alloc(ColorStop, list.len);
+    for (list, out) |s, *o| o.* = .{
+        .color = resolveColor(s.color, current, cx.theme),
+        .at = if (s.at) |at| length(at, em, cx) else null,
+    };
+    return out;
+}
+
+fn shadowList(list: []const v.Shadow, current: Color, cx: Context) error{OutOfMemory}![]const Shadow {
+    const out = try cx.arena.alloc(Shadow, list.len);
+    for (list, out) |s, *o| o.* = .{
+        .x = s.x,
+        .y = s.y,
+        .blur = s.blur,
+        .spread = s.spread,
+        .color = resolveColor(s.color, current, cx.theme),
+        .inset = s.inset,
+    };
+    return out;
+}
+
+fn sizing(s: v.Track.Sizing, em: f32, cx: Context) Sizing {
+    return switch (s) {
+        .len => |l| .{ .len = length(l, em, cx) },
+        .fr => |f| .{ .fr = f },
+        .auto => .auto,
+        .min_content => .min_content,
+        .max_content => .max_content,
+    };
+}
+
+fn tracks(list: []const v.Track, em: f32, cx: Context) error{OutOfMemory}![]const Track {
+    const out = try cx.arena.alloc(Track, list.len);
+    for (list, out) |t, *o| o.* = switch (t) {
+        .len => |l| .{ .len = length(l, em, cx) },
+        .fr => |f| .{ .fr = f },
+        .auto => .auto,
+        .min_content => .min_content,
+        .max_content => .max_content,
+        .minmax => |m| .{ .minmax = .{ .min = sizing(m.min, em, cx), .max = sizing(m.max, em, cx) } },
+    };
+    return out;
+}
+
+const testing = std.testing;
+
+const Tok = struct {
+    const panel: v.ColorToken = @fromBackingInt(@intCast(0));
+    const accent: v.ColorToken = @fromBackingInt(@intCast(1));
+    const r_md: v.LenToken = @fromBackingInt(@intCast(0));
+    const fs: v.LenToken = @fromBackingInt(@intCast(1));
+    const ui: v.FontToken = @fromBackingInt(@intCast(0));
+};
+
+const test_theme: Theme = .{
+    .colors = &.{ .hex("#1b1b1b"), .hex("#ffffff") },
+    .lengths = &.{ 10, 14 },
+    .fonts = &.{&.{ "Outfit", "sans-serif" }},
+    .density = 0.78,
+};
+
+test "lengths resolve tokens, density, em and keep percentages" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const cx: Context = .{ .theme = &test_theme, .arena = arena.allocator(), .viewport = .{ 1000, 800 } };
+    const root = try compute(&.{ .font = .{ .token = Tok.ui }, .font_size = .token(Tok.fs), .color = .{ .token = Tok.accent } }, null, cx);
+    try testing.expectEqual(@as(f32, 14), root.font_size);
+    try testing.expectEqualStrings("Outfit", root.font[0]);
+
+    const btn = try compute(&.{
+        .height = .d(36),
+        .padding = .xy(.d(14), .zero),
+        .font_size = .em(0.93),
+        .radius = .all(.token(Tok.r_md)),
+        .width = Len.pct(100).plus(.px(-32)),
+        .max_width = .vw(50),
+        .letter_spacing = .em(0.1),
+    }, &root, cx);
+    try testing.expectApproxEqAbs(@as(f32, 28.08), btn.height.px, 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 10.92), btn.padding.left.px, 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 13.02), btn.font_size, 1e-4);
+    try testing.expectEqual(@as(f32, 10), btn.radius[2].px);
+    try testing.expectEqual(@as(f32, 100), btn.width.pct);
+    try testing.expectEqual(@as(f32, -32), btn.width.px);
+    try testing.expectEqual(@as(f32, 500), btn.max_width.px);
+    // em in other properties is the element's own font size.
+    try testing.expectApproxEqAbs(@as(f32, 1.302), btn.letter_spacing, 1e-4);
+    // Inherited.
+    try testing.expectEqualStrings("Outfit", btn.font[0]);
+    try testing.expect(btn.color.eql8(.white));
+}
+
+const Len = v.Len;
+
+test "color-mix mixes premultiplied, and percentages under 100% scale alpha" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const cx: Context = .{ .theme = &test_theme, .arena = arena.allocator(), .viewport = .{ 0, 0 } };
+    const c = try compute(&.{
+        .color = .{ .token = Tok.panel },
+        .background = &.{
+            .color(.mixed(.{ .token = Tok.accent }, 30, .transparent)),
+            .color(.{ .mix = &.{ .a = .{ .token = Tok.panel }, .a_pct = 88, .b = .{ .token = Tok.accent }, .b_pct = 5 } }),
+            .color(.current),
+        },
+        .shadow = .{ .list = &.{.{ .y = 14, .blur = 34, .color = .current }} },
+    }, null, cx);
+    // White at 30% over transparent keeps white, at 30% alpha.
+    try testing.expect(c.background[0].solid.eql8(Color.white.withAlpha(0.3)));
+    const m = c.background[1].solid;
+    try testing.expectApproxEqAbs(@as(f32, 0.93), m.a, 1e-5);
+    const want: f32 = (27.0 / 255.0) * (88.0 / 93.0) + 5.0 / 93.0;
+    try testing.expectApproxEqAbs(want, m.r, 1e-5);
+    try testing.expect(c.background[2].solid.eql8(.hex("#1b1b1b")));
+    try testing.expect(c.shadows[0].color.eql8(.hex("#1b1b1b")));
+}

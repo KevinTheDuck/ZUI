@@ -1,0 +1,342 @@
+//! The values a `Style` holds: CSS lengths, colors, paints, shadows, transforms, transitions and
+//! the keyword properties, with references to theme tokens where the CSS used `var()`.
+
+const std = @import("std");
+const core = @import("core");
+const anim = @import("anim");
+const text = @import("text");
+const Color = core.Color;
+
+/// Theme tokens, one index space per kind; an app names them (`pub const panel_2: ColorToken =
+/// @enumFromInt(3)`) and its `Theme` holds their values.
+pub const ColorToken = enum(u16) { _ };
+pub const LenToken = enum(u16) { _ };
+pub const EaseToken = enum(u16) { _ };
+pub const FontToken = enum(u16) { _ };
+pub const ShadowToken = enum(u16) { _ };
+pub const PaintToken = enum(u16) { _ };
+
+/// A CSS length: a `calc()` sum of px, density-scaled px (`calc(Npx * var(--d))`), em, % and
+/// viewport units, plus at most one length token.
+pub const Len = union(enum) {
+    auto,
+    calc: Calc,
+
+    pub const Calc = struct {
+        px: f32 = 0,
+        d: f32 = 0,
+        em: f32 = 0,
+        pct: f32 = 0,
+        vw: f32 = 0,
+        vh: f32 = 0,
+        token: ?LenToken = null,
+    };
+
+    pub const zero: Len = .{ .calc = .{} };
+
+    pub fn px(v: f32) Len {
+        return .{ .calc = .{ .px = v } };
+    }
+    pub fn d(v: f32) Len {
+        return .{ .calc = .{ .d = v } };
+    }
+    pub fn em(v: f32) Len {
+        return .{ .calc = .{ .em = v } };
+    }
+    pub fn pct(v: f32) Len {
+        return .{ .calc = .{ .pct = v } };
+    }
+    pub fn vw(v: f32) Len {
+        return .{ .calc = .{ .vw = v } };
+    }
+    pub fn vh(v: f32) Len {
+        return .{ .calc = .{ .vh = v } };
+    }
+    pub fn token(t: LenToken) Len {
+        return .{ .calc = .{ .token = t } };
+    }
+
+    pub fn plus(a: Len, b: Len) Len {
+        const x = a.calc;
+        const y = b.calc;
+        std.debug.assert(x.token == null or y.token == null);
+        return .{ .calc = .{
+            .px = x.px + y.px,
+            .d = x.d + y.d,
+            .em = x.em + y.em,
+            .pct = x.pct + y.pct,
+            .vw = x.vw + y.vw,
+            .vh = x.vh + y.vh,
+            .token = x.token orelse y.token,
+        } };
+    }
+};
+
+/// A computed length: px, plus a percentage of a size only layout knows.
+pub const Length = struct {
+    px: f32 = 0,
+    pct: f32 = 0,
+    auto: bool = false,
+
+    pub const auto_: Length = .{ .auto = true };
+    pub const zero: Length = .{};
+
+    /// The length against `basis`, the size percentages refer to.
+    pub fn of(self: Length, basis: f32) f32 {
+        return self.px + self.pct * basis / 100;
+    }
+
+    /// The length if it is known: not auto, and without a percentage of an unknown basis.
+    pub fn definite(self: Length, basis: ?f32) ?f32 {
+        if (self.auto) return null;
+        if (self.pct == 0) return self.px;
+        return if (basis) |b| self.of(b) else null;
+    }
+};
+
+pub const ColorRef = union(enum) {
+    color: Color,
+    token: ColorToken,
+    mix: *const Mix,
+    /// `currentColor`.
+    current,
+
+    pub const transparent: ColorRef = .{ .color = .transparent };
+
+    pub fn hex(comptime s: []const u8) ColorRef {
+        return .{ .color = .hex(s) };
+    }
+
+    pub fn of(c: Color) ColorRef {
+        return .{ .color = c };
+    }
+
+    /// `color-mix(in srgb, a p%, b)`.
+    pub fn mixed(comptime a: ColorRef, comptime p: f32, comptime b: ColorRef) ColorRef {
+        return .{ .mix = &.{ .a = a, .a_pct = p, .b = b } };
+    }
+};
+
+/// `color-mix(in srgb, a a_pct%, b b_pct%)`; without `b_pct`, b takes the rest.
+pub const Mix = struct {
+    a: ColorRef,
+    a_pct: f32,
+    b: ColorRef,
+    b_pct: ?f32 = null,
+};
+
+pub const Stop = struct {
+    color: ColorRef,
+    /// A length or percentage along the gradient line; null spaces stops evenly.
+    at: ?Len = null,
+};
+
+/// A background layer.
+pub const Paint = union(enum) {
+    solid: ColorRef,
+    linear: Linear,
+    radial: Radial,
+    token: PaintToken,
+
+    pub const Linear = struct {
+        /// CSS angle: 180 points down.
+        deg: f32 = 180,
+        stops: []const Stop,
+        repeating: bool = false,
+    };
+
+    pub const Radial = struct {
+        circle: bool = false,
+        /// Radii; null reaches the farthest corner.
+        size: ?[2]Len = null,
+        at: [2]Len = .{ .pct(50), .pct(50) },
+        stops: []const Stop,
+        repeating: bool = false,
+    };
+
+    pub fn color(c: ColorRef) Paint {
+        return .{ .solid = c };
+    }
+};
+
+pub const Shadow = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    blur: f32 = 0,
+    spread: f32 = 0,
+    color: ColorRef,
+    inset: bool = false,
+};
+
+pub const Shadows = union(enum) {
+    list: []const Shadow,
+    token: ShadowToken,
+
+    pub const none: Shadows = .{ .list = &.{} };
+};
+
+pub const FontRef = union(enum) {
+    token: FontToken,
+    /// Family names in `font-family` order.
+    stack: []const []const u8,
+};
+
+pub const EaseRef = union(enum) {
+    easing: anim.Easing,
+    token: EaseToken,
+};
+
+/// CSS `transform` as B2Course writes it: `translate(x, y) scale(sx, sy) rotate(deg)`, applied
+/// in that order around the box's center.
+pub const Transform = struct {
+    x: Len = .zero,
+    y: Len = .zero,
+    sx: f32 = 1,
+    sy: f32 = 1,
+    deg: f32 = 0,
+
+    pub const identity: Transform = .{};
+
+    pub fn translate(x: Len, y: Len) Transform {
+        return .{ .x = x, .y = y };
+    }
+    pub fn scale(s: f32) Transform {
+        return .{ .sx = s, .sy = s };
+    }
+    pub fn rotate(deg: f32) Transform {
+        return .{ .deg = deg };
+    }
+    pub fn scaled(t: Transform, s: f32) Transform {
+        var out = t;
+        out.sx = s;
+        out.sy = s;
+        return out;
+    }
+};
+
+pub const Transition = struct {
+    props: Props,
+    ms: f32,
+    delay_ms: f32 = 0,
+    /// Added once per sibling index (`transition-delay: calc(var(--i) * 32ms + 90ms)`).
+    delay_per_index_ms: f32 = 0,
+    ease: EaseRef = .{ .easing = .ease },
+
+    pub const Props = packed struct(u16) {
+        background: bool = false,
+        border: bool = false,
+        color: bool = false,
+        opacity: bool = false,
+        transform: bool = false,
+        shadow: bool = false,
+        width: bool = false,
+        height: bool = false,
+        inset: bool = false,
+        padding: bool = false,
+        margin: bool = false,
+        gap: bool = false,
+        radius: bool = false,
+        _: u3 = 0,
+
+        pub const all: Props = @bitCast(@as(u16, 0x1fff));
+    };
+};
+
+/// One side per field, each set on its own, so `padding-top` after `padding` overrides one side.
+pub fn Edges(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        top: ?T = null,
+        right: ?T = null,
+        bottom: ?T = null,
+        left: ?T = null,
+
+        pub fn all(v: T) Self {
+            return .{ .top = v, .right = v, .bottom = v, .left = v };
+        }
+        pub fn xy(x: T, y: T) Self {
+            return .{ .top = y, .right = x, .bottom = y, .left = x };
+        }
+        pub fn sides(top: T, right: T, bottom: T, left: T) Self {
+            return .{ .top = top, .right = right, .bottom = bottom, .left = left };
+        }
+    };
+}
+
+pub fn Corners(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        top_left: ?T = null,
+        top_right: ?T = null,
+        bottom_right: ?T = null,
+        bottom_left: ?T = null,
+
+        pub fn all(v: T) Self {
+            return .{ .top_left = v, .top_right = v, .bottom_right = v, .bottom_left = v };
+        }
+    };
+}
+
+pub const Border = struct {
+    width: Edges(f32) = .{},
+    color: ?ColorRef = null,
+
+    pub fn all(width: f32, color: ColorRef) Border {
+        return .{ .width = .all(width), .color = color };
+    }
+};
+
+pub const LineHeight = union(enum) {
+    normal,
+    factor: f32,
+    len: Len,
+};
+
+/// A grid track: `px`/`%`/`em` lengths, `fr`, `auto`, `min-content`, `max-content` and
+/// `minmax()`. `repeat()` is expanded where the style is written.
+pub const Track = union(enum) {
+    len: Len,
+    fr: f32,
+    auto,
+    min_content,
+    max_content,
+    minmax: struct { min: Sizing, max: Sizing },
+
+    pub const Sizing = union(enum) { len: Len, fr: f32, auto, min_content, max_content };
+
+    pub fn px(v: f32) Track {
+        return .{ .len = .px(v) };
+    }
+    pub fn fraction(v: f32) Track {
+        return .{ .fr = v };
+    }
+};
+
+/// `grid-column` / `grid-row`: a start line (1-based, 0 for auto placement) and a span.
+pub const Place = struct {
+    start: i16 = 0,
+    span: u16 = 1,
+};
+
+pub const Display = enum { block, inline_block, flex, inline_flex, grid, inline_grid, none };
+pub const Position = enum { static, relative, absolute, fixed, sticky };
+pub const Overflow = enum { visible, hidden, clip, auto, scroll };
+pub const FlexDirection = enum { row, row_reverse, column, column_reverse };
+pub const FlexWrap = enum { nowrap, wrap, wrap_reverse };
+/// `align-*` and `justify-items/self`; `auto` defers to the container, `normal` is stretch.
+pub const Align = enum { auto, start, end, center, stretch, baseline };
+pub const Justify = enum { start, end, center, space_between, space_around, space_evenly, stretch };
+pub const TextAlign = enum { start, left, center, right, end, justify };
+pub const TextOverflow = enum { clip, ellipsis };
+pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
+pub const WhiteSpace = text.Layout.WhiteSpace;
+pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize };
+
+test "calc lengths add per unit" {
+    const l: Len = Len.pct(-100).plus(.px(-14));
+    try std.testing.expectEqual(@as(f32, -100), l.calc.pct);
+    try std.testing.expectEqual(@as(f32, -14), l.calc.px);
+    const m: Length = .{ .px = -14, .pct = -100 };
+    try std.testing.expectEqual(@as(f32, -64), m.of(50));
+    try std.testing.expectEqual(null, m.definite(null));
+}
