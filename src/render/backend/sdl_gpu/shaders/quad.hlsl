@@ -10,6 +10,7 @@ struct Quad {
     float4 paint_geometry;
     uint4 paint; // kind | repeating flag, first stop, stop count, transform
     uint4 misc; // clip, opacity bits, order, unused
+    float4 tile; // offset, size; zero size for the padding box
 };
 
 struct Stop {
@@ -32,6 +33,7 @@ struct VsOut {
     nointerpolation float4 paint_geometry : TEXCOORD6;
     nointerpolation uint4 paint : TEXCOORD7;
     nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, unused
+    nointerpolation float4 tile : TEXCOORD10;
     nointerpolation float3 frame : TEXCOORD9;
 };
 
@@ -52,6 +54,7 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.paint_geometry = q.paint_geometry;
     o.paint = q.paint;
     o.extra = float4(px, asfloat(q.misc.y), asfloat(q.misc.x), 0.0);
+    o.tile = q.tile;
     o.frame = float3(scale, origin);
     return o;
 }
@@ -97,8 +100,8 @@ float4 ps_main(VsOut i) : SV_Target0 {
     float4 fill = i.background;
     if (i.paint.x != 0) {
         // CSS positions the image in the padding box and repeats it under the border.
-        float2 p = i.local - inner_bounds.xy;
-        float2 tile = max(inner_bounds.zw, 1e-3);
+        float2 p = i.local - inner_bounds.xy - i.tile.xy;
+        float2 tile = max(i.tile.z > 0.0 ? i.tile.zw : inner_bounds.zw, 1e-3);
         p -= floor(p / tile) * tile;
         float4 g = gradient(p, i.paint_geometry, i.paint.x, i.paint.y, i.paint.z);
         fill = g + fill * (1.0 - g.a);

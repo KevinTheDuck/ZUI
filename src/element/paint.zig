@@ -69,12 +69,14 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *con
                 filled = true;
             },
             else => |f| {
-                const g = try gradient(arena, f, pw, ph) orelse continue;
+                const tile = layerTile(c, i, pw, ph);
+                const g = try gradient(arena, f, tile[2], tile[3]) orelse continue;
                 if (pending.gradient != null) {
                     try sc.addQuad(gpa, b, pending);
                     pending = .{ .corner_radii = corners };
                 }
                 pending.gradient = g;
+                pending.tile = tile;
                 filled = true;
             },
         }
@@ -92,6 +94,26 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *con
         const s = c.shadows[i];
         if (s.inset) try sc.addShadow(gpa, shape, shadow(s));
     }
+}
+
+/// Layer `i`'s tile in a `pw` × `ph` padding box: `.{ x, y, w, h }`. A position percentage
+/// places the tile's own point at the box's, as CSS does.
+fn layerTile(c: *const Computed, i: usize, pw: f32, ph: f32) [4]f32 {
+    var w = pw;
+    var h = ph;
+    if (c.background_size.len > 0) {
+        const s = c.background_size[i % c.background_size.len];
+        if (!s[0].auto) w = s[0].of(pw);
+        if (!s[1].auto) h = s[1].of(ph);
+    }
+    var x: f32 = 0;
+    var y: f32 = 0;
+    if (c.background_position.len > 0) {
+        const p = c.background_position[i % c.background_position.len];
+        x = p[0].px + p[0].pct / 100 * (pw - w);
+        y = p[1].px + p[1].pct / 100 * (ph - h);
+    }
+    return .{ x, y, w, h };
 }
 
 /// The outline: a ring `offset` outside the border box whose corners follow the box's radii.

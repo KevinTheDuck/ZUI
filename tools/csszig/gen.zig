@@ -27,9 +27,12 @@ base: std.StringHashMapUnmanaged([]const u8) = .empty,
 derived: std.ArrayList(Derived) = .empty,
 variants: std.ArrayList(Variant) = .empty,
 classes: std.StringArrayHashMapUnmanaged(Class) = .empty,
+/// Rules for a class under root attributes (`.app[data-grid='on'] .bg-grid`), by class.
+rooted: std.StringArrayHashMapUnmanaged(std.ArrayList(Rooted)) = .empty,
 report: std.ArrayList(Entry) = .empty,
 files: std.ArrayList([]const u8) = .empty,
 translated: u32 = 0,
+next_rooted: u32 = 0,
 
 pub const Entry = struct {
     file: []const u8,
@@ -50,6 +53,12 @@ const Variant = struct {
     sets: std.ArrayList(struct { []const u8, []const u8 }) = .empty,
 };
 
+const Rooted = struct {
+    attrs: []const Attr,
+    order: u32,
+    fields: Fields = .empty,
+};
+
 const State = enum { base, hover, focus_visible, active, disabled };
 
 /// Field paths ("padding.top") and their Zig values, in the order they were set.
@@ -57,6 +66,8 @@ const Fields = std.StringArrayHashMapUnmanaged([]const u8);
 
 const Class = struct {
     states: std.EnumArray(State, Fields) = .initFill(.empty),
+    /// Rules under `@media`, by condition as Zig fields (".max_width = 1280").
+    media: std.StringArrayHashMapUnmanaged(Fields) = .empty,
 };
 
 pub fn init(arena: std.mem.Allocator, root: []const u8) error{OutOfMemory}!Gen {
@@ -186,11 +197,14 @@ pub fn addSheet(g: *Gen, sheet: css.Sheet) error{OutOfMemory}!void {
     try g.files.append(g.arena, sheet.file);
     for (sheet.skipped) |s| try g.note(sheet.file, s.line, s.prelude, "at-rule not translated");
     for (sheet.rules) |rule| {
+        var media: ?[]const u8 = null;
         if (rule.at) |at| {
-            try g.note(sheet.file, rule.line, try std.mem.join(g.arena, ", ", rule.selectors), try std.fmt.allocPrint(g.arena, "inside {s}", .{at}));
-            continue;
+            media = try mediaCondition(g.arena, at) orelse {
+                try g.note(sheet.file, rule.line, try std.mem.join(g.arena, ", ", rule.selectors), try std.fmt.allocPrint(g.arena, "inside {s}", .{at}));
+                continue;
+            };
         }
-        for (rule.selectors) |sel| try g.addRule(sheet.file, rule, sel);
+        for (rule.selectors) |sel| try g.addRule(sheet.file, rule, sel, media);
     }
 }
 
@@ -198,11 +212,28 @@ const Selector = union(enum) {
     root,
     variant: []const Attr,
     class: struct { name: []const u8, state: State },
+    /// A class under the root with these attributes.
+    rooted: struct { attrs: []const Attr, name: []const u8 },
     other: []const u8,
 };
 
 fn classify(g: *Gen, sel: []const u8) error{OutOfMemory}!Selector {
     if (sel.len == 0 or sel[0] != '.') return .{ .other = "not a class selector" };
+    if (std.mem.indexOfScalar(u8, sel, ' ')) |sp| {
+        const head = sel[0..sp];
+        const tail = std.mem.trim(u8, sel[sp + 1 ..], " ");
+        if (std.mem.indexOfAny(u8, tail, " >+~") == null) {
+            const h = try g.classify(head);
+            const t = try g.classify(tail);
+            const attrs: ?[]const Attr = switch (h) {
+                .variant => |a| a,
+                .root => &.{},
+                else => null,
+            };
+            if (attrs != null and t == .class and t.class.state == .base) return .{ .rooted = .{ .attrs = attrs.?, .name = t.class.name } };
+        }
+        return .{ .other = "descendant or sibling selector" };
+    }
     var names: std.ArrayList([]const u8) = .empty;
     var attrs: std.ArrayList(Attr) = .empty;
     var state: State = .base;
@@ -244,8 +275,32 @@ fn classify(g: *Gen, sel: []const u8) error{OutOfMemory}!Selector {
     return .{ .class = .{ .name = try std.mem.join(g.arena, ".", names.items), .state = state } };
 }
 
-fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8) error{OutOfMemory}!void {
+/// `@media` with width and height conditions joined by `and`, as `Style.Media` fields.
+fn mediaCondition(arena: std.mem.Allocator, at: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (!std.mem.startsWith(u8, at, "@media")) return null;
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitSequence(u8, std.mem.trim(u8, at["@media".len..], " "), " and ");
+    while (it.next()) |raw| {
+        const part = std.mem.trim(u8, raw, " ");
+        if (part.len < 2 or part[0] != '(' or part[part.len - 1] != ')') return null;
+        const colon = std.mem.indexOfScalar(u8, part, ':') orelse return null;
+        const feature = std.mem.trim(u8, part[1..colon], " ");
+        const value = std.mem.trim(u8, part[colon + 1 .. part.len - 1], " ");
+        if (!std.mem.endsWith(u8, value, "px")) return null;
+        const px = std.fmt.parseFloat(f32, value[0 .. value.len - 2]) catch return null;
+        const field = for ([_][]const u8{ "min-width", "max-width", "min-height", "max-height" }) |f| {
+            if (std.mem.eql(u8, f, feature)) break f;
+        } else return null;
+        try out.append(arena, try std.fmt.allocPrint(arena, ".{s}_{s} = {d}", .{ field[0..3], field[4..], px }));
+    }
+    if (out.items.len == 0) return null;
+    return try std.mem.join(arena, ", ", out.items);
+}
+
+fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8, media: ?[]const u8) error{OutOfMemory}!void {
     const kind = try g.classify(sel);
+    if (media != null and !(kind == .class and kind.class.state == .base))
+        return g.note(file, rule.line, sel, "only plain class rules inside @media");
     switch (kind) {
         .other => |why| return g.note(file, rule.line, sel, why),
         .variant => |attrs| {
@@ -265,25 +320,52 @@ fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8) error{Out
             };
             const entry = try g.classes.getOrPut(g.arena, name);
             if (!entry.found_existing) entry.value_ptr.* = .{};
-            const fields = entry.value_ptr.states.getPtr(state);
-            for (rule.decls) |d| {
-                if (std.mem.startsWith(u8, d.name, "--")) {
-                    try g.setToken(file, d, null);
-                    continue;
-                }
-                var cx = g.ctx();
-                var sets: std.ArrayList(Assign) = .empty;
-                property(&cx, &sets, d.name, d.value) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.Unsupported => {
-                        try g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s} {{ {s}: {s} }}", .{ sel, d.name, d.value }), cx.reason);
-                        continue;
-                    },
-                };
-                for (sets.items) |a| try fields.put(g.arena, a.path, a.value);
-                g.translated += 1;
-            }
+            const fields = if (media) |m| blk: {
+                const e = try entry.value_ptr.media.getOrPut(g.arena, m);
+                if (!e.found_existing) e.value_ptr.* = .empty;
+                break :blk e.value_ptr;
+            } else entry.value_ptr.states.getPtr(state);
+            try g.translate(file, sel, rule, fields);
         },
+        .rooted => |r| {
+            const entry = try g.rooted.getOrPut(g.arena, r.name);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            const list = entry.value_ptr;
+            const same = for (list.items) |*x| {
+                if (sameAttrs(x.attrs, r.attrs)) break x;
+            } else blk: {
+                try list.append(g.arena, .{ .attrs = r.attrs, .order = g.next_rooted });
+                g.next_rooted += 1;
+                break :blk &list.items[list.items.len - 1];
+            };
+            try g.translate(file, sel, rule, &same.fields);
+        },
+    }
+}
+
+fn sameAttrs(a: []const Attr, b: []const Attr) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, x.value, y.value)) return false;
+    return true;
+}
+
+fn translate(g: *Gen, file: []const u8, sel: []const u8, rule: css.Rule, fields: *Fields) error{OutOfMemory}!void {
+    for (rule.decls) |d| {
+        if (std.mem.startsWith(u8, d.name, "--")) {
+            try g.setToken(file, d, null);
+            continue;
+        }
+        var cx = g.ctx();
+        var sets: std.ArrayList(Assign) = .empty;
+        property(&cx, &sets, d.name, d.value) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unsupported => {
+                try g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s} {{ {s}: {s} }}", .{ sel, d.name, d.value }), cx.reason);
+                continue;
+            },
+        };
+        for (sets.items) |a| try fields.put(g.arena, a.path, a.value);
+        g.translated += 1;
     }
 }
 
@@ -440,6 +522,19 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         var layers: std.ArrayList([]const u8) = .empty;
         for (v) |layer| try layers.append(cx.arena, try values.paint(cx, layer));
         return set(cx, out, "background", try cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", layers.items)}));
+    }
+    if (is(name, "background-size") or is(name, "background-position")) {
+        const size = is(name, "background-size");
+        var layers: std.ArrayList([]const u8) = .empty;
+        for (v) |layer| {
+            if (layer.len == 0 or layer.len > 2) return cx.fail("{s} layer", .{name});
+            const x = if (size) try values.len(cx, layer[0]) else try values.position(cx, layer[0]);
+            const y = if (layer.len == 2)
+                (if (size) try values.len(cx, layer[1]) else try values.position(cx, layer[1]))
+            else if (size) ".auto" else ".pct(50)";
+            try layers.append(cx.arena, try cx.print(".{{ {s}, {s} }}", .{ x, y }));
+        }
+        return set(cx, out, if (size) "background_size" else "background_position", try cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", layers.items)}));
     }
     if (is(name, "border")) return border(cx, out, v, &.{ "top", "right", "bottom", "left" });
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
@@ -841,6 +936,7 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
         for (std.enums.values(State)) |s| {
             if (class.states.get(s).count() > 0) empty = false;
         }
+        if (class.media.count() > 0) empty = false;
         if (empty) continue;
         try w.print("    pub const {s}: Style = .{{\n", .{try zigName(g.arena, e.key_ptr.*)});
         try writeFields(g.arena, w, class.states.get(.base), 2);
@@ -849,6 +945,16 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
             if (f.count() == 0) continue;
             try w.print("        .{s} = &.{{\n", .{@tagName(s)});
             try writeFields(g.arena, w, f, 3);
+            try w.writeAll("        },\n");
+        }
+        if (class.media.count() > 0) {
+            try w.writeAll("        .media = &.{\n");
+            var mi = class.media.iterator();
+            while (mi.next()) |m| {
+                try w.print("            .{{ {s}, .style = &.{{\n", .{m.key_ptr.*});
+                try writeFields(g.arena, w, m.value_ptr.*, 4);
+                try w.writeAll("            } },\n");
+            }
             try w.writeAll("        },\n");
         }
         try w.writeAll("    };\n");
@@ -888,6 +994,11 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
     // The attributes and their values.
     var attrs: std.StringArrayHashMapUnmanaged(std.StringArrayHashMapUnmanaged(void)) = .empty;
     for (g.variants.items) |v| for (v.attrs) |a| {
+        const e = try attrs.getOrPut(g.arena, a.name);
+        if (!e.found_existing) e.value_ptr.* = .empty;
+        try e.value_ptr.put(g.arena, a.value, {});
+    };
+    for (g.rooted.values()) |list| for (list.items) |r| for (r.attrs) |a| {
         const e = try attrs.getOrPut(g.arena, a.name);
         if (!e.found_existing) e.value_ptr.* = .empty;
         try e.value_ptr.put(g.arena, a.value, {});
@@ -955,6 +1066,41 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
         try w.print("    c.lengths[@intFromEnum(tok.{s})] = {s};\n", .{ t.name, expr });
     }
     try w.writeAll("    return c;\n}\n\n/// The theme of a root without attributes.\npub const default = compose(.{});\n\n");
+
+    try w.writeAll("/// Styles from rules for a class under root attributes (`.app[data-grid='on'] .bg-grid`),\n/// merged for a root with `a`; add them after the class's own style.\npub const rooted = struct {\n");
+    var ri = g.rooted.iterator();
+    while (ri.next()) |e| {
+        const list = try g.arena.dupe(Rooted, e.value_ptr.items);
+        std.sort.insertion(Rooted, list, {}, struct {
+            fn lt(_: void, x: Rooted, y: Rooted) bool {
+                return if (x.attrs.len != y.attrs.len) x.attrs.len < y.attrs.len else x.order < y.order;
+            }
+        }.lt);
+        var any = false;
+        for (list) |r| if (r.fields.count() > 0) {
+            any = true;
+        };
+        if (!any) continue;
+        try w.print("    pub fn {s}(a: Attrs) Style {{\n        var s: Style = .{{}};\n", .{try zigName(g.arena, e.key_ptr.*)});
+        var used = false;
+        for (list) |r| {
+            if (r.fields.count() == 0) continue;
+            if (r.attrs.len == 0) {
+                try w.writeAll("        {\n");
+            } else {
+                used = true;
+                try w.writeAll("        if (");
+                for (r.attrs, 0..) |at, i| try w.print("{s}is(a.{s}, attr.{s}.{s})", .{ if (i > 0) " and " else "", try zigName(g.arena, at.name), try zigName(g.arena, at.name), try enumName(g.arena, at.value) });
+                try w.writeAll(") {\n");
+            }
+            try w.writeAll("            s.merge(comptime &Style{\n");
+            try writeFields(g.arena, w, r.fields, 4);
+            try w.writeAll("            });\n        }\n");
+        }
+        if (!used) try w.writeAll("        _ = a;\n");
+        try w.writeAll("        return s;\n    }\n");
+    }
+    try w.writeAll("};\n\n");
 }
 
 fn enumName(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
@@ -996,4 +1142,14 @@ pub fn writeReport(g: *Gen, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (e.file.len > 0) try w.print("{s}:{d}: ", .{ e.file, e.line });
         try w.print("{s} -- {s}\n", .{ e.what, e.reason });
     }
+}
+
+test "media conditions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings(".max_width = 1280", (try mediaCondition(a, "@media (max-width: 1280px)")).?);
+    try std.testing.expectEqualStrings(".min_width = 600, .max_height = 900", (try mediaCondition(a, "@media (min-width: 600px) and (max-height: 900px)")).?);
+    try std.testing.expectEqual(null, try mediaCondition(a, "@media (prefers-reduced-motion: reduce)"));
+    try std.testing.expectEqual(null, try mediaCondition(a, "@supports (display: grid)"));
 }

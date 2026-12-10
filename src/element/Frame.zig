@@ -117,18 +117,22 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
         states.active = got.active;
         states.focus_visible = got.focus_visible;
     }
-    const cascaded = style.Style.cascade(el.class, el.style, states);
+    const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
     el.computed = try style.Computed.compute(&cascaded, if (parent) |p| &p.computed else null, .{
         .theme = env.theme,
         .arena = env.arena,
         .viewport = env.viewport,
     });
+    if (el.kind == .icon) {
+        if (el.computed.width.auto) el.computed.width = .{ .px = el.icon_size };
+        if (el.computed.height.auto) el.computed.height = .{ .px = el.icon_size };
+    }
     el.lines = null;
     var measure: ?layout.Measure = null;
     if (el.kind == .text) {
         const m = try env.arena.create(TextMeasure);
         m.* = .{ .el = el, .env = env };
-        measure = .{ .ctx = m, .f = TextMeasure.measure };
+        measure = .{ .ctx = m, .f = TextMeasure.measure, .baseline = TextMeasure.baseline };
     }
     el.node = try self.tree.add(&el.computed, measure);
     var raw = el.first;
@@ -169,6 +173,15 @@ const TextMeasure = struct {
             else => error.MeasureFailed,
         };
         return .{ known[0] orelse layoutUnit(lines.width), known[1] orelse lines.height };
+    }
+
+    fn baseline(ctx: *anyopaque, width: f32) layout.Tree.Error!?f32 {
+        const m: *TextMeasure = @ptrCast(@alignCast(ctx));
+        const lines = textLayout(m.el, m.env, width) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.MeasureFailed,
+        };
+        return if (lines.lines.items.len > 0) lines.lines.items[0].baseline else null;
     }
 };
 
@@ -268,6 +281,23 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         try lines.drawAligned(env.fonts, sc, gpa, atlas, .{ el.bounds.x + pl, el.bounds.y + pt }, c.color, width, @"align");
     }
 
+    if (el.kind == .icon) if (el.icon) |ic| {
+        const border = paint_box.borderWidths(c, env.scale);
+        const pl = c.padding.left.of(b.w) + border.left;
+        const pt = c.padding.top.of(b.w) + border.top;
+        const content: scene.Bounds = .{
+            .x = b.x + pl,
+            .y = b.y + pt,
+            .w = b.w - pl - c.padding.right.of(b.w) - border.right,
+            .h = b.h - pt - c.padding.bottom.of(b.w) - border.bottom,
+        };
+        // An icon the atlas cannot take is left out, as text glyphs are.
+        sc.addIcon(gpa, atlas, ic, content, c.color) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {},
+        };
+    };
+
     const clips = c.overflow_x != .visible or c.overflow_y != .visible;
     if (clips) {
         const border = paint_box.borderWidths(c, env.scale);
@@ -357,7 +387,9 @@ test "a tree is styled, laid out and painted" {
     const root = ui.div(&b, .{ .style = .{ .font = .{ .stack = &.{"Outfit"} }, .font_size = .px(14), .color = .hex("#f2f2f2") } })
         .child(ui.div(&b, .{ .style = row })
         .child(ui.text(&b, .{ .class = &.{chip} }, "Intro"))
-        .child(ui.text(&b, .{ .class = &.{chip}, .key = .of("b") }, "Pointers and references")));
+        .child(ui.text(&b, .{ .class = &.{chip}, .key = .of("b") }, "Pointers and references"))
+        .child(ui.icon(&b, .{}, &check, 16))
+        .child(ui.icon(&b, .{ .style = .{ .width = .px(20) } }, &check, 16)));
     try testing.expect(!b.failed);
 
     var frame: Frame = .init(gpa);
@@ -372,4 +404,11 @@ test "a tree is styled, laid out and painted" {
     try testing.expect(a.bounds.w > 20 + 2 and second.bounds.w > a.bounds.w);
     try testing.expectEqual(a.bounds.y, second.bounds.y);
     try testing.expect(a.gid != second.gid and a.gid != r.gid);
+    // Icons take their size unless styled.
+    const icon = second.next.?;
+    try testing.expectEqual(@as(f32, 16), icon.bounds.w);
+    try testing.expectEqual(@as(f32, 16), icon.bounds.h);
+    try testing.expectEqual(@as(f32, 20), icon.next.?.bounds.w);
 }
+
+const check: scene.Icon = .{ .parts = &.{.{ .d = "M5 12.5l4.5 4.5L19 7.5", .stroke = 1.7 }} };

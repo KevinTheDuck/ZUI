@@ -26,6 +26,7 @@ pub const Signal = reactive.Signal;
 pub const Derived = reactive.Derived;
 pub const Style = style.Style;
 pub const Theme = style.Theme;
+pub const Icon = scene.Icon;
 
 test {
     _ = core;

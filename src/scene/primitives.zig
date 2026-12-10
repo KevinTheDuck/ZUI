@@ -141,6 +141,9 @@ pub const Quad = extern struct {
     opacity: f32 = 1,
     order: u32 = 0,
     _pad: u32 = 0,
+    /// Where the gradient's tile is, relative to the padding box: offset x, y and size w, h;
+    /// a zero size is the padding box.
+    tile: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
 pub const Shadow = extern struct {
@@ -195,7 +198,7 @@ pub const Clip = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Quad) == 128);
+    std.debug.assert(@sizeOf(Quad) == 144);
     std.debug.assert(@sizeOf(Shadow) == 112);
     std.debug.assert(@sizeOf(Clip) == 64);
     std.debug.assert(@sizeOf(Stop) == 32);

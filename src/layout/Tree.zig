@@ -45,6 +45,8 @@ pub const Avail = union(enum) {
 pub const Measure = struct {
     ctx: *anyopaque,
     f: *const fn (ctx: *anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32,
+    /// The first baseline from the content box's top, at a content width.
+    baseline: ?*const fn (ctx: *anyopaque, width: f32) Error!?f32 = null,
 };
 
 /// A box relative to its parent's border box.
@@ -58,6 +60,8 @@ const Node = struct {
     rect: Rect = .{},
     /// The extent of the content from the padding box's origin, for scrolling.
     content: [2]f32 = .{ 0, 0 },
+    /// The first baseline from the border box's top, once placed; null for a box without one.
+    baseline: ?f32 = null,
     cache: [cache_slots]Cached = undefined,
     cached: u8 = 0,
 };
@@ -136,9 +140,15 @@ fn layout(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mo
     const s = n.style;
     const size: [2]f32 = if (s.display == .none)
         .{ 0, 0 }
-    else if (n.measure != null and n.count == 0)
-        try t.leaf(id, known, cb, avail)
-    else switch (s.display) {
+    else if (n.measure != null and n.count == 0) blk: {
+        const got = try t.leaf(id, known, cb, avail);
+        if (mode == .place) if (n.measure.?.baseline) |f| {
+            const pb = paddingBorder(s, cb[0]);
+            const b = try f(n.measure.?.ctx, @max(0, got[0] - along(pb, 0)));
+            t.nodes.items[id].baseline = if (b) |v| pb[top] + v else null;
+        };
+        break :blk got;
+    } else switch (s.display) {
         .flex, .inline_flex => try t.flex(id, known, cb, avail, mode),
         .grid, .inline_grid => try t.grid(id, known, cb, avail, mode),
         else => try t.block(id, known, cb, avail, mode),
@@ -267,13 +277,14 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     var y: f32 = 0;
     var widest: f32 = 0;
     var prev_margin: ?f32 = null;
+    if (mode == .place) t.nodes.items[id].baseline = null;
     for (t.childrenOf(id)) |child| {
         const cs = t.nodes.items[child].style;
         if (!inFlow(cs)) continue;
         const m = margins(cs, inner_w);
         const fills = blockLevel(cs.display) and cs.width.auto;
         const child_known: [2]?f32 = .{
-            if (fills) if (inner_w) |w| @max(0, w - marginsAlong(m, 0)) else null else null,
+            if (fills) if (inner_w) |w| clamp(@max(0, w - marginsAlong(m, 0)), minMax(cs, 0, inner_w)) else null else null,
             null,
         };
         const size = try t.layout(child, child_known, .{ inner_w, inner_h }, .{ child_avail_w.minus(marginsAlong(m, 0)), .max_content }, mode);
@@ -291,6 +302,9 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
             var r: Rect = .{ .x = pb[left] + x, .y = pb[top] + y, .w = size[0], .h = size[1] };
             offsetRelative(&r, cs, .{ inner_w orelse 0, inner_h orelse 0 });
             t.nodes.items[child].rect = r;
+            if (t.nodes.items[id].baseline == null) if (t.nodes.items[child].baseline) |b| {
+                t.nodes.items[id].baseline = r.y + b;
+            };
         }
         y += size[1];
         prev_margin = m[bottom] orelse 0;
@@ -457,8 +471,20 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
                 k[ca] = null;
                 var av: [2]Avail = undefined;
                 av[ma] = .{ .definite = it.main };
-                av[ca] = inner_avail[ca].minus(marginsAlong(it.margin, ca));
-                it.cross = clamp((try t.layout(it.id, k, inner, av, .size))[ca], it.cross_mm);
+                const room = inner_avail[ca].minus(marginsAlong(it.margin, ca));
+                const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
+                const stretches = al == .stretch and it.margin[startSide(ca)] != null and it.margin[endSide(ca)] != null;
+                if (stretches or room != .definite) {
+                    av[ca] = room;
+                    it.cross = clamp((try t.layout(it.id, k, inner, av, .size))[ca], it.cross_mm);
+                } else {
+                    // Fit-content: the content's size, within what the line offers.
+                    av[ca] = .max_content;
+                    const max_c = (try t.layout(it.id, k, inner, av, .size))[ca];
+                    av[ca] = .min_content;
+                    const min_c = (try t.layout(it.id, k, inner, av, .size))[ca];
+                    it.cross = clamp(@min(max_c, @max(min_c, room.definite)), it.cross_mm);
+                }
             }
             line.cross = @max(line.cross, it.cross + marginsAlong(it.margin, ca));
         }
@@ -471,6 +497,8 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         break :blk clamp(sum + along(pb, ca), minMax(s, ca, cb[ca])) - along(pb, ca);
     };
     cross_inner = @max(0, cross_inner);
+    // A single line takes the container's cross size, within its min and max.
+    if (s.flex_wrap == .nowrap) lines.items[0].cross = cross_inner;
 
     // align-content: distribute the lines in the cross axis.
     {
@@ -564,9 +592,35 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             offsetRelative(&r, t.nodes.items[it.id].style, box);
             t.nodes.items[it.id].rect = r;
         }
+        // Baseline alignment in rows: items aligned to `baseline` move down so their first
+        // baselines meet the lowest one in the line.
+        if (ma == 0) for (lines.items) |line| {
+            var lowest: ?f32 = null;
+            for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
+                const b = t.nodes.items[it.id].baseline orelse it.cross;
+                const at = b + (it.margin[top] orelse 0);
+                lowest = if (lowest) |l| @max(l, at) else at;
+            };
+            const low = lowest orelse continue;
+            for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
+                const b = t.nodes.items[it.id].baseline orelse it.cross;
+                t.nodes.items[it.id].rect.y += low - (b + (it.margin[top] orelse 0));
+            };
+        };
+        // The container's baseline is its first item's.
+        t.nodes.items[id].baseline = null;
+        if (items.len > 0) if (t.nodes.items[items[0].id].baseline) |b| {
+            t.nodes.items[id].baseline = t.nodes.items[items[0].id].rect.y + b;
+        };
         t.setContent(id, pb, out);
     }
     return out;
+}
+
+fn isBaseline(t: *const Tree, s: *const Computed, it: Item) bool {
+    const cs = t.nodes.items[it.id].style;
+    const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
+    return al == .baseline and it.margin[top] != null and it.margin[bottom] != null;
 }
 
 /// The cross size an item is laid out at while finding its main size: its own, or the line's
@@ -1151,16 +1205,46 @@ fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Rect, viewport: Rect,
         if (cs.display == .none) continue;
         if (cs.position == .absolute or cs.position == .fixed) {
             const box = if (cs.position == .fixed) viewport else own_cb;
-            // The static position: where the box would start in flow.
-            const static: [2]f32 = .{ origin[0] + pb[left], origin[1] + pb[top] };
-            try t.absolute(child, box, static, origin);
+            try t.absolute(child, box, staticPosition(t, id, child, origin, pb), origin);
         }
         const r = t.nodes.items[child].rect;
         try t.placeAbsolute(child, .{ origin[0] + r.x, origin[1] + r.y }, own_cb, viewport, false);
     }
 }
 
-fn absolute(t: *Tree, id: NodeId, cb: Rect, static: [2]f32, parent_origin: [2]f32) Error!void {
+/// Where an absolute box goes when no inset places it: where it would start in flow, or in a
+/// flex container where it would be as the only item, aligned by `justify-content` and
+/// `align-self`.
+const Static = struct {
+    at: [2]f32,
+    room: [2]f32 = .{ 0, 0 },
+    /// The fraction of the room left over that goes before the box, per axis.
+    @"align": [2]f32 = .{ 0, 0 },
+};
+
+fn staticPosition(t: *const Tree, parent: NodeId, child: NodeId, origin: [2]f32, pb: [4]f32) Static {
+    const s = t.nodes.items[parent].style;
+    const r = t.nodes.items[parent].rect;
+    var out: Static = .{ .at = .{ origin[0] + pb[left], origin[1] + pb[top] }, .room = .{ r.w - along(pb, 0), r.h - along(pb, 1) } };
+    if (s.display != .flex and s.display != .inline_flex) return out;
+    const cs = t.nodes.items[child].style;
+    const ma: u1 = if (s.flex_direction == .row or s.flex_direction == .row_reverse) 0 else 1;
+    const reverse = s.flex_direction == .row_reverse or s.flex_direction == .column_reverse;
+    const main: f32 = switch (s.justify_content) {
+        .center, .space_around, .space_evenly => 0.5,
+        .end => 1,
+        else => 0,
+    };
+    out.@"align"[ma] = if (reverse) 1 - main else main;
+    out.@"align"[1 - ma] = switch (if (cs.align_self == .auto) s.align_items else cs.align_self) {
+        .center => 0.5,
+        .end => 1,
+        else => 0,
+    };
+    return out;
+}
+
+fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f32) Error!void {
     const s = t.nodes.items[id].style;
     const size: [2]f32 = .{ cb.w, cb.h };
     const m = margins(s, cb.w);
@@ -1193,7 +1277,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: [2]f32, parent_origin: [2]f3
         else if (insets[endSide(a)]) |en|
             start + size[i] - en - got[i] - (m[endSide(a)] orelse 0)
         else
-            static[i] + (m[startSide(a)] orelse 0);
+            static.at[i] + static.@"align"[i] * (static.room[i] - got[i] - marginsAlong(m, a)) + (m[startSide(a)] orelse 0);
     }
     t.nodes.items[id].rect = .{ .x = pos[0] - parent_origin[0], .y = pos[1] - parent_origin[1], .w = got[0], .h = got[1] };
 }
@@ -1472,3 +1556,80 @@ test "grid: an auto column takes its max-content, 1fr the rest" {
         .{ 0, 0, 160, 20 }, .{ 160, 0, 40, 20 },
     });
 }
+
+test "a flex item that does not stretch fits its content in the cross axis" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    // A column centered in a column, holding a fixed box and an absolute one.
+    const rail_s: Computed = .{ .display = .flex, .flex_direction = .column, .align_items = .center, .width = .{ .px = 58 } };
+    const nav_s: Computed = .{ .display = .flex, .flex_direction = .column, .position = .relative };
+    const btn_s: Computed = .{ .width = .{ .px = 42 }, .height = .{ .px = 42 }, .position = .relative };
+    const tip_s: Computed = .{ .position = .absolute, .width = .{ .px = 80 }, .height = .{ .px = 10 } };
+    const rail = try t.add(&rail_s, null);
+    const nav_n = try t.add(&nav_s, null);
+    const btn = try t.add(&btn_s, null);
+    const tip = try t.add(&tip_s, null);
+    try t.setChildren(rail, &.{nav_n});
+    try t.setChildren(nav_n, &.{btn});
+    try t.setChildren(btn, &.{tip});
+    try t.compute(rail, .{ 500, 500 });
+    try expectRect(&t, nav_n, 8, 0, 42, 42);
+}
+
+test "a filled block keeps its max-width, a single flex line its min-height, abspos centers in flex" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{ .width = .{ .px = 300 } };
+    const page_s: Computed = .{ .max_width = .{ .px = 200 }, .height = .{ .px = 10 }, .margin = .{ .top = .zero, .right = .auto_, .bottom = .zero, .left = .auto_ } };
+    const bar_s: Computed = .{ .display = .flex, .align_items = .center, .min_height = .{ .px = 60 }, .padding = .{ .top = .{ .px = 10 }, .right = .zero, .bottom = .{ .px = 6 }, .left = .zero } };
+    const item_s: Computed = .{ .width = .{ .px = 20 }, .height = .{ .px = 34 } };
+    const btn_s: Computed = .{ .display = .flex, .justify_content = .center, .align_items = .center, .position = .relative, .width = .{ .px = 38 }, .height = .{ .px = 38 } };
+    const icon_s: Computed = .{ .position = .absolute, .width = .{ .px = 18 }, .height = .{ .px = 18 } };
+    const root = try t.add(&root_s, null);
+    const page = try t.add(&page_s, null);
+    const bar = try t.add(&bar_s, null);
+    const item = try t.add(&item_s, null);
+    const btn = try t.add(&btn_s, null);
+    const icon = try t.add(&icon_s, null);
+    try t.setChildren(root, &.{ page, bar, btn });
+    try t.setChildren(bar, &.{item});
+    try t.setChildren(btn, &.{icon});
+    try t.compute(root, .{ 300, 500 });
+    try expectRect(&t, page, 50, 0, 200, 10);
+    try expectRect(&t, bar, 0, 10, 300, 60);
+    try expectRect(&t, item, 0, 15, 20, 34);
+    try expectRect(&t, icon, 10, 10, 18, 18);
+}
+
+test "baseline alignment in a row" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    var big: Baseline = .{ .size = .{ 100, 40 }, .baseline = 30 };
+    var small: Baseline = .{ .size = .{ 50, 12 }, .baseline = 9 };
+    const row_s: Computed = .{ .display = .flex, .align_items = .baseline };
+    const row = try t.add(&row_s, null);
+    const a = try t.add(&.{}, big.leaf());
+    const b = try t.add(&.{}, small.leaf());
+    try t.setChildren(row, &.{ a, b });
+    try t.compute(row, .{ 400, 100 });
+    try expectRect(&t, a, 0, 0, 100, 40);
+    try expectRect(&t, b, 100, 21, 50, 12);
+    try testing.expectEqual(@as(?f32, 30), t.nodes.items[row].baseline);
+}
+
+const Baseline = struct {
+    size: [2]f32,
+    baseline: f32,
+
+    fn measure(ctx: *anyopaque, _: [2]?f32, _: [2]Avail) Error![2]f32 {
+        const b: *Baseline = @ptrCast(@alignCast(ctx));
+        return b.size;
+    }
+    fn first(ctx: *anyopaque, _: f32) Error!?f32 {
+        const b: *Baseline = @ptrCast(@alignCast(ctx));
+        return b.baseline;
+    }
+    fn leaf(b: *Baseline) Measure {
+        return .{ .ctx = b, .f = measure, .baseline = first };
+    }
+};

@@ -151,9 +151,16 @@ densities and radii switching live.
   tree; the card example is a view.
   `tools/csszig`: B2Course's tokens, theme variants and classes compile to a Zig file of
   tokens, overlays, a `compose` for the root's attributes and styles; `check-css` builds it
-  against ZUI.
-- Next: the shell (side rail, top bar, Library) with scroll and window
-  regions, inspector and Tracy zones; stores, `watch` and props for views.
+  against ZUI; rules under the root's attributes become `rooted` functions of the attributes,
+  and `@media` width rules a class's `media`.
+  The shell (`examples/shell`): side rail, top bar and empty Library built from styles
+  generated out of `tokens.css`, `layout.css`, `primitives.css`, `views.css`, `agent.css` and
+  the theme pack menu, with SVG icons, tiled gradient layers, baseline alignment and the
+  static position of absolute boxes. All 9 packs, both modes, densities, radii and the closed
+  rail switch live from keys and clicks, and match Chromium within 0.1% of pixels, except the
+  three packs with SVG grain textures (up to 0.55%), which need `url()` images.
+- Next: `url()` SVG images, scroll and window regions, inspector and Tracy zones; stores,
+  `watch` and props for views.
 
 ## M4 · Animation
 

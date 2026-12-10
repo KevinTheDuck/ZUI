@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Renders an example's reference.html in Chromium and the example in ZUI at each scale, and
 # compares them. Needs chromium and ImageMagick. Usage: examples/parity.sh <example> [out-dir]
+# SET=theme=light,pack=moss-light passes settings to both: the page's hash and the example's --set.
 set -euo pipefail
 export LC_ALL=C
 
 name="$1"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 here="$root/examples/$name"
-out="${2:-$root/zig-out/parity/$name}"
+set_opts="${SET:-}"
+out="${2:-$root/zig-out/parity/$name${set_opts:+-${set_opts//[=,]/-}}}"
 zig="${ZIG:-zig}"
 fuzz="2%"
 mkdir -p "$out"
@@ -16,11 +18,12 @@ mkdir -p "$out"
 size=$(grep -o 'name="zui-size" content="[0-9,]*"' "$here/reference.html" | grep -o '[0-9]*,[0-9]*')
 
 for scale in 1 2; do
-  page="file://$here/reference.html"
+  page="file://$here/reference.html${set_opts:+#$set_opts}"
   args=()
+  if [ -n "$set_opts" ]; then args+=(--set "$set_opts"); fi
   chromium --headless --disable-gpu --hide-scrollbars --virtual-time-budget=3000 --force-device-scale-factor=$scale \
     --dump-dom "$page" 2>/dev/null | grep -o '<pre id="rects"[^>]*>[^<]*' | sed 's/.*>//' > "$out/rects-$scale.json" || true
-  if [ -s "$out/rects-$scale.json" ]; then args=(--rects "$out/rects-$scale.json"); fi
+  if [ -s "$out/rects-$scale.json" ]; then args+=(--rects "$out/rects-$scale.json"); fi
   chromium --headless --disable-gpu --hide-scrollbars --virtual-time-budget=3000 --force-device-scale-factor=$scale \
     --window-size=$size --screenshot="$out/chromium-$scale.png" "$page" >/dev/null 2>&1
   "$root/zig-out/bin/$name" --out "$out/zui-$scale.png" --scale $scale "${args[@]}"

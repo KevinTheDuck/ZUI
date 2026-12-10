@@ -14,6 +14,6 @@ test "generated styles compile and compose" {
     // Every class is a style the cascade takes.
     inline for (@typeInfo(styles.cls).@"struct".decl_names) |d| {
         const s: zui.Style = @field(styles.cls, d);
-        _ = zui.Style.cascade(&.{s}, null, .{ .hover = true, .active = true, .focus_visible = true, .disabled = true });
+        _ = zui.Style.cascade(&.{s}, null, .{ .hover = true, .active = true, .focus_visible = true, .disabled = true }, .{ 1280, 800 });
     }
 }

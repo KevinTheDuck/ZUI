@@ -67,18 +67,56 @@ pub fn build(b: *std.Build) void {
     addExample(b, "effects", zui, target, optimize);
     addExample(b, "text", zui, target, optimize);
     addShaderStep(b);
-    addCsszig(b, zui, target, optimize, test_step);
+    const csszig = addCsszig(b, zui, target, optimize, test_step);
+    addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });
+}
+
+/// An example whose `styles` module csszig generates from `examples/<name>/css/<sheet>.css`.
+fn addStyledExample(
+    b: *std.Build,
+    comptime name: []const u8,
+    zui: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    csszig: *std.Build.Step.Compile,
+    comptime sheets: []const []const u8,
+) void {
+    const gen = b.addRunArtifact(csszig);
+    gen.addArg("-o");
+    const styles = gen.addOutputFileArg("styles.zig");
+    gen.addArg("--report");
+    const report = gen.addOutputFileArg("report.txt");
+    inline for (sheets) |s| gen.addFileArg(b.path("examples/" ++ name ++ "/css/" ++ s ++ ".css"));
+    const exe = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zui", .module = zui },
+                .{ .name = "styles", .module = b.createModule(.{ .root_source_file = styles, .imports = &.{.{ .name = "zui", .module = zui }} }) },
+            },
+        }),
+    });
+    const install = b.addInstallArtifact(exe, .{});
+    const step = b.step(name, "Build the " ++ name ++ " example");
+    step.dependOn(&install.step);
+    step.dependOn(&b.addInstallFile(report, name ++ "/css-report.txt").step);
+    const run = b.addRunArtifact(exe);
+    run.step.dependOn(&install.step);
+    b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
 }
 
 /// `tools/csszig`, and `zig build check-css -Dcss=a.css,b.css`, which generates styles from
 /// those files and compiles them against ZUI.
-fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
+fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) *std.Build.Step.Compile {
     const mod = b.createModule(.{ .root_source_file = b.path("tools/csszig/main.zig"), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "csszig", .root_module = mod });
     b.step("csszig", "Build the CSS-to-ZUI compiler").dependOn(&b.addInstallArtifact(exe, .{}).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "csszig", .root_module = mod })).step);
 
-    const inputs = b.option([]const u8, "css", "Comma-separated CSS files for check-css") orelse return;
+    const inputs = b.option([]const u8, "css", "Comma-separated CSS files for check-css") orelse return exe;
     const run = b.addRunArtifact(exe);
     run.addArg("-o");
     const styles = run.addOutputFileArg("styles.zig");
@@ -97,6 +135,7 @@ fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTa
     step.dependOn(&b.addRunArtifact(check).step);
     step.dependOn(&b.addInstallFile(styles, "csszig/styles.zig").step);
     step.dependOn(&b.addInstallFile(report, "csszig/report.txt").step);
+    return exe;
 }
 
 const freetype_sources = [_][]const u8{

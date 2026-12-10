@@ -7,6 +7,7 @@ const Atlas = @import("Atlas.zig");
 const Path = @import("Path.zig");
 const stroke = @import("stroke.zig");
 const raster = @import("raster.zig");
+const svg = @import("svg.zig");
 
 const Scene = @This();
 
@@ -315,6 +316,9 @@ pub const Gradient = struct {
 pub const QuadOptions = struct {
     background: Color = .transparent,
     gradient: ?Gradient = null,
+    /// Where the gradient's tile is in the padding box, `.{ x, y, w, h }`: it is laid out there
+    /// and repeats. The padding box when null.
+    tile: ?[4]f32 = null,
     border_color: Color = .transparent,
     border_widths: p.Edges = .{},
     corner_radii: p.Corners = .{},
@@ -338,6 +342,7 @@ pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: Qua
     if (opts.gradient) |g| if (g.stops.len > 0) {
         quad.paint = @backingInt(g.paint) | if (g.repeating) p.repeating_flag else 0;
         quad.paint_geometry = g.geometry;
+        if (opts.tile) |t| quad.tile = t;
         quad.first_stop = @intCast(self.stops.items.len);
         quad.stop_count = @intCast(g.stops.len);
         try self.stops.ensureUnusedCapacity(gpa, g.stops.len);
@@ -447,14 +452,64 @@ const PathStyle = union(enum) {
 fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, style: PathStyle, color: Color) !void {
     try self.ensureRoots(gpa);
     if (path.verbs.items.len == 0) return;
-    const t = Transform.scale(self.scale, self.scale).mul(self.transforms.items[self.currentTransform()]);
+    const ops = [_]MaskOp{.{ .path = path, .style = style }};
+    try self.addPathMask(gpa, atlas, &ops, .identity, color);
+}
+
+/// An icon: path parts in a `view` × `view` box, in one color with round caps and joins, as
+/// SVG icons draw with `currentColor`. A cut part erases what the parts before it covered,
+/// as a mask does.
+pub const Icon = struct {
+    view: f32 = 24,
+    parts: []const Part,
+
+    pub const Part = struct {
+        /// SVG path data.
+        d: []const u8,
+        fill: bool = false,
+        /// Stroke width in view units; 0 for none.
+        stroke: f32 = 0,
+        cut: bool = false,
+    };
+};
+
+/// Draws `icon` scaled to `bounds`.
+pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color) !void {
+    try self.ensureRoots(gpa);
+    if (bounds.w <= 0 or bounds.h <= 0) return;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var ops: std.ArrayList(MaskOp) = .empty;
+    for (icon.parts) |part| {
+        const path = try arena.create(Path);
+        path.* = .{};
+        svg.parse(arena, part.d, path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidPath => continue,
+        };
+        if (part.fill) try ops.append(arena, .{ .path = path, .style = .{ .fill = .nonzero }, .cut = part.cut });
+        if (part.stroke > 0) try ops.append(arena, .{ .path = path, .style = .{ .stroke = .{ .width = part.stroke, .cap = .round, .join = .round } }, .cut = part.cut });
+    }
+    const local = Transform.translate(bounds.x, bounds.y).mul(.scale(bounds.w / icon.view, bounds.h / icon.view));
+    try self.addPathMask(gpa, atlas, ops.items, local, color);
+}
+
+const MaskOp = struct {
+    path: *const Path,
+    style: PathStyle,
+    cut: bool = false,
+};
+
+fn addPathMask(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const MaskOp, local: Transform, color: Color) !void {
+    const t = Transform.scale(self.scale, self.scale).mul(self.transforms.items[self.currentTransform()]).mul(local);
     const ix = @floor(t.tx);
     const iy = @floor(t.ty);
     var m = t;
     m.tx = @round((t.tx - ix) * 16) / 16;
     m.ty = @round((t.ty - iy) * 16) / 16;
-    const key: Atlas.Key = .{ .kind = .mono, .id = pathKey(path, style, m) };
-    const tile = atlas.get(key) orelse try rasterizePath(gpa, atlas, key, path, style, m) orelse return;
+    const key: Atlas.Key = .{ .kind = .mono, .id = maskKey(ops, m) };
+    const tile = atlas.get(key) orelse try rasterizeMask(gpa, atlas, key, ops, m) orelse return;
     const s = self.scale;
     const bounds: p.Bounds = .{
         .x = (ix + @as(f32, @floatFromInt(tile.origin[0]))) / s,
@@ -523,45 +578,66 @@ fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas
     });
 }
 
-fn pathKey(path: *const Path, style: PathStyle, m: Transform) u64 {
+fn maskKey(ops: []const MaskOp, m: Transform) u64 {
     var h = std.hash.Wyhash.init(0x9a7e);
-    h.update(std.mem.asBytes(&path.hash()));
     h.update(std.mem.asBytes(&[_]f32{ m.a, m.b, m.c, m.d, m.tx, m.ty }));
-    switch (style) {
-        .fill => |rule| h.update(&.{ 0, @backingInt(rule) }),
-        .stroke => |st| {
-            h.update(&.{ 1, @backingInt(st.cap), @backingInt(st.join) });
-            h.update(std.mem.asBytes(&[_]f32{ st.width, st.miter_limit, st.dash_offset }));
-            h.update(std.mem.sliceAsBytes(st.dash));
-        },
+    for (ops) |op| {
+        h.update(std.mem.asBytes(&op.path.hash()));
+        h.update(&.{@intFromBool(op.cut)});
+        switch (op.style) {
+            .fill => |rule| h.update(&.{ 0, @backingInt(rule) }),
+            .stroke => |st| {
+                h.update(&.{ 1, @backingInt(st.cap), @backingInt(st.join) });
+                h.update(std.mem.asBytes(&[_]f32{ st.width, st.miter_limit, st.dash_offset }));
+                h.update(std.mem.sliceAsBytes(st.dash));
+            },
+        }
     }
     return h.final();
 }
 
 /// Paths bigger than this in device pixels are not drawn.
-const max_path_size = 2048;
+const max_path_size = 4096;
 
-fn rasterizePath(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, path: *const Path, style: PathStyle, m: Transform) !?Atlas.Tile {
-    const tolerance = 0.25;
-    var lines: Path.Polylines = .{};
-    defer lines.deinit(gpa);
-    const rule: Path.FillRule = switch (style) {
-        .fill => |rule| blk: {
-            try path.flatten(gpa, m, tolerance, &lines);
-            break :blk rule;
+/// The device-pixel outline of one op.
+fn outlineOf(gpa: std.mem.Allocator, op: MaskOp, m: Transform, tolerance: f32, lines: *Path.Polylines) !Path.FillRule {
+    switch (op.style) {
+        .fill => |rule| {
+            try op.path.flatten(gpa, m, tolerance, lines);
+            return rule;
         },
-        .stroke => |st| blk: {
+        .stroke => |st| {
             // Stroke in local units, so widths follow the transform, then map to device pixels.
             const k = @max(@sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d), 1e-3);
             var center: Path.Polylines = .{};
             defer center.deinit(gpa);
-            try path.flatten(gpa, .identity, tolerance / k, &center);
-            try stroke.stroke(gpa, &center, st, tolerance / k, &lines);
-            for (lines.points.items) |*q| q.* = m.apply(q[0], q[1]);
-            break :blk .nonzero;
+            try op.path.flatten(gpa, .identity, tolerance / k, &center);
+            const first = lines.points.items.len;
+            try stroke.stroke(gpa, &center, st, tolerance / k, lines);
+            for (lines.points.items[first..]) |*q| q.* = m.apply(q[0], q[1]);
+            return .nonzero;
         },
-    };
-    const b = lines.bounds() orelse return null;
+    }
+}
+
+/// Coverage of the ops together: drawn layers add up as overlapping shapes do, cut layers
+/// take away. The tile covers the drawn layers.
+fn rasterizeMask(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform) !?Atlas.Tile {
+    const tolerance = 0.25;
+    const outlines = try gpa.alloc(Path.Polylines, ops.len);
+    defer gpa.free(outlines);
+    const rules = try gpa.alloc(Path.FillRule, ops.len);
+    defer gpa.free(rules);
+    for (outlines) |*o| o.* = .{};
+    defer for (outlines) |*o| o.deinit(gpa);
+    var bounds: ?[4]f32 = null;
+    for (ops, outlines, rules) |op, *o, *r| {
+        r.* = try outlineOf(gpa, op, m, tolerance, o);
+        if (op.cut) continue;
+        const b = o.bounds() orelse continue;
+        bounds = if (bounds) |a| .{ @min(a[0], b[0]), @min(a[1], b[1]), @max(a[2], b[2]), @max(a[3], b[3]) } else b;
+    }
+    const b = bounds orelse return null;
     const x0 = @floor(b[0]);
     const y0 = @floor(b[1]);
     const fw = @ceil(b[2]) - x0;
@@ -569,8 +645,18 @@ fn rasterizePath(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, path: *co
     if (!(fw >= 1 and fh >= 1 and fw <= max_path_size and fh <= max_path_size)) return null;
     const w: u32 = @intFromFloat(fw);
     const h: u32 = @intFromFloat(fh);
-    const mask = try raster.coverage(gpa, &lines, rule, .{ x0, y0 }, w, h);
+    const mask = try gpa.alloc(u8, w * h);
     defer gpa.free(mask);
+    @memset(mask, 0);
+    for (ops, outlines, rules) |op, *o, r| {
+        if (o.points.items.len == 0) continue;
+        const more = try raster.coverage(gpa, o, r, .{ x0, y0 }, w, h);
+        defer gpa.free(more);
+        for (mask, more) |*d, c| {
+            const a: u32 = d.*;
+            d.* = if (op.cut) @intCast(a * (255 - @as(u32, c)) / 255) else @intCast(a + c - a * c / 255);
+        }
+    }
     return atlas.insert(key, .{ .width = w, .height = h, .pixels = mask, .origin = .{ @intFromFloat(x0), @intFromFloat(y0) } }) catch |err| switch (err) {
         error.AtlasFull => null,
         else => |e| e,

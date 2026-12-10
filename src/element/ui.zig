@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const style = @import("style");
+const scene = @import("scene");
 const Element = @import("Element.zig");
 const events = @import("events.zig");
 
@@ -88,6 +89,14 @@ pub fn div(cx: anytype, opts: Options) *Element {
 pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
     const e = make(cx, .text, opts);
     e.text = s;
+    return e;
+}
+
+/// An icon `size` px square unless its classes size it, drawn in the text color.
+pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Element {
+    const e = make(cx, .icon, opts);
+    e.icon = what;
+    e.icon_size = size;
     return e;
 }
 

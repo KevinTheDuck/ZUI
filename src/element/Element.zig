@@ -18,6 +18,10 @@ selected: bool = false,
 disabled: bool = false,
 /// For a text element.
 text: []const u8 = "",
+/// For an icon element: what it draws, and its size when its style sets none, as an SVG's
+/// `width` and `height` attributes give it.
+icon: ?*const scene.Icon = null,
+icon_size: f32 = 0,
 /// For a view element: the view's id, and the root it resolved to this frame.
 view: u64 = 0,
 resolved: ?*Element = null,
@@ -55,6 +59,8 @@ pub const Kind = enum {
     none,
     div,
     text,
+    /// An SVG-like icon drawn in its content box, in the text color.
+    icon,
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,

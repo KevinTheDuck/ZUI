@@ -530,7 +530,7 @@ fn radial(cx: *Ctx, args: Value, repeating: bool) Error![]const u8 {
     return out.items;
 }
 
-fn position(cx: *Ctx, n: Node) Error![]const u8 {
+pub fn position(cx: *Ctx, n: Node) Error![]const u8 {
     if (isIdent(n, "center")) return ".pct(50)";
     if (isIdent(n, "left") or isIdent(n, "top")) return ".pct(0)";
     if (isIdent(n, "right") or isIdent(n, "bottom")) return ".pct(100)";

@@ -177,6 +177,9 @@ pub const Style = struct {
 - **Computed style** (`Computed.compute`) turns a cascaded style into values: tokens looked up,
   em, density and viewport units in pixels, inherited properties taken from the parent;
   percentages stay for layout. Paints, shadows and grid tracks go to the frame arena.
+- **Media rules** sit on the style they refine: `.media = &.{ .{ .max_width = 1280, .style =
+  &.{...} } }` applies after the classes' bases when the viewport matches, and under state
+  variants, as CSS orders them.
 - **The cascade is local.** There are no descendant selectors at runtime. The web app's
   descendant rules (`.app[data-theme=light] .x`, `.strip.open .label`) become either theme
   data or explicit props passed to children. This keeps style resolution O(own classes).
@@ -195,17 +198,25 @@ pub const Style = struct {
 - `cls`: one `Style` per class or compound of classes (`.btn.sm` is `btn_sm`), with `:hover`,
   `:focus-visible`, `:active` and `:disabled` folded in as variants and later rules
   overriding earlier ones field by field.
-- A report of every rule or declaration it did not translate, with file and line:
-  descendant and sibling selectors, pseudo-elements, other pseudo-classes, `@media`,
-  `@keyframes` and `animation` (until M4), `min()` and unsupported properties.
+- `rooted`: a function per class for rules under the root's attributes
+  (`.app[data-theme='light'] .rail`), `fn rail(a: Attrs) Style`, merging the rules that match
+  in cascade order; the app calls it when the attributes change and passes the result as a
+  class.
+- `@media` width and height conditions on plain class rules become the class's `media`.
+- A report of every rule or declaration it did not translate, with file and line: other
+  descendant and sibling selectors, pseudo-elements, other pseudo-classes, other `@media`,
+  `@keyframes` and `animation` (until M4), `url()` images, `min()` and unsupported
+  properties.
 
 Values cover lengths with `calc()` of px, density, em, %, viewport units and tokens, colors
-with `color-mix()` and `currentColor`, layered linear and radial gradients, shadows,
-transforms, transitions with per-index delays, and the flex, grid and text properties. Rules
-it reports are rewritten by hand during the port. `zig build check-css -Dcss=a.css,b.css`
-generates from those files and compiles the result against ZUI. On B2Course's `tokens.css`,
-`layout.css` and `primitives.css` it translates about 1,550 declarations and reports about
-200 things, mostly descendant selectors.
+with `color-mix()` and `currentColor`, layered linear and radial gradients with
+`background-size` and `background-position` per layer, shadows, transforms, transitions with
+per-index delays, and the flex, grid and text properties. Rules it reports are rewritten by
+hand during the port. `zig build check-css -Dcss=a.css,b.css` generates from those files and
+compiles the result against ZUI; an example built with `addStyledExample` generates its
+`styles` module from its own `css/` folder and installs the report beside it. On the six
+sheets the shell uses it translates about 2,750 declarations and reports about 320 things,
+mostly descendant selectors.
 
 ## 5. Layout
 
@@ -222,8 +233,11 @@ CSS semantics, Taffy's algorithms, in Zig:
   no `dense`, no subgrid.
 - **Block flow** for rich text: paragraphs, lists, headings, code blocks, tables; inline
   formatting is done by the text system.
-- **Absolute** positioning with insets relative to the containing block; **overlay** layer for
-  `position: fixed` and teleported content.
+- **Absolute** positioning with insets relative to the containing block, and without insets
+  at the static position (in a flex container, aligned as its only item would be); **overlay**
+  layer for `position: fixed` and teleported content.
+- **Baselines**: text reports its first baseline, containers take their first item's, and
+  flex rows align `baseline` items by it.
 - **Text measurement** callback with caching by (text id, style, available width).
 - **Scroll containers** lay out content unconstrained on the scroll axis.
 - **Container queries**: an element may declare breakpoints on its own width; prepaint compares
@@ -242,9 +256,9 @@ tree; animated layout properties will invalidate just their subtree.
 
 | Primitive | Shader | Notes |
 | --- | --- | --- |
-| `Quad` | rounded-box SDF | per-corner radii, per-side border width and color, background paint (solid, linear, radial, repeating; up to 8 stops in a storage buffer), opacity, transform, clip |
+| `Quad` | rounded-box SDF | per-corner radii, per-side border width and color, background paint (solid, linear, radial, repeating; up to 8 stops in a storage buffer) tiled by its layer's size and position, opacity, transform, clip |
 | `Shadow` | analytic Gaussian of a rounded box (Evan Wallace's approach, as GPUI) | outer and inset; spread; several per element, drawn under or over the quad |
-| `MonoSprite` | atlas sample × color | glyphs, icons |
+| `MonoSprite` | atlas sample × color | glyphs, icons (SVG path data with fills, strokes and cut-out parts, rasterized like `Path`) |
 | `PolySprite` | atlas sample | images, color emoji, rasterized SVG |
 | `Path` | mono sprite | vector fills (nonzero, even-odd) and strokes with caps, joins and dashes; flattened and stroked on the CPU, rasterized to an exact-area coverage mask and cached in the atlas by (path, style, transform, sixteenth-pixel offset) |
 | `Backdrop` | separable Gaussian | copies the region behind the element (downsampled past σ = 8 device px), blurs it with mirrored edges as Chromium does, and draws it under the element as a rounded poly sprite |

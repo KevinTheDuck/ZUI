@@ -57,6 +57,9 @@ overflow_x: v.Overflow = .visible,
 overflow_y: v.Overflow = .visible,
 
 background: []const Fill = &.{},
+/// Per layer, repeating; auto sizes are the padding box's.
+background_size: []const [2]Length = &.{},
+background_position: []const [2]Length = &.{},
 border_color: Color = .transparent,
 /// Top-left, top-right, bottom-right, bottom-left; percentages of the box.
 radius: [4]Length = @splat(.zero),
@@ -222,6 +225,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;
 
     if (s.background) |layers| c.background = try fillList(layers, c.color, em, cx);
+    if (s.background_size) |l| c.background_size = try lengthPairs(l, em, cx);
+    if (s.background_position) |l| c.background_position = try lengthPairs(l, em, cx);
     if (s.border.color) |col| c.border_color = resolveColor(col, c.color, cx.theme);
     inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }, 0..) |corner, i| {
         if (@field(s.radius, corner)) |l| c.radius[i] = length(l, em, cx);
@@ -243,6 +248,12 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
 
 fn set(dst: anytype, src: anytype) void {
     if (src) |x| dst.* = x;
+}
+
+fn lengthPairs(in: []const [2]v.Len, em: f32, cx: Context) error{OutOfMemory}![]const [2]Length {
+    const out = try cx.arena.alloc([2]Length, in.len);
+    for (in, out) |l, *o| o.* = .{ length(l[0], em, cx), length(l[1], em, cx) };
+    return out;
 }
 
 pub fn length(l: v.Len, em: f32, cx: Context) Length {
