@@ -485,6 +485,31 @@ pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Til
     }, tile, color);
 }
 
+/// A color tile drawn pixel for pixel with its origin at whole device pixel `at`, as color glyphs
+/// are, at `opacity`.
+pub fn addColorMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, opacity: f32) !void {
+    std.debug.assert(tile.kind == .poly);
+    try self.ensureRoots(gpa);
+    const s = self.scale;
+    const bounds: p.Bounds = .{
+        .x = (at[0] + @as(f32, @floatFromInt(tile.origin[0]))) / s,
+        .y = (at[1] + @as(f32, @floatFromInt(tile.origin[1]))) / s,
+        .w = @as(f32, @floatFromInt(tile.size[0])) / s,
+        .h = @as(f32, @floatFromInt(tile.size[1])) / s,
+    };
+    const clip = self.currentClip();
+    try self.poly_sprites.append(gpa, .{
+        .bounds = bounds,
+        .corner_radii = .{},
+        .uv = tile.uv,
+        .opacity = opacity * self.opacity,
+        .transform = 0,
+        .clip = clip,
+        .order = try self.placeScreen(gpa, bounds, clip) orelse return,
+        .texture = tile.texture,
+    });
+}
+
 fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) !void {
     const clip = self.currentClip();
     try self.mono_sprites.append(gpa, .{

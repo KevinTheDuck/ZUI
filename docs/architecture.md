@@ -264,7 +264,9 @@ format if that is not enough.
   font found stays while it has the characters that follow, and combining marks and joiners stay
   with the character before. After the system come last-resort families: the bundled Noto Sans
   (Latin, Greek, Cyrillic) and Noto Sans Symbols 2, for systems without a lookup or without a
-  font for a character. With `line-height: normal`, fallback fonts' metrics count toward the
+  font for a character. Characters with the Unicode Emoji property that no family has are looked
+  up in the emoji script, which puts the color emoji font first, as Chromium does. With
+  `line-height: normal`, fallback fonts' metrics count toward the
   line box as in Blink. fontconfig is opened at run time, so it is optional. Still to come:
   CoreText and DirectWrite lookup, synthetic bold for fallback fonts without a bold face, and
   Blink's serif default for stacks without a generic family (B2Course's stacks all end in one).
@@ -285,6 +287,14 @@ format if that is not enough.
   and coverage goes through Skia's mask gamma (exponent 1.2, contrast 0.2), a table per text
   luminance level that thickens light text on dark and thins dark text on light. Glyphs are
   cached in the mono atlas by (font, glyph, size, subpixel offset, luminance level).
+- **Color emoji**: emoji presentation sequences (emoji by default or with VS16, flags, keycaps,
+  skin tones, tag and ZWJ sequences) go to the color emoji font before the text's own fonts:
+  one set with `Fonts.setEmojiFamily`, else the system's for the emoji script. Bitmap strikes
+  (CBDT, sbix) come from HarfBuzz as PNG, decoded by `core.png`; COLR layers come from FreeType.
+  They scale as Skia draws them, from the nearest mipmap level with bilinear filtering, advance
+  by the strike's whole-pixel advance scaled, sit at quarter pixels like other glyphs, and go
+  into the color atlas. The emoji property tables are generated from the system's ICU by
+  `tools/unicode.zig`.
 - **Line layout cache**: layouts keyed by (spans, style, width, scale), kept while used in
   the last two frames. A static lesson re-renders without shaping anything.
 - **Vertical metrics**: as Blink, ascent and descent are rounded to device pixels and half the

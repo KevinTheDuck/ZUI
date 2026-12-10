@@ -23,7 +23,7 @@ const None = struct {
         return null;
     }
     pub fn close(_: *None) void {}
-    pub fn find(_: *None, _: std.mem.Allocator, _: u21) !?Match {
+    pub fn find(_: *None, _: std.mem.Allocator, _: u21, _: bool) !?Match {
         return null;
     }
     pub fn family(_: *None, _: std.mem.Allocator, _: []const u8, _: u16) !?Match {
@@ -57,7 +57,6 @@ const Fontconfig = struct {
         FcPatternAddBool: *const fn (*Pattern, [*:0]const u8, c_int) callconv(.c) c_int,
         FcPatternGetString: *const fn (*Pattern, [*:0]const u8, c_int, *?[*:0]const u8) callconv(.c) c_int,
         FcPatternGetInteger: *const fn (*Pattern, [*:0]const u8, c_int, *c_int) callconv(.c) c_int,
-        FcPatternGetBool: *const fn (*Pattern, [*:0]const u8, c_int, *c_int) callconv(.c) c_int,
         FcPatternGetCharSet: *const fn (*Pattern, [*:0]const u8, c_int, *?*CharSet) callconv(.c) c_int,
         FcCharSetCreate: *const fn () callconv(.c) ?*CharSet,
         FcCharSetDestroy: *const fn (*CharSet) callconv(.c) void,
@@ -94,7 +93,9 @@ const Fontconfig = struct {
         self.lib.close();
     }
 
-    pub fn find(self: *Fontconfig, gpa: std.mem.Allocator, cp: u21) !?Match {
+    /// `emoji` asks for the emoji script, which ranks color emoji fonts first, as Chromium does for
+    /// emoji presentation.
+    pub fn find(self: *Fontconfig, gpa: std.mem.Allocator, cp: u21, emoji: bool) !?Match {
         const f = &self.fn_;
         const charset = f.FcCharSetCreate() orelse return error.OutOfMemory;
         defer f.FcCharSetDestroy(charset);
@@ -103,6 +104,7 @@ const Fontconfig = struct {
         defer f.FcPatternDestroy(pattern);
         _ = f.FcPatternAddCharSet(pattern, "charset", charset);
         _ = f.FcPatternAddBool(pattern, "scalable", 1);
+        if (emoji) _ = f.FcPatternAddString(pattern, "lang", "und-zsye");
         _ = f.FcConfigSubstitute(self.config, pattern, match_pattern);
         f.FcDefaultSubstitute(pattern);
         var result: c_int = 0;
@@ -158,10 +160,7 @@ const Fontconfig = struct {
         var format: ?[*:0]const u8 = null;
         if (f.FcPatternGetString(font, "fontformat", 0, &format) != result_match) return false;
         const fmt = std.mem.span(format.?);
-        if (!std.mem.eql(u8, fmt, "TrueType") and !std.mem.eql(u8, fmt, "CFF")) return false;
-        // Color fonts wait for color glyph support.
-        var color: c_int = 0;
-        return !(f.FcPatternGetBool(font, "color", 0, &color) == result_match and color != 0);
+        return std.mem.eql(u8, fmt, "TrueType") or std.mem.eql(u8, fmt, "CFF");
     }
 
     fn match(self: *Fontconfig, gpa: std.mem.Allocator, font: *Pattern) !?Match {
@@ -190,7 +189,7 @@ test "fontconfig finds a font for a character when present" {
     var lookup = Lookup.open() orelse return error.SkipZigTest;
     defer lookup.close();
     const gpa = std.testing.allocator;
-    const m = try lookup.find(gpa, 'A') orelse return error.SkipZigTest;
+    const m = try lookup.find(gpa, 'A', false) orelse return error.SkipZigTest;
     defer {
         gpa.free(m.family);
         gpa.free(m.path);

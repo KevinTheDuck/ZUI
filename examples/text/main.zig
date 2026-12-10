@@ -1,9 +1,9 @@
-//! B2Course lesson typography: a heading, a paragraph, a code block, rich text spans, a line of
-//! characters Outfit lacks, and a light panel with clamped and truncated text, with a selection
-//! from the paragraph into the code block, matching `reference.html` for `parity.sh`. Without
-//! arguments it opens a window where text can be selected by dragging, double and triple clicks,
-//! shift-click, Ctrl+A, and copied with Ctrl+C; `--out text.png --scale 2` renders headless,
-//! `--bench` times the line cache.
+//! B2Course lesson typography: a heading, a paragraph, a code block, rich text spans, lines of
+//! characters Outfit lacks and of color emoji, and a light panel with clamped and truncated
+//! text, with a selection from the paragraph into the code block, matching `reference.html` for
+//! `parity.sh`. Without arguments it opens a window where text can be selected by dragging,
+//! double and triple clicks, shift-click, Ctrl+A, and copied with Ctrl+C; `--out text.png
+//! --scale 2` renders headless, `--bench` times the line cache.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -164,6 +164,7 @@ fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts
         .{ .x = 506, .y = 196, .str = "This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.", .style = .{ .font = f.ui, .line_height = .{ .factor = 1.72 } }, .opts = .{ .width = 214, .max_lines = 2, .ellipsis = true }, .color = .hex("#474747") },
         .{ .x = 506, .y = 262, .str = "A single line that is too long for its box", .style = .{ .font = f.ui_semibold, .line_height = .{ .factor = 1.72 }, .white_space = .nowrap }, .opts = .{ .width = 214, .ellipsis = true }, .color = .hex("#0d0d0d") },
         .{ .x = 24, .y = 424, .str = "Fallback: 中文字幕, Ελληνικά, кириллица, ✓ and → arrows", .style = .{ .font = f.ui }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
+        .{ .x = 24, .y = 448, .str = "Emoji: \u{1F44D}\u{1F3FD} \u{1F389} \u{2764}\u{FE0F} \u{1F1EF}\u{1F1F5} 1\u{FE0F}\u{20E3} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{2705} and text \u{2764}", .style = .{ .font = f.ui, .size = 16 }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
     };
     const Rich = struct { x: f32, y: f32, spans: []const text.Layout.Span, style: text.Layout.Style, width: f32, color: Color };
     const rich = [_]Rich{

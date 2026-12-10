@@ -11,4 +11,5 @@ test {
     _ = @import("breaks.zig");
     _ = @import("gamma.zig");
     _ = @import("system.zig");
+    _ = @import("emoji.zig");
 }

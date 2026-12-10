@@ -11,6 +11,7 @@ const Atlas = scene_mod.Atlas;
 const Fonts = @import("Fonts.zig");
 const breaks = @import("breaks.zig");
 const gamma = @import("gamma.zig");
+const emoji = @import("emoji.zig");
 
 const Layout = @This();
 
@@ -190,13 +191,16 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
             const item = try itemize(fonts, a.font, shaped_text, sub, seg_end);
             shaped.clearRetainingCapacity();
             try fonts.shape(item.font, shaped_text[sub..item.end], &shaped);
-            const k = a.px / fonts.get(item.font).upem / opts.scale;
+            const item_font = fonts.get(item.font);
+            const k = a.px / item_font.upem / opts.scale;
+            // Bitmap fonts advance by the strike's whole-pixel advance, scaled, as Skia measures them.
+            const strike = fonts.strikeFor(item.font, a.px);
             try self.glyphs.ensureUnusedCapacity(gpa, shaped.items.len);
             for (shaped.items, 0..) |g, i| {
                 const cluster = sub + g.cluster;
                 while (ri < last and cluster >= self.runs.items[ri].text_end) ri += 1;
                 // Chromium keeps advances unrounded and places glyphs at quarter pixels.
-                var advance = g.advance * k;
+                var advance = if (strike) |st| @round(g.advance * st / item_font.upem) * a.px / st / opts.scale else g.advance * k;
                 const last_of_cluster = i + 1 == shaped.items.len or shaped.items[i + 1].cluster != g.cluster;
                 if (last_of_cluster) advance += self.runs.items[ri].letter_spacing;
                 self.glyphs.appendAssumeCapacity(.{
@@ -263,13 +267,26 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     for (self.lines.items) |line| self.width = @max(self.width, line.width);
 }
 
-/// The longest piece of text[start..end] drawn in one font: `primary` where it has the
-/// characters, else a fallback font, kept for the following characters while it has them, as
-/// Chromium reshapes a run of missing glyphs with the font found for its first character.
+/// The longest piece of text[start..end] drawn in one font: the color emoji font for emoji
+/// sequences, `primary` where it has the characters, else a fallback font, kept for the following
+/// characters while it has them, as Chromium reshapes a run of missing glyphs with the font found
+/// for its first character.
 fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, end: u32) !struct { font: Fonts.FontId, end: u32 } {
     var i = start;
     var current: ?Fonts.FontId = null;
     while (i < end) {
+        if (emoji.sequenceEnd(text[0..end], i)) |seq_end| {
+            const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
+            const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
+            if (try fonts.emojiFont(primary, cp)) |f| {
+                if (current) |cur| {
+                    if (f != cur) break;
+                }
+                current = f;
+                i = @intCast(seq_end);
+                continue;
+            }
+        }
         const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
         const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
         const f = if (current != null and joinsPrevious(cp))
@@ -596,7 +613,7 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
                 const ix = @floor(q);
                 const sub: u8 = @intFromFloat((q - ix) * Fonts.subpixel_steps);
                 const tile = try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum) orelse continue;
-                try scene.addMask(gpa, .{ ix, y }, tile, fill);
+                if (tile.kind == .poly) try scene.addColorMask(gpa, .{ ix, y }, tile, fill.a) else try scene.addMask(gpa, .{ ix, y }, tile, fill);
             } else {
                 const tile = try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum) orelse continue;
                 const bounds: scene_mod.Bounds = .{
@@ -605,7 +622,7 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
                     .w = @as(f32, @floatFromInt(tile.size[0])) / s,
                     .h = @as(f32, @floatFromInt(tile.size[1])) / s,
                 };
-                try scene.addMonoSprite(gpa, bounds, tile, fill);
+                if (tile.kind == .poly) try scene.addPolySprite(gpa, bounds, tile, .{ .opacity = fill.a }) else try scene.addMonoSprite(gpa, bounds, tile, fill);
             }
         }
     }
@@ -775,4 +792,22 @@ test "the bundled Noto fonts cover what the system cannot" {
     try testing.expectEqual(noto, fonts.get(g[1].font).family);
     try testing.expectEqual(symbols, fonts.get(g[2].font).family);
     try testing.expect(g[1].id != 0 and g[2].id != 0);
+}
+
+test "emoji go to the color emoji font and draw in color" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "ok \u{1F44D}\u{1F3FD} \u{2764}", .{ .font = font, .size = 20 }, .{});
+    const g = layout.glyphs.items;
+    const thumb = g[3];
+    if (thumb.font == font) return error.SkipZigTest;
+    try testing.expect(fonts.get(thumb.font).color);
+    // The skin tone joins the thumb in one glyph. The plain heart is not an emoji sequence, but
+    // as in Chromium the system lookup still finds it in the color font when no family has it.
+    try testing.expectEqual(@as(usize, 6), g.len);
+    try testing.expectEqual(@as(u32, 11), g[4].cluster);
+    try testing.expectEqual(font, g[4].font);
+    try testing.expect(fonts.get(g[5].font).color);
 }

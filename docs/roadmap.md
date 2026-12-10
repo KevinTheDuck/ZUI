@@ -90,14 +90,17 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   clipboard and primary selection; pointer, key, clipboard and cursor support in the platform;
   font fallback through CSS-like family lists and fontconfig, as Chromium on Linux picks fonts,
   with files and collection faces loaded from the system, and the bundled Noto Sans and Noto
-  Sans Symbols 2 as last resorts.
+  Sans Symbols 2 as last resorts; color emoji from bitmap strikes and COLR layers, with emoji
+  sequences segmented as Chromium does; a PNG decoder.
 - Exit: `examples/parity.sh text` (heading, paragraph, code block, rich text with inline code
-  and a larger span, a line of CJK, Greek, Cyrillic and symbols from fallback fonts,
-  light-theme panel with clamp and ellipsis, a selection from the paragraph into the code block)
-  differs from Chromium on 0.165% of pixels at 1× and 0.095% at 2×. Lines wrap
+  and a larger span, a line of CJK, Greek, Cyrillic and symbols from fallback fonts, a line of
+  color emoji with skin tone, flag, keycap and ZWJ sequences, light-theme panel with clamp and
+  ellipsis, a selection from the paragraph into the code block) differs from Chromium on 0.168%
+  of pixels at 1× and 0.096% at 2×; the emoji line alone on 0.09% and 0.04%. Lines wrap
   identically and glyph positions match; what is left is rasterization detail inside glyphs.
   `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast).
-- Left: CoreText and DirectWrite fallback, synthetic bold, color emoji, the full UAX #14 table.
+- Left: CoreText and DirectWrite fallback, synthetic bold, COLRv1 emoji fonts, the full UAX #14
+  table.
 
 ## M3 · Core: reactive views, style, layout, input
 
