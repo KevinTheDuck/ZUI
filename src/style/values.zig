@@ -222,6 +222,13 @@ pub const Transition = struct {
     delay_per_index_ms: f32 = 0,
     ease: EaseRef = .{ .easing = .ease },
 
+    /// `transition-delay`, set apart from `transition`: it replaces the delay of every
+    /// transition the box has, whichever rule set them.
+    pub const Delay = struct {
+        ms: f32 = 0,
+        per_index_ms: f32 = 0,
+    };
+
     pub const Props = packed struct(u16) {
         background: bool = false,
         border: bool = false,

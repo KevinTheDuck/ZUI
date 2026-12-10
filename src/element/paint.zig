@@ -96,7 +96,8 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *con
 
 /// The outline: a ring `offset` outside the border box whose corners follow the box's radii.
 pub fn outline(sc: *Scene, gpa: std.mem.Allocator, c: *const Computed, b: scene.Bounds, scale: f32) error{OutOfMemory}!void {
-    if (c.outline_width <= 0 or c.outline_color.a <= 0) return;
+    const outline_color = c.outline_color orelse c.color;
+    if (c.outline_width <= 0 or outline_color.a <= 0) return;
     const w = @max(1, @floor(c.outline_width * scale)) / scale;
     const grow = c.outline_offset + w;
     const r = radii(c, b.w, b.h).fit(b.w, b.h);
@@ -106,7 +107,7 @@ pub fn outline(sc: *Scene, gpa: std.mem.Allocator, c: *const Computed, b: scene.
         }
     }.f;
     try sc.addQuad(gpa, .{ .x = b.x - grow, .y = b.y - grow, .w = b.w + 2 * grow, .h = b.h + 2 * grow }, .{
-        .border_color = c.outline_color,
+        .border_color = outline_color,
         .border_widths = .{ .top = w, .right = w, .bottom = w, .left = w },
         .corner_radii = .{
             .top_left = outer(r.top_left, grow),

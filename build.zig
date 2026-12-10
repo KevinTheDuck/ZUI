@@ -67,6 +67,36 @@ pub fn build(b: *std.Build) void {
     addExample(b, "effects", zui, target, optimize);
     addExample(b, "text", zui, target, optimize);
     addShaderStep(b);
+    addCsszig(b, zui, target, optimize, test_step);
+}
+
+/// `tools/csszig`, and `zig build check-css -Dcss=a.css,b.css`, which generates styles from
+/// those files and compiles them against ZUI.
+fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
+    const mod = b.createModule(.{ .root_source_file = b.path("tools/csszig/main.zig"), .target = target, .optimize = optimize });
+    const exe = b.addExecutable(.{ .name = "csszig", .root_module = mod });
+    b.step("csszig", "Build the CSS-to-ZUI compiler").dependOn(&b.addInstallArtifact(exe, .{}).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "csszig", .root_module = mod })).step);
+
+    const inputs = b.option([]const u8, "css", "Comma-separated CSS files for check-css") orelse return;
+    const run = b.addRunArtifact(exe);
+    run.addArg("-o");
+    const styles = run.addOutputFileArg("styles.zig");
+    run.addArg("--report");
+    const report = run.addOutputFileArg("report.txt");
+    var it = std.mem.tokenizeScalar(u8, inputs, ',');
+    while (it.next()) |path| run.addFileArg(.{ .cwd_relative = path });
+    const styles_mod = b.createModule(.{ .root_source_file = styles, .imports = &.{.{ .name = "zui", .module = zui }} });
+    const check = b.addTest(.{ .name = "check-css", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/csszig/check.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "styles", .module = styles_mod } },
+    }) });
+    const step = b.step("check-css", "Generate styles from -Dcss and compile them");
+    step.dependOn(&b.addRunArtifact(check).step);
+    step.dependOn(&b.addInstallFile(styles, "csszig/styles.zig").step);
+    step.dependOn(&b.addInstallFile(report, "csszig/report.txt").step);
 }
 
 const freetype_sources = [_][]const u8{

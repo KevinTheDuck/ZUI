@@ -76,6 +76,7 @@ cursor: ?v.Cursor = null,
 pointer_events: ?bool = null,
 user_select: ?bool = null,
 transition: ?[]const v.Transition = null,
+transition_delay: ?v.Transition.Delay = null,
 
 hover: ?*const Style = null,
 focus_visible: ?*const Style = null,

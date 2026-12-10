@@ -149,7 +149,10 @@ densities and radii switching live.
   read changed and otherwise reused across frames; a platform-free window frame loop, an SDL
   runner that sleeps when idle, and a headless driver with text snapshots of the laid-out
   tree; the card example is a view.
-- Next: `tools/csszig`, the shell (side rail, top bar, Library) with scroll and window
+  `tools/csszig`: B2Course's tokens, theme variants and classes compile to a Zig file of
+  tokens, overlays, a `compose` for the root's attributes and styles; `check-css` builds it
+  against ZUI.
+- Next: the shell (side rail, top bar, Library) with scroll and window
   regions, inspector and Tracy zones; stores, `watch` and props for views.
 
 ## M4 · Animation

@@ -183,14 +183,29 @@ pub const Style = struct {
 
 ### Porting aid: the CSS-subset compiler
 
-`tools/csszig` (a Zig program run by `zig build`) reads a CSS subset and emits Zig: tokens per
-theme selector, one `Style` const per class, `@keyframes` as keyframe tracks, and a report of
-every declaration it could not translate. It accepts class selectors, compound classes, the
-state pseudo-classes, `:nth-child(n)` (as stagger index), root attribute selectors (as theme
-variants), `var()`, `calc()` with lengths and `var(--d)`, `color-mix()`, gradients and
-`@keyframes`. It does not accept general descendant selectors; those are rewritten by hand
-during the port. This makes the existing 4,300 lines of CSS the source for most of the native
-styles, so visual parity starts from the same numbers.
+`tools/csszig` reads a CSS subset and emits one Zig file:
+
+- `tok`: every custom property as a typed theme token (color, length, easing, font stack,
+  shadow, paint), its kind read from its value; `--d` is the density factor and `--i` the
+  sibling index.
+- `variants` and `compose(attrs)`: the root class's tokens are the base theme, each root
+  attribute rule (`.app[data-theme='light']`) a `Theme.Overlay`; `compose` applies the ones
+  that match in cascade order (fewer attributes first, then source order), then computes
+  tokens defined from others (`max(var(--r-md), calc(var(--r-xl) - 9px))`).
+- `cls`: one `Style` per class or compound of classes (`.btn.sm` is `btn_sm`), with `:hover`,
+  `:focus-visible`, `:active` and `:disabled` folded in as variants and later rules
+  overriding earlier ones field by field.
+- A report of every rule or declaration it did not translate, with file and line:
+  descendant and sibling selectors, pseudo-elements, other pseudo-classes, `@media`,
+  `@keyframes` and `animation` (until M4), `min()` and unsupported properties.
+
+Values cover lengths with `calc()` of px, density, em, %, viewport units and tokens, colors
+with `color-mix()` and `currentColor`, layered linear and radial gradients, shadows,
+transforms, transitions with per-index delays, and the flex, grid and text properties. Rules
+it reports are rewritten by hand during the port. `zig build check-css -Dcss=a.css,b.css`
+generates from those files and compiles the result against ZUI. On B2Course's `tokens.css`,
+`layout.css` and `primitives.css` it translates about 1,550 declarations and reports about
+200 things, mostly descendant selectors.
 
 ## 5. Layout
 

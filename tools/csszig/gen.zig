@@ -1,0 +1,999 @@
+//! Turns stylesheets into a Zig file of ZUI styles:
+//!
+//! - every custom property becomes a typed token (`tok`), its kind read from its value;
+//! - the root class's custom properties (`.app { --bg: … }`) are the base theme, and each root
+//!   attribute rule (`.app[data-theme='light']`) an overlay, which `compose` applies in cascade
+//!   order for the attributes given, then computes tokens defined from others (`max()`, `calc()`);
+//! - each class, or compound of classes, becomes a `Style` in `cls`, its `:hover`,
+//!   `:focus-visible`, `:active` and `:disabled` rules folded in as variants;
+//! - everything else lands in the report, with where and why.
+
+const std = @import("std");
+const css = @import("css.zig");
+const values = @import("values.zig");
+const Node = values.Node;
+const Value = values.Value;
+const Ctx = values.Ctx;
+const TokenKind = values.TokenKind;
+
+const Gen = @This();
+
+arena: std.mem.Allocator,
+root: []const u8,
+tokens: std.StringHashMapUnmanaged(values.Token) = .empty,
+/// Token css names per kind, in index order.
+order: std.EnumArray(TokenKind, std.ArrayList([]const u8)) = .initFill(.empty),
+base: std.StringHashMapUnmanaged([]const u8) = .empty,
+derived: std.ArrayList(Derived) = .empty,
+variants: std.ArrayList(Variant) = .empty,
+classes: std.StringArrayHashMapUnmanaged(Class) = .empty,
+report: std.ArrayList(Entry) = .empty,
+files: std.ArrayList([]const u8) = .empty,
+translated: u32 = 0,
+
+pub const Entry = struct {
+    file: []const u8,
+    line: u32,
+    what: []const u8,
+    reason: []const u8,
+};
+
+const Derived = struct { name: []const u8, value: Value };
+
+const Attr = struct { name: []const u8, value: []const u8 };
+
+const Variant = struct {
+    name: []const u8,
+    attrs: []const Attr,
+    order: u32,
+    /// Css token name and Zig value.
+    sets: std.ArrayList(struct { []const u8, []const u8 }) = .empty,
+};
+
+const State = enum { base, hover, focus_visible, active, disabled };
+
+/// Field paths ("padding.top") and their Zig values, in the order they were set.
+const Fields = std.StringArrayHashMapUnmanaged([]const u8);
+
+const Class = struct {
+    states: std.EnumArray(State, Fields) = .initFill(.empty),
+};
+
+pub fn init(arena: std.mem.Allocator, root: []const u8) error{OutOfMemory}!Gen {
+    var g: Gen = .{ .arena = arena, .root = root };
+    // `--i` is a box's index among its siblings, set per element for staggered transitions.
+    try g.tokens.put(arena, "--i", .{ .kind = .index, .name = "i" });
+    return g;
+}
+
+fn note(g: *Gen, file: []const u8, line: u32, what: []const u8, reason: []const u8) error{OutOfMemory}!void {
+    try g.report.append(g.arena, .{ .file = file, .line = line, .what = what, .reason = reason });
+}
+
+fn ctx(g: *Gen) Ctx {
+    return .{ .arena = g.arena, .tokens = &g.tokens };
+}
+
+// Tokens.
+
+/// Registers the custom properties of all sheets, before any rule is translated, so a rule
+/// may use a token defined later.
+pub fn collectTokens(g: *Gen, sheets: []const css.Sheet) error{OutOfMemory}!void {
+    for (sheets) |sheet| for (sheet.rules) |rule| {
+        if (rule.at != null) continue;
+        for (rule.decls) |d| {
+            if (!std.mem.startsWith(u8, d.name, "--") or g.tokens.contains(d.name)) continue;
+            const v = values.parse(g.arena, d.value) catch continue;
+            const kind = g.kindOf(d.name, v) orelse continue;
+            try g.addToken(d.name, kind);
+        }
+    };
+}
+
+fn addToken(g: *Gen, name: []const u8, kind: TokenKind) error{OutOfMemory}!void {
+    try g.tokens.put(g.arena, name, .{ .kind = kind, .name = try zigName(g.arena, name[2..]) });
+    if (kind != .density and kind != .index) try g.order.getPtr(kind).append(g.arena, name);
+}
+
+fn kindOf(g: *Gen, name: []const u8, v: Value) ?TokenKind {
+    if (std.mem.eql(u8, name, "--d")) return .density;
+    if (v.len == 0 or v[0].len == 0) return null;
+    const n = v[0][0];
+    if (v.len == 1 and v[0].len == 1) {
+        switch (n) {
+            .hash => return .color,
+            .num => |x| return if (x.unit.len > 0) .len else null,
+            .string => return .font,
+            .ident => |id| {
+                if (values.isEasing(n)) return .ease;
+                if (std.mem.eql(u8, id, "transparent")) return .color;
+                return .font;
+            },
+            .func => |f| {
+                if (values.varName(n)) |other| return if (g.tokens.get(other)) |t| t.kind else null;
+                if (std.mem.eql(u8, f.name, "rgb") or std.mem.eql(u8, f.name, "rgba") or std.mem.eql(u8, f.name, "color-mix")) return .color;
+                if (std.mem.endsWith(u8, f.name, "-gradient")) return .paint;
+                if (std.mem.eql(u8, f.name, "cubic-bezier")) return .ease;
+                if (std.mem.eql(u8, f.name, "calc") or std.mem.eql(u8, f.name, "max") or std.mem.eql(u8, f.name, "min")) return .len;
+                return null;
+            },
+            else => return null,
+        }
+    }
+    // Several parts: a shadow has offsets; a font stack has names.
+    for (v) |grp| for (grp) |x| if (x == .num) return .shadow;
+    return .font;
+}
+
+/// A token's Zig value as its theme slot holds it.
+fn tokenValue(g: *Gen, cx: *Ctx, kind: TokenKind, v: Value) values.Error![]const u8 {
+    switch (kind) {
+        .color => {
+            if (v.len != 1 or v[0].len != 1) return cx.fail("color token", .{});
+            if (values.varName(v[0][0])) |other| {
+                const val = g.base.get(other) orelse return cx.fail("{s} has no value yet", .{other});
+                return val;
+            }
+            return values.color(cx, v[0][0]);
+        },
+        .len => {
+            if (v.len != 1 or v[0].len != 1) return cx.fail("length token", .{});
+            return values.num(cx, try values.px(cx, v[0][0]));
+        },
+        .density => return values.num(cx, try values.plain(cx, v[0][0])),
+        .ease => return values.easing(cx, v[0][0]),
+        .font => return values.fontStack(cx, v),
+        .shadow => return values.shadows(cx, v),
+        .paint => {
+            var layers: std.ArrayList([]const u8) = .empty;
+            for (v) |layer| try layers.append(cx.arena, try values.paint(cx, layer));
+            return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", layers.items)});
+        },
+        .index => return cx.fail("--i is set per element", .{}),
+    }
+}
+
+fn setToken(g: *Gen, file: []const u8, d: css.Decl, variant: ?*Variant) error{OutOfMemory}!void {
+    const t = g.tokens.get(d.name) orelse return g.note(file, d.line, d.name, "token of unknown kind");
+    var cx = g.ctx();
+    const v = values.parse(g.arena, d.value) catch return g.note(file, d.line, d.name, "value does not parse");
+    if (t.kind == .len and isFormula(v)) {
+        if (variant != null) return g.note(file, d.line, d.name, "formula token in a variant");
+        try g.derived.append(g.arena, .{ .name = d.name, .value = v });
+        return;
+    }
+    const z = g.tokenValue(&cx, t.kind, v) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unsupported => return g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s}: {s}", .{ d.name, d.value }), cx.reason),
+    };
+    g.translated += 1;
+    if (variant) |vr| {
+        try vr.sets.append(g.arena, .{ d.name, z });
+    } else if (!g.base.contains(d.name)) {
+        try g.base.put(g.arena, d.name, z);
+    }
+}
+
+fn isFormula(v: Value) bool {
+    if (v.len != 1 or v[0].len != 1 or v[0][0] != .func) return false;
+    const f = v[0][0].func.name;
+    return std.mem.eql(u8, f, "max") or std.mem.eql(u8, f, "min") or std.mem.eql(u8, f, "calc") or std.mem.eql(u8, f, "var");
+}
+
+// Rules.
+
+pub fn addSheet(g: *Gen, sheet: css.Sheet) error{OutOfMemory}!void {
+    try g.files.append(g.arena, sheet.file);
+    for (sheet.skipped) |s| try g.note(sheet.file, s.line, s.prelude, "at-rule not translated");
+    for (sheet.rules) |rule| {
+        if (rule.at) |at| {
+            try g.note(sheet.file, rule.line, try std.mem.join(g.arena, ", ", rule.selectors), try std.fmt.allocPrint(g.arena, "inside {s}", .{at}));
+            continue;
+        }
+        for (rule.selectors) |sel| try g.addRule(sheet.file, rule, sel);
+    }
+}
+
+const Selector = union(enum) {
+    root,
+    variant: []const Attr,
+    class: struct { name: []const u8, state: State },
+    other: []const u8,
+};
+
+fn classify(g: *Gen, sel: []const u8) error{OutOfMemory}!Selector {
+    if (sel.len == 0 or sel[0] != '.') return .{ .other = "not a class selector" };
+    var names: std.ArrayList([]const u8) = .empty;
+    var attrs: std.ArrayList(Attr) = .empty;
+    var state: State = .base;
+    var i: usize = 0;
+    while (i < sel.len) {
+        const ch = sel[i];
+        if (ch == '.') {
+            const start = i + 1;
+            i = start;
+            while (i < sel.len and (std.ascii.isAlphanumeric(sel[i]) or sel[i] == '-' or sel[i] == '_')) i += 1;
+            if (state != .base) return .{ .other = "class after a pseudo-class" };
+            try names.append(g.arena, sel[start..i]);
+        } else if (ch == '[') {
+            const end = std.mem.indexOfScalarPos(u8, sel, i, ']') orelse return .{ .other = "attribute selector" };
+            const body = sel[i + 1 .. end];
+            const eq = std.mem.indexOfScalar(u8, body, '=') orelse return .{ .other = "attribute presence selector" };
+            const name = body[0..eq];
+            const value = std.mem.trim(u8, body[eq + 1 ..], "'\"");
+            if (!std.mem.startsWith(u8, name, "data-")) return .{ .other = "attribute selector" };
+            try attrs.append(g.arena, .{ .name = name["data-".len..], .value = value });
+            i = end + 1;
+        } else if (ch == ':') {
+            if (i + 1 < sel.len and sel[i + 1] == ':') return .{ .other = "pseudo-element" };
+            const start = i + 1;
+            i = start;
+            while (i < sel.len and (std.ascii.isAlphanumeric(sel[i]) or sel[i] == '-')) i += 1;
+            const p = sel[start..i];
+            if (state != .base) return .{ .other = "two pseudo-classes" };
+            state = if (std.mem.eql(u8, p, "hover")) .hover else if (std.mem.eql(u8, p, "focus-visible")) .focus_visible else if (std.mem.eql(u8, p, "active")) .active else if (std.mem.eql(u8, p, "disabled")) .disabled else return .{ .other = try std.fmt.allocPrint(g.arena, ":{s}", .{p}) };
+        } else if (std.ascii.isWhitespace(ch) or ch == '>' or ch == '+' or ch == '~') {
+            return .{ .other = "descendant or sibling selector" };
+        } else return .{ .other = "selector" };
+    }
+    if (attrs.items.len > 0) {
+        if (names.items.len != 1 or !std.mem.eql(u8, names.items[0], g.root) or state != .base) return .{ .other = "attribute selector off the root class" };
+        return .{ .variant = attrs.items };
+    }
+    if (names.items.len == 1 and std.mem.eql(u8, names.items[0], g.root) and state == .base) return .root;
+    return .{ .class = .{ .name = try std.mem.join(g.arena, ".", names.items), .state = state } };
+}
+
+fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8) error{OutOfMemory}!void {
+    const kind = try g.classify(sel);
+    switch (kind) {
+        .other => |why| return g.note(file, rule.line, sel, why),
+        .variant => |attrs| {
+            const v = try g.variantOf(attrs);
+            for (rule.decls) |d| {
+                if (std.mem.startsWith(u8, d.name, "--")) {
+                    try g.setToken(file, d, v);
+                } else {
+                    try g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s} {{ {s}: {s} }}", .{ sel, d.name, d.value }), "property in a theme variant");
+                }
+            }
+        },
+        .root, .class => {
+            const name, const state = switch (kind) {
+                .class => |c| .{ c.name, c.state },
+                else => .{ g.root, State.base },
+            };
+            const entry = try g.classes.getOrPut(g.arena, name);
+            if (!entry.found_existing) entry.value_ptr.* = .{};
+            const fields = entry.value_ptr.states.getPtr(state);
+            for (rule.decls) |d| {
+                if (std.mem.startsWith(u8, d.name, "--")) {
+                    try g.setToken(file, d, null);
+                    continue;
+                }
+                var cx = g.ctx();
+                var sets: std.ArrayList(Assign) = .empty;
+                property(&cx, &sets, d.name, d.value) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Unsupported => {
+                        try g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s} {{ {s}: {s} }}", .{ sel, d.name, d.value }), cx.reason);
+                        continue;
+                    },
+                };
+                for (sets.items) |a| try fields.put(g.arena, a.path, a.value);
+                g.translated += 1;
+            }
+        },
+    }
+}
+
+fn variantOf(g: *Gen, attrs: []const Attr) error{OutOfMemory}!*Variant {
+    var name: std.ArrayList(u8) = .empty;
+    for (attrs, 0..) |a, i| {
+        if (i > 0) try name.append(g.arena, '_');
+        try name.print(g.arena, "{s}_{s}", .{ a.name, a.value });
+    }
+    const id = try zigName(g.arena, name.items);
+    for (g.variants.items) |*v| if (std.mem.eql(u8, v.name, id)) return v;
+    try g.variants.append(g.arena, .{ .name = id, .attrs = attrs, .order = @intCast(g.variants.items.len) });
+    return &g.variants.items[g.variants.items.len - 1];
+}
+
+// Properties.
+
+const Assign = struct { path: []const u8, value: []const u8 };
+
+const silent = [_][]const u8{
+    "box-sizing",     "-webkit-font-smoothing", "-moz-osx-font-smoothing", "-webkit-box-orient",
+    "contain",        "will-change",            "isolation",               "-webkit-tap-highlight-color",
+    "text-rendering", "appearance",             "-webkit-appearance",
+};
+
+fn set(cx: *Ctx, out: *std.ArrayList(Assign), path: []const u8, value: []const u8) values.Error!void {
+    try out.append(cx.arena, .{ .path = path, .value = value });
+}
+
+fn one(cx: *Ctx, v: Value) values.Error!Node {
+    if (v.len != 1 or v[0].len != 1) return cx.fail("expected one value", .{});
+    return v[0][0];
+}
+
+fn keyword(cx: *Ctx, v: Value, comptime map: []const struct { []const u8, []const u8 }) values.Error![]const u8 {
+    const n = try one(cx, v);
+    if (n == .ident) for (map) |m| if (std.mem.eql(u8, n.ident, m[0])) return m[1];
+    return cx.fail("keyword", .{});
+}
+
+fn sides(cx: *Ctx, out: *std.ArrayList(Assign), comptime prefix: []const u8, v: Value) values.Error!void {
+    if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("1 to 4 lengths", .{});
+    const n = v[0];
+    const idx: [4]usize = switch (n.len) {
+        1 => .{ 0, 0, 0, 0 },
+        2 => .{ 0, 1, 0, 1 },
+        3 => .{ 0, 1, 2, 1 },
+        else => .{ 0, 1, 2, 3 },
+    };
+    inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| try set(cx, out, prefix ++ "." ++ side, try values.len(cx, n[k]));
+}
+
+const align_map = [_]struct { []const u8, []const u8 }{
+    .{ "flex-start", ".start" },  .{ "start", ".start" },    .{ "self-start", ".start" }, .{ "flex-end", ".end" },
+    .{ "end", ".end" },           .{ "self-end", ".end" },   .{ "center", ".center" },    .{ "stretch", ".stretch" },
+    .{ "baseline", ".baseline" }, .{ "normal", ".stretch" }, .{ "auto", ".auto" },
+};
+const justify_map = [_]struct { []const u8, []const u8 }{
+    .{ "flex-start", ".start" },          .{ "start", ".start" },               .{ "flex-end", ".end" },
+    .{ "end", ".end" },                   .{ "center", ".center" },             .{ "space-between", ".space_between" },
+    .{ "space-around", ".space_around" }, .{ "space-evenly", ".space_evenly" }, .{ "stretch", ".stretch" },
+    .{ "normal", ".stretch" },
+};
+
+fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []const u8) values.Error!void {
+    for (silent) |s| if (std.mem.eql(u8, name, s)) return;
+    const v = try values.parse(cx.arena, text);
+    if (v.len == 0) return cx.fail("empty value", .{});
+    if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident) {
+        const id = v[0][0].ident;
+        if (std.mem.eql(u8, id, "inherit") and (std.mem.eql(u8, name, "color") or std.mem.eql(u8, name, "font") or std.mem.eql(u8, name, "font-family"))) return;
+    }
+    const P = struct {
+        fn is(a: []const u8, b: []const u8) bool {
+            return std.mem.eql(u8, a, b);
+        }
+    };
+    const is = P.is;
+
+    if (is(name, "display")) return set(cx, out, "display", if (try one(cx, v) == .ident and is(v[0][0].ident, "-webkit-box")) ".block" else try keyword(cx, v, &.{
+        .{ "block", ".block" }, .{ "inline-block", ".inline_block" }, .{ "flex", ".flex" }, .{ "inline-flex", ".inline_flex" },
+        .{ "grid", ".grid" },   .{ "inline-grid", ".inline_grid" },   .{ "none", ".none" },
+    }));
+    if (is(name, "position")) return set(cx, out, "position", try keyword(cx, v, &.{
+        .{ "static", ".static" }, .{ "relative", ".relative" }, .{ "absolute", ".absolute" }, .{ "fixed", ".fixed" }, .{ "sticky", ".sticky" },
+    }));
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (is(name, side)) return set(cx, out, "inset." ++ side, try values.len(cx, try one(cx, v)));
+    }
+    if (is(name, "inset")) return sides(cx, out, "inset", v);
+    if (is(name, "z-index")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "auto")) return;
+        return set(cx, out, "z", try values.num(cx, try values.plain(cx, n)));
+    }
+    inline for (.{ "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis" }) |p| {
+        if (is(name, p)) {
+            const n = try one(cx, v);
+            if (n == .ident and is(n.ident, "none") and std.mem.startsWith(u8, p, "max")) return;
+            return set(cx, out, comptime under(p), try values.len(cx, n));
+        }
+    }
+    inline for (.{ "padding", "margin" }) |p| {
+        if (is(name, p)) return sides(cx, out, p, v);
+        inline for (.{ "top", "right", "bottom", "left" }) |side| {
+            if (is(name, p ++ "-" ++ side)) return set(cx, out, p ++ "." ++ side, try values.len(cx, try one(cx, v)));
+        }
+    }
+    if (is(name, "gap")) {
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 2) return cx.fail("gap", .{});
+        if (v[0].len == 1) return set(cx, out, "gap", try values.len(cx, v[0][0]));
+        try set(cx, out, "row_gap", try values.len(cx, v[0][0]));
+        return set(cx, out, "column_gap", try values.len(cx, v[0][1]));
+    }
+    if (is(name, "row-gap") or is(name, "column-gap")) return set(cx, out, if (is(name, "row-gap")) "row_gap" else "column_gap", try values.len(cx, try one(cx, v)));
+    if (is(name, "flex")) return flex(cx, out, v);
+    if (is(name, "flex-grow") or is(name, "flex-shrink")) return set(cx, out, if (is(name, "flex-grow")) "flex_grow" else "flex_shrink", try values.num(cx, try values.plain(cx, try one(cx, v))));
+    if (is(name, "order")) return set(cx, out, "order", try values.num(cx, try values.plain(cx, try one(cx, v))));
+    if (is(name, "flex-direction")) return set(cx, out, "flex_direction", try keyword(cx, v, &.{
+        .{ "row", ".row" }, .{ "row-reverse", ".row_reverse" }, .{ "column", ".column" }, .{ "column-reverse", ".column_reverse" },
+    }));
+    if (is(name, "flex-wrap")) return set(cx, out, "flex_wrap", try keyword(cx, v, &.{ .{ "nowrap", ".nowrap" }, .{ "wrap", ".wrap" }, .{ "wrap-reverse", ".wrap_reverse" } }));
+    if (is(name, "align-items") or is(name, "align-self") or is(name, "justify-items") or is(name, "justify-self"))
+        return set(cx, out, try under2(cx, name), try keyword(cx, v, &align_map));
+    if (is(name, "justify-content") or is(name, "align-content"))
+        return set(cx, out, try under2(cx, name), try keyword(cx, v, &justify_map));
+    if (is(name, "place-items")) {
+        const k = try keyword(cx, v, &align_map);
+        try set(cx, out, "align_items", k);
+        return set(cx, out, "justify_items", k);
+    }
+    if (is(name, "place-self")) {
+        const k = try keyword(cx, v, &align_map);
+        try set(cx, out, "align_self", k);
+        return set(cx, out, "justify_self", k);
+    }
+    if (is(name, "place-content")) {
+        const k = try keyword(cx, v, &justify_map);
+        try set(cx, out, "align_content", k);
+        return set(cx, out, "justify_content", k);
+    }
+    inline for (.{ "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows" }) |p| {
+        if (is(name, p)) return set(cx, out, comptime under(p), try tracks(cx, v));
+    }
+    if (is(name, "grid-column") or is(name, "grid-row")) return set(cx, out, try under2(cx, name), try place(cx, v));
+    if (is(name, "grid-auto-flow")) return set(cx, out, "grid_auto_flow", try keyword(cx, v, &.{ .{ "row", ".row" }, .{ "column", ".column" } }));
+    inline for (.{ "overflow", "overflow-x", "overflow-y" }) |p| {
+        if (is(name, p)) return set(cx, out, comptime under(p), try keyword(cx, v, &.{
+            .{ "visible", ".visible" }, .{ "hidden", ".hidden" }, .{ "clip", ".clip" }, .{ "auto", ".auto" }, .{ "scroll", ".scroll" }, .{ "overlay", ".auto" },
+        }));
+    }
+    if (is(name, "background") or is(name, "background-image") or is(name, "background-color")) {
+        if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "none")) return set(cx, out, "background", "&.{}");
+        var layers: std.ArrayList([]const u8) = .empty;
+        for (v) |layer| try layers.append(cx.arena, try values.paint(cx, layer));
+        return set(cx, out, "background", try cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", layers.items)}));
+    }
+    if (is(name, "border")) return border(cx, out, v, &.{ "top", "right", "bottom", "left" });
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (is(name, "border-" ++ side)) return border(cx, out, v, &.{side});
+        if (is(name, "border-" ++ side ++ "-width")) return set(cx, out, "border.width." ++ side, try values.num(cx, try values.px(cx, try one(cx, v))));
+    }
+    if (is(name, "border-width")) {
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("border-width", .{});
+        const n = v[0];
+        const idx: [4]usize = switch (n.len) {
+            1 => .{ 0, 0, 0, 0 },
+            2 => .{ 0, 1, 0, 1 },
+            3 => .{ 0, 1, 2, 1 },
+            else => .{ 0, 1, 2, 3 },
+        };
+        inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| try set(cx, out, "border.width." ++ side, try values.num(cx, try values.px(cx, n[k])));
+        return;
+    }
+    if (is(name, "border-color")) return set(cx, out, "border.color", try values.colorRef(cx, try one(cx, v)));
+    if (is(name, "border-style")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "solid")) return;
+        if (n == .ident and is(n.ident, "none")) return border(cx, out, v, &.{ "top", "right", "bottom", "left" });
+        return cx.fail("border style", .{});
+    }
+    if (is(name, "border-radius")) {
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("border-radius", .{});
+        for (v[0]) |n| if (n == .op) return cx.fail("elliptical radii", .{});
+        const n = v[0];
+        const idx: [4]usize = switch (n.len) {
+            1 => .{ 0, 0, 0, 0 },
+            2 => .{ 0, 1, 0, 1 },
+            3 => .{ 0, 1, 2, 1 },
+            else => .{ 0, 1, 2, 3 },
+        };
+        inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }, idx) |corner, k| try set(cx, out, "radius." ++ corner, try values.len(cx, n[k]));
+        return;
+    }
+    inline for (.{ "top-left", "top-right", "bottom-right", "bottom-left" }) |corner| {
+        if (is(name, "border-" ++ corner ++ "-radius")) return set(cx, out, "radius." ++ comptime under(corner), try values.len(cx, try one(cx, v)));
+    }
+    if (is(name, "box-shadow")) {
+        if (v.len == 1 and v[0].len == 1) if (cx.token(v[0][0], .shadow)) |t| return set(cx, out, "shadow", try cx.print(".{{ .token = tok.{s} }}", .{t.name}));
+        return set(cx, out, "shadow", try cx.print(".{{ .list = {s} }}", .{try values.shadows(cx, v)}));
+    }
+    if (is(name, "outline")) {
+        const n = v[0];
+        if (v.len != 1) return cx.fail("outline", .{});
+        if (n.len == 1 and ((n[0] == .ident and is(n[0].ident, "none")) or (n[0] == .num and n[0].num.v == 0))) return set(cx, out, "outline.width", "0");
+        for (n) |x| {
+            if (x == .num) {
+                try set(cx, out, "outline.width", try values.num(cx, try values.px(cx, x)));
+            } else if (x == .ident and (is(x.ident, "solid") or is(x.ident, "auto"))) {} else {
+                try set(cx, out, "outline.color", try values.colorRef(cx, x));
+            }
+        }
+        return;
+    }
+    if (is(name, "outline-offset")) return set(cx, out, "outline.offset", try values.num(cx, try values.px(cx, try one(cx, v))));
+    if (is(name, "outline-color")) return set(cx, out, "outline.color", try values.colorRef(cx, try one(cx, v)));
+    if (is(name, "outline-width")) return set(cx, out, "outline.width", try values.num(cx, try values.px(cx, try one(cx, v))));
+    if (is(name, "opacity")) {
+        const n = try one(cx, v);
+        const k = if (n == .num and is(n.num.unit, "%")) n.num.v / 100 else try values.plain(cx, n);
+        return set(cx, out, "opacity", try values.num(cx, k));
+    }
+    if (is(name, "transform")) {
+        if (v.len != 1) return cx.fail("transform", .{});
+        return set(cx, out, "transform", try values.transform(cx, v[0]));
+    }
+    if (is(name, "backdrop-filter") or is(name, "-webkit-backdrop-filter")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "none")) return set(cx, out, "backdrop_blur", "0");
+        if (n != .func or !is(n.func.name, "blur")) return cx.fail("backdrop filter other than blur()", .{});
+        return set(cx, out, "backdrop_blur", try values.num(cx, try values.px(cx, n.func.args[0][0])));
+    }
+    if (is(name, "transition")) return set(cx, out, "transition", try transition(cx, v));
+    if (is(name, "transition-delay")) {
+        const t = try values.lin(cx, try one(cx, v));
+        if (t.number) |x| if (x != 0) return cx.fail("transition-delay", .{});
+        try set(cx, out, "transition_delay.ms", try values.num(cx, t.ms));
+        return set(cx, out, "transition_delay.per_index_ms", try values.num(cx, t.per_index_ms));
+    }
+    if (is(name, "font-family")) {
+        if (v.len == 1 and v[0].len == 1) if (cx.token(v[0][0], .font)) |t| return set(cx, out, "font", try cx.print(".{{ .token = tok.{s} }}", .{t.name}));
+        return set(cx, out, "font", try cx.print(".{{ .stack = {s} }}", .{try values.fontStack(cx, v)}));
+    }
+    if (is(name, "font-size")) return set(cx, out, "font_size", try values.len(cx, try one(cx, v)));
+    if (is(name, "font-weight")) {
+        const n = try one(cx, v);
+        if (n == .ident) return set(cx, out, "weight", if (is(n.ident, "normal")) "400" else if (is(n.ident, "bold")) "700" else return cx.fail("font weight", .{}));
+        return set(cx, out, "weight", try values.num(cx, try values.plain(cx, n)));
+    }
+    if (is(name, "color")) return set(cx, out, "color", try values.colorRef(cx, try one(cx, v)));
+    if (is(name, "line-height")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "normal")) return set(cx, out, "line_height", ".normal");
+        if (n == .num and n.num.unit.len == 0) return set(cx, out, "line_height", try cx.print(".{{ .factor = {s} }}", .{try values.num(cx, n.num.v)}));
+        return set(cx, out, "line_height", try cx.print(".{{ .len = {s} }}", .{try values.len(cx, n)}));
+    }
+    if (is(name, "letter-spacing")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "normal")) return set(cx, out, "letter_spacing", ".zero");
+        return set(cx, out, "letter_spacing", try values.len(cx, n));
+    }
+    if (is(name, "text-align")) return set(cx, out, "text_align", try keyword(cx, v, &.{
+        .{ "start", ".start" }, .{ "left", ".left" }, .{ "center", ".center" }, .{ "right", ".right" }, .{ "end", ".end" }, .{ "justify", ".justify" },
+    }));
+    if (is(name, "white-space")) return set(cx, out, "white_space", try keyword(cx, v, &.{
+        .{ "normal", ".normal" }, .{ "nowrap", ".nowrap" }, .{ "pre", ".pre" }, .{ "pre-wrap", ".pre_wrap" },
+    }));
+    if (is(name, "text-overflow")) return set(cx, out, "text_overflow", try keyword(cx, v, &.{ .{ "clip", ".clip" }, .{ "ellipsis", ".ellipsis" } }));
+    if (is(name, "-webkit-line-clamp") or is(name, "line-clamp")) return set(cx, out, "line_clamp", try values.num(cx, try values.plain(cx, try one(cx, v))));
+    if (is(name, "text-transform")) return set(cx, out, "text_transform", try keyword(cx, v, &.{
+        .{ "none", ".none" }, .{ "uppercase", ".uppercase" }, .{ "lowercase", ".lowercase" }, .{ "capitalize", ".capitalize" },
+    }));
+    if (is(name, "text-decoration")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "none")) return;
+        return cx.fail("text decoration", .{});
+    }
+    if (is(name, "cursor")) return set(cx, out, "cursor", try keyword(cx, v, &.{
+        .{ "default", ".default" },       .{ "auto", ".default" },          .{ "pointer", ".pointer" },      .{ "text", ".text" },
+        .{ "move", ".move" },             .{ "grab", ".grab" },             .{ "grabbing", ".grabbing" },    .{ "not-allowed", ".not_allowed" },
+        .{ "col-resize", ".col_resize" }, .{ "row-resize", ".row_resize" }, .{ "ew-resize", ".col_resize" }, .{ "ns-resize", ".row_resize" },
+    }));
+    if (is(name, "pointer-events")) return set(cx, out, "pointer_events", try keyword(cx, v, &.{ .{ "none", "false" }, .{ "auto", "true" } }));
+    if (is(name, "user-select") or is(name, "-webkit-user-select")) return set(cx, out, "user_select", try keyword(cx, v, &.{ .{ "none", "false" }, .{ "auto", "true" }, .{ "text", "true" } }));
+    return cx.fail("property not supported", .{});
+}
+
+/// "flex-basis" as "flex_basis", at comptime.
+fn under(comptime s: []const u8) []const u8 {
+    comptime {
+        var out: [s.len]u8 = undefined;
+        for (s, 0..) |c, i| out[i] = if (c == '-') '_' else c;
+        const final = out;
+        return &final;
+    }
+}
+
+fn under2(cx: *Ctx, s: []const u8) values.Error![]const u8 {
+    const out = try cx.arena.dupe(u8, s);
+    for (out) |*c| if (c.* == '-') {
+        c.* = '_';
+    };
+    return out;
+}
+
+fn flex(cx: *Ctx, out: *std.ArrayList(Assign), v: Value) values.Error!void {
+    if (v.len != 1) return cx.fail("flex", .{});
+    const n = v[0];
+    var grow: f32 = 0;
+    var shrink: f32 = 1;
+    var basis: []const u8 = ".auto";
+    if (n.len == 1 and n[0] == .ident) {
+        if (std.mem.eql(u8, n[0].ident, "none")) {
+            shrink = 0;
+        } else if (std.mem.eql(u8, n[0].ident, "auto")) {
+            grow = 1;
+        } else return cx.fail("flex keyword", .{});
+    } else {
+        var nums: usize = 0;
+        for (n) |x| {
+            if (x == .num and x.num.unit.len == 0 and nums < 2) {
+                if (nums == 0) grow = x.num.v else shrink = x.num.v;
+                nums += 1;
+                // A lone number means `N 1 0%`.
+                basis = ".pct(0)";
+            } else {
+                basis = try values.len(cx, x);
+            }
+        }
+    }
+    try set(cx, out, "flex_grow", try values.num(cx, grow));
+    try set(cx, out, "flex_shrink", try values.num(cx, shrink));
+    try set(cx, out, "flex_basis", basis);
+}
+
+fn border(cx: *Ctx, out: *std.ArrayList(Assign), v: Value, comptime which: []const []const u8) values.Error!void {
+    if (v.len != 1) return cx.fail("border", .{});
+    var width: f32 = 3;
+    var none = false;
+    var color: ?[]const u8 = null;
+    for (v[0]) |x| {
+        if (x == .ident and (std.mem.eql(u8, x.ident, "none") or std.mem.eql(u8, x.ident, "hidden"))) {
+            none = true;
+        } else if (x == .ident and std.mem.eql(u8, x.ident, "solid")) {} else if (x == .num) {
+            width = try values.px(cx, x);
+        } else if (x == .ident and (std.mem.eql(u8, x.ident, "dashed") or std.mem.eql(u8, x.ident, "dotted") or std.mem.eql(u8, x.ident, "double"))) {
+            return cx.fail("{s} borders", .{x.ident});
+        } else {
+            color = try values.colorRef(cx, x);
+        }
+    }
+    if (none) width = 0;
+    const w = try values.num(cx, width);
+    inline for (which) |side| try set(cx, out, "border.width." ++ side, w);
+    if (color) |c| try set(cx, out, "border.color", c);
+}
+
+fn tracks(cx: *Ctx, v: Value) values.Error![]const u8 {
+    if (v.len != 1) return cx.fail("grid tracks", .{});
+    var out: std.ArrayList([]const u8) = .empty;
+    if (v[0].len == 1 and v[0][0] == .ident and std.mem.eql(u8, v[0][0].ident, "none")) return "&.{}";
+    for (v[0]) |n| {
+        if (n == .func and std.mem.eql(u8, n.func.name, "repeat")) {
+            const a = n.func.args;
+            if (a.len != 2 or a[0].len != 1 or a[0][0] != .num) return cx.fail("repeat() with auto-fill or auto-fit", .{});
+            const times: usize = @intFromFloat(a[0][0].num.v);
+            for (0..times) |_| for (a[1]) |t| try out.append(cx.arena, try track(cx, t));
+        } else {
+            try out.append(cx.arena, try track(cx, n));
+        }
+    }
+    return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", out.items)});
+}
+
+fn sizing(cx: *Ctx, n: Node) values.Error![]const u8 {
+    if (n == .num and std.mem.eql(u8, n.num.unit, "fr")) return cx.print(".{{ .fr = {s} }}", .{try values.num(cx, n.num.v)});
+    if (n == .ident) {
+        if (std.mem.eql(u8, n.ident, "auto")) return ".auto";
+        if (std.mem.eql(u8, n.ident, "min-content")) return ".min_content";
+        if (std.mem.eql(u8, n.ident, "max-content")) return ".max_content";
+    }
+    return cx.print(".{{ .len = {s} }}", .{try values.len(cx, n)});
+}
+
+fn track(cx: *Ctx, n: Node) values.Error![]const u8 {
+    if (n == .func and std.mem.eql(u8, n.func.name, "minmax")) {
+        const a = n.func.args;
+        if (a.len != 2 or a[0].len != 1 or a[1].len != 1) return cx.fail("minmax()", .{});
+        return cx.print(".{{ .minmax = .{{ .min = {s}, .max = {s} }} }}", .{ try sizing(cx, a[0][0]), try sizing(cx, a[1][0]) });
+    }
+    return sizing(cx, n);
+}
+
+fn place(cx: *Ctx, v: Value) values.Error![]const u8 {
+    if (v.len != 1) return cx.fail("grid placement", .{});
+    const n = v[0];
+    var start: f32 = 0;
+    var end: f32 = 0;
+    var span: f32 = 1;
+    var after_slash = false;
+    var i: usize = 0;
+    while (i < n.len) : (i += 1) {
+        const x = n[i];
+        if (x == .op and x.op == '/') {
+            after_slash = true;
+        } else if (x == .ident and std.mem.eql(u8, x.ident, "span") and i + 1 < n.len) {
+            span = try values.plain(cx, n[i + 1]);
+            i += 1;
+        } else if (x == .ident and std.mem.eql(u8, x.ident, "auto")) {} else {
+            const k = try values.plain(cx, x);
+            if (after_slash) end = k else start = k;
+        }
+    }
+    return cx.print(".{{ .start = {d}, .end = {d}, .span = {d} }}", .{ start, end, span });
+}
+
+fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
+    if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and std.mem.eql(u8, v[0][0].ident, "none")) return "&.{}";
+    const props = [_]struct { []const u8, []const u8 }{
+        .{ "background", "background" }, .{ "background-color", "background" }, .{ "border-color", "border" },
+        .{ "border", "border" },         .{ "color", "color" },                 .{ "opacity", "opacity" },
+        .{ "transform", "transform" },   .{ "box-shadow", "shadow" },           .{ "width", "width" },
+        .{ "height", "height" },         .{ "max-height", "height" },           .{ "left", "inset" },
+        .{ "top", "inset" },             .{ "right", "inset" },                 .{ "bottom", "inset" },
+        .{ "inset", "inset" },           .{ "padding", "padding" },             .{ "margin", "margin" },
+        .{ "gap", "gap" },               .{ "border-radius", "radius" },        .{ "all", "all" },
+        .{ "padding-top", "padding" },   .{ "padding-right", "padding" },       .{ "padding-bottom", "padding" },
+        .{ "padding-left", "padding" },  .{ "margin-top", "margin" },           .{ "margin-right", "margin" },
+        .{ "margin-bottom", "margin" },  .{ "margin-left", "margin" },          .{ "min-width", "width" },
+        .{ "max-width", "width" },       .{ "min-height", "height" },           .{ "row-gap", "gap" },
+        .{ "column-gap", "gap" },
+    };
+    var out: std.ArrayList([]const u8) = .empty;
+    var dropped: std.ArrayList([]const u8) = .empty;
+    for (v) |g| {
+        var prop: ?[]const u8 = null;
+        var times: [2]?values.Lin = .{ null, null };
+        var ease: ?[]const u8 = null;
+        for (g) |n| {
+            if (values.isEasing(n) or cx.token(n, .ease) != null) {
+                ease = try values.easeRef(cx, n);
+            } else if (n == .ident and prop == null) {
+                prop = n.ident;
+            } else {
+                const t = try values.lin(cx, n);
+                if (times[0] == null) times[0] = t else times[1] = t;
+            }
+        }
+        const p = prop orelse "all";
+        const field = for (props) |m| {
+            if (std.mem.eql(u8, m[0], p)) break m[1];
+        } else {
+            try dropped.append(cx.arena, p);
+            continue;
+        };
+        const dur = times[0] orelse return cx.fail("transition without a duration", .{});
+        const delay = times[1] orelse values.Lin{};
+        var s: std.ArrayList(u8) = .empty;
+        if (std.mem.eql(u8, field, "all")) {
+            try s.print(cx.arena, ".{{ .props = .all", .{});
+        } else {
+            try s.print(cx.arena, ".{{ .props = .{{ .{s} = true }}", .{field});
+        }
+        try s.print(cx.arena, ", .ms = {s}", .{try values.num(cx, dur.ms)});
+        if (delay.ms != 0) try s.print(cx.arena, ", .delay_ms = {s}", .{try values.num(cx, delay.ms)});
+        if (delay.per_index_ms != 0) try s.print(cx.arena, ", .delay_per_index_ms = {s}", .{try values.num(cx, delay.per_index_ms)});
+        if (ease) |e| try s.print(cx.arena, ", .ease = {s}", .{e});
+        try s.print(cx.arena, " }}", .{});
+        try out.append(cx.arena, s.items);
+    }
+    if (dropped.items.len > 0 and out.items.len == 0) return cx.fail("transition of {s}", .{try std.mem.join(cx.arena, ", ", dropped.items)});
+    return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", out.items)});
+}
+
+/// A CSS name as a Zig identifier: hyphens and dots become underscores, and a name Zig would
+/// not take (a keyword, a leading digit) is quoted.
+pub fn zigName(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
+    const out = try arena.dupe(u8, s);
+    for (out) |*c| if (c.* == '-' or c.* == '.') {
+        c.* = '_';
+    };
+    if (std.zig.isValidId(out)) return out;
+    return std.fmt.allocPrint(arena, "@\"{s}\"", .{out});
+}
+
+// Output.
+
+pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemory})!void {
+    try w.print("//! Generated by tools/csszig from {s}. Do not edit: change the CSS and generate again.\n\n", .{try std.mem.join(g.arena, ", ", g.files.items)});
+    try w.writeAll(
+        \\const zui = @import("zui");
+        \\const st = zui.style;
+        \\const Style = zui.Style;
+        \\const Color = zui.Color;
+        \\
+        \\
+    );
+
+    // Tokens.
+    try w.writeAll("/// The custom properties, as theme tokens.\npub const tok = struct {\n");
+    const kinds = [_]struct { TokenKind, []const u8 }{
+        .{ .color, "ColorToken" }, .{ .len, "LenToken" },       .{ .ease, "EaseToken" },
+        .{ .font, "FontToken" },   .{ .shadow, "ShadowToken" }, .{ .paint, "PaintToken" },
+    };
+    for (kinds) |k| for (g.order.get(k[0]).items, 0..) |name, i| {
+        try w.print("    pub const {s}: st.{s} = @enumFromInt({d});\n", .{ g.tokens.get(name).?.name, k[1], i });
+    };
+    try w.writeAll("};\n\n");
+
+    // Base values.
+    const fields = [_]struct { TokenKind, []const u8, []const u8 }{
+        .{ .color, "colors", ".transparent" }, .{ .len, "lengths", "0" },       .{ .ease, "easings", ".linear" },
+        .{ .font, "fonts", "&.{}" },           .{ .shadow, "shadows", "&.{}" }, .{ .paint, "paints", "&.{}" },
+    };
+    try w.writeAll("/// Token values from the root class, before any variant.\nconst base: st.Theme = .{\n");
+    for (fields) |f| {
+        try w.print("    .{s} = &.{{\n", .{f[1]});
+        for (g.order.get(f[0]).items) |name| {
+            const val = g.base.get(name) orelse f[2];
+            try w.print("        {s}, // {s}\n", .{ val, name });
+        }
+        try w.writeAll("    },\n");
+    }
+    if (g.base.get("--d")) |d| try w.print("    .density = {s},\n", .{d});
+    try w.writeAll("};\n\n");
+
+    // Variants.
+    try w.writeAll("/// The token values root attribute rules set.\npub const variants = struct {\n");
+    for (g.variants.items) |v| {
+        try w.print("    pub const {s}: st.Theme.Overlay = .{{\n", .{v.name});
+        for (fields) |f| {
+            var any = false;
+            for (v.sets.items) |s| {
+                const t = g.tokens.get(s[0]).?;
+                if (t.kind != f[0]) continue;
+                if (!any) try w.print("        .{s} = &.{{\n", .{f[1]});
+                any = true;
+                try w.print("            .{{ tok.{s}, {s} }},\n", .{ t.name, s[1] });
+            }
+            if (any) try w.writeAll("        },\n");
+        }
+        for (v.sets.items) |s| if (g.tokens.get(s[0]).?.kind == .density) try w.print("        .density = {s},\n", .{s[1]});
+        try w.writeAll("    };\n");
+    }
+    try w.writeAll("};\n\n");
+
+    try g.writeCompose(w);
+
+    // Classes.
+    try w.writeAll("/// One style per class or compound of classes (`.btn.sm` is `btn_sm`).\npub const cls = struct {\n");
+    var it = g.classes.iterator();
+    while (it.next()) |e| {
+        const class = e.value_ptr;
+        var empty = true;
+        for (std.enums.values(State)) |s| {
+            if (class.states.get(s).count() > 0) empty = false;
+        }
+        if (empty) continue;
+        try w.print("    pub const {s}: Style = .{{\n", .{try zigName(g.arena, e.key_ptr.*)});
+        try writeFields(g.arena, w, class.states.get(.base), 2);
+        for (std.enums.values(State)[1..]) |s| {
+            const f = class.states.get(s);
+            if (f.count() == 0) continue;
+            try w.print("        .{s} = &.{{\n", .{@tagName(s)});
+            try writeFields(g.arena, w, f, 3);
+            try w.writeAll("        },\n");
+        }
+        try w.writeAll("    };\n");
+    }
+    try w.writeAll("};\n");
+}
+
+/// Writes fields given by paths as nested struct literals: "padding.top" and "padding.left"
+/// become `.padding = .{ .top = …, .left = … }`.
+fn writeFields(arena: std.mem.Allocator, w: *std.Io.Writer, fields: Fields, depth: usize) (std.Io.Writer.Error || error{OutOfMemory})!void {
+    var heads: std.StringArrayHashMapUnmanaged(Fields) = .empty;
+    var it = fields.iterator();
+    while (it.next()) |e| {
+        const path = e.key_ptr.*;
+        const dot = std.mem.indexOfScalar(u8, path, '.');
+        const head = if (dot) |d| path[0..d] else path;
+        const entry = try heads.getOrPut(arena, head);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        if (dot) |d| try entry.value_ptr.put(arena, path[d + 1 ..], e.value_ptr.*) else try entry.value_ptr.put(arena, "", e.value_ptr.*);
+    }
+    var hi = heads.iterator();
+    while (hi.next()) |e| {
+        try w.splatByteAll(' ', depth * 4);
+        const sub = e.value_ptr.*;
+        if (sub.count() == 1 and sub.contains("")) {
+            try w.print(".{s} = {s},\n", .{ e.key_ptr.*, sub.get("").? });
+        } else {
+            try w.print(".{s} = .{{\n", .{e.key_ptr.*});
+            try writeFields(arena, w, sub, depth + 1);
+            try w.splatByteAll(' ', depth * 4);
+            try w.writeAll("},\n");
+        }
+    }
+}
+
+fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemory})!void {
+    // The attributes and their values.
+    var attrs: std.StringArrayHashMapUnmanaged(std.StringArrayHashMapUnmanaged(void)) = .empty;
+    for (g.variants.items) |v| for (v.attrs) |a| {
+        const e = try attrs.getOrPut(g.arena, a.name);
+        if (!e.found_existing) e.value_ptr.* = .empty;
+        try e.value_ptr.put(g.arena, a.value, {});
+    };
+    try w.writeAll("/// The values each root attribute (`data-…`) takes in the variants.\npub const attr = struct {\n");
+    var ai = attrs.iterator();
+    while (ai.next()) |e| {
+        try w.print("    pub const {s} = enum {{", .{try zigName(g.arena, e.key_ptr.*)});
+        for (e.value_ptr.keys(), 0..) |val, i| try w.print("{s} {s}", .{ if (i > 0) "," else "", try enumName(g.arena, val) });
+        try w.writeAll(" };\n");
+    }
+    try w.writeAll("};\n\n/// The root's attributes; null for one it does not have.\npub const Attrs = struct {\n");
+    ai = attrs.iterator();
+    while (ai.next()) |e| {
+        const n = try zigName(g.arena, e.key_ptr.*);
+        try w.print("    {s}: ?attr.{s} = null,\n", .{ n, n });
+    }
+    try w.writeAll("};\n\n");
+
+    const kinds = [_]struct { TokenKind, []const u8, []const u8 }{
+        .{ .color, "colors", "Color" },               .{ .len, "lengths", "f32" },
+        .{ .ease, "easings", "zui.Easing" },          .{ .font, "fonts", "[]const []const u8" },
+        .{ .shadow, "shadows", "[]const st.Shadow" }, .{ .paint, "paints", "[]const st.Paint" },
+    };
+    try w.writeAll("/// A theme's token values, composed from the base and the variants that apply.\npub const Composed = struct {\n");
+    for (kinds) |k| try w.print("    {s}: [{d}]{s} = base.{s}[0..{d}].*,\n", .{ k[1], g.order.get(k[0]).items.len, k[2], k[1], g.order.get(k[0]).items.len });
+    try w.writeAll("    density: f32 = base.density,\n\n    pub fn theme(self: *const Composed) st.Theme {\n        return .{\n");
+    for (kinds) |k| try w.print("            .{s} = &self.{s},\n", .{ k[1], k[1] });
+    try w.writeAll("            .density = self.density,\n        };\n    }\n\n");
+    try w.writeAll("    pub fn apply(self: *Composed, o: *const st.Theme.Overlay) void {\n");
+    for (kinds) |k| try w.print("        for (o.{s}) |e| self.{s}[@intFromEnum(e[0])] = e[1];\n", .{ k[1], k[1] });
+    try w.writeAll("        if (o.density) |d| self.density = d;\n    }\n};\n\n");
+
+    try w.writeAll(
+        \\fn is(v: anytype, x: anytype) bool {
+        \\    return if (v) |y| y == x else false;
+        \\}
+        \\
+        \\/// The theme for a root with these attributes: the variants whose selectors match, applied
+        \\/// in cascade order (fewer attributes first, then source order), then the tokens defined
+        \\/// from others.
+        \\pub fn compose(a: Attrs) Composed {
+        \\    var c: Composed = .{};
+        \\
+    );
+    const sorted = try g.arena.dupe(Variant, g.variants.items);
+    std.sort.insertion(Variant, sorted, {}, struct {
+        fn lt(_: void, x: Variant, y: Variant) bool {
+            return if (x.attrs.len != y.attrs.len) x.attrs.len < y.attrs.len else x.order < y.order;
+        }
+    }.lt);
+    for (sorted) |v| {
+        if (v.sets.items.len == 0) continue;
+        try w.writeAll("    if (");
+        for (v.attrs, 0..) |a, i| try w.print("{s}is(a.{s}, attr.{s}.{s})", .{ if (i > 0) " and " else "", try zigName(g.arena, a.name), try zigName(g.arena, a.name), try enumName(g.arena, a.value) });
+        try w.print(") c.apply(&variants.{s});\n", .{v.name});
+    }
+    var cx = g.ctx();
+    for (g.derived.items) |d| {
+        const t = g.tokens.get(d.name).?;
+        const expr = formula(&cx, d.value[0][0]) catch {
+            try g.note("", 0, d.name, cx.reason);
+            continue;
+        };
+        try w.print("    c.lengths[@intFromEnum(tok.{s})] = {s};\n", .{ t.name, expr });
+    }
+    try w.writeAll("    return c;\n}\n\n/// The theme of a root without attributes.\npub const default = compose(.{});\n\n");
+}
+
+fn enumName(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
+    if (std.zig.isValidId(s)) return s;
+    return std.fmt.allocPrint(arena, "@\"{s}\"", .{s});
+}
+
+/// A length token defined from others, as a Zig expression over the composed lengths.
+fn formula(cx: *Ctx, n: Node) values.Error![]const u8 {
+    switch (n) {
+        .num => return values.num(cx, try values.px(cx, n)),
+        .func => |f| {
+            if (std.mem.eql(u8, f.name, "max") or std.mem.eql(u8, f.name, "min")) {
+                if (f.args.len != 2 or f.args[0].len != 1 or f.args[1].len != 1) return cx.fail("max()/min() arguments", .{});
+                return cx.print("@{s}({s}, {s})", .{ f.name, try formula(cx, f.args[0][0]), try formula(cx, f.args[1][0]) });
+            }
+            if (values.varName(n)) |name| {
+                const t = cx.token(n, .len) orelse return cx.fail("{s} is not a length token", .{name});
+                return cx.print("c.lengths[@intFromEnum(tok.{s})]", .{t.name});
+            }
+            if (std.mem.eql(u8, f.name, "calc") or f.name.len == 0) {
+                var out: std.ArrayList(u8) = .empty;
+                try out.append(cx.arena, '(');
+                for (f.args[0]) |x| {
+                    if (x == .op) try out.print(cx.arena, " {c} ", .{x.op}) else try out.appendSlice(cx.arena, try formula(cx, x));
+                }
+                try out.append(cx.arena, ')');
+                return out.items;
+            }
+            return cx.fail("{s}() in a token", .{f.name});
+        },
+        else => return cx.fail("token formula", .{}),
+    }
+}
+
+pub fn writeReport(g: *Gen, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    try w.print("{d} declarations translated, {d} things not:\n\n", .{ g.translated, g.report.items.len });
+    for (g.report.items) |e| {
+        if (e.file.len > 0) try w.print("{s}:{d}: ", .{ e.file, e.line });
+        try w.print("{s} -- {s}\n", .{ e.what, e.reason });
+    }
+}

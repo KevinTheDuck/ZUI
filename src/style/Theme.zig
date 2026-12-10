@@ -19,6 +19,18 @@ paints: []const []const values.Paint = &.{},
 /// `--d`: the factor `Len.d` lengths scale by.
 density: f32 = 1,
 
+/// Token values that replace a theme's, as a root attribute rule (`.app[data-theme='light']`)
+/// replaces custom properties; `tools/csszig` writes them.
+pub const Overlay = struct {
+    colors: []const struct { values.ColorToken, core.Color } = &.{},
+    lengths: []const struct { values.LenToken, f32 } = &.{},
+    easings: []const struct { values.EaseToken, anim.Easing } = &.{},
+    fonts: []const struct { values.FontToken, []const []const u8 } = &.{},
+    shadows: []const struct { values.ShadowToken, []const values.Shadow } = &.{},
+    paints: []const struct { values.PaintToken, []const values.Paint } = &.{},
+    density: ?f32 = null,
+};
+
 pub fn color(self: *const Theme, t: values.ColorToken) core.Color {
     return self.colors[@backingInt(t)];
 }
