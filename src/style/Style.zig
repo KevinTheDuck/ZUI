@@ -42,6 +42,9 @@ grid_template_columns: ?[]const v.Track = null,
 grid_template_rows: ?[]const v.Track = null,
 grid_column: ?v.Place = null,
 grid_row: ?v.Place = null,
+grid_auto_flow: ?v.GridAutoFlow = null,
+grid_auto_columns: ?[]const v.Track = null,
+grid_auto_rows: ?[]const v.Track = null,
 
 /// Both axes; `overflow_x` and `overflow_y` override one.
 overflow: ?v.Overflow = null,

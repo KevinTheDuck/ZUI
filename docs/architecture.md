@@ -172,9 +172,13 @@ CSS semantics, Taffy's algorithms, in Zig:
 
 - **Flexbox**: the full algorithm (wrap, grow/shrink/basis, min/max clamping, `align-*`,
   `justify-*`, gaps, `order`, auto margins).
-- **Grid**: explicit track lists only: `px`, `fr`, `auto`, `minmax(a, b)`, `repeat(n, …)`;
-  item placement by line numbers or auto (row-major) with spans. That covers all 32 grids in
-  B2Course.
+- **Grid**: track lists of lengths, `fr`, `auto`, `min-content`, `max-content` and
+  `minmax(a, b)` (`repeat(n, …)` is expanded where the style is written), implicit tracks from
+  `grid-auto-rows/columns`, placement by line numbers (negative from the end) or sparse auto
+  placement in row or column flow, with spans; track sizing per §11 (intrinsic sizes, spanning
+  items, maximizing, `fr` expansion, stretching `auto` tracks), `justify/align-content`, and
+  `justify/align-items/self`. That covers all of B2Course's grids. No named lines or areas,
+  no `dense`, no subgrid.
 - **Block flow** for rich text: paragraphs, lists, headings, code blocks, tables; inline
   formatting is done by the text system.
 - **Absolute** positioning with insets relative to the containing block; **overlay** layer for

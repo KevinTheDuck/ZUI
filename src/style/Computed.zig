@@ -39,7 +39,7 @@ order: i16 = 0,
 align_items: v.Align = .stretch,
 align_self: v.Align = .auto,
 align_content: v.Justify = .stretch,
-justify_content: v.Justify = .start,
+justify_content: v.Justify = .stretch,
 justify_items: v.Align = .stretch,
 justify_self: v.Align = .auto,
 row_gap: Length = .zero,
@@ -48,6 +48,10 @@ grid_template_columns: []const Track = &.{},
 grid_template_rows: []const Track = &.{},
 grid_column: v.Place = .{},
 grid_row: v.Place = .{},
+grid_auto_flow: v.GridAutoFlow = .row,
+/// Empty: `auto`.
+grid_auto_columns: []const Track = &.{},
+grid_auto_rows: []const Track = &.{},
 
 overflow_x: v.Overflow = .visible,
 overflow_y: v.Overflow = .visible,
@@ -204,6 +208,9 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (s.grid_template_rows) |t| c.grid_template_rows = try tracks(t, em, cx);
     set(&c.grid_column, s.grid_column);
     set(&c.grid_row, s.grid_row);
+    set(&c.grid_auto_flow, s.grid_auto_flow);
+    if (s.grid_auto_columns) |t| c.grid_auto_columns = try tracks(t, em, cx);
+    if (s.grid_auto_rows) |t| c.grid_auto_rows = try tracks(t, em, cx);
 
     if (s.overflow_x orelse s.overflow) |o| c.overflow_x = o;
     if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;

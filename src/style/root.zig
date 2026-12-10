@@ -21,6 +21,7 @@ pub const Border = values.Border;
 pub const LineHeight = values.LineHeight;
 pub const Track = values.Track;
 pub const Place = values.Place;
+pub const GridAutoFlow = values.GridAutoFlow;
 pub const Display = values.Display;
 pub const Position = values.Position;
 pub const Overflow = values.Overflow;

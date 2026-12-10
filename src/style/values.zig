@@ -312,11 +312,15 @@ pub const Track = union(enum) {
     }
 };
 
-/// `grid-column` / `grid-row`: a start line (1-based, 0 for auto placement) and a span.
+/// `grid-column` / `grid-row`: lines count from 1, negative ones from the end (-1 is the last
+/// explicit line), 0 is auto. Without both lines, the span sets the extent.
 pub const Place = struct {
     start: i16 = 0,
+    end: i16 = 0,
     span: u16 = 1,
 };
+
+pub const GridAutoFlow = enum { row, column };
 
 pub const Display = enum { block, inline_block, flex, inline_flex, grid, inline_grid, none };
 pub const Position = enum { static, relative, absolute, fixed, sticky };
@@ -325,6 +329,8 @@ pub const FlexDirection = enum { row, row_reverse, column, column_reverse };
 pub const FlexWrap = enum { nowrap, wrap, wrap_reverse };
 /// `align-*` and `justify-items/self`; `auto` defers to the container, `normal` is stretch.
 pub const Align = enum { auto, start, end, center, stretch, baseline };
+/// `justify-content` and `align-content`; `stretch` is also `normal`, which flexbox treats as
+/// start and grid as stretching auto tracks.
 pub const Justify = enum { start, end, center, space_between, space_around, space_evenly, stretch };
 pub const TextAlign = enum { start, left, center, right, end, justify };
 pub const TextOverflow = enum { clip, ellipsis };

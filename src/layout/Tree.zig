@@ -1,5 +1,5 @@
 //! CSS layout over a tree of computed styles, as Taffy lays it out: flexbox (CSS Flexible Box
-//! Layout §9), block flow with adjacent sibling margins collapsing, relative offsets, and absolute
+//! Layout §9), grid (CSS Grid Layout §8 placement and §11 track sizing), block flow with adjacent sibling margins collapsing, relative offsets, and absolute
 //! and fixed boxes placed against their containing block. Every box is `box-sizing:
 //! border-box`, as B2Course sets it everywhere. Inline-level boxes in block flow are laid out
 //! as blocks that shrink to fit; inline formatting is the text system's.
@@ -140,6 +140,7 @@ fn layout(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mo
         try t.leaf(id, known, cb, avail)
     else switch (s.display) {
         .flex, .inline_flex => try t.flex(id, known, cb, avail, mode),
+        .grid, .inline_grid => try t.grid(id, known, cb, avail, mode),
         else => try t.block(id, known, cb, avail, mode),
     };
     const after = &t.nodes.items[id];
@@ -654,6 +655,486 @@ fn distribute(j: style.Justify, free: f32, n: usize) [2]f32 {
     };
 }
 
+const Area = struct {
+    id: NodeId,
+    /// First track and span per axis: columns, rows.
+    start: [2]u32 = .{ 0, 0 },
+    span: [2]u32 = .{ 1, 1 },
+    margin: [4]?f32,
+    pb: [4]f32,
+};
+
+const GridTrack = struct {
+    min: Computed.Sizing,
+    max: Computed.Sizing,
+    base: f32 = 0,
+    limit: f32 = 0,
+    offset: f32 = 0,
+
+    fn flexible(tr: GridTrack) bool {
+        return tr.max == .fr;
+    }
+
+    fn intrinsicMin(tr: GridTrack) bool {
+        return tr.min == .auto or tr.min == .min_content or tr.min == .max_content;
+    }
+};
+
+/// A track's min and max sizing functions; a percentage of an unknown size is `auto`, and `fr`
+/// as a minimum is `auto`.
+fn trackSizing(tr: Computed.Track, basis: ?f32) [2]Computed.Sizing {
+    const fix = struct {
+        fn f(x: Computed.Sizing, b: ?f32, is_min: bool) Computed.Sizing {
+            return switch (x) {
+                .len => |l| if (l.definite(b) != null) x else .auto,
+                .fr => if (is_min) .auto else x,
+                else => x,
+            };
+        }
+    }.f;
+    return switch (tr) {
+        .len => |l| .{ fix(.{ .len = l }, basis, true), fix(.{ .len = l }, basis, false) },
+        .fr => |f| .{ .auto, .{ .fr = f } },
+        .auto => .{ .auto, .auto },
+        .min_content => .{ .min_content, .min_content },
+        .max_content => .{ .max_content, .max_content },
+        .minmax => |m| .{ fix(m.min, basis, true), fix(m.max, basis, false) },
+    };
+}
+
+/// Resolves a placement on an axis with `explicit` tracks into a first track, or null for auto,
+/// and a span.
+fn resolvePlace(p: style.Place, explicit: usize) struct { start: ?u32, span: u32 } {
+    const lines: i32 = @intCast(explicit + 1);
+    const line = struct {
+        fn f(n: i16, total: i32) ?i32 {
+            if (n == 0) return null;
+            return if (n > 0) n - 1 else @max(0, total + n);
+        }
+    }.f;
+    const s = line(p.start, lines);
+    const e = line(p.end, lines);
+    const span: i32 = @max(1, p.span);
+    if (s != null and e != null) {
+        const lo = @min(s.?, e.?);
+        return .{ .start = @intCast(lo), .span = @intCast(@max(1, @max(s.?, e.?) - lo)) };
+    }
+    if (s) |x| return .{ .start = @intCast(x), .span = @intCast(span) };
+    if (e) |x| return .{ .start = @intCast(@max(0, x - span)), .span = @intCast(span) };
+    return .{ .start = null, .span = @intCast(span) };
+}
+
+/// Cells taken, in rows of the axis that does not grow.
+const Occupancy = struct {
+    across: u32,
+    cells: std.ArrayList(bool) = .empty,
+
+    fn lines(o: *const Occupancy) u32 {
+        return @intCast(o.cells.items.len / o.across);
+    }
+
+    fn free(o: *const Occupancy, major: u32, minor: u32, span_major: u32, span_minor: u32) bool {
+        if (minor + span_minor > o.across) return false;
+        for (major..major + span_major) |m| {
+            if (m >= o.lines()) continue;
+            for (minor..minor + span_minor) |n| if (o.cells.items[m * o.across + n]) return false;
+        }
+        return true;
+    }
+
+    fn take(o: *Occupancy, gpa: std.mem.Allocator, major: u32, minor: u32, span_major: u32, span_minor: u32) error{OutOfMemory}!void {
+        while (o.lines() < major + span_major) try o.cells.appendNTimes(gpa, false, o.across);
+        for (major..major + span_major) |m| {
+            for (minor..minor + span_minor) |n| o.cells.items[m * o.across + n] = true;
+        }
+    }
+};
+
+/// §8.5 grid item placement, sparse: items with both lines first, then those locked to a line
+/// of the growing axis, then the rest in order with a cursor.
+fn placeItems(t: *Tree, areas: []Area, s: *const Computed, counts: *[2]u32) error{OutOfMemory}!void {
+    const gpa = t.scratch.allocator();
+    // The growing (major) axis is rows for row flow.
+    const major: usize = if (s.grid_auto_flow == .column) 0 else 1;
+    const minor = 1 - major;
+    const explicit = [2]usize{ s.grid_template_columns.len, s.grid_template_rows.len };
+    const resolved = try gpa.alloc([2]?u32, areas.len);
+    var across: u32 = @intCast(@max(1, explicit[minor]));
+    for (areas, resolved) |*a, *r| {
+        const cs = t.nodes.items[a.id].style;
+        const places = [2]style.Place{ cs.grid_column, cs.grid_row };
+        for (0..2) |ax| {
+            const p = resolvePlace(places[ax], explicit[ax]);
+            r[ax] = p.start;
+            a.span[ax] = p.span;
+        }
+        across = @max(across, (r[minor] orelse 0) + a.span[minor]);
+    }
+    var occ: Occupancy = .{ .across = across };
+    for (areas, resolved) |*a, r| {
+        if (r[0] == null or r[1] == null) continue;
+        a.start = .{ r[0].?, r[1].? };
+        try occ.take(gpa, a.start[major], a.start[minor], a.span[major], a.span[minor]);
+    }
+    for (areas, resolved) |*a, r| {
+        if (r[major] == null or r[minor] != null) continue;
+        var n: u32 = 0;
+        while (!occ.free(r[major].?, n, a.span[major], a.span[minor])) n += 1;
+        a.start[major] = r[major].?;
+        a.start[minor] = n;
+        try occ.take(gpa, a.start[major], n, a.span[major], a.span[minor]);
+    }
+    var cursor = [2]u32{ 0, 0 };
+    for (areas, resolved) |*a, r| {
+        if (r[major] != null) continue;
+        if (r[minor]) |fixed| {
+            if (fixed < cursor[minor]) cursor[major] += 1;
+            cursor[minor] = fixed;
+            while (!occ.free(cursor[major], fixed, a.span[major], a.span[minor])) cursor[major] += 1;
+        } else {
+            while (!occ.free(cursor[major], cursor[minor], a.span[major], a.span[minor])) {
+                cursor[minor] += 1;
+                if (cursor[minor] + a.span[minor] > occ.across) {
+                    cursor[minor] = 0;
+                    cursor[major] += 1;
+                }
+            }
+        }
+        a.start[major] = cursor[major];
+        a.start[minor] = cursor[minor];
+        try occ.take(gpa, cursor[major], cursor[minor], a.span[major], a.span[minor]);
+        cursor[minor] += a.span[minor];
+    }
+    counts[minor] = @max(@as(u32, @intCast(explicit[minor])), occ.across);
+    counts[major] = @max(@as(u32, @intCast(explicit[major])), occ.lines());
+    for (areas) |a| counts[major] = @max(counts[major], a.start[major] + a.span[major]);
+}
+
+fn gridTracks(t: *Tree, explicit: []const Computed.Track, implicit: []const Computed.Track, count: u32, basis: ?f32) error{OutOfMemory}![]GridTrack {
+    const out = try t.scratch.allocator().alloc(GridTrack, count);
+    for (out, 0..) |*tr, i| {
+        const def: Computed.Track = if (i < explicit.len)
+            explicit[i]
+        else if (implicit.len > 0)
+            implicit[(i - explicit.len) % implicit.len]
+        else
+            .auto;
+        const mm = trackSizing(def, basis);
+        tr.* = .{ .min = mm[0], .max = mm[1] };
+    }
+    return out;
+}
+
+const Contribution = enum { minimum, min_content, max_content };
+
+/// An item's outer size on `axis` for track sizing; `other` is the size of its area on the
+/// other axis when that is known.
+fn contribution(t: *Tree, a: Area, axis: u1, kind: Contribution, other: ?f32, inner: [2]?f32) Error!f32 {
+    const cs = t.nodes.items[a.id].style;
+    const m = marginsAlong(a.margin, axis);
+    const mm = minMax(cs, axis, inner[axis]);
+    if (sizeOf(cs, axis).definite(inner[axis])) |v| return clamp(@max(v, along(a.pb, axis)), mm) + m;
+    var k = kind;
+    if (kind == .minimum) {
+        const min_len = if (axis == 0) cs.min_width else cs.min_height;
+        if (!min_len.auto) return mm[0] + m;
+        const clips = (if (axis == 0) cs.overflow_x else cs.overflow_y) != .visible;
+        if (clips) return m;
+        k = .min_content;
+    }
+    const oa = 1 - axis;
+    var known: [2]?f32 = .{ null, null };
+    var av: [2]Avail = .{ .max_content, .max_content };
+    if (other) |o| {
+        const room = @max(0, o - marginsAlong(a.margin, oa));
+        known[oa] = t.stretchedSize(a, oa, room);
+        av[oa] = .{ .definite = room };
+    }
+    av[axis] = if (k == .min_content) .min_content else .max_content;
+    const got = try t.layout(a.id, known, inner, av, .size);
+    return clamp(got[axis], mm) + m;
+}
+
+/// The size an item stretches to in its area on `axis`, if it stretches.
+fn stretchedSize(t: *const Tree, a: Area, axis: u1, room: f32) ?f32 {
+    const cs = t.nodes.items[a.id].style;
+    if (!sizeOf(cs, axis).auto) return null;
+    if (a.margin[startSide(axis)] == null or a.margin[endSide(axis)] == null) return null;
+    return clamp(@max(room, along(a.pb, axis)), minMax(cs, axis, null));
+}
+
+fn spanSize(tracks: []const GridTrack, start: u32, span: u32, gap: f32) f32 {
+    var sum: f32 = gap * @as(f32, @floatFromInt(span - 1));
+    for (tracks[start..][0..span]) |tr| sum += tr.base;
+    return sum;
+}
+
+/// §11 track sizing on one axis. `other` holds the other axis's sized tracks, when known.
+fn sizeTracks(t: *Tree, tracks: []GridTrack, areas: []const Area, axis: u1, space: ?f32, avail: Avail, gap: f32, other: ?[]const GridTrack, other_gap: f32, inner: [2]?f32, stretch: bool) Error!void {
+    const oa = 1 - axis;
+    for (tracks) |*tr| {
+        tr.base = if (tr.min == .len) tr.min.len.definite(space).? else 0;
+        tr.limit = switch (tr.max) {
+            .len => |l| l.definite(space).?,
+            else => inf,
+        };
+        tr.limit = @max(tr.limit, tr.base);
+    }
+    const sizing_kind: Contribution = if (avail == .min_content) .min_content else .max_content;
+
+    // Items spanning one track that is not flexible, then spanning items, then items in flexible
+    // tracks.
+    const content_limit = try t.scratch.allocator().alloc(f32, tracks.len);
+    @memset(content_limit, 0);
+    for (areas) |a| {
+        if (a.span[axis] != 1) continue;
+        const tr = &tracks[a.start[axis]];
+        const o: ?f32 = if (other) |ot| spanSize(ot, a.start[oa], a.span[oa], other_gap) else null;
+        if (tr.flexible()) {
+            if (tr.intrinsicMin()) tr.base = @max(tr.base, try t.contribution(a, axis, .minimum, o, inner));
+            continue;
+        }
+        switch (tr.min) {
+            .min_content => tr.base = @max(tr.base, try t.contribution(a, axis, .min_content, o, inner)),
+            .max_content => tr.base = @max(tr.base, try t.contribution(a, axis, .max_content, o, inner)),
+            .auto => tr.base = @max(tr.base, try t.contribution(a, axis, if (sizing_kind == .min_content) .min_content else .minimum, o, inner)),
+            else => {},
+        }
+        switch (tr.max) {
+            .min_content => content_limit[a.start[axis]] = @max(content_limit[a.start[axis]], try t.contribution(a, axis, .min_content, o, inner)),
+            .max_content, .auto => content_limit[a.start[axis]] = @max(content_limit[a.start[axis]], try t.contribution(a, axis, sizing_kind, o, inner)),
+            else => {},
+        }
+    }
+    for (tracks, content_limit) |*tr, c| {
+        if (tr.limit == inf and !tr.flexible()) tr.limit = c;
+        tr.limit = @max(tr.limit, tr.base);
+    }
+    for (areas) |a| {
+        if (a.span[axis] < 2) continue;
+        const spanned = tracks[a.start[axis]..][0..a.span[axis]];
+        var crosses_flexible = false;
+        var growable: f32 = 0;
+        for (spanned) |tr| {
+            if (tr.flexible()) crosses_flexible = true;
+        }
+        for (spanned) |tr| {
+            if (tr.intrinsicMin() and tr.flexible() == crosses_flexible) growable += 1;
+        }
+        if (growable == 0) continue;
+        const o: ?f32 = if (other) |ot| spanSize(ot, a.start[oa], a.span[oa], other_gap) else null;
+        const need = try t.contribution(a, axis, .minimum, o, inner) - spanSize(tracks, a.start[axis], a.span[axis], gap);
+        if (need <= 0) continue;
+        for (spanned) |*tr| {
+            if (tr.intrinsicMin() and tr.flexible() == crosses_flexible) {
+                tr.base += need / growable;
+                tr.limit = @max(tr.limit, tr.base);
+            }
+        }
+    }
+
+    const gaps = gap * @as(f32, @floatFromInt(tracks.len -| 1));
+    var sum: f32 = gaps;
+    for (tracks) |tr| sum += tr.base;
+
+    // Maximize: grow tracks toward their limits with the free space.
+    if (space) |sp| {
+        var free = sp - sum;
+        var rounds: usize = 0;
+        while (free > 0.001 and rounds < tracks.len) : (rounds += 1) {
+            var open: f32 = 0;
+            for (tracks) |tr| {
+                if (!tr.flexible() and tr.base < tr.limit) open += 1;
+            }
+            if (open == 0) break;
+            const share = free / open;
+            for (tracks) |*tr| {
+                if (tr.flexible() or tr.base >= tr.limit) continue;
+                const grow = @min(share, tr.limit - tr.base);
+                tr.base += grow;
+                free -= grow;
+            }
+        }
+    } else if (avail == .max_content) {
+        for (tracks) |*tr| {
+            if (!tr.flexible() and tr.limit != inf) tr.base = tr.limit;
+        }
+    }
+
+    // Expand flexible tracks (§11.7).
+    var flex_sum: f32 = 0;
+    for (tracks) |tr| {
+        if (tr.flexible()) flex_sum += tr.max.fr;
+    }
+    if (flex_sum > 0) {
+        var fr: f32 = 0;
+        if (space) |sp| {
+            const inflexible = try t.scratch.allocator().alloc(bool, tracks.len);
+            for (tracks, inflexible) |tr, *x| x.* = !tr.flexible();
+            while (true) {
+                var leftover = sp - gaps;
+                var factors: f32 = 0;
+                for (tracks, inflexible) |tr, x| {
+                    if (x) leftover -= tr.base else factors += tr.max.fr;
+                }
+                fr = @max(0, leftover) / @max(factors, 1);
+                var changed = false;
+                for (tracks, inflexible) |tr, *x| {
+                    if (!x.* and tr.base > fr * tr.max.fr) {
+                        x.* = true;
+                        changed = true;
+                    }
+                }
+                if (!changed) break;
+            }
+        } else {
+            for (tracks) |tr| {
+                if (tr.flexible()) fr = @max(fr, if (tr.max.fr > 1) tr.base / tr.max.fr else tr.base);
+            }
+            for (areas) |a| {
+                const spanned = tracks[a.start[axis]..][0..a.span[axis]];
+                var factors: f32 = 0;
+                var fixed: f32 = gap * @as(f32, @floatFromInt(a.span[axis] - 1));
+                for (spanned) |tr| {
+                    if (tr.flexible()) factors += tr.max.fr else fixed += tr.base;
+                }
+                if (factors == 0) continue;
+                const o: ?f32 = if (other) |ot| spanSize(ot, a.start[oa], a.span[oa], other_gap) else null;
+                const want = try t.contribution(a, axis, sizing_kind, o, inner) - fixed;
+                fr = @max(fr, want / @max(factors, 1));
+            }
+        }
+        for (tracks) |*tr| {
+            if (tr.flexible()) tr.base = @max(tr.base, fr * tr.max.fr);
+        }
+    }
+
+    // Stretch auto tracks into what is left (`normal` content distribution).
+    if (stretch) if (space) |sp| {
+        sum = gaps;
+        var autos: f32 = 0;
+        for (tracks) |tr| {
+            sum += tr.base;
+            if (tr.max == .auto) autos += 1;
+        }
+        if (sp > sum and autos > 0) {
+            for (tracks) |*tr| {
+                if (tr.max == .auto) tr.base += (sp - sum) / autos;
+            }
+        }
+    };
+}
+
+fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
+    const s = t.nodes.items[id].style;
+    const pb = paddingBorder(s, cb[0]);
+    var size: [2]?f32 = undefined;
+    for (0..2) |i| size[i] = known[i] orelse styled(s, @intCast(i), cb[i], cb[0]);
+    if (size[0] == null and s.display == .grid and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0]));
+    var inner: [2]?f32 = undefined;
+    var inner_avail: [2]Avail = undefined;
+    for (0..2) |i| {
+        const a: u1 = @intCast(i);
+        inner[i] = if (size[i]) |v| @max(0, v - along(pb, a)) else null;
+        inner_avail[i] = if (inner[i]) |v| .{ .definite = v } else avail[i].minus(along(pb, a));
+    }
+    const gaps = [2]f32{ s.column_gap.of(inner[0] orelse 0), s.row_gap.of(inner[1] orelse 0) };
+
+    var list: std.ArrayList(Area) = .empty;
+    for (t.childrenOf(id)) |child| {
+        const cs = t.nodes.items[child].style;
+        if (!inFlow(cs)) continue;
+        try list.append(t.scratch.allocator(), .{ .id = child, .margin = margins(cs, inner[0]), .pb = paddingBorder(cs, inner[0]) });
+    }
+    const areas = list.items;
+    var counts: [2]u32 = .{ 0, 0 };
+    try t.placeItems(areas, s, &counts);
+    const cols = try t.gridTracks(s.grid_template_columns, s.grid_auto_columns, counts[0], inner[0]);
+    const rows = try t.gridTracks(s.grid_template_rows, s.grid_auto_rows, counts[1], inner[1]);
+    try t.sizeTracks(cols, areas, 0, inner[0], inner_avail[0], gaps[0], null, gaps[1], inner, s.justify_content == .stretch);
+    try t.sizeTracks(rows, areas, 1, inner[1], inner_avail[1], gaps[1], cols, gaps[0], inner, s.align_content == .stretch);
+
+    var out: [2]f32 = undefined;
+    const tracks = [2][]GridTrack{ cols, rows };
+    for (0..2) |i| {
+        const a: u1 = @intCast(i);
+        const total = spanSize(tracks[i], 0, @intCast(tracks[i].len), gaps[i]) * @as(f32, if (tracks[i].len > 0) 1 else 0);
+        out[i] = size[i] orelse finish(s, a, total, pb, cb);
+        // Content distribution of the tracks in the grid's content box.
+        const content = out[i] - along(pb, a);
+        const d = distribute(if (a == 0) s.justify_content else s.align_content, content - total, tracks[i].len);
+        var pos = d[0];
+        for (tracks[i]) |*tr| {
+            tr.offset = pos;
+            pos += tr.base + gaps[i] + d[1];
+        }
+    }
+
+    if (mode == .place) {
+        for (areas) |a| {
+            const cs = t.nodes.items[a.id].style;
+            var room: [2]f32 = undefined;
+            var origin: [2]f32 = undefined;
+            for (0..2) |i| {
+                const ax: u1 = @intCast(i);
+                const first = tracks[i][a.start[i]];
+                const last = tracks[i][a.start[i] + a.span[i] - 1];
+                origin[i] = first.offset;
+                room[i] = last.offset + last.base - first.offset - marginsAlong(a.margin, ax);
+            }
+            const self_align = [2]style.Align{
+                if (cs.justify_self == .auto) s.justify_items else cs.justify_self,
+                if (cs.align_self == .auto) s.align_items else cs.align_self,
+            };
+            var k: [2]?f32 = .{ null, null };
+            for (0..2) |i| {
+                const ax: u1 = @intCast(i);
+                if (sizeOf(cs, ax).definite(inner[i])) |v| {
+                    k[i] = clamp(@max(v, along(a.pb, ax)), minMax(cs, ax, inner[i]));
+                } else if (self_align[i] == .stretch) {
+                    k[i] = t.stretchedSize(a, ax, room[i]);
+                }
+            }
+            if (k[0] == null) {
+                // Shrink to fit the area.
+                const max_c = try t.contribution(a, 0, .max_content, room[1], inner) - marginsAlong(a.margin, 0);
+                const min_c = try t.contribution(a, 0, .min_content, room[1], inner) - marginsAlong(a.margin, 0);
+                k[0] = @min(max_c, @max(min_c, room[0]));
+            }
+            if (k[1] == null) {
+                k[1] = (try t.layout(a.id, .{ k[0], null }, inner, .{ .{ .definite = k[0].? }, .max_content }, .size))[1];
+            }
+            const got = try t.layout(a.id, k, inner, .{ .{ .definite = k[0].? }, .{ .definite = k[1].? } }, .place);
+            var r: Rect = .{ .w = got[0], .h = got[1] };
+            var xy: [2]f32 = undefined;
+            for (0..2) |i| {
+                const ax: u1 = @intCast(i);
+                const ms = a.margin[startSide(ax)];
+                const me = a.margin[endSide(ax)];
+                const free = room[i] - got[i];
+                const off = if (ms == null and me == null)
+                    free / 2
+                else if (ms == null)
+                    free
+                else if (me == null)
+                    0
+                else switch (self_align[i]) {
+                    .end => free,
+                    .center => free / 2,
+                    else => 0,
+                };
+                xy[i] = origin[i] + (ms orelse 0) + off;
+            }
+            r.x = pb[left] + xy[0];
+            r.y = pb[top] + xy[1];
+            offsetRelative(&r, cs, .{ out[0] - along(pb, 0), out[1] - along(pb, 1) });
+            t.nodes.items[a.id].rect = r;
+        }
+        t.setContent(id, pb, out);
+    }
+    return out;
+}
+
 /// Places absolute and fixed boxes against their containing block: the padding box of the
 /// nearest positioned ancestor, or the viewport. `origin` is `id`'s border box in viewport space.
 fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Rect, viewport: Rect, is_root: bool) Error!void {
@@ -860,4 +1341,134 @@ test "text wraps to the width a flex item is given and its height follows" {
     // Stretched to 95: 3 words a line, 4 lines.
     try expectRect(&t, p, 0, 0, 95, 40);
     try expectRect(&t, root, 0, 0, 95, 500);
+}
+
+/// Lays out `grid` with `items` inside a viewport-filling root and checks each item's rect, as
+/// Chromium places them (`getBoundingClientRect` relative to the grid).
+fn expectGrid(grid_s: Computed, item_styles: []const Computed, measures: []const ?Measure, want: []const [4]f32) !void {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root = try t.add(&.{}, null);
+    const g = try t.add(&grid_s, null);
+    try t.setChildren(root, &.{g});
+    var ids: [8]NodeId = undefined;
+    for (item_styles, 0..) |*s, i| ids[i] = try t.add(s, if (i < measures.len) measures[i] else null);
+    try t.setChildren(g, ids[0..item_styles.len]);
+    try t.compute(root, .{ 1000, 500 });
+    for (want, 0..) |w, i| try expectRect(&t, ids[i], w[0], w[1], w[2], w[3]);
+}
+
+fn px(v: f32) Length {
+    return .{ .px = v };
+}
+
+const minmax0fr: Computed.Track = .{ .minmax = .{ .min = .{ .len = .zero }, .max = .{ .fr = 1 } } };
+
+test "grid: fixed, minmax(0, 1fr) and auto columns, rows stretch" {
+    var words: Words = .{ .word = 20, .count = 3 };
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .len = px(30) }, minmax0fr, .auto },
+        .column_gap = px(8),
+        .width = px(300),
+    }, &.{ .{ .height = px(10) }, .{ .height = px(20) }, .{} }, &.{ null, null, words.leaf() }, &.{
+        .{ 0, 0, 30, 10 }, .{ 38, 0, 194, 20 }, .{ 240, 0, 60, 20 },
+    });
+}
+
+test "grid: 1fr does not shrink below its content's min-content" {
+    var words: Words = .{ .word = 80, .count = 2 };
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .fr = 1 }, .{ .fr = 1 }, .{ .fr = 1 }, .{ .fr = 1 } },
+        .width = px(200),
+    }, &.{ .{}, .{}, .{}, .{} }, &.{words.leaf()}, &.{
+        .{ 0, 0, 80, 20 }, .{ 80, 0, 40, 20 }, .{ 120, 0, 40, 20 }, .{ 160, 0, 40, 20 },
+    });
+}
+
+test "grid: auto rows with row and column gaps; sized items do not stretch" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ minmax0fr, minmax0fr },
+        .row_gap = px(6),
+        .column_gap = px(10),
+        .width = px(210),
+    }, &.{ .{ .height = px(10) }, .{ .height = px(30) }, .{ .height = px(20) }, .{ .height = px(5) }, .{ .height = px(8) } }, &.{}, &.{
+        .{ 0, 0, 100, 10 }, .{ 110, 0, 100, 30 }, .{ 0, 36, 100, 20 }, .{ 110, 36, 100, 5 }, .{ 0, 62, 100, 8 },
+    });
+}
+
+test "grid: an item spanning from line 2 to the last" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .len = px(106) }, minmax0fr, .{ .len = px(50) } },
+        .width = px(300),
+    }, &.{ .{ .height = px(10) }, .{ .height = px(10), .grid_column = .{ .start = 2, .end = -1 } }, .{ .height = px(10) } }, &.{}, &.{
+        .{ 0, 0, 106, 10 }, .{ 106, 0, 194, 10 }, .{ 0, 10, 106, 10 },
+    });
+}
+
+test "grid: column flow fills fixed rows, then adds 1fr columns" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_rows = &.{ .{ .len = px(10) }, .{ .len = px(10) }, .{ .len = px(10) } },
+        .grid_auto_flow = .column,
+        .grid_auto_columns = &.{.{ .fr = 1 }},
+        .width = px(100),
+    }, &.{ .{}, .{}, .{}, .{}, .{} }, &.{}, &.{
+        .{ 0, 0, 50, 10 }, .{ 0, 10, 50, 10 }, .{ 0, 20, 50, 10 }, .{ 50, 0, 50, 10 }, .{ 50, 10, 50, 10 },
+    });
+}
+
+test "grid: place-items center, with an item aligned to the end and the start" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .fr = 1 }, .{ .fr = 1 } },
+        .align_items = .center,
+        .justify_items = .center,
+        .width = px(200),
+        .height = px(100),
+    }, &.{ .{ .width = px(20), .height = px(10) }, .{ .width = px(30), .height = px(20), .justify_self = .end, .align_self = .start } }, &.{}, &.{
+        .{ 40, 45, 20, 10 }, .{ 170, 0, 30, 20 },
+    });
+}
+
+test "grid: a track whose minimum exceeds its fr share stops flexing" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{
+            .{ .minmax = .{ .min = .{ .len = px(280) }, .max = .{ .fr = 1 } } },
+            .{ .minmax = .{ .min = .{ .len = .zero }, .max = .{ .fr = 1.5 } } },
+        },
+        .width = px(400),
+    }, &.{ .{ .height = px(10) }, .{ .height = px(10) } }, &.{}, &.{
+        .{ 0, 0, 280, 10 }, .{ 280, 0, 120, 10 },
+    });
+}
+
+test "grid: a 0fr row holds a clipped item at zero height" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root = try t.add(&.{}, null);
+    const g = try t.add(&.{ .display = .grid, .grid_template_rows = &.{.{ .fr = 0 }}, .width = px(100) }, null);
+    const item = try t.add(&.{ .overflow_x = .hidden, .overflow_y = .hidden, .min_height = .zero }, null);
+    const content = try t.add(&.{ .height = px(50) }, null);
+    try t.setChildren(root, &.{g});
+    try t.setChildren(g, &.{item});
+    try t.setChildren(item, &.{content});
+    try t.compute(root, .{ 1000, 500 });
+    try expectRect(&t, item, 0, 0, 100, 0);
+}
+
+test "grid: an auto column takes its max-content, 1fr the rest" {
+    var a: Words = .{ .word = 80, .count = 3 };
+    var b: Words = .{ .word = 20, .count = 2 };
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .fr = 1 }, .auto },
+        .width = px(200),
+    }, &.{ .{}, .{} }, &.{ a.leaf(), b.leaf() }, &.{
+        .{ 0, 0, 160, 20 }, .{ 160, 0, 40, 20 },
+    });
 }
