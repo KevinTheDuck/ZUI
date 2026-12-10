@@ -184,8 +184,12 @@ CSS semantics, Taffy's algorithms, in Zig:
 - **Container queries**: an element may declare breakpoints on its own width; prepaint compares
   the new width with last frame's and re-renders the owning view if a breakpoint was crossed.
 
-Each node caches its last result keyed by (style hash, known dimensions, available space);
-animated layout properties invalidate just their subtree.
+Every box is `box-sizing: border-box`, as B2Course sets it globally. Inline-level boxes in block
+flow are laid out as blocks that shrink to fit until the text system's inline formatting takes
+them. Within one layout pass each node caches the sizes it was asked for, keyed by (known
+dimensions, containing block, available space), so measuring a flex item several times does
+not re-measure its subtree. Caching across frames keyed by style hash comes with the element
+tree; animated layout properties will invalidate just their subtree.
 
 ## 6. Scene and GPU renderer
 

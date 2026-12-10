@@ -125,6 +125,20 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
 out of `tokens.css`, `layout.css` and `primitives.css`, with all 9 theme packs, both modes,
 densities and radii switching live.
 
+**Status (started):**
+
+- Done: generational `SlotMap`; signals, derived values and effects with dependency tracking
+  rebuilt per run and Reactively's clean/check/dirty propagation, so readers rerun only when a
+  value they read changed; styles with lengths (`calc()` of px, density, em, %, viewport units
+  and tokens), colors with `color-mix()` and `currentColor`, layered paints, shadows,
+  transforms, transitions, typed theme tokens, CSS-ordered cascade with state variants, and
+  computed values with inheritance; layout with flexbox (§9: base sizes, automatic minimums,
+  wrapping, flexible lengths, align-content, stretch, auto margins, justify-content), block flow
+  with sibling margins collapsing, relative offsets, absolute and fixed boxes, and a per-node
+  size cache. Layout cases agree with Chromium's rectangles.
+- Next: grid, elements and paint, input, the app with views and a headless platform,
+  `tools/csszig`, inspector.
+
 ## M4 · Animation
 
 - Transitions (paint and layout properties, delays, per-index delays, retargeting).

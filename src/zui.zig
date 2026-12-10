@@ -6,6 +6,7 @@ pub const platform = @import("platform");
 pub const render = @import("render");
 pub const text = @import("text");
 pub const style = @import("style");
+pub const layout = @import("layout");
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;
@@ -22,4 +23,5 @@ test {
     _ = scene;
     _ = text;
     _ = style;
+    _ = layout;
 }
