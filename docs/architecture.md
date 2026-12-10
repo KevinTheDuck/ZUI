@@ -256,22 +256,37 @@ format if that is not enough.
 - **Fonts**: FreeType loads bundled fonts (B2Course ships Outfit, Inter, Space Grotesk,
   JetBrains Mono, IBM Plex Mono and Fira Code instead of loading Google Fonts), font files and
   faces of collections.
-- **Fallback**: as Chromium on Linux. Each family has a list like the rest of a CSS
-  `font-family`: registered families and system families by name, where
-  a named family must be installed and a generic (`sans-serif`, `system-ui`, `monospace`) takes
-  what fontconfig picks. Characters none of them has go to fontconfig as
-  `gfx::GetFallbackFontForChar` asks it: the first font with the character in the list fontconfig
-  sorts for the locale (`en-US`, or the emoji script), built once per locale. The font found
-  stays while it has the characters that follow, fonts already found in the run are tried before
-  asking again, as Blink's fallback iterator does, and combining marks and joiners stay with the
-  character before. After the system come last-resort families: the bundled Noto Sans
-  (Latin, Greek, Cyrillic) and Noto Sans Symbols 2, for systems without a lookup or without a
-  font for a character. Characters with the Unicode Emoji property that no family has are looked
-  up in the emoji script, which puts the color emoji font first, as Chromium does. With
-  `line-height: normal`, fallback fonts' metrics count toward the
-  line box as in Blink. fontconfig is opened at run time, so it is optional. Still to come:
-  CoreText and DirectWrite lookup, and Blink's serif default for stacks without a generic family
-  (B2Course's stacks all end in one).
+- **Fallback**: as Chromium on each system. Each family has a list like the rest of a CSS
+  `font-family`: registered families and system families by name, where a named family must be
+  installed and a generic (`sans-serif`, `system-ui`, `monospace`) takes the system's pick.
+  Characters none of them has go to the system, asked for the first character of each run of
+  missing ones, as text, as an emoji drawn as text (Emoji property, no emoji presentation), or
+  as a color emoji. The font found stays while it has the characters that follow, fonts already
+  found in the run are tried before asking again, as Blink's fallback iterator does, and
+  combining marks and joiners stay with the character before. After the system come last-resort
+  families: the bundled Noto Sans (Latin, Greek, Cyrillic) and Noto Sans Symbols 2, for systems
+  without a lookup or without a font for a character. With `line-height: normal`, fallback
+  fonts' metrics count toward the line box as in Blink. Each lookup is a backend under
+  `text/backend`, opened or linked without SDK headers:
+  - fontconfig (Linux), as `gfx::GetFallbackFontForChar`: the first font with the character in
+    the list fontconfig sorts for the locale (`en-US`, or the emoji script for emoji, drawn as
+    text or not), built once per locale. Generics take what fontconfig picks. Opened at run
+    time, so optional.
+  - CoreText (macOS), as `GetSubstituteFont`: the font CoreText's cascade list substitutes from
+    Times, Chromium's start for fonts it draws without CoreText; an emoji drawn as text that lands
+    on Apple Color Emoji goes to Apple Symbols, and color emoji to Apple Color Emoji. The face of
+    the substitute's family nearest the weight is used when it has the character. Families match
+    by the CSS weight search over OS/2 weights; generics are Helvetica, Times, Menlo and the
+    system UI font. CoreText and CoreFoundation are opened at run time.
+  - DirectWrite (Windows): Chromium's hardcoded choices first (emoji fonts, Segoe UI Symbol and
+    math fonts by block, a list per script from ICU's Script property, per plane above the
+    BMP, then fonts with wide coverage), then DirectWrite's system fallback (`MapCharacters`).
+    Families take the face nearest the weight; generics are Arial, Times New Roman, Consolas and
+    the system message font.
+
+  Still to come: Blink's serif default for stacks without a generic family (B2Course's stacks
+  all end in one). The macOS and Windows lookups compile and their system-independent parts are
+  tested; they have not run on those systems yet.
 - **Shaping**: HarfBuzz, per run of one font and script. Variable fonts get their `wght` axis
   set per weight.
 - **Synthetic bold**: bold a face cannot reach is faked as Chromium 159 decides it. A registered

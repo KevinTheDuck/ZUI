@@ -88,7 +88,8 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   spacing and color wrapping as one paragraph; selection across paragraphs (drag, double and
   triple click, shift-click, select all) with Chromium's highlight, its bounds and copy to the
   clipboard and primary selection; pointer, key, clipboard and cursor support in the platform;
-  font fallback through CSS-like family lists and fontconfig, as Chromium on Linux picks fonts,
+  font fallback through CSS-like family lists and fontconfig, CoreText or DirectWrite, as
+  Chromium on each system picks fonts,
   with files and collection faces loaded from the system, and the bundled Noto Sans and Noto
   Sans Symbols 2 as last resorts; color emoji from bitmap strikes, COLR layers and COLRv1 paint
   graphs, with emoji sequences segmented as Chromium does; synthetic bold as Chromium fakes it; a PNG decoder.
@@ -106,7 +107,8 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   agree with ICU on random strings of every Line_Break class, and with where Chromium wraps
   9,387 random strings of ASCII, Latin-1, CJK, Hangul, Indic, Hebrew and emoji in all but 5
   (shaping clusters, and lines Blink's restarted ICU sees as starting the text).
-- Left: CoreText and DirectWrite fallback.
+- Left: running the CoreText and DirectWrite lookups on macOS and Windows, which compile and
+  pass their system-independent tests here, and parity checks against Chromium there.
 
 ## M3 · Core: reactive views, style, layout, input
 

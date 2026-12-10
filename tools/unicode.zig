@@ -11,6 +11,8 @@ const Icu = struct {
     brkSetText: *const fn (*anyopaque, [*]const u16, i32, *c_int) callconv(.c) void,
     brkIsBoundary: *const fn (*anyopaque, i32) callconv(.c) i8,
     brkClose: *const fn (*anyopaque) callconv(.c) void,
+    valueName: *const fn (c_int, i32, c_int) callconv(.c) ?[*:0]const u8,
+    maxValue: *const fn (c_int) callconv(.c) i32,
     version: [4]u8,
     unicode: [4]u8,
 
@@ -25,6 +27,8 @@ const prop_emoji_modifier_base = 60;
 const prop_extended_pictographic = 64;
 const prop_east_asian_width = 0x1004;
 const prop_line_break = 0x1008;
+const prop_block = 0x1001;
+const prop_script = 0x100A;
 const gc_unassigned = 0;
 const gc_nonspacing_mark = 6;
 const gc_spacing_mark = 8;
@@ -157,8 +161,15 @@ pub fn main(init: std.process.Init) !void {
         }
         try w.print("    0x{X},\n", .{row});
     }
+    try w.writeAll("};\n");
+    try enumeration(w, icu, prop_script, "Script", "script",
+        \\/// Script values (UAX #24), with ICU's codes, including those no character has, such as
+        \\/// Katakana_Or_Hiragana and Simplified_Han.
+    , "common");
+    try enumeration(w, icu, prop_block, "Block", "block",
+        \\/// Unicode blocks, with ICU's codes.
+    , "no_block");
     try w.writeAll(
-        \\};
         \\
         \\/// Whether `cp` is in one of the sorted `ranges`.
         \\pub fn in(ranges: []const [2]u21, cp: u21) bool {
@@ -198,6 +209,50 @@ fn lineBreak(icu: Icu, cp: u21) u8 {
     };
 }
 
+/// An enumerated property: its values named as ICU's long names in snake case, its ranges other
+/// than value 0 (`default`), and a function from code point to value.
+fn enumeration(w: *std.Io.Writer, icu: Icu, prop: c_int, type_name: []const u8, fn_name: []const u8, doc: []const u8, default: []const u8) !void {
+    try w.print("\n{s}\npub const {s} = enum(u16) {{\n", .{ doc, type_name });
+    var name_buf: [96]u8 = undefined;
+    for (0..@intCast(icu.maxValue(prop) + 1)) |v| {
+        try w.print("    {s} = {d},\n", .{ valueName(icu, prop, @intCast(v), &name_buf), v });
+    }
+    try w.print("}};\n\npub const {s}_ranges = [_]struct {{ u21, u21, {s} }}{{\n", .{ fn_name, type_name });
+    var start: u21 = 0;
+    var current = icu.intValue(0, prop);
+    var cp: u21 = 1;
+    while (cp <= 0x110000) : (cp += 1) {
+        const v = if (cp <= 0x10FFFF) icu.intValue(cp, prop) else -1;
+        if (v == current) continue;
+        if (current != 0) try w.print("    .{{ 0x{X}, 0x{X}, .{s} }},\n", .{ start, cp - 1, valueName(icu, prop, current, &name_buf) });
+        start = cp;
+        current = v;
+    }
+    try w.print(
+        \\}};
+        \\
+        \\pub fn {s}(cp: u21) {s} {{
+        \\    var lo: usize = 0;
+        \\    var hi: usize = {s}_ranges.len;
+        \\    while (lo < hi) {{
+        \\        const mid = (lo + hi) / 2;
+        \\        if (cp < {s}_ranges[mid][0]) hi = mid else if (cp > {s}_ranges[mid][1]) lo = mid + 1 else return {s}_ranges[mid][2];
+        \\    }}
+        \\    return .{s};
+        \\}}
+        \\
+    , .{ fn_name, type_name, fn_name, fn_name, fn_name, fn_name, default });
+}
+
+/// ICU's long name for a property value in snake case, else its short name, else `code_N`.
+fn valueName(icu: Icu, prop: c_int, v: i32, buf: []u8) []const u8 {
+    const raw = icu.valueName(prop, v, 1) orelse icu.valueName(prop, v, 0) orelse
+        return std.fmt.bufPrint(buf, "code_{d}", .{v}) catch unreachable;
+    const s = std.mem.span(raw);
+    for (s, 0..) |ch, i| buf[i] = if (ch == '-' or ch == ' ') '_' else std.ascii.toLower(ch);
+    return buf[0..s.len];
+}
+
 fn set(w: *std.Io.Writer, icu: Icu, name: []const u8, doc: []const u8, comptime has: fn (Icu, u21) bool) !void {
     try w.print("\n/// {s}\npub const {s} = [_][2]u21{{\n", .{ doc, name });
     var start: ?u21 = null;
@@ -232,6 +287,8 @@ fn load(lib: *std.DynLib) !Icu {
             .brkSetText = lib.lookup(@FieldType(Icu, "brkSetText"), try std.fmt.bufPrintSentinel(&name, "ubrk_setText_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .brkIsBoundary = lib.lookup(@FieldType(Icu, "brkIsBoundary"), try std.fmt.bufPrintSentinel(&name, "ubrk_isBoundary_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .brkClose = lib.lookup(@FieldType(Icu, "brkClose"), try std.fmt.bufPrintSentinel(&name, "ubrk_close_{d}", .{v}, 0)) orelse return error.IcuNotFound,
+            .valueName = lib.lookup(@FieldType(Icu, "valueName"), try std.fmt.bufPrintSentinel(&name, "u_getPropertyValueName_{d}", .{v}, 0)) orelse return error.IcuNotFound,
+            .maxValue = lib.lookup(@FieldType(Icu, "maxValue"), try std.fmt.bufPrintSentinel(&name, "u_getIntPropertyMaxValue_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .version = undefined,
             .unicode = undefined,
         };

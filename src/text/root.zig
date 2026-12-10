@@ -12,4 +12,7 @@ test {
     _ = @import("gamma.zig");
     _ = @import("system.zig");
     _ = @import("emoji.zig");
+    // Platform-independent parts of the other systems' lookups.
+    _ = @import("backend/directwrite/hardcoded.zig");
+    _ = @import("backend/coretext/CoreText.zig");
 }

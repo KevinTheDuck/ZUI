@@ -27,10 +27,8 @@ system_named: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
 use_system: bool = true,
 lookup: ?system.Lookup = null,
 lookup_tried: bool = false,
-/// The system family found per character, or null when none has it.
-system_found: std.AutoHashMapUnmanaged(u21, ?FamilyId) = .empty,
-/// The same for emoji, which prefer color fonts.
-system_emoji: std.AutoHashMapUnmanaged(u21, ?FamilyId) = .empty,
+/// The system family found per character, `system.Kind` and weight, or null when none has it.
+system_found: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
 /// Tried first for emoji, before the system's color emoji font.
 emoji_family: ?FamilyId = null,
 /// Paints COLRv1 glyphs, made on first use.
@@ -135,7 +133,6 @@ pub fn deinit(self: *Fonts) void {
     if (self.lookup) |*l| l.close();
     if (self.painter) |p| c.hb_raster_paint_destroy(p);
     self.system_found.deinit(self.gpa);
-    self.system_emoji.deinit(self.gpa);
     self.system_named.deinit(self.gpa);
     self.last_resort.deinit(self.gpa);
     c.hb_buffer_destroy(self.buffer);
@@ -258,9 +255,8 @@ pub fn fallback(self: *Fonts, id: FontId, cp: u21, found: *Found) Error!?FontId 
     for (found.fonts[0..found.len]) |f| {
         if (self.has(f, cp)) return f;
     }
-    // Chromium asks for emoji characters drawn as text (❤ without VS16) in the emoji script too,
-    // so they come out in color when no family in the list has them.
-    const sys = if (unicode_data.in(&unicode_data.emoji, cp)) try self.systemEmojiFamily(cp) else try self.systemFamily(cp);
+    const kind: system.Kind = if (unicode_data.in(&unicode_data.emoji, cp)) .emoji_text else .text;
+    const sys = try self.systemFamily(cp, kind, weight);
     if (sys) |fam| {
         if (try self.systemFallback(fam, weight, cp)) |f| {
             if (found.len < found.fonts.len) {
@@ -299,17 +295,9 @@ pub fn emojiFont(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
         const f = try self.font(fam, weight);
         if (self.has(f, cp)) return f;
     }
-    const fam = try self.systemEmojiFamily(cp) orelse return null;
+    const fam = try self.systemFamily(cp, .emoji, weight) orelse return null;
     const f = try self.font(fam, weight);
     return if (self.has(f, cp)) f else null;
-}
-
-fn systemEmojiFamily(self: *Fonts, cp: u21) Error!?FamilyId {
-    if (self.system_emoji.get(cp)) |found| return found;
-    const lookup = self.systemLookup() orelse return null;
-    const found = try self.loadMatch(try lookup.find(self.gpa, cp, true));
-    try self.system_emoji.put(self.gpa, cp, found);
-    return found;
 }
 
 fn systemLookup(self: *Fonts) ?*system.Lookup {
@@ -321,11 +309,12 @@ fn systemLookup(self: *Fonts) ?*system.Lookup {
     return if (self.lookup) |*l| l else null;
 }
 
-fn systemFamily(self: *Fonts, cp: u21) Error!?FamilyId {
-    if (self.system_found.get(cp)) |found| return found;
+fn systemFamily(self: *Fonts, cp: u21, kind: system.Kind, weight: u16) Error!?FamilyId {
+    const key = @as(u64, cp) | @as(u64, @backingInt(kind)) << 21 | @as(u64, weight) << 23;
+    if (self.system_found.get(key)) |found| return found;
     const lookup = self.systemLookup() orelse return null;
-    const found = try self.loadMatch(try lookup.find(self.gpa, cp, false));
-    try self.system_found.put(self.gpa, cp, found);
+    const found = try self.loadMatch(try lookup.find(self.gpa, cp, kind, weight));
+    try self.system_found.put(self.gpa, key, found);
     return found;
 }
 
@@ -343,17 +332,31 @@ fn namedSystemFamily(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyI
 /// The family for a system font file, loaded once.
 fn loadMatch(self: *Fonts, match: ?system.Match) Error!?FamilyId {
     const m = match orelse return null;
-    defer {
-        self.gpa.free(m.family);
-        self.gpa.free(m.path);
-    }
+    defer m.deinit(self.gpa);
+    const index = if (m.postscript) |ps| self.faceNamed(m.path, ps) orelse m.index else m.index;
     for (self.families.items, 0..) |f, i| {
-        if (f.index == m.index and f.path != null and std.mem.eql(u8, f.path.?, m.path)) return @fromBackingInt(@intCast(i));
+        if (f.index == index and f.path != null and std.mem.eql(u8, f.path.?, m.path)) return @fromBackingInt(@intCast(i));
     }
-    return self.addFamilyFile(m.family, m.path, m.index) catch |err| switch (err) {
+    return self.addFamilyFile(m.family, m.path, index) catch |err| switch (err) {
         error.FontLoad => null,
         else => |e| return e,
     };
+}
+
+/// The face of the font file at `path` with PostScript name `ps`, for collections the system
+/// names faces in but does not number.
+fn faceNamed(self: *Fonts, path: [:0]const u8, ps: []const u8) ?u32 {
+    var faces: c.FT_Long = 1;
+    var i: c.FT_Long = 0;
+    while (i < faces) : (i += 1) {
+        var face: c.FT_Face = null;
+        if (c.FT_New_Face(self.library, path.ptr, i, &face) != 0) return null;
+        defer _ = c.FT_Done_Face(face);
+        faces = face.*.num_faces;
+        const name = c.FT_Get_Postscript_Name(face) orelse continue;
+        if (std.mem.eql(u8, std.mem.span(name), ps)) return @intCast(i);
+    }
+    return null;
 }
 
 pub fn family(self: *const Fonts, name: []const u8) ?FamilyId {
