@@ -141,7 +141,12 @@ densities and radii switching live.
   `text` elements with builders, global ids, text measured through the line cache, and paint
   in CSS order with snapping, gradients, shadows, clips, opacity and transforms; the course
   card is now built from elements and styles and matches Chromium, text included.
-- Next: input, the app with views and a headless platform, `tools/csszig`, inspector.
+  Input: hit testing in paint order (rounded corners, clips, transforms), hover and active
+  states, bubbling mouse and click handlers, focus with tab order and `focus_visible`,
+  `outline`, key handlers, keymaps with key contexts and multi-key sequences, typed actions;
+  the card's buttons hover, press and focus as in B2Course.
+- Next: the app with views and a headless platform, `tools/csszig`, inspector; scroll and
+  window regions with the shell.
 
 ## M4 · Animation
 

@@ -1,5 +1,5 @@
 const c = @import("sdl3");
-const WindowId = @import("../../event.zig").WindowId;
+const WindowId = @import("core").event.WindowId;
 
 const Window = @This();
 

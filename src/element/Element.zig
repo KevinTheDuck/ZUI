@@ -6,6 +6,7 @@ const style_mod = @import("style");
 const layout = @import("layout");
 const scene = @import("scene");
 const text_mod = @import("text");
+const events = @import("events.zig");
 
 const Element = @This();
 
@@ -17,6 +18,18 @@ selected: bool = false,
 disabled: bool = false,
 /// For a text element.
 text: []const u8 = "",
+/// Makes the element focusable, under this name: `.focus = .of("search")`.
+focus: Key = .none,
+/// The name bindings refer to in this subtree: `Studio`, `Editor`.
+key_context: ?[]const u8 = null,
+on_click: ?events.Handler(events.MouseEvent) = null,
+on_mouse_down: ?events.Handler(events.MouseEvent) = null,
+on_mouse_up: ?events.Handler(events.MouseEvent) = null,
+/// Pointer moves over the element, and anywhere while a button pressed on it is held.
+on_mouse_move: ?events.Handler(events.MouseEvent) = null,
+/// Keys while the element or a descendant has focus, before the keymap sees them.
+on_key_down: ?events.Handler(events.KeyEvent) = null,
+actions: []const events.ActionHandler = &.{},
 
 first: ?*Element = null,
 last: ?*Element = null,
@@ -25,6 +38,8 @@ next: ?*Element = null,
 /// The path of keys from the root, positional where unkeyed: what per-element state across
 /// frames is keyed by.
 gid: u64 = 0,
+/// Position in tree order, which is tab order.
+order: u32 = 0,
 computed: style_mod.Computed = .{},
 node: layout.NodeId = 0,
 /// The border box in window coordinates, before transforms.

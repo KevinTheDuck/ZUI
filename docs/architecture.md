@@ -414,6 +414,27 @@ The animation system owns values in motion. Everything is driven by one clock pe
   elements; ZUI passes these to SDL3's hit-test callback so the custom title bar drags and
   snaps natively, including Windows Aero snap and Wayland interactive move.
 
+Built so far (`input`): painting records a hit entry per box in paint order, with its corner
+radii, ancestors' clips and inverse transform, so the topmost box under a point is found as
+Chromium finds it (rounded corners excluded, `pointer-events: none` skipped). `Input.handle`
+takes platform events against the frame last painted:
+
+- Hover is the hit box and its ancestors, and active is the hovered path at press time. Both
+  reach the style pass by global id through `Input.states()`. `afterPaint` re-hit-tests a still
+  pointer after the layout moves.
+- Mouse handlers (`on_mouse_down`, `on_mouse_up`, `on_mouse_move`, `on_click`) bubble from the
+  target until one calls `stop()`. A click goes to the innermost box that both the press and
+  the release were in. Moves go to the pressed box while a button is held.
+- A press focuses the nearest box with a `.focus` name, or blurs. Tab and Shift+Tab move in
+  tree order and turn on `focus_visible`.
+- Keys reach `on_key_down` along the focused path first. Then the keymap matches the pending
+  sequence against bindings whose context (`"Studio > Editor"`) is on the focused path, and
+  the deepest context wins. A sequence prefix waits up to `sequence_timeout_ms` (`tick`,
+  `deadline`, `pendingKeys` for a hint). Actions are values of any type, and they bubble to
+  the first element with an `ActionHandler` for that type.
+
+Scroll, window regions and a capture phase come later.
+
 ## 10. Platform layer
 
 ```zig

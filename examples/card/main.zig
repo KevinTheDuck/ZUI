@@ -1,6 +1,8 @@
 //! The Library course card from B2Course, built from elements with its CSS written as styles
-//! (`reference.html` is the same card in the browser). Without arguments it opens a window;
-//! `--out card.png --scale 2` renders headless for `parity.sh`.
+//! (`reference.html` is the same card in the browser). Without arguments it opens a window
+//! where the buttons hover, press and take focus (Tab shows the ring), Continue (or `c`)
+//! advances the progress and Update (or `u`) resets it. `--out card.png --scale 2` renders
+//! headless for `parity.sh`; `--hover x,y` and `--tab n` render those states.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -26,6 +28,8 @@ const tok = struct {
     const accent_ink: st.ColorToken = @fromBackingInt(@intCast(8));
     const info: st.ColorToken = @fromBackingInt(@intCast(9));
     const info_ink: st.ColorToken = @fromBackingInt(@intCast(10));
+    const line_2: st.ColorToken = @fromBackingInt(@intCast(11));
+    const hover: st.ColorToken = @fromBackingInt(@intCast(12));
 
     const r_xs: st.LenToken = @fromBackingInt(@intCast(0));
     const r_md: st.LenToken = @fromBackingInt(@intCast(1));
@@ -47,7 +51,8 @@ const dark: zui.Theme = .{
     .colors = &.{
         .hex("#0d0d0d"),              .hex("#151515"), .hex("#1b1b1b"), .hex("#252525"),
         Color.white.withAlpha(0.075), .hex("#f2f2f2"), .hex("#b3b3b3"), .hex("#ffffff"),
-        .hex("#0d0d0d"),              .hex("#6db5ff"), .hex("#8cc5ff"),
+        .hex("#0d0d0d"),              .hex("#6db5ff"), .hex("#8cc5ff"), Color.white.withAlpha(0.13),
+        Color.white.withAlpha(0.045),
     },
     .lengths = &.{ 5, 10, 12, 999, 14 },
     .fonts = &.{
@@ -143,9 +148,27 @@ const cls = struct {
         .line_height = .{ .factor = 1 },
         .cursor = .pointer,
         .white_space = .nowrap,
+        .hover = &.{ .background = &.{.color(c(tok.panel_3))}, .border = .{ .color = c(tok.line_2) } },
+        .active = &.{ .transform = .scale(0.95) },
+        .focus_visible = &.{ .outline = .{ .width = 2, .color = c(tok.accent), .offset = 2 } },
     };
-    const btn_primary: Style = .{ .background = &.{.color(c(tok.accent))}, .color = c(tok.accent_ink), .border = .{ .color = .transparent }, .weight = 500 };
-    const btn_ghost: Style = .{ .background = &.{.color(.transparent)}, .border = .{ .color = .transparent }, .color = c(tok.fg_2) };
+    const btn_primary: Style = .{
+        .background = &.{.color(c(tok.accent))},
+        .color = c(tok.accent_ink),
+        .border = .{ .color = .transparent },
+        .weight = 500,
+        .hover = &.{
+            .background = &.{.color(c(tok.accent))},
+            .border = .{ .color = .transparent },
+            .shadow = .{ .list = &.{.{ .y = 6, .blur = 20, .color = .mixed(c(tok.accent), 22, .transparent) }} },
+        },
+    };
+    const btn_ghost: Style = .{
+        .background = &.{.color(.transparent)},
+        .border = .{ .color = .transparent },
+        .color = c(tok.fg_2),
+        .hover = &.{ .color = c(tok.fg), .background = &.{.color(c(tok.hover))}, .border = .{ .color = .transparent } },
+    };
     const sm: Style = .{ .height = .px(30), .min_height = .px(28), .padding = .xy(.px(10), .zero), .font_size = .em(0.88), .gap = .px(6) };
     const xs: Style = .{ .height = .px(24), .min_height = .px(24), .padding = .xy(.px(8), .zero), .font_size = .em(0.8), .gap = .px(4) };
     const mono: Style = .{ .font = .{ .token = tok.font_code } };
@@ -169,11 +192,14 @@ fn blob(b: *ui.Build, comptime spec: Blob) *Element {
     return ui.div(b, .{ .class = &.{cls.blob}, .style = s });
 }
 
-fn button(b: *ui.Build, comptime classes: []const Style, label: []const u8) *Element {
-    return ui.div(b, .{ .class = &[_]Style{cls.btn} ++ classes }).child(ui.text(b, .{}, label));
+const Continue = struct {};
+const Reset = struct {};
+
+fn button(b: *ui.Build, comptime classes: []const Style, label: []const u8, comptime focus: []const u8, on_click: ?zui.element.Handler(zui.element.MouseEvent)) *Element {
+    return ui.div(b, .{ .class = &[_]Style{cls.btn} ++ classes, .focus = .of(focus), .on_click = on_click }).child(ui.text(b, .{}, label));
 }
 
-fn card(b: *ui.Build) *Element {
+fn card(b: *ui.Build, app: *App) *Element {
     const cover = ui.div(b, .{ .class = &.{cls.cover} })
         .child(blob(b, .{ .size = 210, .inset = .{ .left = .px(-50), .top = .px(0) }, .color = .hex("#6db5ff"), .opacity = 0.78 }))
         .child(blob(b, .{ .size = 190, .inset = .{ .right = .px(-60), .top = .px(70) }, .color = .hex("#ff5de7"), .opacity = 0.65 }))
@@ -192,16 +218,20 @@ fn card(b: *ui.Build) *Element {
         .child(ui.div(b, .{})
             .child(ui.div(b, .{ .class = &.{cls.progress_meta} })
                 .child(ui.text(b, .{ .class = &.{cls.muted} }, "5 of 12 chapters · 2h 10m"))
-                .child(ui.text(b, .{ .class = &.{cls.mono} }, "40%")))
-            .child(ui.div(b, .{ .class = &.{cls.bar} }).child(ui.div(b, .{ .class = &.{cls.bar_fill}, .style = .{ .width = .pct(40) } }))))
+                .child(ui.textf(b, .{ .class = &.{cls.mono} }, "{d}%", .{app.progress})))
+            .child(ui.div(b, .{ .class = &.{cls.bar} }).child(ui.div(b, .{ .class = &.{cls.bar_fill}, .style = .{ .width = .pct(@floatFromInt(app.progress)) } }))))
         .child(ui.div(b, .{ .class = &.{cls.course_actions} })
         .child(ui.div(b, .{ .class = &.{cls.actions_group} })
-            .child(button(b, &.{ cls.btn_primary, cls.sm }, "Continue"))
-            .child(button(b, &.{cls.sm}, "Overview")))
+            .child(button(b, &.{ cls.btn_primary, cls.sm }, "Continue", "continue", .of(app, App.clickContinue)))
+            .child(button(b, &.{cls.sm}, "Overview", "overview", null)))
         .child(ui.div(b, .{ .class = &.{cls.actions_group} })
-        .child(button(b, &.{ cls.btn_ghost, cls.xs }, "Update"))));
+        .child(button(b, &.{ cls.btn_ghost, cls.xs }, "Update", "update", .of(app, App.clickReset)))));
 
-    return ui.div(b, .{ .class = &.{cls.app} })
+    return ui.div(b, .{
+        .class = &.{cls.app},
+        .key_context = "Card",
+        .actions = &.{ .of(Continue, app, App.advance), .of(Reset, app, App.reset) },
+    })
         .child(ui.div(b, .{ .class = &.{cls.lib_list} })
         .child(ui.div(b, .{ .class = &.{ cls.panel, cls.course_card } }).child(cover).child(body)));
 }
@@ -213,16 +243,41 @@ const App = struct {
     frame: zui.element.Frame,
     arena: std.heap.ArenaAllocator,
     outfit: zui.text.Fonts.FamilyId,
+    keymap: zui.Keymap,
+    input: zui.Input,
+    progress: u32 = 40,
 
-    fn init(gpa: std.mem.Allocator) !App {
+    /// Initializes in place: the input points at the keymap.
+    fn init(self: *App, gpa: std.mem.Allocator) !void {
         var fonts = try zui.text.Fonts.init(gpa);
         errdefer fonts.deinit();
         const outfit = try fonts.addFamily("Outfit", zui.bundled_fonts.outfit);
         _ = try fonts.addFamily("JetBrains Mono", zui.bundled_fonts.jetbrains_mono);
-        return .{ .gpa = gpa, .fonts = fonts, .frame = .init(gpa), .arena = .init(gpa), .outfit = outfit };
+        self.* = .{ .gpa = gpa, .fonts = fonts, .frame = .init(gpa), .arena = .init(gpa), .outfit = outfit, .keymap = .init(gpa), .input = undefined };
+        self.input = .init(gpa, &self.keymap);
+        try self.keymap.bind("c", .of(Continue{}), "Card");
+        try self.keymap.bind("u", .of(Reset{}), "Card");
+    }
+
+    fn advance(self: *App, _: *const Continue) void {
+        self.progress = if (self.progress >= 100) 0 else self.progress + 10;
+    }
+
+    fn reset(self: *App, _: *const Reset) void {
+        self.progress = 0;
+    }
+
+    fn clickContinue(self: *App, _: *zui.element.MouseEvent) void {
+        self.advance(&.{});
+    }
+
+    fn clickReset(self: *App, _: *zui.element.MouseEvent) void {
+        self.reset(&.{});
     }
 
     fn deinit(self: *App) void {
+        self.input.deinit();
+        self.keymap.deinit();
         self.frame.deinit();
         self.texts.deinit(self.gpa);
         self.fonts.deinit();
@@ -234,7 +289,7 @@ const App = struct {
         scene.clear();
         scene.scale = scale;
         var b: ui.Build = .{ .arena = self.arena.allocator() };
-        const root = card(&b);
+        const root = card(&b, self);
         if (b.failed) return error.OutOfMemory;
         const env: zui.element.Frame.Env = .{
             .gpa = self.gpa,
@@ -245,6 +300,7 @@ const App = struct {
             .default_family = self.outfit,
             .viewport = .{ @floatFromInt(size[0]), @floatFromInt(size[1]) },
             .scale = scale,
+            .states = self.input.states(),
         };
         try self.frame.layoutTree(root, &env);
         try self.frame.paint(root, &env, scene, atlas);
@@ -258,18 +314,28 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var out: ?[]const u8 = null;
     var scale: f32 = 1;
+    var hover: ?[2]f32 = null;
+    var tabs: u32 = 0;
     var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        if (std.mem.eql(u8, args[i], "--out") and i + 1 < args.len) {
+    while (i + 1 < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--out")) {
             i += 1;
             out = args[i];
-        } else if (std.mem.eql(u8, args[i], "--scale") and i + 1 < args.len) {
+        } else if (std.mem.eql(u8, args[i], "--scale")) {
             i += 1;
             scale = try std.fmt.parseFloat(f32, args[i]);
+        } else if (std.mem.eql(u8, args[i], "--hover")) {
+            i += 1;
+            var it = std.mem.splitScalar(u8, args[i], ',');
+            hover = .{ try std.fmt.parseFloat(f32, it.next() orelse ""), try std.fmt.parseFloat(f32, it.next() orelse "") };
+        } else if (std.mem.eql(u8, args[i], "--tab")) {
+            i += 1;
+            tabs = try std.fmt.parseInt(u32, args[i], 10);
         }
     }
 
-    var app = try App.init(gpa);
+    var app: App = undefined;
+    try app.init(gpa);
     defer app.deinit();
     var platform = try zui.platform.Platform.init();
     defer platform.deinit();
@@ -281,6 +347,9 @@ pub fn main(init: std.process.Init) !void {
         var renderer = try zui.render.Renderer.initHeadless(gpa);
         defer renderer.deinit();
         try app.build(&scene, renderer.atlas(), scale);
+        if (hover) |p| _ = try app.input.handle(&app.frame, .{ .mouse_moved = .{ .window = 0, .x = p[0], .y = p[1], .mods = .{} } }, 0);
+        for (0..tabs) |_| _ = try app.input.handle(&app.frame, .{ .key_down = .{ .window = 0, .code = .tab, .mods = .{}, .repeat = false } }, 0);
+        if (hover != null or tabs > 0) try app.build(&scene, renderer.atlas(), scale);
         const px = [2]u32{ @intFromFloat(@as(f32, @floatFromInt(size[0])) * scale), @intFromFloat(@as(f32, @floatFromInt(size[1])) * scale) };
         const pixels = try renderer.snapshot(gpa, &scene, px, bg);
         defer gpa.free(pixels);
@@ -299,16 +368,28 @@ pub fn main(init: std.process.Init) !void {
     defer renderer.deinit();
     var dirty = true;
     while (true) {
-        const event = if (dirty) platform.pollEvent() else platform.waitEvent();
-        if (event) |e| switch (e) {
-            .quit, .close_requested => return,
-            .resized, .scale_changed, .exposed => dirty = true,
-            else => {},
-        };
-        if (dirty and platform.pollEvent() == null) {
+        // Handle everything queued, then draw once; sleep only when there is nothing to draw.
+        var next = if (dirty) platform.pollEvent() else if (app.input.deadline()) |d|
+            platform.waitEventTimeout(@intCast(std.math.clamp(d - platform.now(), 0, 1000)))
+        else
+            platform.waitEvent();
+        while (next) |e| : (next = platform.pollEvent()) {
+            switch (e) {
+                .quit, .close_requested => return,
+                .resized, .scale_changed, .exposed => dirty = true,
+                else => {},
+            }
+            const fx = try app.input.handle(&app.frame, e, platform.now());
+            platform.setCursor(fx.cursor);
+            dirty = dirty or fx.redraw;
+        }
+        dirty = app.input.tick(&app.frame, platform.now()).redraw or dirty;
+        if (dirty) {
             try app.build(&scene, renderer.atlas(), window.scale());
             try renderer.draw(&scene, bg);
-            dirty = false;
+            const fx = try app.input.afterPaint(&app.frame);
+            platform.setCursor(fx.cursor);
+            dirty = fx.redraw;
         }
     }
 }

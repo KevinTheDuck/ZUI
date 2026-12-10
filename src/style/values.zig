@@ -286,6 +286,14 @@ pub const Border = struct {
     }
 };
 
+/// CSS `outline`: a ring outside the border box (`offset` away) that takes no space and
+/// follows the corner radii. The color defaults to the text color.
+pub const Outline = struct {
+    width: ?f32 = null,
+    color: ?ColorRef = null,
+    offset: ?f32 = null,
+};
+
 pub const LineHeight = union(enum) {
     normal,
     factor: f32,
@@ -336,7 +344,7 @@ pub const TextAlign = enum { start, left, center, right, end, justify };
 pub const TextOverflow = enum { clip, ellipsis };
 pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
 pub const WhiteSpace = text.Layout.WhiteSpace;
-pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize };
+pub const Cursor = core.event.Cursor;
 
 test "calc lengths add per unit" {
     const l: Len = Len.pct(-100).plus(.px(-14));

@@ -14,12 +14,13 @@ const features = [_]Feature{
     .{ .name = "anim", .deps = &.{"core"} },
     .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
-    .{ .name = "platform", .sdl = true },
+    .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
     .{ .name = "render", .deps = &.{ "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
     .{ .name = "style", .deps = &.{ "core", "anim", "text" } },
     .{ .name = "layout", .deps = &.{ "core", "style", "text" } },
     .{ .name = "element", .deps = &.{ "core", "scene", "text", "style", "layout" }, .fonts = true },
+    .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";

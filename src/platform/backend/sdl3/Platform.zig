@@ -1,6 +1,6 @@
 const std = @import("std");
 const c = @import("sdl3");
-const event = @import("../../event.zig");
+const event = @import("core").event;
 const Event = event.Event;
 
 const Platform = @This();
@@ -34,6 +34,12 @@ pub fn setCursor(self: *Platform, cursor: event.Cursor) void {
         .default => c.SDL_SYSTEM_CURSOR_DEFAULT,
         .text => c.SDL_SYSTEM_CURSOR_TEXT,
         .pointer => c.SDL_SYSTEM_CURSOR_POINTER,
+        .move, .grabbing => c.SDL_SYSTEM_CURSOR_MOVE,
+        // SDL has no open hand.
+        .grab => c.SDL_SYSTEM_CURSOR_POINTER,
+        .not_allowed => c.SDL_SYSTEM_CURSOR_NOT_ALLOWED,
+        .col_resize => c.SDL_SYSTEM_CURSOR_EW_RESIZE,
+        .row_resize => c.SDL_SYSTEM_CURSOR_NS_RESIZE,
     });
     if (slot.*) |h| _ = c.SDL_SetCursor(h);
     self.cursor = cursor;
@@ -75,6 +81,20 @@ pub fn pollEvent(_: *Platform) ?Event {
     return null;
 }
 
+/// Sleeps until an event arrives or `ms` milliseconds pass.
+pub fn waitEventTimeout(_: *Platform, ms: i32) ?Event {
+    var e: c.SDL_Event = undefined;
+    while (c.SDL_WaitEventTimeout(&e, ms)) {
+        if (translate(&e)) |ev| return ev;
+    }
+    return null;
+}
+
+/// Milliseconds since the platform started, for timing input.
+pub fn now(_: *const Platform) i64 {
+    return @intCast(c.SDL_GetTicks());
+}
+
 /// Sleeps until an event arrives.
 pub fn waitEvent(_: *Platform) ?Event {
     var e: c.SDL_Event = undefined;
@@ -91,6 +111,8 @@ fn translate(e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => .{ .resized = e.window.windowID },
         c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => .{ .scale_changed = e.window.windowID },
         c.SDL_EVENT_WINDOW_EXPOSED => .{ .exposed = e.window.windowID },
+        c.SDL_EVENT_WINDOW_MOUSE_LEAVE => .{ .mouse_left = e.window.windowID },
+        c.SDL_EVENT_WINDOW_FOCUS_LOST => .{ .focus_lost = e.window.windowID },
         c.SDL_EVENT_MOUSE_MOTION => blk: {
             const p = logical(e.motion.windowID, e.motion.x, e.motion.y);
             break :blk .{ .mouse_moved = .{ .window = e.motion.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };

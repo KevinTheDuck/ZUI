@@ -34,6 +34,7 @@ pub const TextOverflow = values.TextOverflow;
 pub const TextTransform = values.TextTransform;
 pub const WhiteSpace = values.WhiteSpace;
 pub const Cursor = values.Cursor;
+pub const Outline = values.Outline;
 pub const ColorToken = values.ColorToken;
 pub const LenToken = values.LenToken;
 pub const EaseToken = values.EaseToken;

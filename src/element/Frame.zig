@@ -1,6 +1,7 @@
 //! One frame of an element tree: styles computed down the tree, a layout tree built from them
 //! and laid out (text measured through the text cache), bounds made absolute, then painted
-//! into the scene in CSS paint order.
+//! into the scene in CSS paint order, recording where each box can be hit. The hit records
+//! point into the tree, so the frame arena lives until the next `layoutTree`.
 
 const std = @import("std");
 const core = @import("core");
@@ -14,7 +15,37 @@ const Scene = scene.Scene;
 
 const Frame = @This();
 
+gpa: std.mem.Allocator,
 tree: layout.Tree,
+/// The painted boxes, in paint order: the last one containing a point is on top.
+hits: std.ArrayList(Hit) = .empty,
+next_order: u32 = 0,
+
+pub const Hit = struct {
+    el: *const Element,
+    /// The nearest painted ancestor's index, or `no_parent`.
+    parent: u32,
+    /// The border box (snapped as painted) and its corner radii, before transforms.
+    bounds: scene.Bounds,
+    radii: scene.Corners,
+    /// From window coordinates to the box's.
+    inverse: scene.Transform,
+    /// Ancestors' overflow clips, in window coordinates.
+    clip: ?scene.Bounds,
+
+    /// The point, in window coordinates, in the box's own coordinates.
+    pub fn local(self: Hit, x: f32, y: f32) [2]f32 {
+        return self.inverse.apply(x, y);
+    }
+
+    pub fn contains(self: Hit, x: f32, y: f32) bool {
+        if (self.clip) |cl| if (x < cl.x or y < cl.y or x >= cl.x + cl.w or y >= cl.y + cl.h) return false;
+        const p = self.local(x, y);
+        return roundedContains(self.bounds, self.radii, p[0], p[1]);
+    }
+};
+
+pub const no_parent = std.math.maxInt(u32);
 
 pub const Error = error{ OutOfMemory, FontLoad, UnknownFamily, MeasureFailed };
 
@@ -35,22 +66,25 @@ pub const Env = struct {
     states: ?States = null,
 };
 
-/// The interaction states (hover, active, focus) of an element, by global id.
+/// The interaction states (hover, active, focus) of an element, by its global id and focus.
 pub const States = struct {
     ctx: *anyopaque,
-    f: *const fn (ctx: *anyopaque, gid: u64) style.Style.States,
+    f: *const fn (ctx: *anyopaque, el: *const Element) style.Style.States,
 };
 
 pub fn init(gpa: std.mem.Allocator) Frame {
-    return .{ .tree = .init(gpa) };
+    return .{ .gpa = gpa, .tree = .init(gpa) };
 }
 
 pub fn deinit(self: *Frame) void {
+    self.hits.deinit(self.gpa);
     self.tree.deinit();
 }
 
 /// Styles and lays out the tree under `root`, which fills the viewport.
 pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
+    self.hits.clearRetainingCapacity();
+    self.next_order = 0;
     self.tree.reset();
     _ = try self.styleTree(root, null, 0, env);
     try self.tree.compute(root.node, env.viewport);
@@ -66,9 +100,11 @@ fn mix(a: u64, b: u64) u64 {
 fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env) Error!layout.NodeId {
     // Positional ids are tagged apart from keys, so a key never equals an index.
     el.gid = mix(if (parent) |p| p.gid else 0, if (el.key != .none) @backingInt(el.key) else @as(u64, index) << 1);
+    el.order = self.next_order;
+    self.next_order += 1;
     var states: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
     if (env.states) |s| {
-        const got = s.f(s.ctx, el.gid);
+        const got = s.f(s.ctx, el);
         states.hover = got.hover;
         states.active = got.active;
         states.focus_visible = got.focus_visible;
@@ -149,24 +185,56 @@ fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
     });
 }
 
+/// Where a box paints: the transform and clip its ancestors set up.
+const Place = struct {
+    transform: scene.Transform = .identity,
+    clip: ?scene.Bounds = null,
+    parent: u32 = no_parent,
+};
+
 /// Paints the tree laid out by `layoutTree`.
 pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas) Error!void {
-    try self.paintElement(root, env, sc, atlas);
+    self.hits.clearRetainingCapacity();
+    try self.paintElement(root, env, sc, atlas, .{});
 }
 
-fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas) Error!void {
+/// The index of the topmost box under the point that takes pointer events.
+pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
+    var i = self.hits.items.len;
+    while (i > 0) {
+        i -= 1;
+        const h = self.hits.items[i];
+        if (h.el.computed.pointer_events and h.contains(x, y)) return @intCast(i);
+    }
+    return null;
+}
+
+fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas, at: Place) Error!void {
     const c = &el.computed;
     if (c.display == .none) return;
     const gpa = env.gpa;
     const transformed = !c.transform.isIdentity();
     const b = if (transformed) el.bounds else paint_box.snap(el.bounds, env.scale);
+    var here = at;
     if (transformed) {
-        const t = scene.Transform.translate(c.transform.x.of(el.bounds.w), c.transform.y.of(el.bounds.h))
+        const t = (scene.Transform.translate(c.transform.x.of(el.bounds.w), c.transform.y.of(el.bounds.h))
             .mul(.scale(c.transform.sx, c.transform.sy))
-            .mul(.rotate(std.math.degreesToRadians(c.transform.deg)));
-        try sc.pushTransform(gpa, t.around(el.bounds.x + el.bounds.w / 2, el.bounds.y + el.bounds.h / 2));
+            .mul(.rotate(std.math.degreesToRadians(c.transform.deg))))
+            .around(el.bounds.x + el.bounds.w / 2, el.bounds.y + el.bounds.h / 2);
+        try sc.pushTransform(gpa, t);
+        here.transform = at.transform.mul(t);
     }
     defer if (transformed) sc.popTransform();
+    const index: u32 = @intCast(self.hits.items.len);
+    try self.hits.append(self.gpa, .{
+        .el = el,
+        .parent = at.parent,
+        .bounds = b,
+        .radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h),
+        .inverse = here.transform.invert() orelse return,
+        .clip = at.clip,
+    });
+    here.parent = index;
     const layered = c.opacity < 1;
     if (layered) try sc.pushLayer(gpa, .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] }, c.opacity);
 
@@ -193,8 +261,9 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         const border = paint_box.borderWidths(c, env.scale);
         const inner: scene.Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = b.w - border.left - border.right, .h = b.h - border.top - border.bottom };
         try sc.pushClip(gpa, inner, paint_box.radii(c, b.w, b.h).fit(b.w, b.h).inner(border));
+        const window = here.transform.mapBounds(inner);
+        here.clip = if (at.clip) |outer| intersect(outer, window) else window;
     }
-    defer if (clips) sc.popClip();
 
     var n: usize = 0;
     var it = el.iterator();
@@ -208,8 +277,35 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
             return stackLevel(a, container_stacks) < stackLevel(x, container_stacks);
         }
     }.lt);
-    for (order) |child| try self.paintElement(child, env, sc, atlas);
+    for (order) |child| try self.paintElement(child, env, sc, atlas, here);
+    if (clips) sc.popClip();
+    try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
+}
+
+fn intersect(a: scene.Bounds, b: scene.Bounds) scene.Bounds {
+    const x0 = @max(a.x, b.x);
+    const y0 = @max(a.y, b.y);
+    return .{ .x = x0, .y = y0, .w = @max(0, @min(a.x + a.w, b.x + b.w) - x0), .h = @max(0, @min(a.y + a.h, b.y + b.h) - y0) };
+}
+
+/// Whether (x, y) is inside the rounded rectangle, as Chromium hit-tests `border-radius`.
+fn roundedContains(b: scene.Bounds, r: scene.Corners, x: f32, y: f32) bool {
+    if (x < b.x or y < b.y or x >= b.x + b.w or y >= b.y + b.h) return false;
+    const corners = [4]struct { f32, f32, f32 }{
+        .{ r.top_left, b.x + r.top_left, b.y + r.top_left },
+        .{ r.top_right, b.x + b.w - r.top_right, b.y + r.top_right },
+        .{ r.bottom_right, b.x + b.w - r.bottom_right, b.y + b.h - r.bottom_right },
+        .{ r.bottom_left, b.x + r.bottom_left, b.y + b.h - r.bottom_left },
+    };
+    for (corners, 0..) |k, i| {
+        const rad, const cx, const cy = k;
+        if (rad <= 0) continue;
+        const outside_x = if (i == 0 or i == 3) x < cx else x > cx;
+        const outside_y = if (i < 2) y < cy else y > cy;
+        if (outside_x and outside_y and (x - cx) * (x - cx) + (y - cy) * (y - cy) > rad * rad) return false;
+    }
+    return true;
 }
 
 /// CSS paint order among siblings: negative z-index, then boxes in flow, then positioned boxes

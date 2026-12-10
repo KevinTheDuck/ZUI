@@ -1,4 +1,4 @@
-const event = @import("event.zig");
+const event = @import("core").event;
 
 pub const Platform = @import("backend/sdl3/Platform.zig");
 pub const Window = @import("backend/sdl3/Window.zig");

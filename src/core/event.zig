@@ -1,3 +1,5 @@
+//! Window events, as the platform reports them and input handles them.
+
 const builtin = @import("builtin");
 
 pub const WindowId = u32;
@@ -9,9 +11,13 @@ pub const Event = union(enum) {
     scale_changed: WindowId,
     exposed: WindowId,
     mouse_moved: Pointer,
+    /// The pointer left the window.
+    mouse_left: WindowId,
     mouse_down: Button,
     mouse_up: Button,
     key_down: Key,
+    /// The window lost keyboard focus: held keys and buttons are let go.
+    focus_lost: WindowId,
 };
 
 /// Positions are logical pixels from the window's top-left.
@@ -76,4 +82,5 @@ pub const Mods = packed struct(u8) {
     }
 };
 
-pub const Cursor = enum { default, text, pointer };
+/// The pointer's shape, as CSS `cursor` names it.
+pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize };

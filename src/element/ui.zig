@@ -5,6 +5,7 @@
 const std = @import("std");
 const style = @import("style");
 const Element = @import("Element.zig");
+const events = @import("events.zig");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
 pub const Build = struct {
@@ -19,7 +20,17 @@ pub const Options = struct {
     /// This element's own style, copied into the frame arena.
     style: ?style.Style = null,
     selected: bool = false,
+    /// Disabled elements still hover, but take no focus and run no handlers.
     disabled: bool = false,
+    focus: Element.Key = .none,
+    key_context: ?[]const u8 = null,
+    on_click: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_down: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_up: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_move: ?events.Handler(events.MouseEvent) = null,
+    on_key_down: ?events.Handler(events.KeyEvent) = null,
+    /// Copied into the frame arena.
+    actions: []const events.ActionHandler = &.{},
 };
 
 const none_element: Element = .{ .kind = .none };
@@ -45,6 +56,10 @@ fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
         p.* = s;
         break :blk p;
     } else null;
+    const actions = b.arena.dupe(events.ActionHandler, opts.actions) catch {
+        b.failed = true;
+        return @constCast(none);
+    };
     e.* = .{
         .kind = kind,
         .key = opts.key,
@@ -52,6 +67,14 @@ fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
         .style = own,
         .selected = opts.selected,
         .disabled = opts.disabled,
+        .focus = opts.focus,
+        .key_context = opts.key_context,
+        .on_click = opts.on_click,
+        .on_mouse_down = opts.on_mouse_down,
+        .on_mouse_up = opts.on_mouse_up,
+        .on_mouse_move = opts.on_mouse_move,
+        .on_key_down = opts.on_key_down,
+        .actions = actions,
     };
     return e;
 }

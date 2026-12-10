@@ -10,6 +10,10 @@ pub const layout = @import("layout");
 pub const element = @import("element");
 pub const ui = element.ui;
 pub const Element = element.Element;
+pub const input = @import("input");
+pub const Input = input.Input;
+pub const Keymap = input.Keymap;
+pub const Action = element.Action;
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;
@@ -28,4 +32,5 @@ test {
     _ = style;
     _ = layout;
     _ = element;
+    _ = input;
 }

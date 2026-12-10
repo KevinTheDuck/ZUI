@@ -61,6 +61,9 @@ border_color: Color = .transparent,
 /// Top-left, top-right, bottom-right, bottom-left; percentages of the box.
 radius: [4]Length = @splat(.zero),
 shadows: []const Shadow = &.{},
+outline_width: f32 = 0,
+outline_color: Color = .transparent,
+outline_offset: f32 = 0,
 opacity: f32 = 1,
 transform: Transform = .{},
 backdrop_blur: f32 = 0,
@@ -224,6 +227,9 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .list => |l| l,
         .token => |t| cx.theme.shadow(t),
     }, c.color, cx);
+    set(&c.outline_width, s.outline.width);
+    set(&c.outline_offset, s.outline.offset);
+    c.outline_color = if (s.outline.color) |col| resolveColor(col, c.color, cx.theme) else c.color;
     set(&c.opacity, s.opacity);
     if (s.transform) |t| c.transform = .{ .x = length(t.x, em, cx), .y = length(t.y, em, cx), .sx = t.sx, .sy = t.sy, .deg = t.deg };
     set(&c.backdrop_blur, s.backdrop_blur);

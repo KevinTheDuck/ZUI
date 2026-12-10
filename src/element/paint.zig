@@ -94,6 +94,29 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *con
     }
 }
 
+/// The outline: a ring `offset` outside the border box whose corners follow the box's radii.
+pub fn outline(sc: *Scene, gpa: std.mem.Allocator, c: *const Computed, b: scene.Bounds, scale: f32) error{OutOfMemory}!void {
+    if (c.outline_width <= 0 or c.outline_color.a <= 0) return;
+    const w = @max(1, @floor(c.outline_width * scale)) / scale;
+    const grow = c.outline_offset + w;
+    const r = radii(c, b.w, b.h).fit(b.w, b.h);
+    const outer = struct {
+        fn f(v: f32, g: f32) f32 {
+            return if (v > 0) @max(0, v + g) else 0;
+        }
+    }.f;
+    try sc.addQuad(gpa, .{ .x = b.x - grow, .y = b.y - grow, .w = b.w + 2 * grow, .h = b.h + 2 * grow }, .{
+        .border_color = c.outline_color,
+        .border_widths = .{ .top = w, .right = w, .bottom = w, .left = w },
+        .corner_radii = .{
+            .top_left = outer(r.top_left, grow),
+            .top_right = outer(r.top_right, grow),
+            .bottom_right = outer(r.bottom_right, grow),
+            .bottom_left = outer(r.bottom_left, grow),
+        },
+    });
+}
+
 fn shadow(s: Computed.Shadow) Scene.ShadowOptions {
     return .{ .color = s.color, .offset_x = s.x, .offset_y = s.y, .blur = s.blur, .spread = s.spread, .inset = s.inset };
 }

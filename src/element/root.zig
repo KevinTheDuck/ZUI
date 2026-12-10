@@ -2,10 +2,18 @@ pub const Element = @import("Element.zig");
 pub const Frame = @import("Frame.zig");
 pub const ui = @import("ui.zig");
 pub const paint = @import("paint.zig");
+pub const events = @import("events.zig");
+pub const Handler = events.Handler;
+pub const MouseEvent = events.MouseEvent;
+pub const KeyEvent = events.KeyEvent;
+pub const Action = events.Action;
+pub const ActionId = events.ActionId;
+pub const ActionHandler = events.ActionHandler;
 
 test {
     _ = Element;
     _ = Frame;
     _ = ui;
     _ = paint;
+    _ = events;
 }

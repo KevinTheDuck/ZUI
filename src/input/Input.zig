@@ -1,0 +1,514 @@
+//! Turns window events into what elements see, against the frame last painted: hover and
+//! active states along the path under the pointer, focus with tab order and `focus_visible`
+//! after keyboard use, mouse and key handlers bubbling from the target up, and keystroke
+//! sequences matched against the keymap into actions.
+
+const std = @import("std");
+const core = @import("core");
+const style = @import("style");
+const element = @import("element");
+const Keymap = @import("Keymap.zig");
+const ev = core.event;
+const Frame = element.Frame;
+const Element = element.Element;
+const Keystroke = Keymap.Keystroke;
+
+const Input = @This();
+
+gpa: std.mem.Allocator,
+keymap: *const Keymap,
+/// How long a partial sequence ("g" of "g g") waits for its next key.
+sequence_timeout_ms: i64 = 1000,
+
+pointer: ?[2]f32 = null,
+/// Global ids of the box under the pointer and its ancestors, innermost first.
+hovered: std.ArrayList(u64) = .empty,
+/// The hovered path when a button went down, until it comes up.
+active: std.ArrayList(u64) = .empty,
+pressed: ?ev.MouseButton = null,
+focused: Element.Key = .none,
+focus_visible: bool = false,
+pending: [Keymap.max_keys]Keystroke = undefined,
+pending_len: u8 = 0,
+/// What the pending keys do on their own, if the sequence goes no further.
+pending_action: ?element.Action = null,
+pending_deadline: i64 = 0,
+scratch: std.ArrayList(u64) = .empty,
+
+pub const Error = error{OutOfMemory};
+
+pub const Effects = struct {
+    /// States changed or a handler ran: build and paint a new frame.
+    redraw: bool = false,
+    /// The pointer's shape over what it is on, or over what it pressed.
+    cursor: ev.Cursor = .default,
+};
+
+pub fn init(gpa: std.mem.Allocator, keymap: *const Keymap) Input {
+    return .{ .gpa = gpa, .keymap = keymap };
+}
+
+pub fn deinit(self: *Input) void {
+    self.hovered.deinit(self.gpa);
+    self.active.deinit(self.gpa);
+    self.scratch.deinit(self.gpa);
+}
+
+/// What the frame's style pass asks for each element's states.
+pub fn states(self: *Input) Frame.States {
+    return .{ .ctx = self, .f = statesOf };
+}
+
+fn statesOf(ctx: *anyopaque, el: *const Element) style.Style.States {
+    const self: *Input = @ptrCast(@alignCast(ctx));
+    return .{
+        .hover = has(self.hovered.items, el.gid),
+        .active = has(self.active.items, el.gid),
+        .focus_visible = self.focus_visible and el.focus != .none and el.focus == self.focused,
+    };
+}
+
+fn has(list: []const u64, gid: u64) bool {
+    return std.mem.indexOfScalar(u64, list, gid) != null;
+}
+
+pub fn handle(self: *Input, frame: *const Frame, e: ev.Event, now_ms: i64) Error!Effects {
+    var fx: Effects = .{};
+    switch (e) {
+        .mouse_moved => |p| {
+            self.pointer = .{ p.x, p.y };
+            fx.redraw = try self.rehover(frame);
+            const target = if (self.pressed != null) self.find(frame, self.active.items) else frame.hitTest(p.x, p.y);
+            var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods };
+            if (target) |t| fx.redraw = bubble(frame, t, "on_mouse_move", &me) or fx.redraw;
+        },
+        .mouse_left => {
+            self.pointer = null;
+            fx.redraw = self.hovered.items.len > 0;
+            self.hovered.clearRetainingCapacity();
+        },
+        .mouse_down => |b| {
+            self.pointer = .{ b.x, b.y };
+            _ = try self.rehover(frame);
+            try self.active.resize(self.gpa, self.hovered.items.len);
+            @memcpy(self.active.items, self.hovered.items);
+            self.pressed = b.button;
+            fx.redraw = true;
+            const hit = frame.hitTest(b.x, b.y);
+            self.focusAt(frame, hit);
+            var me = mouseEvent(b);
+            if (hit) |t| _ = bubble(frame, t, "on_mouse_down", &me);
+        },
+        .mouse_up => |b| {
+            self.pointer = .{ b.x, b.y };
+            _ = try self.rehover(frame);
+            fx.redraw = true;
+            if (frame.hitTest(b.x, b.y)) |hit| {
+                var me = mouseEvent(b);
+                _ = bubble(frame, hit, "on_mouse_up", &me);
+                // A click goes to the innermost box both the press and the release were in.
+                if (self.pressed == b.button) {
+                    var i = hit;
+                    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+                        if (has(self.active.items, frame.hits.items[i].el.gid)) {
+                            var click = mouseEvent(b);
+                            _ = bubble(frame, i, "on_click", &click);
+                            break;
+                        }
+                    }
+                }
+            }
+            self.active.clearRetainingCapacity();
+            self.pressed = null;
+        },
+        .key_down => |k| {
+            if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
+        },
+        .focus_lost => {
+            fx.redraw = self.active.items.len > 0 or self.pending_len > 0;
+            self.active.clearRetainingCapacity();
+            self.pressed = null;
+            self.clearPending();
+        },
+        else => {},
+    }
+    fx.cursor = self.cursor(frame);
+    return fx;
+}
+
+/// After a new frame is painted: what is under a still pointer may have changed.
+pub fn afterPaint(self: *Input, frame: *const Frame) Error!Effects {
+    return .{ .redraw = try self.rehover(frame), .cursor = self.cursor(frame) };
+}
+
+/// When a partial key sequence times out, runs what its keys do alone.
+pub fn tick(self: *Input, frame: *const Frame, now_ms: i64) Effects {
+    if (self.pending_len == 0 or now_ms < self.pending_deadline) return .{ .cursor = self.cursor(frame) };
+    const a = self.pending_action;
+    self.clearPending();
+    if (a) |action| _ = self.dispatch(frame, action);
+    return .{ .redraw = true, .cursor = self.cursor(frame) };
+}
+
+/// When `tick` next has something to do.
+pub fn deadline(self: *const Input) ?i64 {
+    return if (self.pending_len > 0) self.pending_deadline else null;
+}
+
+/// The keys of a sequence in progress, for a hint of what can follow.
+pub fn pendingKeys(self: *const Input) []const Keystroke {
+    return self.pending[0..self.pending_len];
+}
+
+pub fn focus(self: *Input, name: Element.Key) void {
+    self.focused = name;
+}
+
+pub fn blur(self: *Input) void {
+    self.focused = .none;
+    self.focus_visible = false;
+}
+
+/// Runs the action's handler nearest the focused element (or the root), bubbling up.
+pub fn dispatch(self: *const Input, frame: *const Frame, action: element.Action) bool {
+    var i = self.focusTarget(frame) orelse return false;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (el.disabled) continue;
+        for (el.actions) |h| if (h.id == action.id) {
+            h.call(action);
+            return true;
+        };
+    }
+    return false;
+}
+
+fn mouseEvent(b: ev.Button) element.MouseEvent {
+    return .{ .x = b.x, .y = b.y, .button = b.button, .clicks = b.clicks, .mods = b.mods };
+}
+
+/// Calls `field` on the box at `start` and its ancestors until one stops the event.
+fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: *element.MouseEvent) bool {
+    var ran = false;
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const h = frame.hits.items[i];
+        if (h.el.disabled) continue;
+        if (@field(h.el, field)) |handler| {
+            const p = h.local(e.x, e.y);
+            e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+            handler.call(e);
+            ran = true;
+            if (!e.propagate) break;
+        }
+    }
+    return ran;
+}
+
+/// Recomputes the hovered path; whether it changed.
+fn rehover(self: *Input, frame: *const Frame) Error!bool {
+    self.scratch.clearRetainingCapacity();
+    if (self.pointer) |p| if (frame.hitTest(p[0], p[1])) |hit| {
+        var i = hit;
+        while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+            try self.scratch.append(self.gpa, frame.hits.items[i].el.gid);
+        }
+    };
+    const changed = !std.mem.eql(u64, self.scratch.items, self.hovered.items);
+    std.mem.swap(std.ArrayList(u64), &self.scratch, &self.hovered);
+    return changed;
+}
+
+/// The box whose global id is first in `path`.
+fn find(_: *const Input, frame: *const Frame, path: []const u64) ?u32 {
+    if (path.len == 0) return null;
+    for (frame.hits.items, 0..) |h, i| if (h.el.gid == path[0]) return @intCast(i);
+    return null;
+}
+
+fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
+    const at = if (self.pressed != null) self.find(frame, self.active.items) else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
+    return if (at) |i| frame.hits.items[i].el.computed.cursor else .default;
+}
+
+/// A press focuses the nearest focusable box around it, or takes focus away.
+fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
+    var i = hit orelse Frame.no_parent;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (el.focus != .none and !el.disabled) {
+            self.focused = el.focus;
+            self.focus_visible = false;
+            return;
+        }
+    }
+    self.blur();
+}
+
+/// The focused box, or the root when nothing is focused.
+fn focusTarget(self: *const Input, frame: *const Frame) ?u32 {
+    if (frame.hits.items.len == 0) return null;
+    if (self.focused != .none) {
+        for (frame.hits.items, 0..) |h, i| if (h.el.focus == self.focused) return @intCast(i);
+    }
+    return 0;
+}
+
+fn keyDown(self: *Input, frame: *const Frame, k: ev.Key, now_ms: i64) bool {
+    const target = self.focusTarget(frame) orelse return false;
+    var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
+    var ran = false;
+    var i = target;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (el.disabled) continue;
+        if (el.on_key_down) |h| {
+            h.call(&ke);
+            ran = true;
+            if (!ke.propagate) return true;
+        }
+    }
+
+    var buf: [32][]const u8 = undefined;
+    var n: usize = 0;
+    i = target;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        if (frame.hits.items[i].el.key_context) |name| if (n < buf.len) {
+            buf[n] = name;
+            n += 1;
+        };
+    }
+    std.mem.reverse([]const u8, buf[0..n]);
+    return self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms) or ran;
+}
+
+fn keystroke(self: *Input, frame: *const Frame, path: []const []const u8, ks: Keystroke, now_ms: i64) bool {
+    if (self.pending_len == Keymap.max_keys) self.clearPending();
+    var seq: [Keymap.max_keys]Keystroke = undefined;
+    @memcpy(seq[0..self.pending_len], self.pending[0..self.pending_len]);
+    seq[self.pending_len] = ks;
+    const keys = seq[0 .. self.pending_len + 1];
+    const m = self.keymap.match(keys, path);
+    if (m.longer) {
+        self.pending = seq;
+        self.pending_len = @intCast(keys.len);
+        self.pending_action = if (m.exact) |b| b.action else null;
+        self.pending_deadline = now_ms + self.sequence_timeout_ms;
+        return true;
+    }
+    if (m.exact) |b| {
+        self.clearPending();
+        _ = self.dispatch(frame, b.action);
+        return true;
+    }
+    if (self.pending_len > 0) {
+        // The sequence went nowhere: its keys do what they do alone, then this key starts over.
+        const a = self.pending_action;
+        self.clearPending();
+        if (a) |action| _ = self.dispatch(frame, action);
+        _ = self.keystroke(frame, path, ks, now_ms);
+        return true;
+    }
+    if (ks.code == .tab and !ks.mods.ctrl and !ks.mods.alt and !ks.mods.super) {
+        self.tab(frame, ks.mods.shift);
+        return true;
+    }
+    return false;
+}
+
+fn clearPending(self: *Input) void {
+    self.pending_len = 0;
+    self.pending_action = null;
+}
+
+/// Moves focus to the next (or previous) focusable box in tree order, wrapping around.
+fn tab(self: *Input, frame: *const Frame, back: bool) void {
+    var best: ?*const Element = null;
+    var first: ?*const Element = null;
+    var cur_order: ?u32 = null;
+    if (self.focused != .none) {
+        for (frame.hits.items) |h| if (h.el.focus == self.focused) {
+            cur_order = h.el.order;
+        };
+    }
+    for (frame.hits.items) |h| {
+        const el = h.el;
+        if (el.focus == .none or el.disabled) continue;
+        // The first in the direction of travel, for wrapping around.
+        if (first == null or (if (back) el.order > first.?.order else el.order < first.?.order)) first = el;
+        const c = cur_order orelse continue;
+        const ahead = if (back) el.order < c else el.order > c;
+        if (ahead and (best == null or (if (back) el.order > best.?.order else el.order < best.?.order))) best = el;
+    }
+    if (best orelse first) |el| {
+        self.focused = el.focus;
+        self.focus_visible = true;
+    }
+}
+
+const testing = std.testing;
+const scene = @import("scene");
+const text = @import("text");
+const ui = element.ui;
+
+const Save = struct {};
+const Hint = struct {};
+const Top = struct {};
+
+const Probe = struct {
+    clicks: u32 = 0,
+    saved_app: u32 = 0,
+    saved_panel: u32 = 0,
+    hints: u32 = 0,
+    tops: u32 = 0,
+
+    fn click(p: *Probe, _: *element.MouseEvent) void {
+        p.clicks += 1;
+    }
+    fn saveApp(p: *Probe, _: *const Save) void {
+        p.saved_app += 1;
+    }
+    fn savePanel(p: *Probe, _: *const Save) void {
+        p.saved_panel += 1;
+    }
+    fn hint(p: *Probe, _: *const Hint) void {
+        p.hints += 1;
+    }
+    fn top(p: *Probe, _: *const Top) void {
+        p.tops += 1;
+    }
+};
+
+const Harness = struct {
+    arena: std.heap.ArenaAllocator,
+    fonts: text.Fonts,
+    texts: text.Cache = .{},
+    theme: style.Theme = .{},
+    frame: Frame,
+    sc: scene.Scene = .{},
+    probe: Probe = .{},
+    a: *const Element = undefined,
+
+    const pill: style.Style = .{
+        .width = .px(100),
+        .height = .px(40),
+        .radius = .all(.px(20)),
+        .cursor = .pointer,
+        .background = &.{.color(.hex("#222222"))},
+        .hover = &.{ .background = &.{.color(.hex("#333333"))} },
+    };
+
+    fn render(h: *Harness, input: *Input) !void {
+        _ = h.arena.reset(.retain_capacity);
+        var b: ui.Build = .{ .arena = h.arena.allocator() };
+        const a = ui.div(&b, .{ .class = &.{pill}, .focus = .of("a"), .on_click = .of(&h.probe, Probe.click) });
+        const root = ui.div(&b, .{
+            .style = .{ .display = .flex, .padding = .all(.px(10)), .gap = .px(10) },
+            .key_context = "App",
+            .actions = &.{ .of(Save, &h.probe, Probe.saveApp), .of(Hint, &h.probe, Probe.hint), .of(Top, &h.probe, Probe.top) },
+        })
+            .child(a)
+            .child(ui.div(&b, .{ .class = &.{pill}, .focus = .of("b"), .key_context = "Panel", .actions = &.{.of(Save, &h.probe, Probe.savePanel)} }))
+            .child(ui.div(&b, .{ .style = .{ .position = .absolute, .inset = .{ .left = .px(60), .top = .zero }, .width = .px(50), .height = .px(60), .pointer_events = false } }));
+        try testing.expect(!b.failed);
+        const env: Frame.Env = .{
+            .gpa = testing.allocator,
+            .arena = h.arena.allocator(),
+            .theme = &h.theme,
+            .fonts = &h.fonts,
+            .texts = &h.texts,
+            .default_family = undefined,
+            .viewport = .{ 400, 300 },
+            .states = input.states(),
+        };
+        try h.frame.layoutTree(root, &env);
+        h.sc.clear();
+        try h.frame.paint(root, &env, &h.sc, undefined);
+        h.a = a;
+    }
+
+    fn deinit(h: *Harness) void {
+        h.sc.deinit(testing.allocator);
+        h.frame.deinit();
+        h.texts.deinit(testing.allocator);
+        h.fonts.deinit();
+        h.arena.deinit();
+    }
+};
+
+fn move(x: f32, y: f32) ev.Event {
+    return .{ .mouse_moved = .{ .window = 1, .x = x, .y = y, .mods = .{} } };
+}
+
+fn button(down: bool, x: f32, y: f32) ev.Event {
+    const b: ev.Button = .{ .window = 1, .x = x, .y = y, .button = .left, .clicks = 1, .mods = .{} };
+    return if (down) .{ .mouse_down = b } else .{ .mouse_up = b };
+}
+
+fn press(code: ev.KeyCode, mods: ev.Mods) ev.Event {
+    return .{ .key_down = .{ .window = 1, .code = code, .mods = mods, .repeat = false } };
+}
+
+test "pointer, focus, keys and actions follow the painted tree" {
+    const gpa = testing.allocator;
+    var keymap: Keymap = .init(gpa);
+    defer keymap.deinit();
+    try keymap.bind("ctrl-s", .of(Save{}), "");
+    try keymap.bind("g", .of(Hint{}), "App");
+    try keymap.bind("g g", .of(Top{}), "App");
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+    var h: Harness = .{ .arena = .init(gpa), .fonts = try text.Fonts.init(gpa), .frame = .init(gpa) };
+    defer h.deinit();
+    try h.render(&input);
+
+    // Hover reaches the style pass; the overlay takes no pointer events.
+    var fx = try input.handle(&h.frame, move(80, 30), 0);
+    try testing.expect(fx.redraw);
+    try testing.expectEqual(ev.Cursor.pointer, fx.cursor);
+    try h.render(&input);
+    try testing.expectEqual(core.Color.hex("#333333"), h.a.computed.background[0].solid);
+    // The pill's rounded corner is not part of it.
+    fx = try input.handle(&h.frame, move(12, 12), 0);
+    try testing.expect(fx.redraw and fx.cursor == .default);
+    try testing.expectEqual(1, input.hovered.items.len);
+
+    // A click focuses without the focus ring; a press and release on different boxes is no click.
+    _ = try input.handle(&h.frame, button(true, 60, 30), 0);
+    _ = try input.handle(&h.frame, button(false, 60, 30), 0);
+    try testing.expectEqual(1, h.probe.clicks);
+    try testing.expectEqual(Element.Key.of("a"), input.focused);
+    try testing.expect(!input.focus_visible);
+    _ = try input.handle(&h.frame, button(true, 60, 30), 0);
+    _ = try input.handle(&h.frame, button(false, 170, 30), 0);
+    try testing.expectEqual(1, h.probe.clicks);
+
+    // Tab moves focus in tree order and shows the ring; shift-tab and wrapping go back.
+    _ = try input.handle(&h.frame, press(.tab, .{}), 0);
+    try testing.expectEqual(Element.Key.of("b"), input.focused);
+    try testing.expect(input.focus_visible);
+    _ = try input.handle(&h.frame, press(.tab, .{}), 0);
+    try testing.expectEqual(Element.Key.of("a"), input.focused);
+    _ = try input.handle(&h.frame, press(.tab, .{ .shift = true }), 0);
+    try testing.expectEqual(Element.Key.of("b"), input.focused);
+
+    // Actions bubble from the focused box: the panel handles Save, the root otherwise.
+    _ = try input.handle(&h.frame, press(.char('s'), .{ .ctrl = true }), 0);
+    try testing.expectEqual(1, h.probe.saved_panel);
+    input.focus(.of("a"));
+    _ = try input.handle(&h.frame, press(.char('s'), .{ .ctrl = true }), 0);
+    try testing.expectEqual(1, h.probe.saved_app);
+
+    // "g g" completes; a lone "g" runs its own binding once the sequence times out.
+    _ = try input.handle(&h.frame, press(.char('g'), .{}), 0);
+    try testing.expectEqual(1, input.pendingKeys().len);
+    _ = input.tick(&h.frame, 500);
+    _ = try input.handle(&h.frame, press(.char('g'), .{}), 600);
+    try testing.expectEqual(1, h.probe.tops);
+    try testing.expectEqual(0, h.probe.hints);
+    _ = try input.handle(&h.frame, press(.char('g'), .{}), 2000);
+    try testing.expectEqual(3000, input.deadline().?);
+    try testing.expect(input.tick(&h.frame, 3000).redraw);
+    try testing.expectEqual(1, h.probe.hints);
+    try testing.expectEqual(null, input.deadline());
+}

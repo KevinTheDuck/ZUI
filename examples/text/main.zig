@@ -151,6 +151,7 @@ pub fn main(init: std.process.Init) !void {
                     dirty = true;
                 }
             },
+            .mouse_left, .focus_lost => {},
         };
         if (dirty and event == null) {
             scene.scale = window.scale();
