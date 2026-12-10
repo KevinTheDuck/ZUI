@@ -1,0 +1,104 @@
+//! Drives a window without a platform or GPU, for tests: pointer moves, clicks and keys go
+//! through the same input as a real window, each followed by the frames they cause, and
+//! `dump` writes the laid-out tree as text to compare against an expected snapshot.
+
+const std = @import("std");
+const core = @import("core");
+const scene = @import("scene");
+const element = @import("element");
+const input = @import("input");
+const App = @import("App.zig");
+const Window = @import("Window.zig");
+const Element = element.Element;
+
+const Headless = @This();
+
+window: Window,
+now_ms: i64 = 0,
+
+pub const Error = Window.Error || error{InvalidKey};
+
+pub fn init(app: *App, root: anytype, size: [2]f32) Headless {
+    return .{ .window = .init(app, root, size, 1) };
+}
+
+pub fn deinit(self: *Headless) void {
+    self.window.deinit();
+}
+
+/// Draws frames until nothing changes (a still pointer over a moved tree takes a second).
+pub fn settle(self: *Headless) Error!void {
+    try self.window.app.graph.flush();
+    var i: u8 = 0;
+    while (self.window.needsFrame() and i < 4) : (i += 1) _ = try self.window.draw(null_atlas);
+}
+
+pub fn move(self: *Headless, x: f32, y: f32) Error!void {
+    _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
+    try self.settle();
+}
+
+pub fn click(self: *Headless, x: f32, y: f32) Error!void {
+    const b: core.event.Button = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = 1, .mods = .{} };
+    _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_down = b }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_up = b }, self.now_ms);
+    try self.settle();
+}
+
+/// Presses keystrokes separated by spaces: "tab", "ctrl-s", "g g".
+pub fn press(self: *Headless, keys: []const u8) Error!void {
+    var it = std.mem.tokenizeScalar(u8, keys, ' ');
+    while (it.next()) |name| {
+        const ks = try input.Keystroke.parse(name);
+        _ = try self.window.handle(.{ .key_down = .{ .window = 0, .code = ks.code, .mods = ks.mods, .repeat = false } }, self.now_ms);
+        try self.settle();
+    }
+}
+
+/// Lets time pass, for key sequences that time out.
+pub fn advance(self: *Headless, ms: i64) Error!void {
+    self.now_ms += ms;
+    try self.window.tick(self.now_ms);
+    try self.settle();
+}
+
+/// The laid-out tree, one box per line, indented by depth: kind, text, then x, y, width and
+/// height in logical pixels.
+pub fn dump(self: *Headless, w: *std.Io.Writer) (Error || std.Io.Writer.Error)!void {
+    const root = try self.window.app.rootOf(self.window.root) orelse return;
+    try dumpElement(root, 0, w);
+}
+
+pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) (Error || std.Io.Writer.Error)![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try self.dump(&out.writer);
+    return out.toOwnedSlice();
+}
+
+fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (el.computed.display == .none) return;
+    try w.splatByteAll(' ', depth * 2);
+    try w.writeAll(@tagName(el.kind));
+    if (el.kind == .text) try w.print(" \"{s}\"", .{el.text});
+    const b = el.bounds;
+    try w.print(" {d} {d} {d}x{d}\n", .{ round(b.x), round(b.y), round(b.w), round(b.h) });
+    var it = el.iterator();
+    while (it.next()) |c| try dumpElement(c, depth + 1, w);
+}
+
+fn round(v: f32) f32 {
+    return @round(v * 100) / 100;
+}
+
+/// An atlas that has every glyph already: text lays out and paints, nothing rasterizes.
+pub const null_atlas: scene.Atlas = .{ .ptr = undefined, .vtable = &.{ .get = nullGet, .insert = nullInsert } };
+
+fn nullGet(_: *anyopaque, key: scene.Atlas.Key) ?scene.Atlas.Tile {
+    return .{ .kind = key.kind, .texture = 0, .uv = @splat(0), .size = .{ 0, 0 }, .origin = .{ 0, 0 } };
+}
+
+fn nullInsert(_: *anyopaque, key: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+    return nullGet(undefined, key).?;
+}

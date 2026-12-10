@@ -64,6 +64,14 @@ pub const Env = struct {
     /// Device pixels per logical pixel.
     scale: f32 = 1,
     states: ?States = null,
+    views: ?Views = null,
+};
+
+/// Resolves view elements to their views' roots, rendering the views that changed; null for
+/// a view that no longer exists.
+pub const Views = struct {
+    ctx: *anyopaque,
+    f: *const fn (ctx: *anyopaque, id: u64) Error!?*Element,
 };
 
 /// The interaction states (hover, active, focus) of an element, by its global id and focus.
@@ -123,6 +131,10 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
         measure = .{ .ctx = m, .f = TextMeasure.measure };
     }
     el.node = try self.tree.add(&el.computed, measure);
+    var raw = el.first;
+    while (raw) |c| : (raw = c.next) if (c.kind == .view) {
+        c.resolved = if (env.views) |v| try v.f(v.ctx, c.view) else null;
+    };
     var n: usize = 0;
     var it = el.iterator();
     while (it.next()) |_| n += 1;

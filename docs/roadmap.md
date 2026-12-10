@@ -145,8 +145,12 @@ densities and radii switching live.
   states, bubbling mouse and click handlers, focus with tab order and `focus_visible`,
   `outline`, key handlers, keymaps with key contexts and multi-key sequences, typed actions;
   the card's buttons hover, press and focus as in B2Course.
-- Next: the app with views and a headless platform, `tools/csszig`, inspector; scroll and
-  window regions with the shell.
+  App: views as graph observers with their own arenas, re-rendered only when a signal they
+  read changed and otherwise reused across frames; a platform-free window frame loop, an SDL
+  runner that sleeps when idle, and a headless driver with text snapshots of the laid-out
+  tree; the card example is a view.
+- Next: `tools/csszig`, the shell (side rail, top bar, Library) with scroll and window
+  regions, inspector and Tracy zones; stores, `watch` and props for views.
 
 ## M4 · Animation
 

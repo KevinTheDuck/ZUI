@@ -14,6 +14,10 @@ pub const input = @import("input");
 pub const Input = input.Input;
 pub const Keymap = input.Keymap;
 pub const Action = element.Action;
+pub const app = @import("app");
+pub const App = app.App;
+pub const View = app.App.View;
+pub const RenderCx = app.App.RenderCx;
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;
@@ -33,4 +37,5 @@ test {
     _ = layout;
     _ = element;
     _ = input;
+    _ = app;
 }

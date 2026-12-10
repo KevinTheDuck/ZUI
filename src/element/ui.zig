@@ -91,6 +91,13 @@ pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
     return e;
 }
 
+/// Where view `id`'s tree goes. Apps use their view handles' builder rather than this.
+pub fn viewElement(cx: anytype, key: Element.Key, id: u64) *Element {
+    const e = make(cx, .view, .{ .key = key });
+    e.view = id;
+    return e;
+}
+
 /// A box of formatted text, formatted into the frame arena.
 pub fn textf(cx: anytype, opts: Options, comptime fmt: []const u8, args: anytype) *Element {
     const b = buildOf(cx);

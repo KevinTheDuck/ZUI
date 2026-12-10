@@ -18,6 +18,9 @@ selected: bool = false,
 disabled: bool = false,
 /// For a text element.
 text: []const u8 = "",
+/// For a view element: the view's id, and the root it resolved to this frame.
+view: u64 = 0,
+resolved: ?*Element = null,
 /// Makes the element focusable, under this name: `.focus = .of("search")`.
 focus: Key = .none,
 /// The name bindings refer to in this subtree: `Studio`, `Editor`.
@@ -52,6 +55,9 @@ pub const Kind = enum {
     none,
     div,
     text,
+    /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
+    /// if it changed, and it takes no box of its own.
+    view,
 };
 
 /// A stable identity among siblings, for list items whose position changes.
@@ -93,12 +99,16 @@ pub fn iterator(self: *const Element) Iterator {
     return .{ .at = self.first };
 }
 
+/// The children, with view elements replaced by the roots they resolved to.
 pub const Iterator = struct {
     at: ?*Element,
 
     pub fn next(it: *Iterator) ?*Element {
-        const e = it.at orelse return null;
-        it.at = e.next;
-        return e;
+        while (it.at) |e| {
+            it.at = e.next;
+            if (e.kind != .view) return e;
+            if (e.resolved) |r| return r;
+        }
+        return null;
     }
 };

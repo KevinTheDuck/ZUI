@@ -233,9 +233,11 @@ fn removeId(list: *std.ArrayList(Id), id: Id) void {
     };
 }
 
-/// The graph of a context: a `*Graph`, or anything with a `graph: *Graph` field.
+/// The graph of a context: a `*Graph`, or a pointer to anything with a `graph` field holding
+/// a `Graph` or a `*Graph`.
 fn graphOf(cx: anytype) *Graph {
-    return if (@TypeOf(cx) == *Graph) cx else cx.graph;
+    if (@TypeOf(cx) == *Graph) return cx;
+    return if (@TypeOf(cx.graph) == *Graph) cx.graph else &cx.graph;
 }
 
 /// Whether a write of `b` over `a` changes nothing: `eql` where the type has it, else plain

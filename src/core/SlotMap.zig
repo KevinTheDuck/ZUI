@@ -30,7 +30,7 @@ pub fn SlotMap(comptime T: type) type {
         free: std.ArrayList(u32) = .empty,
         len: u32 = 0,
 
-        const Slot = struct { gen: u32, value: T };
+        const Slot = struct { gen: u32, live: bool, value: T };
 
         pub const empty: Self = .{};
 
@@ -46,11 +46,12 @@ pub fn SlotMap(comptime T: type) type {
             if (self.free.pop()) |i| {
                 const slot = &self.slots.items[i];
                 slot.value = value;
+                slot.live = true;
                 self.len += 1;
                 return .of(i, slot.gen);
             }
             const i: u32 = @intCast(self.slots.items.len);
-            try self.slots.append(gpa, .{ .gen = 1, .value = value });
+            try self.slots.append(gpa, .{ .gen = 1, .live = true, .value = value });
             self.len += 1;
             return .of(i, 1);
         }
@@ -66,10 +67,31 @@ pub fn SlotMap(comptime T: type) type {
             const slot = &self.slots.items[id.index()];
             // A slot whose generation would wrap is retired instead of reused.
             slot.gen +%= 1;
+            slot.live = false;
             if (slot.gen != 0) self.free.appendAssumeCapacity(id.index());
             self.len -= 1;
             return value;
         }
+
+        /// The ids of the values present, for visiting or removing them all.
+        pub fn iterator(self: *const Self) Iterator {
+            return .{ .map = self };
+        }
+
+        pub const Iterator = struct {
+            map: *const Self,
+            i: u32 = 0,
+
+            pub fn next(it: *Iterator) ?Id {
+                while (it.i < it.map.slots.items.len) {
+                    const i = it.i;
+                    it.i += 1;
+                    const slot = it.map.slots.items[i];
+                    if (slot.live) return .of(i, slot.gen);
+                }
+                return null;
+            }
+        };
     };
 }
 

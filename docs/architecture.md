@@ -73,6 +73,22 @@ so a branch that stops reading a signal stops depending on it, as in Vue. Entiti
 generational slot map; handles are 64-bit ids, so a stale handle is detected instead of
 dangling.
 
+Built so far (`app`):
+
+- **Views.** `app.view(T, value)` makes a view, and its handle's `element(cx)` places it in a
+  parent's tree. Each view is a graph observer with its own arena. A signal write marks the
+  views that read it, and the next frame renders those views again, each inside `begin`/`end`
+  so its edges are rebuilt.
+- **Caching.** A view that is not dirty keeps its element tree from earlier frames. A view
+  element is resolved by the frame to the view's current root and takes no box of its own, so
+  parent and child render independently.
+- **Windows.** `Window` is the platform-free frame loop: events go to input, the graph is
+  flushed, and changed views render, lay out and paint. `run` drives it with SDL and sleeps
+  when idle. `Headless` drives it in tests, with simulated pointer and keys, a stub atlas, and
+  `dump` for text snapshots of the laid-out tree.
+- **Handlers.** For now they are `Handler.of(ptr, fn)`. A view keeps `app` to write signals.
+  Props, stores, `watch` and the `bind` form above are still to come.
+
 **Handlers without closures.** Zig has no closures, so event handlers are *bound methods*: a
 function pointer, the receiving entity's id, and a small argument tuple copied into the frame
 arena. A comptime-generated trampoline restores the types:
