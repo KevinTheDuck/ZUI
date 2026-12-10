@@ -12,6 +12,7 @@ const Feature = struct {
 const features = [_]Feature{
     .{ .name = "core" },
     .{ .name = "anim", .deps = &.{"core"} },
+    .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
     .{ .name = "platform", .sdl = true },
     .{ .name = "render", .deps = &.{ "core", "scene", "platform" }, .sdl = true },
