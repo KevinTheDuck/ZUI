@@ -110,6 +110,16 @@ input cursor, animation state) keep it in an **element state map** keyed by the 
 *global id*: the path of keys from the view root. Keys are explicit for list items
 (`.key = item.id`) and positional otherwise.
 
+Built so far: `div` and `text`, made with `ui.div(cx, .{ .class = …, .style = … })`,
+`ui.text` and `ui.textf` and nested with `.child()`. Builders never fail: when the arena runs
+out they return `ui.none`, which appending ignores, and the frame reports the failure once.
+Classes are shared static styles; an element's own style is copied into the arena. `Frame`
+computes styles down the tree, builds the layout tree (text leaves measure through the line
+cache, widths rounded up to Blink's 1/64 px), lays it out, and paints: outer shadows, the
+background layers (a solid color and one gradient share a quad), the border, inset shadows,
+text aligned per `text-align`, then children clipped to the padding box, in CSS paint order
+(negative z-index, in-flow boxes, then positioned boxes and z-indexed flex and grid items).
+
 ## 4. Style
 
 A `Style` is a struct of optional properties, so styles merge field by field (the cascade):

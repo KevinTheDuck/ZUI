@@ -137,9 +137,11 @@ densities and radii switching live.
   (placement by lines and sparse auto-flow in rows or columns, §11 track sizing with `fr`,
   `minmax()`, `auto` and intrinsic tracks, item alignment), block flow with sibling margins
   collapsing, relative offsets, absolute and fixed boxes, and a per-node size cache. Flex,
-  block and grid cases shaped like B2Course's agree with Chromium's rectangles.
-- Next: elements and paint, input, the app with views and a headless platform,
-  `tools/csszig`, inspector.
+  block and grid cases shaped like B2Course's agree with Chromium's rectangles. `div` and
+  `text` elements with builders, global ids, text measured through the line cache, and paint
+  in CSS order with snapping, gradients, shadows, clips, opacity and transforms; the course
+  card is now built from elements and styles and matches Chromium, text included.
+- Next: input, the app with views and a headless platform, `tools/csszig`, inspector.
 
 ## M4 · Animation
 

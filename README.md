@@ -12,13 +12,14 @@ from a Tauri webview to a fully native app. ZUI's scope is what that app needs t
 1:1 visual parity and smoother motion than the web version; it is a general library, not a
 B2Course component.
 
-> **Status: M2 text in progress.** The documents below are the plan. The renderer draws
+> **Status: M3 in progress.** The documents below are the plan. The renderer draws
 > rounded, bordered, gradient-filled quads, outer and inset shadows, atlas sprites, vector paths,
 > layers with group opacity and backdrop blur, clipped and transformed, through SDL_GPU, with a
 > reduced-effects mode on software GPUs. Text is shaped with HarfBuzz, rasterized with FreeType
 > as Chromium does, with system font fallback and color emoji, wrapped, clamped and cached, in one style or as
-> rich text spans, and selectable across paragraphs with copy. `examples/card`, `examples/effects` and
-> `examples/text` match Chromium screenshots (`examples/parity.sh`). CSS-exact easing, color
+> rich text spans, and selectable across paragraphs with copy. Elements are styled, laid out (flexbox, grid,
+> block) and painted from CSS-like styles. `examples/card` (built from elements),
+> `examples/effects` and `examples/text` match Chromium screenshots (`examples/parity.sh`). CSS-exact easing, color
 > parsing and `color-mix` are in place.
 
 ## Goals

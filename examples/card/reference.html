@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="zui-size" content="768,302">
-<!-- Generated from B2Course frontend/src/styles; one Library course card, dark theme, text hidden. -->
+<!-- Generated from B2Course frontend/src/styles; one Library course card, dark theme. -->
 <style>
+@font-face { font-family: 'Outfit'; src: url('../../assets/fonts/outfit/Outfit%5Bwght%5D.ttf'); font-weight: 100 900; }
+@font-face { font-family: 'JetBrains Mono'; src: url('../../assets/fonts/jetbrains-mono/JetBrainsMono%5Bwght%5D.ttf'); font-weight: 100 800; }
 *,
 *::before,
 *::after {
@@ -223,8 +225,6 @@ body,
 
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 
-/* Parity harness: text is out of scope until M2. */
-.app * { color: transparent !important; }
 .app { padding: 24px; }
 .lib-list { width: 720px; margin-top: 0; }
 </style>
@@ -263,18 +263,5 @@ body,
 </article>
 </div>
 </div>
-<script>
-const r = (el) => { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; };
-const all = (sel) => [...document.querySelectorAll(sel)].map(r);
-const out = {
-  card: all('.course-card'), cover: all('.cover'), blobs: all('.cover .b'), chip: all('.chip'),
-  bar: all('.bar'), fill: all('.bar > span'), buttons: all('.btn'), actions: all('.course-actions'),
-};
-const pre = document.createElement('pre');
-pre.id = 'rects';
-pre.textContent = JSON.stringify(out);
-pre.style.display = 'none';
-document.body.appendChild(pre);
-</script>
 </body>
 </html>

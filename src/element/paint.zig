@@ -1,0 +1,185 @@
+//! A box's own paint, as Chromium paints it: outer shadows, background layers bottom to top,
+//! the border, then inset shadows. Edges snap to device pixels and border widths floor to
+//! them, never below one device pixel.
+
+const std = @import("std");
+const core = @import("core");
+const scene = @import("scene");
+const style = @import("style");
+const Scene = scene.Scene;
+const Computed = style.Computed;
+
+/// The rect with its edges rounded to device pixels, as Chromium's pixel-snapped rects.
+pub fn snap(b: scene.Bounds, scale: f32) scene.Bounds {
+    const x0 = @round(b.x * scale) / scale;
+    const y0 = @round(b.y * scale) / scale;
+    return .{ .x = x0, .y = y0, .w = @round((b.x + b.w) * scale) / scale - x0, .h = @round((b.y + b.h) * scale) / scale - y0 };
+}
+
+pub fn borderWidths(c: *const Computed, scale: f32) scene.Edges {
+    const f = struct {
+        fn f(w: f32, s: f32) f32 {
+            if (w <= 0) return 0;
+            return @max(1, @floor(w * s)) / s;
+        }
+    }.f;
+    return .{ .top = f(c.border.top, scale), .right = f(c.border.right, scale), .bottom = f(c.border.bottom, scale), .left = f(c.border.left, scale) };
+}
+
+/// Corner radii; a percentage is of the box's smaller side.
+pub fn radii(c: *const Computed, w: f32, h: f32) scene.Corners {
+    const r = struct {
+        fn f(l: style.Length, bw: f32, bh: f32) f32 {
+            return if (l.pct == 0) l.px else @min(l.of(bw), l.of(bh));
+        }
+    }.f;
+    return .{
+        .top_left = r(c.radius[0], w, h),
+        .top_right = r(c.radius[1], w, h),
+        .bottom_right = r(c.radius[2], w, h),
+        .bottom_left = r(c.radius[3], w, h),
+    };
+}
+
+pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *const Computed, b: scene.Bounds, scale: f32) error{OutOfMemory}!void {
+    const border = borderWidths(c, scale);
+    const corners = radii(c, b.w, b.h);
+    const shape: Scene.Box = .{ .bounds = b, .radii = corners, .border = border };
+    var i = c.shadows.len;
+    while (i > 0) {
+        i -= 1;
+        const s = c.shadows[i];
+        if (!s.inset) try sc.addShadow(gpa, shape, shadow(s));
+    }
+
+    const pw = b.w - border.left - border.right;
+    const ph = b.h - border.top - border.bottom;
+    var pending: Scene.QuadOptions = .{ .corner_radii = corners };
+    var filled = false;
+    i = c.background.len;
+    while (i > 0) {
+        i -= 1;
+        switch (c.background[i]) {
+            .solid => |color| {
+                if (filled) {
+                    try sc.addQuad(gpa, b, pending);
+                    pending = .{ .corner_radii = corners };
+                }
+                pending.background = color;
+                filled = true;
+            },
+            else => |f| {
+                const g = try gradient(arena, f, pw, ph) orelse continue;
+                if (pending.gradient != null) {
+                    try sc.addQuad(gpa, b, pending);
+                    pending = .{ .corner_radii = corners };
+                }
+                pending.gradient = g;
+                filled = true;
+            },
+        }
+    }
+    const has_border = c.border_color.a > 0 and (border.top > 0 or border.right > 0 or border.bottom > 0 or border.left > 0);
+    if (has_border) {
+        pending.border_color = c.border_color;
+        pending.border_widths = border;
+    }
+    if (filled or has_border) try sc.addQuad(gpa, b, pending);
+
+    i = c.shadows.len;
+    while (i > 0) {
+        i -= 1;
+        const s = c.shadows[i];
+        if (s.inset) try sc.addShadow(gpa, shape, shadow(s));
+    }
+}
+
+fn shadow(s: Computed.Shadow) Scene.ShadowOptions {
+    return .{ .color = s.color, .offset_x = s.x, .offset_y = s.y, .blur = s.blur, .spread = s.spread, .inset = s.inset };
+}
+
+/// A gradient layer in a `w` × `h` padding box.
+fn gradient(arena: std.mem.Allocator, f: Computed.Fill, w: f32, h: f32) error{OutOfMemory}!?Scene.Gradient {
+    switch (f) {
+        .solid => return null,
+        .linear => |g| {
+            const a = std.math.degreesToRadians(g.deg);
+            const length = @abs(w * @sin(a)) + @abs(h * @cos(a));
+            var out = Scene.Gradient.linear(g.deg, w, h, try stops(arena, g.stops, length));
+            out.repeating = g.repeating;
+            return out;
+        },
+        .radial => |g| {
+            const cx = g.at[0].of(w);
+            const cy = g.at[1].of(h);
+            const dx = @max(cx, w - cx);
+            const dy = @max(cy, h - cy);
+            var r: [2]f32 = if (g.size) |sz| .{ sz[0].of(w), sz[1].of(h) } else if (g.circle)
+                @splat(@sqrt(dx * dx + dy * dy))
+            else
+                .{ dx * std.math.sqrt2, dy * std.math.sqrt2 };
+            if (g.circle and g.size != null) r[1] = r[0];
+            return .{
+                .paint = .radial,
+                .geometry = .{ cx, cy, r[0], r[1] },
+                .stops = try stops(arena, g.stops, r[0]),
+                .repeating = g.repeating,
+            };
+        },
+    }
+}
+
+/// CSS color stop fixup: a missing first or last position is 0% or 100%, positions never go
+/// back, and missing ones between are spaced evenly.
+fn stops(arena: std.mem.Allocator, in: []const Computed.ColorStop, length: f32) error{OutOfMemory}![]const Scene.ColorStop {
+    const out = try arena.alloc(Scene.ColorStop, in.len);
+    const pos = try arena.alloc(?f32, in.len);
+    for (in, out, pos) |s, *o, *p| {
+        o.color = s.color;
+        p.* = if (s.at) |at| (if (length > 0) at.of(length) / length else 0) else null;
+    }
+    if (in.len == 0) return out;
+    if (pos[0] == null) pos[0] = 0;
+    if (pos[in.len - 1] == null) pos[in.len - 1] = 1;
+    var high: f32 = pos[0].?;
+    for (pos) |*p| if (p.*) |v| {
+        high = @max(high, v);
+        p.* = high;
+    };
+    var i: usize = 0;
+    while (i < in.len) : (i += 1) {
+        if (pos[i] != null) continue;
+        var j = i;
+        while (pos[j] == null) j += 1;
+        const from = pos[i - 1].?;
+        const n: f32 = @floatFromInt(j - i + 1);
+        for (i..j) |k| pos[k] = from + (pos[j].? - from) * @as(f32, @floatFromInt(k - i + 1)) / n;
+    }
+    for (out, pos) |*o, p| o.offset = p.?;
+    return out;
+}
+
+test "stop positions are fixed up as CSS does" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const white = core.Color.white;
+    const got = try stops(arena.allocator(), &.{
+        .{ .color = white, .at = null },
+        .{ .color = white, .at = null },
+        .{ .color = white, .at = .{ .pct = 60 } },
+        .{ .color = white, .at = .{ .px = 10 } },
+        .{ .color = white, .at = null },
+    }, 100);
+    const want = [_]f32{ 0, 0.3, 0.6, 0.6, 1 };
+    for (got, want) |g, w| try std.testing.expectApproxEqAbs(w, g.offset, 1e-6);
+}
+
+test "snapping rounds edges; borders floor to device pixels" {
+    const b = snap(.{ .x = 10.4, .y = 3.5, .w = 20.3, .h = 7.2 }, 1);
+    try std.testing.expectEqual(scene.Bounds{ .x = 10, .y = 4, .w = 21, .h = 7 }, b);
+    const c: Computed = .{ .border = .{ .top = 0.5, .right = 1.6, .bottom = 0, .left = 1 } };
+    const e = borderWidths(&c, 2);
+    try std.testing.expectEqual(@as(f32, 0.5), e.top);
+    try std.testing.expectEqual(@as(f32, 1.5), e.right);
+    try std.testing.expectEqual(@as(f32, 0), e.bottom);
+}

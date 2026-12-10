@@ -591,6 +591,12 @@ fn wordClass(ch: u8) WordClass {
 
 /// Adds the glyphs to `scene` with the layout's top-left at `origin`, in each span's color or `color`.
 pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color) !void {
+    return self.drawAligned(fonts, scene, gpa, atlas, origin, color, 0, 0);
+}
+
+/// As `draw`, with each line moved by `align` (0 left, 0.5 center, 1 right) of the room it
+/// leaves in `width`, as `text-align` does.
+pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32) !void {
     const s = self.scale;
     const device = scene.deviceOrigin();
     var current: u32 = std.math.maxInt(u32);
@@ -598,6 +604,7 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
     var fill = color;
     var lum: u8 = 0;
     for (self.lines.items) |line| {
+        const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (g.run != current) {
                 current = g.run;
@@ -605,7 +612,7 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
                 fill = run.color orelse color;
                 lum = gamma.level(fill);
             }
-            const lx = origin[0] + g.x + g.offset[0];
+            const lx = origin[0] + dx + g.x + g.offset[0];
             const ly = origin[1] + line.baseline + g.offset[1];
             if (device) |d| {
                 const x = d[0] + lx * s;

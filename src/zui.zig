@@ -7,6 +7,9 @@ pub const render = @import("render");
 pub const text = @import("text");
 pub const style = @import("style");
 pub const layout = @import("layout");
+pub const element = @import("element");
+pub const ui = element.ui;
+pub const Element = element.Element;
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;
@@ -24,4 +27,5 @@ test {
     _ = text;
     _ = style;
     _ = layout;
+    _ = element;
 }
