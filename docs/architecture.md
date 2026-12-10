@@ -277,10 +277,17 @@ format if that is not enough.
   boundaries, consecutive spans in the same font shape together so kerning survives a color
   change, and lines break across spans. Unitless line heights scale with each span's size, as
   in CSS.
-- **Line breaking**: UAX #14 opportunities, greedy fill as browsers do, with trailing spaces
-  hanging past the line end; ellipsis and line clamp at layout time. The pair rules are
-  implemented over character ranges (Latin, Greek, Cyrillic, CJK, code); the full property
-  table is still to come. Bidirectional text is out of scope for 0.4 (B2Course content is LTR).
+- **Line breaking**: opportunities where Chromium finds them, greedy fill as browsers do, with
+  trailing spaces hanging past the line end; ellipsis and line clamp at layout time. The rules
+  of UAX #14 run over the full Line_Break table as ICU applies them for CSS
+  `line-break: normal`, the default Chromium's ICU is patched to. Blink's own rules come first:
+  never before a space and always after a run of them, a table for pairs of Latin-1 characters
+  (ICU's verdicts with Blink's ASCII choices: breaks after `-` and `?` and before `(`, none
+  around `/`), a hyphen before a digit, and U+2019 as an apostrophe. The table data comes from
+  the system's ICU through `tools/unicode.zig`, and a test checks the rules against that ICU.
+  Blink restarts ICU at each line start, so a line that begins with a hyphen and a letter
+  keeps them together; ZUI finds opportunities once per paragraph and does not. Bidirectional
+  text is out of scope for 0.4 (B2Course content is LTR).
 - **Rasterization**: what Chromium on Linux does with fontconfig's `hintslight`, found by the
   text parity check. Advances stay unrounded at every scale, glyphs sit at quarter-pixel
   positions on a whole-pixel baseline, outlines get FreeType's light hinting (vertical only),

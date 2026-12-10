@@ -82,7 +82,7 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
 - Done: FreeType 2.14.3 and HarfBuzz 15.2.0 built from source; Outfit and JetBrains Mono
   bundled (`zui.bundled_fonts`); variable weights; HarfBuzz shaping; light-hinted glyphs at
   quarter-pixel positions with Skia's mask gamma, cached in the atlas; greedy line breaking
-  with a subset of UAX #14; `white-space` normal, nowrap, pre and pre-wrap; letter spacing;
+  at Chromium's opportunities, UAX #14 over the full Line_Break table under Blink's rules; `white-space` normal, nowrap, pre and pre-wrap; letter spacing;
   ellipsis and line clamp; Chromium's vertical metrics; hit testing and caret positions; a
   two-frame layout cache; rich text, with spans of their own font, size, line height, letter
   spacing and color wrapping as one paragraph; selection across paragraphs (drag, double and
@@ -98,9 +98,11 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   ellipsis, a selection from the paragraph into the code block) differs from Chromium on 0.168%
   of pixels at 1× and 0.096% at 2×; the emoji line alone on 0.09% and 0.04%. Lines wrap
   identically and glyph positions match; what is left is rasterization detail inside glyphs.
-  `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast).
-- Left: CoreText and DirectWrite fallback, synthetic bold, COLRv1 emoji fonts, the full UAX #14
-  table.
+  `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast). Break opportunities
+  agree with ICU on random strings of every Line_Break class, and with where Chromium wraps
+  9,387 random strings of ASCII, Latin-1, CJK, Hangul, Indic, Hebrew and emoji in all but 5
+  (shaping clusters, and lines Blink's restarted ICU sees as starting the text).
+- Left: CoreText and DirectWrite fallback, synthetic bold, COLRv1 emoji fonts.
 
 ## M3 · Core: reactive views, style, layout, input
 
