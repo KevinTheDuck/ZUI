@@ -259,6 +259,11 @@ format if that is not enough.
   Noto subset.
 - **Shaping**: HarfBuzz, per run of one font and script. Variable fonts get their `wght` axis
   set per weight.
+- **Rich text**: a paragraph is a list of spans that inherit the paragraph's style where unset
+  (font, size, line height, letter spacing, color). White space collapses across span
+  boundaries, consecutive spans in the same font shape together so kerning survives a color
+  change, and lines break across spans. Unitless line heights scale with each span's size, as
+  in CSS.
 - **Line breaking**: UAX #14 opportunities, greedy fill as browsers do, with trailing spaces
   hanging past the line end; ellipsis and line clamp at layout time. The pair rules are
   implemented over character ranges (Latin, Greek, Cyrillic, CJK, code); the full property
@@ -269,10 +274,11 @@ format if that is not enough.
   and coverage goes through Skia's mask gamma (exponent 1.2, contrast 0.2), a table per text
   luminance level that thickens light text on dark and thins dark text on light. Glyphs are
   cached in the mono atlas by (font, glyph, size, subpixel offset, luminance level).
-- **Line layout cache**: layouts keyed by (text hash, style, width, scale), kept while used in
+- **Line layout cache**: layouts keyed by (spans, style, width, scale), kept while used in
   the last two frames. A static lesson re-renders without shaping anything.
 - **Vertical metrics**: as Blink, ascent and descent are rounded to device pixels and half the
-  leading, floored, goes above the text.
+  leading, floored, goes above the text. A line box spans the paragraph's strut and every span
+  on the line, aligned at the baseline, so a larger span grows only its own line.
 - **Hit testing and selection**: index ↔ position on every laid-out line; `SelectionArea`
   joins many text runs (a whole lesson) into one selectable range with copy and a selection
   bounding box (for "Ask about this").

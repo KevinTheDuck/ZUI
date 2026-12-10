@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="zui-size" content="760,400">
+<meta name="zui-size" content="760,480">
 <!-- B2Course lesson typography at fixed positions, for examples/parity.sh. -->
 <style>
 @font-face { font-family: 'Outfit'; src: url('../../assets/fonts/outfit/Outfit%5Bwght%5D.ttf'); font-weight: 100 900; }
@@ -13,12 +13,18 @@ div, pre { position: absolute; margin: 0; box-sizing: border-box; }
 .h { left: 24px; top: 20px; width: 440px; font-weight: 500; font-size: 18.2px; line-height: 1.3; color: #f2f2f2; }
 .p { left: 24px; top: 56px; width: 440px; line-height: 1.72; letter-spacing: 0.004em; color: #eaeaea; }
 .code { left: 24px; top: 210px; font-family: 'JetBrains Mono'; font-size: 13px; line-height: 1.7; color: #f2f2f2; white-space: pre; }
-.panel { left: 490px; top: 20px; width: 246px; height: 360px; background: #f2f2f0; }
+.panel { left: 490px; top: 20px; width: 246px; height: 440px; background: #f2f2f0; }
 .lp { left: 506px; top: 36px; width: 214px; line-height: 1.72; color: #0d0d0d; }
 .clamp { left: 506px; top: 196px; width: 214px; line-height: 1.72; color: #474747; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .one { left: 506px; top: 262px; width: 214px; line-height: 1.72; color: #0d0d0d; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rich { left: 24px; top: 362px; width: 440px; line-height: 1.72; color: #eaeaea; }
+.rich code { font-family: 'JetBrains Mono'; font-size: 12.5px; color: #e5c07b; }
+.rich b { font-weight: 600; color: #ffffff; }
+.rich a { color: #7aa2f7; }
+.mixed { left: 506px; top: 312px; width: 214px; line-height: 1.72; color: #0d0d0d; }
+.mixed span { font-size: 20px; font-weight: 500; }
 </style>
 </head>
 <body>
@@ -34,5 +40,7 @@ pub fn main() !void {
 <div class="ui lp">Light theme text is dark on a pale panel, which Chromium renders with another contrast curve.</div>
 <div class="ui clamp">This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.</div>
 <div class="ui one">A single line that is too long for its box</div>
+<div class="ui rich">Call <code>defer arena.deinit()</code> right after <b>init</b> so the memory is freed on every path, even when a later step returns an <a>error</a>.</div>
+<div class="ui mixed">Mixed sizes: a <span>larger phrase</span> lifts only its own line while the rest keep their height.</div>
 </body>
 </html>

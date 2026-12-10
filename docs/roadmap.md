@@ -84,13 +84,15 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
   quarter-pixel positions with Skia's mask gamma, cached in the atlas; greedy line breaking
   with a subset of UAX #14; `white-space` normal, nowrap, pre and pre-wrap; letter spacing;
   ellipsis and line clamp; Chromium's vertical metrics; hit testing and caret positions; a
-  two-frame layout cache.
-- Exit: `examples/parity.sh text` (heading, paragraph, code block, light-theme panel with clamp
-  and ellipsis) differs from Chromium on 0.153% of pixels at 1× and 0.082% at 2×. Lines wrap
+  two-frame layout cache; rich text, with spans of their own font, size, line height, letter
+  spacing and color wrapping as one paragraph.
+- Exit: `examples/parity.sh text` (heading, paragraph, code block, rich text with inline code
+  and a larger span, light-theme panel with clamp and ellipsis) differs from Chromium on 0.171%
+  of pixels at 1× and 0.094% at 2×. Lines wrap
   identically and glyph positions match; what is left is rasterization detail inside glyphs.
   `text --bench` lays out 10,000 cached lines in 0.46 ms (ReleaseFast).
 - Left: system font fallback and the bundled Noto subset, color emoji, the full UAX #14 table,
-  rich text (spans of several styles in one paragraph), selection across runs and copy.
+  selection across runs and copy.
 
 ## M3 · Core: reactive views, style, layout, input
 

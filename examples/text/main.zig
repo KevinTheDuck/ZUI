@@ -1,5 +1,5 @@
-//! B2Course lesson typography: a heading, a paragraph, a code block and a light panel with
-//! clamped and truncated text, matching `reference.html` for `parity.sh`. Without arguments it
+//! B2Course lesson typography: a heading, a paragraph, a code block, rich text spans and a light
+//! panel with clamped and truncated text, matching `reference.html` for `parity.sh`. Without arguments it
 //! opens a window; `--out text.png --scale 2` renders headless, `--bench` times the line cache.
 
 const std = @import("std");
@@ -10,7 +10,7 @@ const Scene = zui.scene.Scene;
 const Atlas = zui.scene.Atlas;
 const text = zui.text;
 
-const size = [2]u32{ 760, 400 };
+const size = [2]u32{ 760, 480 };
 const bg = Color.hex("#0d0d0d");
 
 const paragraph = "Every allocation in Zig goes through an allocator you pass in, so a function's signature tells you whether it may allocate. This lesson builds a small arena, then a general-purpose allocator with leak checks, and wires both into the build system so tests catch mistakes early.";
@@ -112,19 +112,40 @@ fn build(scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, fonts: *text.Fonts
     const s = scene.scale;
     const Block = struct { x: f32, y: f32, str: []const u8, style: text.Layout.Style, opts: text.Layout.Options = .{}, color: Color };
     const blocks = [_]Block{
-        .{ .x = 24, .y = 20, .str = "Allocators and the build system", .style = .{ .font = f.ui_medium, .size = 18.2, .line_height = 18.2 * 1.3 }, .opts = .{ .width = 440 }, .color = .hex("#f2f2f2") },
-        .{ .x = 24, .y = 56, .str = paragraph, .style = .{ .font = f.ui, .size = 14, .line_height = 14 * 1.72, .letter_spacing = 14 * 0.004 }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
-        .{ .x = 24, .y = 210, .str = code, .style = .{ .font = f.mono, .size = 13, .line_height = 13 * 1.7, .white_space = .pre }, .color = .hex("#f2f2f2") },
-        .{ .x = 506, .y = 36, .str = "Light theme text is dark on a pale panel, which Chromium renders with another contrast curve.", .style = .{ .font = f.ui, .line_height = 14 * 1.72 }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
-        .{ .x = 506, .y = 196, .str = "This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.", .style = .{ .font = f.ui, .line_height = 14 * 1.72 }, .opts = .{ .width = 214, .max_lines = 2, .ellipsis = true }, .color = .hex("#474747") },
-        .{ .x = 506, .y = 262, .str = "A single line that is too long for its box", .style = .{ .font = f.ui_semibold, .line_height = 14 * 1.72, .white_space = .nowrap }, .opts = .{ .width = 214, .ellipsis = true }, .color = .hex("#0d0d0d") },
+        .{ .x = 24, .y = 20, .str = "Allocators and the build system", .style = .{ .font = f.ui_medium, .size = 18.2, .line_height = .{ .factor = 1.3 } }, .opts = .{ .width = 440 }, .color = .hex("#f2f2f2") },
+        .{ .x = 24, .y = 56, .str = paragraph, .style = .{ .font = f.ui, .size = 14, .line_height = .{ .factor = 1.72 }, .letter_spacing = 14 * 0.004 }, .opts = .{ .width = 440 }, .color = .hex("#eaeaea") },
+        .{ .x = 24, .y = 210, .str = code, .style = .{ .font = f.mono, .size = 13, .line_height = .{ .factor = 1.7 }, .white_space = .pre }, .color = .hex("#f2f2f2") },
+        .{ .x = 506, .y = 36, .str = "Light theme text is dark on a pale panel, which Chromium renders with another contrast curve.", .style = .{ .font = f.ui, .line_height = .{ .factor = 1.72 } }, .opts = .{ .width = 214 }, .color = .hex("#0d0d0d") },
+        .{ .x = 506, .y = 196, .str = "This sentence is long enough that it has to be clamped to two lines and end with an ellipsis where it stops.", .style = .{ .font = f.ui, .line_height = .{ .factor = 1.72 } }, .opts = .{ .width = 214, .max_lines = 2, .ellipsis = true }, .color = .hex("#474747") },
+        .{ .x = 506, .y = 262, .str = "A single line that is too long for its box", .style = .{ .font = f.ui_semibold, .line_height = .{ .factor = 1.72 }, .white_space = .nowrap }, .opts = .{ .width = 214, .ellipsis = true }, .color = .hex("#0d0d0d") },
     };
-    try scene.addQuad(gpa, .{ .x = 490, .y = 20, .w = 246, .h = 360 }, .{ .background = .hex("#f2f2f0") });
+    const Rich = struct { x: f32, y: f32, spans: []const text.Layout.Span, style: text.Layout.Style, width: f32, color: Color };
+    const rich = [_]Rich{
+        .{ .x = 24, .y = 362, .width = 440, .color = .hex("#eaeaea"), .style = .{ .font = f.ui, .line_height = .{ .factor = 1.72 } }, .spans = &.{
+            .{ .text = "Call " },
+            .{ .text = "defer arena.deinit()", .font = f.mono, .size = 12.5, .color = .hex("#e5c07b") },
+            .{ .text = " right after " },
+            .{ .text = "init", .font = f.ui_semibold, .color = .hex("#ffffff") },
+            .{ .text = " so the memory is freed on every path, even when a later step returns an " },
+            .{ .text = "error", .color = .hex("#7aa2f7") },
+            .{ .text = "." },
+        } },
+        .{ .x = 506, .y = 312, .width = 214, .color = .hex("#0d0d0d"), .style = .{ .font = f.ui, .line_height = .{ .factor = 1.72 } }, .spans = &.{
+            .{ .text = "Mixed sizes: a " },
+            .{ .text = "larger phrase", .size = 20, .font = f.ui_medium },
+            .{ .text = " lifts only its own line while the rest keep their height." },
+        } },
+    };
+    try scene.addQuad(gpa, .{ .x = 490, .y = 20, .w = 246, .h = 440 }, .{ .background = .hex("#f2f2f0") });
     for (blocks) |b| {
         var opts = b.opts;
         opts.scale = s;
         const layout = try cache.get(gpa, fonts, b.str, b.style, opts);
         try layout.draw(fonts, scene, gpa, atlas, .{ b.x, b.y }, b.color);
+    }
+    for (rich) |r| {
+        const layout = try cache.getSpans(gpa, fonts, r.spans, r.style, .{ .width = r.width, .scale = s });
+        try layout.draw(fonts, scene, gpa, atlas, .{ r.x, r.y }, r.color);
     }
     try scene.finish(gpa);
 }
@@ -135,7 +156,7 @@ fn runBench(gpa: std.mem.Allocator, io: std.Io, fonts: *text.Fonts, cache: *text
     var lines: [n][32]u8 = undefined;
     var lens: [n]usize = undefined;
     for (0..n) |i| lens[i] = (try std.fmt.bufPrint(&lines[i], "Cached line number {d} here", .{i})).len;
-    const style: text.Layout.Style = .{ .font = f.ui, .line_height = 24 };
+    const style: text.Layout.Style = .{ .font = f.ui, .line_height = .{ .px = 24 } };
     for (0..n) |i| _ = try cache.get(gpa, fonts, lines[i][0..lens[i]], style, .{ .width = 400 });
     var best: u64 = std.math.maxInt(u64);
     for (0..5) |_| {
