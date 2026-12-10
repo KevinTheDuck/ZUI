@@ -59,7 +59,7 @@ pub const KeyCode = enum(u32) {
     _,
 
     pub fn char(comptime ch: u8) KeyCode {
-        return @enumFromInt(ch);
+        return @fromBackingInt(@intCast(ch));
     }
 };
 

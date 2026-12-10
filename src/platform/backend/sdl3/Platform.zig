@@ -11,9 +11,9 @@ cursor: event.Cursor = .default,
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
 comptime {
-    std.debug.assert(@intFromEnum(event.KeyCode.left) == c.SDLK_LEFT);
-    std.debug.assert(@intFromEnum(event.KeyCode.home) == c.SDLK_HOME);
-    std.debug.assert(@intFromEnum(event.KeyCode.char('c')) == c.SDLK_C);
+    std.debug.assert(@backingInt(event.KeyCode.left) == c.SDLK_LEFT);
+    std.debug.assert(@backingInt(event.KeyCode.home) == c.SDLK_HOME);
+    std.debug.assert(@backingInt(event.KeyCode.char('c')) == c.SDLK_C);
 }
 
 pub fn init() Error!Platform {
@@ -29,7 +29,7 @@ pub fn deinit(self: *Platform) void {
 /// Shows a system cursor over the app's windows.
 pub fn setCursor(self: *Platform, cursor: event.Cursor) void {
     if (cursor == self.cursor) return;
-    const slot = &self.cursors[@intFromEnum(cursor)];
+    const slot = &self.cursors[@backingInt(cursor)];
     if (slot.* == null) slot.* = c.SDL_CreateSystemCursor(switch (cursor) {
         .default => c.SDL_SYSTEM_CURSOR_DEFAULT,
         .text => c.SDL_SYSTEM_CURSOR_TEXT,
@@ -115,7 +115,7 @@ fn translate(e: *const c.SDL_Event) ?Event {
         },
         c.SDL_EVENT_KEY_DOWN => .{ .key_down = .{
             .window = e.key.windowID,
-            .code = @enumFromInt(e.key.key),
+            .code = @fromBackingInt(@intCast(e.key.key)),
             .mods = mods(e.key.mod),
             .repeat = e.key.repeat,
         } },
