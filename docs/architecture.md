@@ -257,12 +257,14 @@ format if that is not enough.
   JetBrains Mono, IBM Plex Mono and Fira Code instead of loading Google Fonts), font files and
   faces of collections.
 - **Fallback**: as Chromium on Linux. Each family has a list like the rest of a CSS
-  `font-family`: registered families (a bundled Noto subset) and system families by name, where
+  `font-family`: registered families and system families by name, where
   a named family must be installed and a generic (`sans-serif`, `system-ui`, `monospace`) takes
   what fontconfig picks. Characters none of them has go to fontconfig with the query of
   `gfx::GetFallbackFontForChar`, asked for the first character of each run of missing ones; the
   font found stays while it has the characters that follow, and combining marks and joiners stay
-  with the character before. With `line-height: normal`, fallback fonts' metrics count toward the
+  with the character before. After the system come last-resort families: the bundled Noto Sans
+  (Latin, Greek, Cyrillic) and Noto Sans Symbols 2, for systems without a lookup or without a
+  font for a character. With `line-height: normal`, fallback fonts' metrics count toward the
   line box as in Blink. fontconfig is opened at run time, so it is optional. Still to come:
   CoreText and DirectWrite lookup, synthetic bold for fallback fonts without a bold face, and
   Blink's serif default for stacks without a generic family (B2Course's stacks all end in one).

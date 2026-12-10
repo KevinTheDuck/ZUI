@@ -757,3 +757,22 @@ test "the system supplies characters no family has" {
     try testing.expectEqual(cjk.font, layout.glyphs.items[layout.glyphs.items.len - 2].font);
     try testing.expect(layout.lines.items[0].height >= 16);
 }
+
+test "the bundled Noto fonts cover what the system cannot" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    fonts.use_system = false;
+    const bundled = @import("bundled_fonts");
+    const noto = try fonts.addFamily("Noto Sans", bundled.noto_sans);
+    const symbols = try fonts.addFamily("Noto Sans Symbols 2", bundled.noto_sans_symbols2);
+    try fonts.addLastResort(noto);
+    try fonts.addLastResort(symbols);
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "a\u{03BB}\u{2654}", .{ .font = font }, .{});
+    const g = layout.glyphs.items;
+    try testing.expectEqual(@as(usize, 3), g.len);
+    try testing.expectEqual(noto, fonts.get(g[1].font).family);
+    try testing.expectEqual(symbols, fonts.get(g[2].font).family);
+    try testing.expect(g[1].id != 0 and g[2].id != 0);
+}

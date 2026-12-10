@@ -16,6 +16,8 @@ families: std.ArrayList(Family) = .empty,
 fonts: std.ArrayList(Font) = .empty,
 buffer: *c.hb_buffer_t,
 gamma_tables: [gamma.levels]?[256]u8 = @splat(null),
+/// Families tried in order for characters neither a family's fallbacks nor the system have.
+last_resort: std.ArrayList(FamilyId) = .empty,
 /// System families found by name and weight; null when not installed.
 system_named: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
 /// Whether to ask the system for families and characters.
@@ -101,6 +103,7 @@ pub fn deinit(self: *Fonts) void {
     if (self.lookup) |*l| l.close();
     self.system_found.deinit(self.gpa);
     self.system_named.deinit(self.gpa);
+    self.last_resort.deinit(self.gpa);
     c.hb_buffer_destroy(self.buffer);
     _ = c.FT_Done_FreeType(self.library);
     self.fonts.deinit(self.gpa);
@@ -165,6 +168,12 @@ pub fn setFallbacks(self: *Fonts, fam: FamilyId, list: []const Fallback) Error!v
     f.fallbacks = copy;
 }
 
+/// Adds a family to try after the system, such as the bundled Noto fonts, for systems without a
+/// font lookup or without a font for a character.
+pub fn addLastResort(self: *Fonts, fam: FamilyId) Error!void {
+    try self.last_resort.append(self.gpa, fam);
+}
+
 fn freeFallbacks(gpa: std.mem.Allocator, list: []Fallback) void {
     for (list) |fb| switch (fb) {
         .family => {},
@@ -179,8 +188,8 @@ pub fn has(self: *const Fonts, id: FontId, cp: u21) bool {
     return c.hb_font_get_nominal_glyph(self.get(id).hb, cp, &gid) != 0;
 }
 
-/// A font at `id`'s weight for `cp`, which `id` lacks: from its family's fallbacks in order,
-/// then the system; null when none has it.
+/// A font at `id`'s weight for `cp`, which `id` lacks: from its family's fallbacks in order, then
+/// the system, then the last-resort families; null when none has it.
 pub fn fallback(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
     const weight = self.get(id).weight;
     const fam_id = self.get(id).family;
@@ -194,9 +203,15 @@ pub fn fallback(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
         const f = try self.font(fam, weight);
         if (self.has(f, cp)) return f;
     }
-    const fam = try self.systemFamily(cp) orelse return null;
-    const f = try self.font(fam, weight);
-    return if (self.has(f, cp)) f else null;
+    if (try self.systemFamily(cp)) |fam| {
+        const f = try self.font(fam, weight);
+        if (self.has(f, cp)) return f;
+    }
+    for (self.last_resort.items) |fam| {
+        const f = try self.font(fam, weight);
+        if (self.has(f, cp)) return f;
+    }
+    return null;
 }
 
 fn systemLookup(self: *Fonts) ?*system.Lookup {

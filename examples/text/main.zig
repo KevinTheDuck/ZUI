@@ -60,6 +60,9 @@ pub fn main(init: std.process.Init) !void {
     // B2Course's stacks; -apple-system and ui-monospace mean nothing on Linux, and Segoe UI is skipped when not installed.
     try fonts.setFallbacks(outfit, &.{ .{ .system = "system-ui" }, .{ .system = "Segoe UI" }, .{ .system = "sans-serif" } });
     try fonts.setFallbacks(jetbrains, &.{.{ .system = "monospace" }});
+    // For systems without a font lookup or without a font for a character.
+    try fonts.addLastResort(try fonts.addFamily("Noto Sans", zui.bundled_fonts.noto_sans));
+    try fonts.addLastResort(try fonts.addFamily("Noto Sans Symbols 2", zui.bundled_fonts.noto_sans_symbols2));
     const faces: Faces = .{
         .ui = try fonts.font(outfit, 400),
         .ui_medium = try fonts.font(outfit, 500),
