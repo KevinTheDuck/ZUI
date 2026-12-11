@@ -956,6 +956,43 @@ test "hovering runs transitions of paint and layout values over time" {
     try testing.expectEqual(@as(f32, 200), hits.items[1].bounds.w);
 }
 
+const Strips = struct {
+    const strip: style.Style = .{
+        .flex_grow = 1,
+        .flex_shrink = 1,
+        .flex_basis = .px(0),
+        .height = .px(20),
+        .transition = &.{.{ .props = .{ .flex_grow = true }, .ms = 100, .ease = .{ .easing = .linear } }},
+        .hover = &.{ .flex_grow = 4 },
+    };
+
+    pub fn render(_: *Strips, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .display = .flex, .width = .px(300) } })
+            .child(ui.div(cx, .{ .class = &.{&strip} }))
+            .child(ui.div(cx, .{ .class = &.{&strip} }));
+    }
+};
+
+test "flex-grow moves, and its siblings make room as it does" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Strips, .{});
+    var h: Headless = .init(app, v, .{ 300, 100 });
+    defer h.deinit();
+    try h.settle();
+    const hits = &h.window.frame.hits;
+    try testing.expectEqual(@as(f32, 150), hits.items[1].bounds.w);
+
+    try h.move(50, 10);
+    try h.advance(50);
+    // Halfway, grow 2.5 of 3.5: the first takes 300 * 2.5 / 3.5, snapped to pixels.
+    try testing.expectApproxEqAbs(@as(f32, 300 * 2.5 / 3.5), hits.items[1].bounds.w, 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 300 * 2.5 / 3.5), hits.items[2].bounds.x, 0.5);
+    try h.advance(60);
+    try testing.expectEqual(@as(f32, 240), hits.items[1].bounds.w);
+    try testing.expect(!h.window.needsFrame());
+}
+
 const Toast = struct {
     const rise = [_]style.Style.Keyframe{
         .{ .at = 0, .style = .{ .opacity = 0, .transform = .translate(.zero, .px(8)) } },

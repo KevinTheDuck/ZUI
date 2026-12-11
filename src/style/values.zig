@@ -289,7 +289,7 @@ pub const Transition = struct {
         per_index_ms: f32 = 0,
     };
 
-    pub const Props = packed struct(u16) {
+    pub const Props = packed struct(u32) {
         background: bool = false,
         border: bool = false,
         color: bool = false,
@@ -304,9 +304,11 @@ pub const Transition = struct {
         gap: bool = false,
         radius: bool = false,
         dash_offset: bool = false,
-        _: u2 = 0,
+        flex_grow: bool = false,
+        flex_shrink: bool = false,
+        _: u16 = 0,
 
-        pub const all: Props = @bitCast(@as(u16, 0x3fff));
+        pub const all: Props = @bitCast(@as(u32, 0xffff));
     };
 };
 

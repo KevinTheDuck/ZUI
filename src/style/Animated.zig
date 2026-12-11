@@ -12,13 +12,13 @@ const Sides = Computed.Sides;
 
 const Animated = @This();
 
-pub const Prop = enum { background, border, color, opacity, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset };
+pub const Prop = enum { background, border, color, opacity, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset, flex_grow, flex_shrink };
 pub const count = @typeInfo(Prop).@"enum".field_names.len;
 
 /// Whether `p` changes layout while it moves, rather than only paint.
 pub fn affectsLayout(p: Prop) bool {
     return switch (p) {
-        .border, .width, .height, .inset, .padding, .margin, .gap => true,
+        .border, .width, .height, .inset, .padding, .margin, .gap, .flex_grow, .flex_shrink => true,
         else => false,
     };
 }
@@ -40,6 +40,8 @@ pub fn specified(s: *const Style) std.EnumSet(Prop) {
     if (anySet(s.margin)) out.insert(.margin);
     if (s.gap != null or s.row_gap != null or s.column_gap != null) out.insert(.gap);
     if (anySet(s.radius)) out.insert(.radius);
+    if (s.flex_grow != null) out.insert(.flex_grow);
+    if (s.flex_shrink != null) out.insert(.flex_shrink);
     return out;
 }
 
@@ -90,6 +92,8 @@ padding: Sides(Length) = .all(.zero),
 margin: Sides(Length) = .all(.zero),
 gap: [2]Length = .{ .zero, .zero },
 radius: [4]Length = @splat(.zero),
+flex_grow: f32 = 0,
+flex_shrink: f32 = 1,
 
 pub fn of(c: *const Computed) Animated {
     var a: Animated = .{
@@ -105,6 +109,8 @@ pub fn of(c: *const Computed) Animated {
         .margin = c.margin,
         .gap = .{ c.row_gap, c.column_gap },
         .radius = c.radius,
+        .flex_grow = c.flex_grow,
+        .flex_shrink = c.flex_shrink,
     };
     if (c.background.len <= max_layers) {
         a.background.n = @intCast(c.background.len);
@@ -179,6 +185,9 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
             c.column_gap = a.gap[1];
         },
         .radius => c.radius = a.radius,
+        // Negative values are invalid in CSS; an overshooting ease clamps to zero.
+        .flex_grow => c.flex_grow = @max(0, a.flex_grow),
+        .flex_shrink => c.flex_shrink = @max(0, a.flex_shrink),
     }
 }
 

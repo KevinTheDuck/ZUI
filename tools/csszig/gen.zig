@@ -974,19 +974,46 @@ fn place(cx: *Ctx, v: Value) values.Error![]const u8 {
 
 fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
     if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and std.mem.eql(u8, v[0][0].ident, "none")) return "&.{}";
+    // Each property, as the `Transition.Props` it sets.
     const props = [_]struct { []const u8, []const u8 }{
-        .{ "background", "background" }, .{ "background-color", "background" },   .{ "border-color", "border" },
-        .{ "border", "border" },         .{ "color", "color" },                   .{ "opacity", "opacity" },
-        .{ "transform", "transform" },   .{ "box-shadow", "shadow" },             .{ "width", "width" },
-        .{ "height", "height" },         .{ "max-height", "height" },             .{ "left", "inset" },
-        .{ "top", "inset" },             .{ "right", "inset" },                   .{ "bottom", "inset" },
-        .{ "inset", "inset" },           .{ "padding", "padding" },               .{ "margin", "margin" },
-        .{ "gap", "gap" },               .{ "border-radius", "radius" },          .{ "all", "all" },
-        .{ "padding-top", "padding" },   .{ "padding-right", "padding" },         .{ "padding-bottom", "padding" },
-        .{ "padding-left", "padding" },  .{ "margin-top", "margin" },             .{ "margin-right", "margin" },
-        .{ "margin-bottom", "margin" },  .{ "margin-left", "margin" },            .{ "min-width", "width" },
-        .{ "max-width", "width" },       .{ "min-height", "height" },             .{ "row-gap", "gap" },
-        .{ "column-gap", "gap" },        .{ "stroke-dashoffset", "dash_offset" },
+        .{ "background", ".{ .background = true }" },
+        .{ "background-color", ".{ .background = true }" },
+        .{ "border-color", ".{ .border = true }" },
+        .{ "border", ".{ .border = true }" },
+        .{ "color", ".{ .color = true }" },
+        .{ "opacity", ".{ .opacity = true }" },
+        .{ "transform", ".{ .transform = true }" },
+        .{ "box-shadow", ".{ .shadow = true }" },
+        .{ "width", ".{ .width = true }" },
+        .{ "height", ".{ .height = true }" },
+        .{ "max-height", ".{ .height = true }" },
+        .{ "left", ".{ .inset = true }" },
+        .{ "top", ".{ .inset = true }" },
+        .{ "right", ".{ .inset = true }" },
+        .{ "bottom", ".{ .inset = true }" },
+        .{ "inset", ".{ .inset = true }" },
+        .{ "padding", ".{ .padding = true }" },
+        .{ "margin", ".{ .margin = true }" },
+        .{ "gap", ".{ .gap = true }" },
+        .{ "border-radius", ".{ .radius = true }" },
+        .{ "all", "all" },
+        .{ "padding-top", ".{ .padding = true }" },
+        .{ "padding-right", ".{ .padding = true }" },
+        .{ "padding-bottom", ".{ .padding = true }" },
+        .{ "padding-left", ".{ .padding = true }" },
+        .{ "margin-top", ".{ .margin = true }" },
+        .{ "margin-right", ".{ .margin = true }" },
+        .{ "margin-bottom", ".{ .margin = true }" },
+        .{ "margin-left", ".{ .margin = true }" },
+        .{ "min-width", ".{ .width = true }" },
+        .{ "max-width", ".{ .width = true }" },
+        .{ "min-height", ".{ .height = true }" },
+        .{ "row-gap", ".{ .gap = true }" },
+        .{ "column-gap", ".{ .gap = true }" },
+        .{ "stroke-dashoffset", ".{ .dash_offset = true }" },
+        .{ "flex-grow", ".{ .flex_grow = true }" },
+        .{ "flex-shrink", ".{ .flex_shrink = true }" },
+        .{ "flex", ".{ .flex_grow = true, .flex_shrink = true }" },
     };
     var out: std.ArrayList([]const u8) = .empty;
     var dropped: std.ArrayList([]const u8) = .empty;
@@ -1014,11 +1041,7 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
         const dur = times[0] orelse return cx.fail("transition without a duration", .{});
         const delay = times[1] orelse values.Lin{};
         var s: std.ArrayList(u8) = .empty;
-        if (std.mem.eql(u8, field, "all")) {
-            try s.print(cx.arena, ".{{ .props = .all", .{});
-        } else {
-            try s.print(cx.arena, ".{{ .props = .{{ .{s} = true }}", .{field});
-        }
+        try s.print(cx.arena, ".{{ .props = {s}", .{if (std.mem.eql(u8, field, "all")) ".all" else field});
         try s.print(cx.arena, ", .ms = {s}", .{try values.num(cx, dur.ms)});
         if (delay.ms != 0) try s.print(cx.arena, ", .delay_ms = {s}", .{try values.num(cx, delay.ms)});
         if (delay.per_index_ms != 0) try s.print(cx.arena, ", .delay_per_index_ms = {s}", .{try values.num(cx, delay.per_index_ms)});
@@ -1522,4 +1545,20 @@ test "stroke dashes translate, and their offset transitions" {
     const ring = g.classes.get("ring").?.states.get(.base);
     try std.testing.expectEqualStrings("&.{ 4, 2 }", ring.get("stroke_dasharray").?);
     try std.testing.expectEqualStrings("&.{ .{ .props = .{ .dash_offset = true }, .ms = 800, .ease = .{ .easing = .ease } } }", ring.get("transition").?);
+}
+
+test "flex-grow and flex transition" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "f.css",
+        \\.strip { transition: flex-grow 0.55s ease, box-shadow 0.25s }
+        \\.both { transition: flex 0.3s }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    const strip = g.classes.get("strip").?.states.get(.base);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .{ .flex_grow = true }, .ms = 550, .ease = .{ .easing = .ease } }, .{ .props = .{ .shadow = true }, .ms = 250 } }", strip.get("transition").?);
+    const both = g.classes.get("both").?.states.get(.base);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .{ .flex_grow = true, .flex_shrink = true }, .ms = 300 } }", both.get("transition").?);
 }
