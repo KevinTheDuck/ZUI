@@ -263,15 +263,21 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
 }
 
-/// Keeps the last drawn frame for `Scene.addFrozenFrame`, as for the theme reveal.
-pub fn freezeFrame(self: *Renderer) Error!void {
-    const tex = self.frame.texture orelse return error.Frame;
-    try self.frozen.ensure(self.device, self.format, self.frame.w, self.frame.h);
+/// Renders `scene`, `size` device pixels, into the frame `Scene.addFrozenFrame` draws, as
+/// for the theme reveal: the window's frame before a change, kept while the next grows over
+/// it. Drawn offscreen first, as the scene may show the frozen frame itself.
+pub fn freeze(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color) Error!void {
+    if (size[0] == 0 or size[1] == 0) return;
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
     errdefer if (pending_cmd) |cb| {
         _ = c.SDL_CancelGPUCommandBuffer(cb);
     };
+    try self.frame.ensure(self.device, self.format, size[0], size[1]);
+    self.frame_last_used = self.frame_index + 1;
+    try self.encode(cmd, scene, &self.frame, clear);
+    const tex = self.frame.texture.?;
+    try self.frozen.ensure(self.device, self.format, size[0], size[1]);
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
     c.SDL_CopyGPUTextureToTexture(copy, &location(tex, 0, 0), &location(self.frozen.texture.?, 0, 0), self.frame.w, self.frame.h, 1, false);
     c.SDL_EndGPUCopyPass(copy);

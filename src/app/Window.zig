@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("core");
+const anim = @import("anim");
 const reactive = @import("reactive");
 const scene_mod = @import("scene");
 const element = @import("element");
@@ -26,6 +27,9 @@ arena: std.heap.ArenaAllocator,
 /// Logical pixels.
 /// The latest time events or ticks brought, which the next frame is drawn at.
 now_ms: i64 = 0,
+revealing: ?Revealing = null,
+/// A frame was drawn, which a reveal can grow over.
+drawn: bool = false,
 size: [2]f32,
 /// Per-window logical size and maximized signals.
 size_signal: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
@@ -57,6 +61,28 @@ pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
         .size_signal = .init(size),
         .scale = scale,
     };
+}
+
+/// A reveal under way: the frame before it, frozen, shows outside a growing circle.
+const Revealing = struct { from: [2]f32, timing: anim.Timing };
+
+/// Whether the renderer should freeze the frame shown now, before the next draw: a reveal
+/// was asked for, which grows over it.
+pub fn wantsFreeze(self: *const Window) bool {
+    return self.app.pending_reveal != null and !self.app.reduced_motion and self.drawn;
+}
+
+/// The circle the new frame shows in, or null once the reveal is over.
+fn revealClip(self: *Window) ?scene_mod.Bounds {
+    const rv = self.revealing orelse return null;
+    if (rv.timing.done(self.now_ms)) {
+        self.revealing = null;
+        return null;
+    }
+    const x, const y = rv.from;
+    const far = std.math.hypot(@max(x, self.size[0] - x), @max(y, self.size[1] - y));
+    const r = @max(0, rv.timing.at(self.now_ms) * far);
+    return .{ .x = x - r, .y = y - r, .w = 2 * r, .h = 2 * r };
 }
 
 pub fn deinit(self: *Window) void {
@@ -158,6 +184,11 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     try app.graph.flush();
     app.frame_requested = false;
     self.dirty = false;
+    if (app.pending_reveal) |r| {
+        app.pending_reveal = null;
+        if (!app.reduced_motion and r.ms > 0 and self.drawn)
+            self.revealing = .{ .from = r.from orelse self.input.pointer orelse .{ self.size[0] / 2, self.size[1] / 2 }, .timing = .{ .start_ms = self.now_ms, .ms = r.ms, .ease = r.ease } };
+    }
     _ = self.arena.reset(.retain_capacity);
     self.scene.clear();
     self.scene.scale = self.scale;
@@ -199,10 +230,20 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     {
         const zp = trace.zone(@src(), "paint");
         defer zp.end();
+        const circle = self.revealClip();
+        if (circle) |c| {
+            try self.scene.addFrozenFrame(app.gpa, .{ .x = 0, .y = 0, .w = self.size[0], .h = self.size[1] });
+            try self.scene.pushClip(app.gpa, c, .{ .top_left = c.w / 2, .top_right = c.w / 2, .bottom_right = c.w / 2, .bottom_left = c.w / 2 });
+        }
         try self.frame.paint(root, &env, &self.scene, atlas);
+        if (circle != null) {
+            self.scene.popClip();
+            self.frame.animating = true;
+        }
         if (self.inspector.on) try self.inspector.paint(&self.frame, self.input.pointer, self.stats, &env, &self.scene, atlas);
         try self.scene.finish(app.gpa);
     }
+    self.drawn = true;
     const t3 = self.ticks();
     self.stats = .{
         .views_ns = t1 -% t0,
@@ -253,6 +294,36 @@ test "F12 toggles the inspector, which outlines and describes the box under the 
     try h.press("f12");
     try testing.expect(!h.window.inspector.on);
     try testing.expectEqual(quads, h.window.scene.quads.items.len);
+}
+
+test "a reveal grows the new frame in a circle over the frozen old one" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const page = try app.view(Page, .{});
+    var h: Headless = .init(app, page, .{ 300, 400 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expect(!h.window.wantsFreeze());
+    app.reveal(.{ .from = .{ 0, 0 }, .ms = 100, .ease = .linear });
+    try testing.expect(h.window.wantsFreeze());
+    try h.settle();
+    const frozen = scene_mod.Scene.texture_ids.frozen;
+    try testing.expectEqual(frozen, h.window.scene.poly_sprites.items[0].texture);
+    try testing.expect(h.window.needsFrame());
+    try h.advance(50);
+    // Half way to the far corner, 500 px off.
+    const clip = h.window.scene.clips.items[h.window.scene.clips.items.len - 1];
+    try testing.expectApproxEqAbs(@as(f32, 250), clip.bounds.w / 2, 0.01);
+    try h.advance(60);
+    try testing.expectEqual(null, h.window.revealing);
+    for (h.window.scene.poly_sprites.items) |s| try testing.expect(s.texture != frozen);
+    try testing.expect(!h.window.needsFrame());
+
+    app.setReducedMotion(true);
+    app.reveal(.{ .from = .{ 0, 0 } });
+    try testing.expect(!h.window.wantsFreeze());
+    try h.settle();
+    try testing.expectEqual(null, h.window.revealing);
 }
 
 test "minimized and occluded windows pause animation frames until restored or exposed" {

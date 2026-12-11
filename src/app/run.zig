@@ -119,6 +119,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         }
         try window.tick(p.now());
         if (window.needsFrame()) {
+            if (window.wantsFreeze()) try renderer.freeze(&window.scene, pw.sizePx(), opts.background);
             const fx = try window.draw(renderer.atlas());
             const start = platform.Platform.ticksNs();
             {

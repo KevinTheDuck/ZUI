@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const core = @import("core");
+const anim = @import("anim");
 const reactive = @import("reactive");
 const text = @import("text");
 const style = @import("style");
@@ -38,6 +39,8 @@ theme: *const style.Theme,
 theme_version: u64 = 0,
 /// Transitions jump and animations play once instantly; see `setReducedMotion`.
 reduced_motion: bool = false,
+/// Asked for by `reveal`, for the next frame a window draws.
+pending_reveal: ?Reveal = null,
 /// The window currently running handlers, ticks, or rendering.
 active_window: ?*Window = null,
 /// A view changed or the theme did: windows draw a new frame.
@@ -113,6 +116,24 @@ pub fn destroy(app: *App) void {
 pub fn setTheme(app: *App, theme: *const style.Theme) void {
     app.theme = theme;
     app.theme_version +%= 1;
+    app.frame_requested = true;
+}
+
+/// How `reveal` shows a change.
+pub const Reveal = struct {
+    /// Where the circle grows from, in window coordinates; by default where the pointer is,
+    /// or the window's center when it is outside.
+    from: ?[2]f32 = null,
+    ms: f32 = 500,
+    ease: anim.Easing = .cubic(0.22, 1, 0.36, 1),
+};
+
+/// Shows the next frame's changes in a circle that grows from a point over the frame shown
+/// now, until it covers the window, as a view transition with an animated `clip-path:
+/// circle()` does. For a theme switch: `app.reveal(.{}); app.setTheme(t);`.
+/// With reduced motion the change shows at once.
+pub fn reveal(app: *App, r: Reveal) void {
+    app.pending_reveal = r;
     app.frame_requested = true;
 }
 
