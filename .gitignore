@@ -2,3 +2,7 @@ zig-out/
 .zig-cache/
 CLAUDE.md
 zig-pkg/
+docs/
+examples/
+README.md
+REVIEW_LOG.md

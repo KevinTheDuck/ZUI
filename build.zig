@@ -81,6 +81,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "sprites", zui, target, optimize);
     addExample(b, "effects", zui, target, optimize);
     addExample(b, "text", zui, target, optimize);
+    addExample(b, "demo", zui, target, optimize);
     addShaderStep(b);
     const csszig = addCsszig(b, zui, target, optimize, test_step);
     addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });
@@ -96,6 +97,7 @@ fn addStyledExample(
     csszig: *std.Build.Step.Compile,
     comptime sheets: []const []const u8,
 ) void {
+    if (!exists(b, "examples/" ++ name ++ "/main.zig")) return;
     const gen = b.addRunArtifact(csszig);
     gen.addArg("-o");
     const styles = gen.addOutputFileArg("styles.zig");
@@ -234,6 +236,7 @@ fn addExample(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
 ) void {
+    if (!exists(b, "examples/" ++ name ++ "/main.zig")) return;
     const exe = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{
@@ -248,6 +251,12 @@ fn addExample(
     const run = b.addRunArtifact(exe);
     run.step.dependOn(&install.step);
     b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
+}
+
+/// Examples are kept out of the repository, so each is built only where it is on disk.
+fn exists(b: *std.Build, sub_path: []const u8) bool {
+    b.root.root_dir.handle.access(b.graph.io, b.pathJoin(&.{ b.root.sub_path, sub_path }), .{}) catch return false;
+    return true;
 }
 
 /// Regenerates the committed shader blobs. Needs glslc, spirv-cross and dxc on PATH.

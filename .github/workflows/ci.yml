@@ -28,18 +28,7 @@ jobs:
 
       - name: Check Zig formatting
         if: runner.os == 'Linux'
-        run: zig fmt --check src tools examples build.zig
+        run: zig fmt --check src tools build.zig
 
       - name: Run unit tests
         run: zig build test --summary all
-
-      - name: Build examples
-        run: zig build hello card sprites effects text shell
-
-      - name: Verify headless shell dump
-        if: runner.os != 'Windows'
-        run: ./zig-out/bin/shell --dump
-
-      - name: Verify headless shell dump (Windows)
-        if: runner.os == 'Windows'
-        run: .\zig-out\bin\shell.exe --dump
