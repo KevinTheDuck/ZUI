@@ -97,6 +97,8 @@ text_transform: v.TextTransform = .none,
 text_decoration: v.TextDecoration = .none,
 cursor: v.Cursor = .default,
 pointer_events: bool = true,
+stroke_dasharray: []const f32 = &.{},
+stroke_dashoffset: f32 = 0,
 user_select: bool = true,
 scrollbar: Scrollbar = .{},
 
@@ -206,6 +208,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.cursor = p.cursor;
         c.pointer_events = p.pointer_events;
         c.user_select = p.user_select;
+        c.stroke_dasharray = p.stroke_dasharray;
+        c.stroke_dashoffset = p.stroke_dashoffset;
         c.scrollbar = p.scrollbar;
     }
     const parent_size = c.font_size;
@@ -231,6 +235,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.text_decoration, s.text_decoration);
     set(&c.cursor, s.cursor);
     set(&c.pointer_events, s.pointer_events);
+    set(&c.stroke_dasharray, s.stroke_dasharray);
+    set(&c.stroke_dashoffset, s.stroke_dashoffset);
     set(&c.user_select, s.user_select);
     set(&c.text_overflow, s.text_overflow);
     set(&c.line_clamp, s.line_clamp);
@@ -632,6 +638,9 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @intFromBool(c.user_select),
     });
     hashColor(&h, c.color);
+    h.update(std.mem.asBytes(&@as(u64, c.stroke_dasharray.len)));
+    for (c.stroke_dasharray) |d| h.update(std.mem.asBytes(&normF32(d)));
+    h.update(std.mem.asBytes(&normF32(c.stroke_dashoffset)));
     h.update(std.mem.asBytes(&[_]f32{ normF32(c.scrollbar.size), normF32(c.scrollbar.thumb_inset), normF32(c.scrollbar.thumb_radius), normF32(c.scrollbar.buttons) }));
     hashColor(&h, c.scrollbar.track);
     hashColor(&h, c.scrollbar.thumb);

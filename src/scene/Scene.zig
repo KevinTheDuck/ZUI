@@ -491,8 +491,20 @@ pub const Icon = struct {
     };
 };
 
+/// Dashes for an icon's strokes, in its view units, as SVG's `stroke-dasharray` and
+/// `stroke-dashoffset`.
+pub const Dash = struct {
+    array: []const f32 = &.{},
+    offset: f32 = 0,
+};
+
 /// Draws `icon` scaled to `bounds`.
 pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color) !void {
+    return self.addIconDashed(gpa, atlas, icon, bounds, color, .{});
+}
+
+/// Draws `icon` scaled to `bounds`, its strokes dashed.
+pub fn addIconDashed(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color, dash_in: Dash) !void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or bounds.w <= 0 or bounds.h <= 0) return;
     const local = Transform.translate(bounds.x, bounds.y).mul(.scale(bounds.w / icon.view, bounds.h / icon.view));
@@ -502,7 +514,9 @@ pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const 
     var m = t;
     m.tx = @round((t.tx - ix) * 16) / 16;
     m.ty = @round((t.ty - iy) * 16) / 16;
-    const key: Atlas.Key = .{ .kind = .mono, .id = iconMaskKey(icon, m) };
+    // Offsets a 64th of a view unit apart draw alike, so a moving offset reuses masks.
+    const dash: Dash = .{ .array = dash_in.array, .offset = @round(dash_in.offset * 64) / 64 };
+    const key: Atlas.Key = .{ .kind = .mono, .id = iconMaskKey(icon, m, dash) };
     const tile = atlas.get(key) orelse blk: {
         var arena_state: std.heap.ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
@@ -516,7 +530,7 @@ pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const 
                 error.InvalidPath => continue,
             };
             if (part.fill) try ops.append(arena, .{ .path = path, .style = .{ .fill = .nonzero }, .cut = part.cut });
-            if (part.stroke > 0) try ops.append(arena, .{ .path = path, .style = .{ .stroke = .{ .width = part.stroke, .cap = .round, .join = .round } }, .cut = part.cut });
+            if (part.stroke > 0) try ops.append(arena, .{ .path = path, .style = .{ .stroke = .{ .width = part.stroke, .cap = .round, .join = .round, .dash = dash.array, .dash_offset = dash.offset } }, .cut = part.cut });
         }
         break :blk try rasterizeMask(gpa, atlas, key, ops.items, m) orelse return;
     };
@@ -693,9 +707,13 @@ fn hashMatrix(h: *std.hash.Wyhash, m: Transform) void {
     }));
 }
 
-fn iconMaskKey(icon: *const Icon, m: Transform) u64 {
+fn iconMaskKey(icon: *const Icon, m: Transform, dash: Dash) u64 {
     var h = std.hash.Wyhash.init(0x1c04_0001);
     hashMatrix(&h, m);
+    if (dash.array.len > 0) {
+        h.update(std.mem.sliceAsBytes(dash.array));
+        h.update(std.mem.asBytes(&dash.offset));
+    }
     h.update(std.mem.asBytes(&icon.view));
     for (icon.parts) |part| {
         h.update(std.mem.asBytes(&@as(u64, part.d.len)));

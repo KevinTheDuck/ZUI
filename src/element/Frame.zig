@@ -1221,7 +1221,7 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
             .h = b.h - pt - c.padding.bottom.of(at.cb_width) - border.bottom,
         };
         // An icon the atlas cannot take is left out, as text glyphs are.
-        sc.addIcon(gpa, atlas, ic, content, c.color) catch |err| switch (err) {
+        sc.addIconDashed(gpa, atlas, ic, content, c.color, .{ .array = c.stroke_dasharray, .offset = c.stroke_dashoffset }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
         };

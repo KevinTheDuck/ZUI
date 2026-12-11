@@ -1116,6 +1116,51 @@ test "motion out of sight asks for no frames, and moves on with time when it sho
     try testing.expectEqual(@as(f32, 90), h2.window.frame.moving.items[0].computed.transform.deg);
 }
 
+const Ring = struct {
+    done: reactive.Signal(f32) = .init(0),
+
+    const check_icon: @import("scene").Icon = .{ .parts = &.{.{ .d = "M5 12l5 5L20 7", .stroke = 2 }} };
+    const draw = [_]style.Style.Keyframe{
+        .{ .at = 0, .style = .{ .stroke_dashoffset = 24 } },
+        .{ .at = 1, .style = .{ .stroke_dashoffset = 0 } },
+    };
+    const check: style.Style = .{
+        .stroke_dasharray = &.{24},
+        .animation = &.{.{ .keyframes = &draw, .ms = 400, .ease = .{ .easing = .linear }, .fill = .both }},
+    };
+    const ring: style.Style = .{
+        .stroke_dasharray = &.{100},
+        .transition = &.{.{ .props = .{ .dash_offset = true }, .ms = 800, .ease = .{ .easing = .linear } }},
+    };
+
+    pub fn render(self: *Ring, cx: *RenderCx) *Element {
+        return ui.div(cx, .{})
+            .child(ui.icon(cx, .{ .class = &.{&check} }, &check_icon, 24))
+            .child(ui.icon(cx, .{ .class = &.{&ring}, .style = .{ .stroke_dashoffset = 100 * (1 - self.done.get(cx)) } }, &check_icon, 24));
+    }
+};
+
+test "dash offsets animate in keyframes and transitions, and draw dashed strokes" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Ring, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    const hits = &h.window.frame.hits;
+    try testing.expectEqual(@as(f32, 24), hits.items[1].el.computed.stroke_dashoffset);
+    try h.advance(200);
+    try testing.expectEqual(@as(f32, 12), hits.items[1].el.computed.stroke_dashoffset);
+    try testing.expectEqual(@as(f32, 100), hits.items[2].el.computed.stroke_dashoffset);
+    v.get(app).?.done.set(app, 0.5);
+    try h.settle();
+    try h.advance(400);
+    try testing.expectEqual(@as(f32, 75), hits.items[2].el.computed.stroke_dashoffset);
+    try h.advance(400);
+    try testing.expectEqual(@as(f32, 50), hits.items[2].el.computed.stroke_dashoffset);
+    try testing.expect(!h.window.needsFrame());
+}
+
 const Prefs = struct {
     theme: reactive.Signal(u8) = .init(0),
     seen: std.ArrayList([2]u8) = .empty,

@@ -303,9 +303,10 @@ pub const Transition = struct {
         margin: bool = false,
         gap: bool = false,
         radius: bool = false,
-        _: u3 = 0,
+        dash_offset: bool = false,
+        _: u2 = 0,
 
-        pub const all: Props = @bitCast(@as(u16, 0x1fff));
+        pub const all: Props = @bitCast(@as(u16, 0x3fff));
     };
 };
 

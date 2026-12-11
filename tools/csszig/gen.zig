@@ -750,6 +750,13 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         if (n != .func or !is(n.func.name, "blur")) return cx.fail("backdrop filter other than blur()", .{});
         return set(cx, out, "backdrop_blur", try values.num(cx, try values.px(cx, n.func.args[0][0])));
     }
+    if (is(name, "stroke-dasharray")) {
+        if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "none")) return set(cx, out, "stroke_dasharray", "&.{}");
+        var parts: std.ArrayList([]const u8) = .empty;
+        for (v) |g| for (g) |n| try parts.append(cx.arena, try values.num(cx, try dashLength(cx, n)));
+        return set(cx, out, "stroke_dasharray", try cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", parts.items)}));
+    }
+    if (is(name, "stroke-dashoffset")) return set(cx, out, "stroke_dashoffset", try values.num(cx, try dashLength(cx, try one(cx, v))));
     if (is(name, "transition")) return set(cx, out, "transition", try transition(cx, v));
     if (is(name, "animation")) return set(cx, out, "animation", try animation(cx, v));
     if (is(name, "animation-delay")) {
@@ -968,18 +975,18 @@ fn place(cx: *Ctx, v: Value) values.Error![]const u8 {
 fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
     if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and std.mem.eql(u8, v[0][0].ident, "none")) return "&.{}";
     const props = [_]struct { []const u8, []const u8 }{
-        .{ "background", "background" }, .{ "background-color", "background" }, .{ "border-color", "border" },
-        .{ "border", "border" },         .{ "color", "color" },                 .{ "opacity", "opacity" },
-        .{ "transform", "transform" },   .{ "box-shadow", "shadow" },           .{ "width", "width" },
-        .{ "height", "height" },         .{ "max-height", "height" },           .{ "left", "inset" },
-        .{ "top", "inset" },             .{ "right", "inset" },                 .{ "bottom", "inset" },
-        .{ "inset", "inset" },           .{ "padding", "padding" },             .{ "margin", "margin" },
-        .{ "gap", "gap" },               .{ "border-radius", "radius" },        .{ "all", "all" },
-        .{ "padding-top", "padding" },   .{ "padding-right", "padding" },       .{ "padding-bottom", "padding" },
-        .{ "padding-left", "padding" },  .{ "margin-top", "margin" },           .{ "margin-right", "margin" },
-        .{ "margin-bottom", "margin" },  .{ "margin-left", "margin" },          .{ "min-width", "width" },
-        .{ "max-width", "width" },       .{ "min-height", "height" },           .{ "row-gap", "gap" },
-        .{ "column-gap", "gap" },
+        .{ "background", "background" }, .{ "background-color", "background" },   .{ "border-color", "border" },
+        .{ "border", "border" },         .{ "color", "color" },                   .{ "opacity", "opacity" },
+        .{ "transform", "transform" },   .{ "box-shadow", "shadow" },             .{ "width", "width" },
+        .{ "height", "height" },         .{ "max-height", "height" },             .{ "left", "inset" },
+        .{ "top", "inset" },             .{ "right", "inset" },                   .{ "bottom", "inset" },
+        .{ "inset", "inset" },           .{ "padding", "padding" },               .{ "margin", "margin" },
+        .{ "gap", "gap" },               .{ "border-radius", "radius" },          .{ "all", "all" },
+        .{ "padding-top", "padding" },   .{ "padding-right", "padding" },         .{ "padding-bottom", "padding" },
+        .{ "padding-left", "padding" },  .{ "margin-top", "margin" },             .{ "margin-right", "margin" },
+        .{ "margin-bottom", "margin" },  .{ "margin-left", "margin" },            .{ "min-width", "width" },
+        .{ "max-width", "width" },       .{ "min-height", "height" },             .{ "row-gap", "gap" },
+        .{ "column-gap", "gap" },        .{ "stroke-dashoffset", "dash_offset" },
     };
     var out: std.ArrayList([]const u8) = .empty;
     var dropped: std.ArrayList([]const u8) = .empty;
@@ -1021,6 +1028,12 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
     }
     if (dropped.items.len > 0 and out.items.len == 0) return cx.fail("transition of {s}", .{try std.mem.join(cx.arena, ", ", dropped.items)});
     return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", out.items)});
+}
+
+/// A dash length: a number, or px, which SVG takes as the same user units.
+fn dashLength(cx: *Ctx, n: Node) values.Error!f32 {
+    if (n != .num or !(n.num.unit.len == 0 or std.mem.eql(u8, n.num.unit, "px"))) return cx.fail("dash length", .{});
+    return n.num.v;
 }
 
 /// The `animation` shorthand: per comma group a keyframes name, a duration and a delay, an
@@ -1491,4 +1504,22 @@ test "keyframes and the animation shorthand translate, names known across sheets
     var buf: std.Io.Writer.Allocating = .init(a);
     try g.write(&buf.writer);
     try std.testing.expect(std.mem.indexOf(u8, buf.written(), "pub const rise = [_]zui.Keyframe{") != null);
+}
+
+test "stroke dashes translate, and their offset transitions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "d.css",
+        \\.check { stroke-dasharray: 24; stroke-dashoffset: 0 }
+        \\.ring { stroke-dasharray: 4 2px; transition: stroke-dashoffset 0.8s ease }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    const check = g.classes.get("check").?.states.get(.base);
+    try std.testing.expectEqualStrings("&.{ 24 }", check.get("stroke_dasharray").?);
+    try std.testing.expectEqualStrings("0", check.get("stroke_dashoffset").?);
+    const ring = g.classes.get("ring").?.states.get(.base);
+    try std.testing.expectEqualStrings("&.{ 4, 2 }", ring.get("stroke_dasharray").?);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .{ .dash_offset = true }, .ms = 800, .ease = .{ .easing = .ease } } }", ring.get("transition").?);
 }

@@ -84,6 +84,12 @@ text_decoration: ?v.TextDecoration = null,
 
 cursor: ?v.Cursor = null,
 pointer_events: ?bool = null,
+/// An icon's strokes drawn as dashes and gaps of these lengths, in the icon's view units, as
+/// SVG's `stroke-dasharray`; inherited. Empty draws them whole.
+stroke_dasharray: ?[]const f32 = null,
+/// Where the dashes start along the stroke, in view units; inherited and animatable, as the
+/// `draw` and progress-ring animations use it.
+stroke_dashoffset: ?f32 = null,
 user_select: ?bool = null,
 transition: ?[]const v.Transition = null,
 transition_delay: ?v.Transition.Delay = null,

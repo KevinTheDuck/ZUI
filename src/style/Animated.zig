@@ -12,7 +12,7 @@ const Sides = Computed.Sides;
 
 const Animated = @This();
 
-pub const Prop = enum { background, border, color, opacity, transform, shadow, width, height, inset, padding, margin, gap, radius };
+pub const Prop = enum { background, border, color, opacity, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset };
 pub const count = @typeInfo(Prop).@"enum".field_names.len;
 
 /// Whether `p` changes layout while it moves, rather than only paint.
@@ -30,6 +30,7 @@ pub fn specified(s: *const Style) std.EnumSet(Prop) {
     if (anySet(s.border.width) or anySet(s.border.color)) out.insert(.border);
     if (s.color != null) out.insert(.color);
     if (s.opacity != null) out.insert(.opacity);
+    if (s.stroke_dashoffset != null) out.insert(.dash_offset);
     if (s.transform != null) out.insert(.transform);
     if (s.shadow != null) out.insert(.shadow);
     if (s.width != null) out.insert(.width);
@@ -79,6 +80,7 @@ background: Fills = .{},
 border: Border = .{},
 color: Color = .transparent,
 opacity: f32 = 1,
+dash_offset: f32 = 0,
 transform: Computed.Transform = .{},
 shadow: Shadows = .{},
 width: Length = .auto_,
@@ -94,6 +96,7 @@ pub fn of(c: *const Computed) Animated {
         .border = .{ .width = c.border, .color = c.border_color },
         .color = c.color,
         .opacity = c.opacity,
+        .dash_offset = c.stroke_dashoffset,
         .transform = c.transform,
         .width = c.width,
         .height = c.height,
@@ -163,6 +166,7 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
         },
         .color => c.color = a.color,
         .opacity => c.opacity = a.opacity,
+        .dash_offset => c.stroke_dashoffset = a.dash_offset,
         .transform => c.transform = a.transform,
         .shadow => c.shadows = try arena.dupe(Computed.Shadow, a.shadow.items[0..@min(a.shadow.n, max_shadows)]),
         .width => c.width = a.width,
