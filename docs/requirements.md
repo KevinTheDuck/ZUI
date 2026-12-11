@@ -5,6 +5,12 @@ Vue 3 frontend of 0.3.6, faster. This file is the inventory that "parity" is mea
 It was taken from `frontend/src` (about 19,000 lines: 45 Vue components, 5 stylesheets of
 4,300 lines) and `packages/plugin-sdk`.
 
+**0.4 is native only** (decided 2026-12-11). B2Course 0.4 ships one ZUI app per platform: no
+Tauri, no webview, no browser mode and no JavaScript. The 0.3.6 web frontend survives only as
+the parity reference, built from its tag by the parity harness. So nothing can fall back to the
+browser: every row below that 0.4 uses is ZUI's to provide, and so is everything the webview
+gave for free (the last section).
+
 Each row says what the web app uses, how much, and what ZUI must provide. **P0** blocks the
 first ported screen, **P1** blocks 0.4, **P2** can follow 0.4.
 
@@ -92,7 +98,7 @@ The reason for the port. The web app has 22 `@keyframes`, 101 `transition:` decl
 | Tooltips (`title`) | many | tooltip | P1 |
 | Custom title bar: drag region, window controls on Windows/Linux | desktop | hit-test regions (drag, caption buttons), window commands | P0 |
 | Open links in the system browser, save to Downloads, open-file dialog | desktop | platform services | P0 |
-| Accessibility (`aria-label`, roles) | throughout | accessibility tree (AccessKit) | P2 |
+| Accessibility (`aria-label`, roles) | throughout; the webview exposed it to screen readers | accessibility tree (AccessKit), so 0.4 is no less accessible than 0.3.6 | P1 |
 
 ## Content components that are libraries today
 
@@ -102,6 +108,21 @@ The reason for the port. The web app has 22 `@keyframes`, 101 `transition:` decl
 | Mermaid 11 (lazy-loaded) | diagrams | Mermaid → SVG in native code (merman), then ZUI's SVG image with pan and zoom | P1 |
 | Inline SVG icons (`AppIcon.vue`) | everywhere | icon set as vector paths, rasterized into the atlas per size | P0 |
 | Frontend plugins: JS modules mounting into a DOM element (`registerBlock`, `registerWorkspacePane`) | `interview-drill` | not a library concern: B2Course needs a native plugin UI contract (see the 0.4 plan) | P1 |
+
+## What the webview and the browser gave for free
+
+| Today | Use | 0.4 replacement | Pri |
+| --- | --- | --- | --- |
+| `localStorage` for settings and the last opened chapter | 12 uses | a settings file in the app data dir, written by a `watch`; settings of 0.3.6 imported once where they can be read, defaults otherwise | P0 |
+| `fetch` and `EventSource` to the backend sidecar on loopback | every store | the backend linked in: stores call its services on a background executor, and its managers' events (agent turns, workspace runs) arrive as callbacks on the UI thread | P0 |
+| `navigator.clipboard` | 6 (copy code, copy diagnostics) | platform clipboard (done) | P0 |
+| Native text editing in inputs: caret, selection, undo, cut/copy/paste, IME, right-click menu | settings, search, agent prompt, plugin forms | `TextInput` and `TextArea` with those, and a context menu | P0 |
+| Diagram zoom and pan (`DiagramBlock`, 24 uses) | reader | SVG image with pan and zoom | P1 |
+| Opening links in the system browser | lessons, updates, plugins | `open URL` platform service | P0 |
+| Page zoom with Ctrl +/− and Ctrl 0 | everywhere | UI scale as a setting and these keys | P1 |
+| Devtools | developing B2Course | the inspector (F12) and Tracy | done |
+| Browser mode (`b2course serve` opens the UI in a browser) | remote and headless use | removed; `serve` keeps the HTTP API for the MCP server and assistants, without a UI | P1 |
+| Spellcheck in text areas | off today (`spellcheck=false`) | not needed | – |
 
 ## Non-functional targets
 
