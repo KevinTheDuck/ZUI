@@ -21,6 +21,8 @@ clips: std.ArrayList(p.Clip) = .empty,
 batches: std.ArrayList(Batch) = .empty,
 clip_rects: std.ArrayList(p.Bounds) = .empty,
 transform_stack: std.ArrayList(u32) = .empty,
+/// Per transform: whether an animation moves it every frame, itself or an enclosing one.
+transform_moving: std.ArrayList(bool) = .empty,
 clip_stack: std.ArrayList(u32) = .empty,
 layers: std.ArrayList(Layer) = .empty,
 layer_stack: std.ArrayList(LayerFrame) = .empty,
@@ -82,6 +84,7 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.poly_sprites.deinit(gpa);
     self.stops.deinit(gpa);
     self.transforms.deinit(gpa);
+    self.transform_moving.deinit(gpa);
     self.clips.deinit(gpa);
     self.batches.deinit(gpa);
     self.clip_rects.deinit(gpa);
@@ -100,6 +103,7 @@ pub fn clear(self: *Scene) void {
     self.poly_sprites.clearRetainingCapacity();
     self.stops.clearRetainingCapacity();
     self.transforms.clearRetainingCapacity();
+    self.transform_moving.clearRetainingCapacity();
     self.clips.clearRetainingCapacity();
     self.batches.clearRetainingCapacity();
     self.clip_rects.clearRetainingCapacity();
@@ -116,6 +120,7 @@ pub fn clear(self: *Scene) void {
 fn ensureRoots(self: *Scene, gpa: std.mem.Allocator) !void {
     if (self.transforms.items.len > 0) return;
     try self.transforms.append(gpa, .identity);
+    try self.transform_moving.append(gpa, false);
     try self.clips.append(gpa, std.mem.zeroes(p.Clip));
     try self.clip_rects.append(gpa, .everything);
     try self.layers.append(gpa, .{ .bounds = .everything, .opacity = 1, .parent_clip = 0, .clip_base = 0 });
@@ -235,9 +240,18 @@ pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, r
 
 /// Applies `t` to everything added until the matching `popTransform`, inside the current one.
 pub fn pushTransform(self: *Scene, gpa: std.mem.Allocator, t: Transform) !void {
+    return self.pushTransformMoving(gpa, t, false);
+}
+
+/// `pushTransform` for a transform an animation may change every frame (`moving`): what draws
+/// under it is rasterized once and moved by fractions of a pixel as the GPU samples it, as a
+/// compositor moves a layer, rather than rasterized again at each new position.
+pub fn pushTransformMoving(self: *Scene, gpa: std.mem.Allocator, t: Transform, moving: bool) !void {
     try self.ensureRoots(gpa);
-    const combined = self.transforms.items[self.currentTransform()].mul(t);
+    const parent = self.currentTransform();
+    const combined = self.transforms.items[parent].mul(t);
     try self.transforms.append(gpa, combined);
+    try self.transform_moving.append(gpa, moving or self.transform_moving.items[parent]);
     try self.transform_stack.append(gpa, @intCast(self.transforms.items.len - 1));
 }
 
@@ -562,6 +576,7 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
     const clip = self.currentClip();
     const layer = self.currentLayer();
     const cur_t = self.transforms.items[self.currentTransform()];
+    const moving = self.transform_moving.items[self.currentTransform()];
     const vis_area = cur_t.mapBounds(area).intersect(self.clip_rects.items[clip]).intersect(self.layers.items[layer].bounds);
     if (vis_area.isEmpty()) return;
 
@@ -593,7 +608,7 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
                 if (reach.intersect(vis_area).isEmpty()) continue;
                 const local = Transform.translate(x, y).mul(fit);
                 const t = Transform.scale(s, s).mul(cur_t).mul(local);
-                const fit_tile = tileMask(t);
+                const fit_tile = if (moving) movingMask(t) else tileMask(t);
                 const ix = fit_tile.at[0];
                 const iy = fit_tile.at[1];
                 const m = fit_tile.m;
@@ -703,6 +718,16 @@ fn tileMask(t: Transform) TileMask {
         .at = .{ px[0], py[0] },
         .stretch = .{ t.a / a, t.d / d },
     };
+}
+
+/// `tileMask` for a moving transform: one mask at no phase, placed at the exact offset.
+fn movingMask(t: Transform) TileMask {
+    if (t.b != 0 or t.c != 0) return tileMask(t);
+    var m = tileMask(t);
+    m.at = .{ t.tx, t.ty };
+    m.m.tx = 0;
+    m.m.ty = 0;
+    return m;
 }
 
 const SvgGroupIter = struct {
@@ -1336,4 +1361,49 @@ test "tiles that drift or scale reuse a few masks, drawn where the exact transfo
         try std.testing.expect(b.h <= 6 * sy + 2.01);
     }
     try std.testing.expect(mem_atlas.inserts - before <= 8);
+}
+
+test "a moving transform rasterizes a tile once and places it at the exact offset" {
+    const gpa = std.testing.allocator;
+    const MemAtlas = struct {
+        map: std.AutoHashMapUnmanaged(u64, Atlas.Tile) = .empty,
+        alloc: std.mem.Allocator,
+        inserts: u32 = 0,
+
+        fn get(ptr: *anyopaque, k: Atlas.Key) ?Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.map.get(k.id);
+        }
+        fn insert(ptr: *anyopaque, k: Atlas.Key, bm: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.inserts += 1;
+            const t: Atlas.Tile = .{ .kind = k.kind, .texture = 0, .uv = .{ 0, 0, 1, 1 }, .size = .{ bm.width, bm.height }, .origin = bm.origin };
+            try self.map.put(self.alloc, k.id, t);
+            return t;
+        }
+    };
+    var mem_atlas: MemAtlas = .{ .alloc = gpa };
+    defer mem_atlas.map.deinit(gpa);
+    const atlas: Atlas = .{ .ptr = &mem_atlas, .vtable = &.{ .get = MemAtlas.get, .insert = MemAtlas.insert } };
+    var svg_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer svg_arena.deinit();
+    const doc = try svg.parseDocument(svg_arena.allocator(), "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect x='2' y='2' width='6' height='6' fill='#fff'/></svg>");
+
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    var first_y: f32 = 0;
+    for (0..60) |i| {
+        const dy = @as(f32, @floatFromInt(i)) / 60;
+        scene.clear();
+        // Moved by an enclosing box: what draws inside moves with it.
+        try scene.pushTransformMoving(gpa, .translate(0, dy), true);
+        try scene.pushTransform(gpa, .translate(0, 0));
+        try scene.addSvgTiles(gpa, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 20, .h = 20 });
+        scene.popTransform();
+        scene.popTransform();
+        const y = scene.mono_sprites.items[0].bounds.y;
+        if (i == 0) first_y = y;
+        try std.testing.expectApproxEqAbs(first_y + dy, y, 0.001);
+    }
+    try std.testing.expectEqual(@as(u32, 1), mem_atlas.inserts);
 }

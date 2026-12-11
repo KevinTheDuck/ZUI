@@ -126,6 +126,12 @@ pub fn busy(self: *const Transitions, gid: u64, now_ms: i64) bool {
     return false;
 }
 
+/// Whether element `gid` has a transition of its transform still running at `now_ms`.
+pub fn movesTransform(self: *const Transitions, gid: u64, now_ms: i64) bool {
+    const e = self.entries.getPtr(gid) orelse return false;
+    return e.running.contains(.transform) and !e.timing[@backingInt(Prop.transform)].done(now_ms);
+}
+
 /// Starts a new pass over the elements; `show` counts the running ones again.
 pub fn begin(self: *Transitions) void {
     self.running = 0;

@@ -1309,7 +1309,8 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     var here = at;
     if (transformed) {
         const t = localTransformOf(el);
-        try sc.pushTransform(gpa, t);
+        const moving = self.animations.movesTransform(el.gid, env.now_ms) or self.transitions.movesTransform(el.gid, env.now_ms);
+        try sc.pushTransformMoving(gpa, t, moving);
         here.transform = at.transform.mul(t);
     }
     defer if (transformed) sc.popTransform();

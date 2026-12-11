@@ -19,6 +19,8 @@ const Started = struct {
     start_ms: i64,
     /// When its delay and active phase are over; infinite for endless iterations.
     end_ms: f64 = 0,
+    /// Whether its keyframes move the box's transform.
+    transform: bool = false,
 };
 
 const Entry = struct {
@@ -101,9 +103,15 @@ pub fn show(
     const n = @min(list.len, max_per_box);
     for (list[0..n], 0..) |a, i| {
         next[i] = .{ .keyframes = a.keyframes.ptr, .start_ms = now_ms };
-        for (e.started[0..e.n]) |s| if (s.keyframes == a.keyframes.ptr) {
+        const kept = for (e.started[0..e.n]) |s| {
+            if (s.keyframes == a.keyframes.ptr) break s;
+        } else null;
+        if (kept) |s| {
             next[i].start_ms = s.start_ms;
-        };
+            next[i].transform = s.transform;
+        } else for (a.keyframes) |k| {
+            if (k.style.transform != null) next[i].transform = true;
+        }
     }
     for (list[0..n], next[0..n]) |a, *s| s.end_ms = @as(f64, @floatFromInt(s.start_ms)) + activeEnd(a, base.animation_delay, index, reduced);
     e.started = next;
@@ -134,6 +142,13 @@ pub fn show(
 pub fn busy(self: *const Animations, gid: u64, now_ms: i64, since_ms: i64) bool {
     const e = self.entries.getPtr(gid) orelse return false;
     for (e.started[0..e.n]) |s| if (s.start_ms >= since_ms and s.end_ms > @as(f64, @floatFromInt(now_ms))) return true;
+    return false;
+}
+
+/// Whether box `gid` has an animation of its transform still playing at `now_ms`.
+pub fn movesTransform(self: *const Animations, gid: u64, now_ms: i64) bool {
+    const e = self.entries.getPtr(gid) orelse return false;
+    for (e.started[0..e.n]) |s| if (s.transform and s.end_ms > @as(f64, @floatFromInt(now_ms))) return true;
     return false;
 }
 
