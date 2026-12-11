@@ -1,5 +1,7 @@
 //! Bounded, collision-safe LRU cache of shaped paragraph layouts. Entries stay alive while
-//! used in the last two frames (and never exceed `max_entries` beyond active-frame residents).
+//! used in the last two frames, and the most recently used of the rest up to `idle_entries`, so
+//! a page shown again finds its text shaped (never exceeding `max_entries` beyond active-frame
+//! residents).
 
 const std = @import("std");
 const Fonts = @import("Fonts.zig");
@@ -9,9 +11,12 @@ const Color = @import("core").Color;
 const Cache = @This();
 
 pub const default_max_entries: usize = 4096;
+pub const default_idle_entries: usize = 1024;
 
 entries: std.HashMapUnmanaged(*Entry, void, EntryContext, std.hash_map.default_max_load_percentage) = .empty,
 max_entries: usize = default_max_entries,
+/// Layouts kept beyond those used in the last two frames.
+idle_entries: usize = default_idle_entries,
 lru_head: ?*Entry = null,
 lru_tail: ?*Entry = null,
 frame: u64 = 0,
@@ -333,12 +338,17 @@ fn hashStyle(h: *std.hash.Wyhash, font: Fonts.FontId, size: f32, line_height: La
     h.update(std.mem.asBytes(&[_]f32{ @floatFromInt(@backingInt(font)), size, lh[0], lh[1], letter_spacing }));
 }
 
-/// Drops layouts not used this frame or the last, and trims excess entries above `max_entries`.
+/// Drops the least recently used layouts not used this frame or the last beyond
+/// `idle_entries`, and trims excess entries above `max_entries`.
 pub fn endFrame(self: *Cache, gpa: std.mem.Allocator) void {
-    while (self.lru_tail) |tail| {
-        if (tail.used + 1 >= self.frame) break;
-        self.evictEntry(gpa, tail);
+    // The idle ones are at the tail, least recently used first.
+    var idle: usize = 0;
+    var at = self.lru_tail;
+    while (at) |e| : (at = e.prev) {
+        if (e.used + 1 >= self.frame) break;
+        idle += 1;
     }
+    while (idle > self.idle_entries) : (idle -= 1) self.evictEntry(gpa, self.lru_tail.?);
     while (self.entries.count() > self.max_entries) {
         const tail = self.lru_tail orelse break;
         if (tail.used >= self.frame) break;
@@ -352,7 +362,7 @@ test "layouts survive one unused frame and then go" {
     var fonts = try Fonts.init(gpa);
     defer fonts.deinit();
     const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
-    var cache: Cache = .{};
+    var cache: Cache = .{ .idle_entries = 0 };
     defer cache.deinit(gpa);
     const a = try cache.get(gpa, &fonts, "hello", .{ .font = font }, .{});
     try std.testing.expectEqual(a, try cache.get(gpa, &fonts, "hello", .{ .font = font }, .{}));
@@ -361,6 +371,26 @@ test "layouts survive one unused frame and then go" {
     try std.testing.expectEqual(@as(u32, 1), cache.entries.count());
     cache.endFrame(gpa);
     try std.testing.expectEqual(@as(u32, 0), cache.entries.count());
+}
+
+test "idle layouts are kept up to a budget, the least recently used going first" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{ .idle_entries = 2 };
+    defer cache.deinit(gpa);
+    const one = try cache.get(gpa, &fonts, "one", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    _ = try cache.get(gpa, &fonts, "two", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    _ = try cache.get(gpa, &fonts, "three", .{ .font = font }, .{});
+    for (0..10) |_| cache.endFrame(gpa);
+    // Long unused, two stay: "one", the oldest, went.
+    try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
+    _ = try cache.get(gpa, &fonts, "two", .{ .font = font }, .{});
+    try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
+    _ = one;
 }
 
 test "different texts, styles, or options never collide and key equality is enforced" {
