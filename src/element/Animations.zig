@@ -29,12 +29,28 @@ const Entry = struct {
     layout: bool = false,
 };
 
+/// Keyframes computed against a box's style, kept while a box shows them, as computing them
+/// every frame is most of what an animation costs.
+const Resolved = struct {
+    arena: std.heap.ArenaAllocator,
+    frames: []Animated,
+    sets: []std.EnumSet(Prop),
+    seen: u32,
+};
+
 entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
+resolved: std.AutoHashMapUnmanaged(u64, Resolved) = .empty,
 /// Boxes with an animation still to play after the last `show`s.
 running: u32 = 0,
+/// Changes when keyframes may compute to other values for the same box style: a theme edited
+/// in place, or styles' memory used again.
+epoch: u64 = 0,
 
 pub fn deinit(self: *Animations, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
+    var it = self.resolved.valueIterator();
+    while (it.next()) |r| r.arena.deinit();
+    self.resolved.deinit(gpa);
 }
 
 pub fn begin(self: *Animations) void {
@@ -44,6 +60,11 @@ pub fn begin(self: *Animations) void {
 pub fn prune(self: *Animations, gen: u32) void {
     var it = self.entries.iterator();
     while (it.next()) |kv| if (kv.value_ptr.seen != gen) self.entries.removeByPtr(kv.key_ptr);
+    var rit = self.resolved.iterator();
+    while (rit.next()) |kv| if (kv.value_ptr.seen != gen) {
+        kv.value_ptr.arena.deinit();
+        self.resolved.removeByPtr(kv.key_ptr);
+    };
 }
 
 pub const Shown = struct {
@@ -101,7 +122,7 @@ pub fn show(
             shown = c;
             break :blk c;
         };
-        if (try apply(a, at.p, base, out, cx)) relayout = true;
+        if (try self.apply(gpa, gen, a, at.p, base, out, cx)) relayout = true;
     }
     if (playing) self.running += 1;
     defer e.layout = relayout;
@@ -170,20 +191,50 @@ fn directed(dir: Animation.Direction, iteration: f32, p: f32) f32 {
     };
 }
 
-/// Lays the values of `a` at `p` over `out`; whether one of them is a layout value.
-fn apply(a: Animation, p: f32, base: *const Computed, out: *Computed, cx: Computed.Context) error{OutOfMemory}!bool {
-    const own = Animated.of(base);
-    var frames: [16]Animated = undefined;
-    var sets: [16]std.EnumSet(Prop) = undefined;
-    const kf = a.keyframes[0..@min(a.keyframes.len, frames.len)];
-    var animated: std.EnumSet(Prop) = .empty;
-    for (kf, 0..) |k, i| {
-        sets[i] = Animated.specified(&k.style);
-        animated.setUnion(sets[i]);
-        // Computed against the box itself, so em, `currentColor` and inherited values are its own.
-        const c = try Computed.compute(&k.style, base, cx);
-        frames[i] = Animated.of(&c);
+/// The keyframes of `a` computed against `base`, kept from an earlier frame when nothing
+/// they depend on changed.
+fn resolve(self: *Animations, gpa: std.mem.Allocator, gen: u32, a: Animation, base: *const Computed, cx: Computed.Context) error{OutOfMemory}!*const Resolved {
+    var h = std.hash.Wyhash.init(self.epoch);
+    h.update(std.mem.asBytes(&a.keyframes.ptr));
+    h.update(std.mem.asBytes(&a.keyframes.len));
+    h.update(std.mem.asBytes(base));
+    h.update(std.mem.asBytes(&cx.theme));
+    h.update(std.mem.asBytes(&cx.viewport));
+    h.update(std.mem.asBytes(&cx.root_font_size));
+    const got = try self.resolved.getOrPut(gpa, h.final());
+    if (got.found_existing) {
+        got.value_ptr.seen = gen;
+        return got.value_ptr;
     }
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer {
+        arena.deinit();
+        self.resolved.removeByPtr(got.key_ptr);
+    }
+    const kf = a.keyframes[0..@min(a.keyframes.len, 16)];
+    const frames = try arena.allocator().alloc(Animated, kf.len);
+    const sets = try arena.allocator().alloc(std.EnumSet(Prop), kf.len);
+    var kcx = cx;
+    kcx.arena = arena.allocator();
+    for (kf, frames, sets) |k, *f, *set| {
+        set.* = Animated.specified(&k.style);
+        // Computed against the box itself, so em, `currentColor` and inherited values are its own.
+        const c = try Computed.compute(&k.style, base, kcx);
+        f.* = Animated.of(&c);
+    }
+    got.value_ptr.* = .{ .arena = arena, .frames = frames, .sets = sets, .seen = gen };
+    return got.value_ptr;
+}
+
+/// Lays the values of `a` at `p` over `out`; whether one of them is a layout value.
+fn apply(self: *Animations, gpa: std.mem.Allocator, gen: u32, a: Animation, p: f32, base: *const Computed, out: *Computed, cx: Computed.Context) error{OutOfMemory}!bool {
+    const own = Animated.of(base);
+    const r = try self.resolve(gpa, gen, a, base, cx);
+    const frames = r.frames;
+    const sets = r.sets;
+    const kf = a.keyframes[0..frames.len];
+    var animated: std.EnumSet(Prop) = .empty;
+    for (sets) |set| animated.setUnion(set);
     var now = own;
     var layout = false;
     var it = animated.iterator();
@@ -260,6 +311,31 @@ test "an animation starts with the box, fills both ways and keeps its start whil
     // Without a forwards fill, the box shows its own values once it ends.
     base.animations = &.{.{ .keyframes = &rise, .ms = 100, .ease = .{ .easing = .linear } }};
     try testing.expectEqual(&base, try showAt(&a, al, &base, 0, 1200, false));
+}
+
+test "keyframes computed once follow the box's style when it changes in place" {
+    var a: Animations = .{};
+    defer a.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const drop = [_]Keyframe{.{ .at = 1, .style = .{ .transform = .translate(.zero, .em(1)) } }};
+    var base: Computed = .{};
+    base.font_size = 10;
+    base.animations = &.{.{ .keyframes = &drop, .ms = 100, .ease = .{ .easing = .linear }, .fill = .forwards }};
+
+    _ = try showAt(&a, al, &base, 0, 0, false);
+    try testing.expectEqual(@as(f32, 5), (try showAt(&a, al, &base, 0, 50, false)).transform.y.px);
+    try testing.expectEqual(@as(usize, 1), a.resolved.count());
+    // The same box, restyled where it was: its em is now 20 px.
+    base.font_size = 20;
+    try testing.expectEqual(@as(f32, 20), (try showAt(&a, al, &base, 0, 200, false)).transform.y.px);
+    // Another epoch computes them again.
+    a.epoch +%= 1;
+    try testing.expectEqual(@as(f32, 20), (try showAt(&a, al, &base, 0, 300, false)).transform.y.px);
+    // Unused ones go.
+    a.prune(2);
+    try testing.expectEqual(@as(usize, 0), a.resolved.count());
 }
 
 test "frames a property skips take the box's own value; directions and iterations" {

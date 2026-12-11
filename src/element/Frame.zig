@@ -73,6 +73,8 @@ node_count: usize = 0,
 /// Layout nodes after the last full styling pass: views styled again since leave their old
 /// nodes behind, and past twice this many the next pass starts over.
 full_nodes: usize = 0,
+/// Counts the style arena's resets, after which a style's memory may hold another style.
+style_resets: u32 = 0,
 
 const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
 const Scroller = struct {
@@ -420,6 +422,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.visit_gen +%= 1;
     const was_valid = self.tree_valid;
     self.tree_valid = false;
+    self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
 
     const same_viewport = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1];
     const can_retain = was_valid and self.last_root == root and root.styled and same_viewport and self.last_scale == env.scale and self.style_allocs < 4096;
@@ -444,6 +447,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     if (!did_layout) {
         if (!same_viewport or self.style_allocs >= 4096 or self.cached_styles.count() > self.node_count * 2 + 256) {
             _ = self.style_arena.reset(.retain_capacity);
+            self.style_resets +%= 1;
+            self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
             self.cached_styles.clearRetainingCapacity();
             self.style_allocs = 0;
         }
