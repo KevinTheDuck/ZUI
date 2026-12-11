@@ -287,6 +287,7 @@ pub fn length(l: v.Len, em: f32, cx: Context) Length {
             .px = c.px + c.d * cx.theme.density + c.em * em + c.vw * cx.viewport[0] / 100 +
                 c.vh * cx.viewport[1] / 100 + if (c.token) |t| cx.theme.length(t) else 0,
             .pct = c.pct,
+            .rel = c.rel or c.pct != 0,
         },
     };
 }

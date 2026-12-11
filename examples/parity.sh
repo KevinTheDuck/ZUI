@@ -2,6 +2,7 @@
 # Renders an example's reference.html in Chromium and the example in ZUI at each scale, and
 # compares them. Needs chromium and ImageMagick. Usage: examples/parity.sh <example> [out-dir]
 # SET=theme=light,pack=moss-light passes settings to both: the page's hash and the example's --set.
+# SIZE=719,804 renders both at another size than the page's zui-size.
 set -euo pipefail
 export LC_ALL=C
 
@@ -9,17 +10,17 @@ name="$1"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 here="$root/examples/$name"
 set_opts="${SET:-}"
-out="${2:-$root/zig-out/parity/$name${set_opts:+-${set_opts//[=,]/-}}}"
+out="${2:-$root/zig-out/parity/$name${set_opts:+-${set_opts//[=,]/-}}${SIZE:+-${SIZE/,/x}}}"
 zig="${ZIG:-zig}"
 fuzz="2%"
 mkdir -p "$out"
 
 (cd "$root" && "$zig" build "$name")
-size=$(grep -o 'name="zui-size" content="[0-9,]*"' "$here/reference.html" | grep -o '[0-9]*,[0-9]*')
+size=${SIZE:-$(grep -o 'name="zui-size" content="[0-9,]*"' "$here/reference.html" | grep -o '[0-9]*,[0-9]*')}
 
 for scale in 1 2; do
   page="file://$here/reference.html${set_opts:+#$set_opts}"
-  args=()
+  args=(--size "$size")
   if [ -n "$set_opts" ]; then args+=(--set "$set_opts"); fi
   chromium --headless --disable-gpu --virtual-time-budget=3000 --force-device-scale-factor=$scale \
     --dump-dom "$page" 2>/dev/null | grep -o '<pre id="rects"[^>]*>[^<]*' | sed 's/.*>//' > "$out/rects-$scale.json" || true

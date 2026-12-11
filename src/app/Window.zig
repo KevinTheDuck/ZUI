@@ -29,6 +29,7 @@ dirty: bool = true,
 pub const Error = Frame.Error;
 
 pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
+    app.size.set(app, size);
     return .{
         .app = app,
         .root = root.id,
@@ -57,6 +58,7 @@ pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
     self.size = size;
     self.scale = scale;
     self.dirty = true;
+    self.app.size.set(self.app, size);
 }
 
 /// Handles one event; the result's cursor is for the platform to show.

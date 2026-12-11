@@ -133,8 +133,14 @@ Classes are shared static styles; an element's own style is copied into the aren
 computes styles down the tree, builds the layout tree (text leaves measure through the line
 cache, widths rounded up to Blink's 1/64 px), lays it out, and paints: outer shadows, the
 background layers (a solid color and one gradient share a quad), the border, inset shadows,
-text aligned per `text-align`, then children clipped to the padding box, in CSS paint order
-(negative z-index, in-flow boxes, then positioned boxes and z-indexed flex and grid items).
+text aligned per `text-align`, then children clipped to the padding box, in CSS paint order.
+A stacking context (the root, a positioned box with a z-index, a fixed or sticky box, a
+z-indexed flex or grid item, or a box with opacity, a transform or a backdrop blur) gathers
+the positioned boxes and nested contexts in its subtree that no nearer context holds, and
+paints them by level: negative z-index under its in-flow content, z-index auto and zero
+over it in tree order, then positive z-index. Each paints inside its ancestors' clips and
+bubbles events to its parent as usual, so a drawer with `z-index: 72` inside a plain
+relative box covers a status bar with `z-index: 6` beside it, as in Chromium.
 
 ## 4. Style
 
@@ -508,7 +514,8 @@ is maximized or fullscreen), and a point whose innermost region is `drag` moves 
 system does the move with its own snapping. Interactive boxes inside a drag region (with
 click or mouse handlers, or a focus name) stay clickable. A click on a button region is
 returned as `Effects.window` and done by the run loop, and `App.maximized` is a signal the
-title bar reads to draw maximize or restore.
+title bar reads to draw maximize or restore, and `App.size` one for views that change
+with the window beyond what `@media` rules do (B2Course turns its rail into a drawer).
 
 Smooth wheel animation, touchpad momentum, scrolling focus into view and a capture phase
 come later.

@@ -217,11 +217,20 @@ for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
     const p = packs[v];
     document.querySelectorAll('.tp-pill span').forEach((s, i) => (s.style.background = p[i]));
     document.querySelector('.tp-name').textContent = p[4];
-  } else if (k === 'rail' && v === 'closed') {
-    document.querySelector('.shell').dataset.rail = 'closed';
-    document.querySelector('.rail-shell').dataset.open = 'false';
-    document.querySelector('.tb-rail-btn').classList.add('show');
   }
+}
+// As App.vue: the rail is a preference on wide windows and a drawer, closed at first, on
+// narrow ones, with a scrim behind it when open.
+const hash = Object.fromEntries(location.hash.slice(1).split(',').filter(Boolean).map((kv) => kv.split('=')));
+const narrow = matchMedia('(max-width: 900px)').matches;
+if (narrow ? hash.drawer !== 'open' : hash.rail === 'closed') {
+  document.querySelector('.shell').dataset.rail = 'closed';
+  document.querySelector('.rail-shell').dataset.open = 'false';
+  document.querySelector('.tb-rail-btn').classList.add('show');
+} else if (narrow) {
+  const scrim = document.createElement('div');
+  scrim.className = 'rail-scrim';
+  document.querySelector('.rail-shell').after(scrim);
 }
 for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
   const [k, v] = kv.split('=');

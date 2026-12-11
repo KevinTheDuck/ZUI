@@ -31,6 +31,9 @@ keymap: input.Keymap,
 theme: *const style.Theme,
 /// A view changed or the theme did: windows draw a new frame.
 frame_requested: bool = true,
+/// The window's size in logical pixels, for views that change with it beyond what `@media`
+/// rules do.
+size: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
 /// Whether the window is maximized, for a title bar that draws its own restore button.
 maximized: reactive.Signal(bool) = .init(false),
 

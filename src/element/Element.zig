@@ -59,6 +59,8 @@ node: layout.NodeId = 0,
 bounds: scene.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
 /// A text element's lines, from the last layout.
 lines: ?*const text_mod.Layout = null,
+/// Its entry in the frame's hit list, set when it paints.
+hit: u32 = std.math.maxInt(u32),
 
 pub const Kind = enum {
     /// Nothing: what a failed allocation or `ui.none` gives; appending it does nothing.

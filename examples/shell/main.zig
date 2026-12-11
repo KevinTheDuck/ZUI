@@ -21,7 +21,9 @@ const Icon = zui.Icon;
 const ui = zui.ui;
 const Build = ui.Build;
 
-const size = [2]u32{ 1280, 800 };
+const default_size = [2]u32{ 1280, 800 };
+/// B2Course's `(max-width: 900px)`, where the rail turns into a drawer.
+const narrow_width = 900;
 
 fn c(t: zui.style.ColorToken) zui.style.ColorRef {
     return .{ .token = t };
@@ -53,8 +55,12 @@ const local = struct {
         .opacity = 0,
         .pointer_events = false,
     };
+    /// `.crumbs > :not(:last-child)`, which narrow windows shed.
+    const crumb_lead: Style = .{ .media = &.{.{ .max_width = 760, .style = &.{ .display = .none } }} };
     /// `.shell[data-rail='closed'] .topbar`
     const topbar_closed: Style = .{ .padding = .{ .left = .px(14) } };
+    /// The same on narrow windows, whose rule comes later.
+    const topbar_narrow: Style = .{ .padding = .{ .left = .px(12) } };
     const title_row: Style = .{ .display = .flex, .align_items = .baseline, .gap = .px(12), .flex_wrap = .wrap };
     const empty_pad: Style = .{ .padding = .all(.px(32)) };
 };
@@ -172,7 +178,13 @@ const Shell = struct {
     theme: zui.Theme = .{},
     rooted: Rooted = undefined,
     page: Page = .library,
+    /// The rail on wide windows, a preference.
     rail_open: bool = true,
+    /// The rail on narrow ones, a drawer over the page that starts closed.
+    drawer_open: bool = false,
+    narrow: ?bool = null,
+    /// Whether the rail shows, of the two, in this render.
+    rail_shown: bool = true,
     /// Copies of the empty-state box after the first, to give the page something to scroll.
     fill: u32 = 0,
     content_scroll: zui.element.Scroll = .{},
@@ -220,13 +232,23 @@ const Shell = struct {
         self.toggleTheme(&.{});
     }
     fn clickRail(self: *Shell, _: *zui.element.MouseEvent) void {
-        self.rail_open = !self.rail_open;
+        if (self.narrow == true) self.drawer_open = !self.drawer_open else self.rail_open = !self.rail_open;
+        shell_view.notify(self.app);
+    }
+    fn clickScrim(self: *Shell, _: *zui.element.MouseEvent) void {
+        self.drawer_open = false;
         shell_view.notify(self.app);
     }
 
     pub fn render(self: *Shell, cx: *zui.RenderCx) *Element {
         const b = cx.build;
         self.maximized = self.app.maximized.get(cx);
+        // B2Course's narrow layout, below 900 px: the rail becomes a drawer, closed when the
+        // window crosses the line.
+        const narrow = self.app.size.get(cx)[0] <= narrow_width;
+        if (self.narrow != null and self.narrow != narrow) self.drawer_open = false;
+        self.narrow = narrow;
+        self.rail_shown = if (narrow) self.drawer_open else self.rail_open;
         return ui.div(b, .{ .class = &.{cls.app}, .key_context = "Shell", .actions = &.{
             .of(ToggleTheme, self, toggleTheme),
             .of(NextPack, self, nextPack),
@@ -236,6 +258,7 @@ const Shell = struct {
             .child(ui.div(b, .{ .class = &.{cls.bg_grid}, .style = self.rooted.bg_grid }))
             .child(ui.div(b, .{ .class = &.{cls.shell} })
                 .child(self.rail(b))
+                .childIf(self.narrow == true and self.drawer_open, ui.div(b, .{ .class = &.{cls.rail_scrim}, .on_click = .of(self, clickScrim) }))
                 .child(ui.div(b, .{ .class = &.{cls.main} })
                 .child(self.topbar(b))
                 .child(ui.div(b, .{ .class = &.{cls.main_body} })
@@ -246,7 +269,7 @@ const Shell = struct {
     fn rail(self: *Shell, b: *Build) *Element {
         var shell_style = self.rooted.rail_shell;
         var rail_style = self.rooted.rail;
-        if (!self.rail_open) {
+        if (!self.rail_shown) {
             shell_style.merge(&local.rail_shell_closed);
             rail_style.merge(&local.rail_closed);
         }
@@ -295,11 +318,11 @@ const Shell = struct {
 
     fn topbar(self: *Shell, b: *Build) *Element {
         var bar = self.rooted.topbar;
-        if (!self.rail_open) bar.merge(&local.topbar_closed);
+        if (!self.rail_shown) bar.merge(if (self.narrow == true) &local.topbar_narrow else &local.topbar_closed);
         const show = ui.div(b, .{
-            .class = if (self.rail_open) &.{cls.tb_rail_btn} else &.{ cls.tb_rail_btn, cls.tb_rail_btn_show },
+            .class = if (self.rail_shown) &.{cls.tb_rail_btn} else &.{ cls.tb_rail_btn, cls.tb_rail_btn_show },
             .style = self.rooted.tb_rail_btn,
-            .focus = if (self.rail_open) .none else .of("show-rail"),
+            .focus = if (self.rail_shown) .none else .of("show-rail"),
             .on_click = .of(self, clickRail),
         }).child(ui.icon(b, .{}, &icons.panel_open, 17));
         const pack = packs[self.pack];
@@ -312,8 +335,8 @@ const Shell = struct {
             .child(ui.div(b, .{ .class = &.{cls.tb_left} })
                 .child(show)
                 .child(ui.div(b, .{ .class = &.{cls.crumbs} })
-                .child(ui.text(b, .{ .class = &.{cls.crumb} }, "B2Course"))
-                .child(ui.text(b, .{ .class = &.{cls.crumb_sep} }, "/"))
+                .child(ui.text(b, .{ .class = &.{ cls.crumb, local.crumb_lead } }, "B2Course"))
+                .child(ui.text(b, .{ .class = &.{ cls.crumb_sep, local.crumb_lead } }, "/"))
                 .child(ui.text(b, .{ .class = &.{ cls.crumb, cls.crumb_cur } }, "Library"))))
             .child(ui.div(b, .{ .class = &.{cls.tb_center} }))
             .child(ui.div(b, .{ .class = &.{cls.tb_right} })
@@ -403,6 +426,8 @@ fn setOptions(shell: *Shell, spec: []const u8) !void {
             shell.attrs.grid = if (std.mem.eql(u8, v, "off")) null else .on;
         } else if (std.mem.eql(u8, k, "rail")) {
             shell.rail_open = !std.mem.eql(u8, v, "closed");
+        } else if (std.mem.eql(u8, k, "drawer")) {
+            shell.drawer_open = std.mem.eql(u8, v, "open");
         } else if (std.mem.eql(u8, k, "fill")) {
             shell.fill = try std.fmt.parseInt(u32, v, 10);
         } else if (std.mem.eql(u8, k, "scroll")) {
@@ -468,6 +493,7 @@ pub fn main(init: std.process.Init) !void {
     var dump = false;
     var keys: []const u8 = "";
     var clicks: []const u8 = "";
+    var size = default_size;
     for (args) |a| if (std.mem.eql(u8, a, "--dump")) {
         dump = true;
     };
@@ -485,6 +511,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--keys")) {
             i += 1;
             keys = args[i];
+        } else if (std.mem.eql(u8, args[i], "--size")) {
+            i += 1;
+            var it = std.mem.splitScalar(u8, args[i], ',');
+            for (&size) |*n| n.* = try std.fmt.parseInt(u32, it.next() orelse return error.InvalidSize, 10);
         } else if (std.mem.eql(u8, args[i], "--click")) {
             i += 1;
             clicks = args[i];

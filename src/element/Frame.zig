@@ -27,6 +27,8 @@ scrolls: std.AutoHashMapUnmanaged(u64, Kept) = .empty,
 /// This frame's scroll containers, in tree order.
 scrollers: std.ArrayList(*Element) = .empty,
 layouts: u32 = 0,
+/// Hit entries painted out of tree order, whose parent entry is known once the frame is done.
+adopted: std.ArrayList(struct { u32, *const Element }) = .empty,
 
 const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
 
@@ -97,6 +99,7 @@ pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
     self.scrolls.deinit(self.gpa);
     self.scrollers.deinit(self.gpa);
+    self.adopted.deinit(self.gpa);
     self.tree.deinit();
 }
 
@@ -321,7 +324,86 @@ const Place = struct {
 /// Paints the tree laid out by `layoutTree`.
 pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas) Error!void {
     self.hits.clearRetainingCapacity();
-    try self.paintElement(root, env, sc, atlas, .{});
+    self.adopted.clearRetainingCapacity();
+    try self.paintElement(root, env, sc, atlas, .{}, true);
+    for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
+}
+
+/// A box its stacking context paints out of tree order: positioned, or a context itself.
+const Layered = struct {
+    el: *Element,
+    parent: *const Element,
+    level: i32,
+    context: bool,
+    /// The clips of its ancestors within the context, outermost first, in the context's space.
+    clips: []const Clip,
+};
+
+const Clip = struct { bounds: scene.Bounds, radii: scene.Corners };
+
+/// Where a box paints: snapped to device pixels unless a transform moves it.
+fn paintBounds(el: *const Element, scale: f32) scene.Bounds {
+    return if (el.computed.transform.isIdentity()) paint_box.snap(el.bounds, scale) else el.bounds;
+}
+
+/// What a box clips its content to: its padding box beside the scrollbars.
+fn clipOf(c: *const style.Computed, b: scene.Bounds, scale: f32) ?Clip {
+    if (c.overflow_x == .visible and c.overflow_y == .visible) return null;
+    var border = paint_box.borderWidths(c, scale);
+    const radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h).inner(border);
+    border.right += c.gutter[0];
+    border.bottom += c.gutter[1];
+    return .{
+        .bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = @max(0, b.w - border.left - border.right), .h = @max(0, b.h - border.top - border.bottom) },
+        .radii = radii,
+    };
+}
+
+/// Whether a box starts a stacking context: what it paints stays between its own background
+/// and what paints after it.
+fn isContext(el: *const Element, in_flex_or_grid: bool) bool {
+    const c = &el.computed;
+    return (c.position != .static and c.z != null) or c.position == .fixed or c.position == .sticky or
+        (in_flex_or_grid and c.z != null) or c.opacity < 1 or !c.transform.isIdentity() or c.backdrop_blur > 0;
+}
+
+fn stacksItems(c: *const style.Computed) bool {
+    return c.display == .flex or c.display == .inline_flex or c.display == .grid or c.display == .inline_grid;
+}
+
+/// The boxes a context paints by stack level, in tree order: those in its subtree that are
+/// not inside a nested context.
+fn collectLayers(list: *std.ArrayList(Layered), arena: std.mem.Allocator, el: *Element, clips: []const Clip, scale: f32) Error!void {
+    var inner = clips;
+    if (clipOf(&el.computed, paintBounds(el, scale), scale)) |cl| {
+        const more = try arena.alloc(Clip, clips.len + 1);
+        @memcpy(more[0..clips.len], clips);
+        more[clips.len] = cl;
+        inner = more;
+    }
+    const stacks = stacksItems(&el.computed);
+    var it = el.iterator();
+    while (it.next()) |child| {
+        if (child.computed.display == .none) continue;
+        const context = isContext(child, stacks);
+        const level = stackLevel(child, stacks, context);
+        if (level != 0) try list.append(arena, .{ .el = child, .parent = el, .level = level, .context = context, .clips = inner });
+        if (!context) try collectLayers(list, arena, child, inner, scale);
+    }
+}
+
+/// Paints a layered box inside the clips its ancestors set, with the context's transform.
+fn paintLayered(self: *Frame, l: Layered, env: *const Env, sc: *Scene, atlas: scene.Atlas, base: Place) Error!void {
+    var at = base;
+    for (l.clips) |cl| {
+        try sc.pushClip(env.gpa, cl.bounds, cl.radii);
+        const window = base.transform.mapBounds(cl.bounds);
+        at.clip = if (at.clip) |outer| intersect(outer, window) else window;
+    }
+    defer for (l.clips) |_| sc.popClip();
+    const index: u32 = @intCast(self.hits.items.len);
+    try self.paintElement(l.el, env, sc, atlas, at, l.context);
+    if (self.hits.items.len > index) try self.adopted.append(self.gpa, .{ index, l.parent });
 }
 
 /// What the window is at a point of its last frame: the region of the innermost box with one,
@@ -348,12 +430,12 @@ pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
     return null;
 }
 
-fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas, at: Place) Error!void {
+fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas, at: Place, context: bool) Error!void {
     const c = &el.computed;
     if (c.display == .none) return;
     const gpa = env.gpa;
     const transformed = !c.transform.isIdentity();
-    const b = if (transformed) el.bounds else paint_box.snap(el.bounds, env.scale);
+    const b = paintBounds(el, env.scale);
     var here = at;
     if (transformed) {
         const t = (scene.Transform.translate(c.transform.x.of(el.bounds.w), c.transform.y.of(el.bounds.h))
@@ -373,6 +455,7 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         .inverse = here.transform.invert() orelse return,
         .clip = at.clip,
     });
+    el.hit = index;
     here.parent = index;
     const layered = c.opacity < 1;
     if (layered) try sc.pushLayer(gpa, .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] }, c.opacity);
@@ -412,33 +495,35 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         };
     };
 
-    const clips = c.overflow_x != .visible or c.overflow_y != .visible;
-    if (clips) {
-        // Content shows in the padding box, beside the scrollbars.
-        var border = paint_box.borderWidths(c, env.scale);
-        const radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h).inner(border);
-        border.right += c.gutter[0];
-        border.bottom += c.gutter[1];
-        const inner: scene.Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = @max(0, b.w - border.left - border.right), .h = @max(0, b.h - border.top - border.bottom) };
-        try sc.pushClip(gpa, inner, radii);
-        const window = here.transform.mapBounds(inner);
+    // A stacking context paints its layered boxes by level: negative ones under its content,
+    // the rest over it.
+    const base = here;
+    var layers: std.ArrayList(Layered) = .empty;
+    if (context) {
+        try collectLayers(&layers, env.arena, el, &.{}, env.scale);
+        std.sort.insertion(Layered, layers.items, {}, struct {
+            fn lt(_: void, x: Layered, y: Layered) bool {
+                return x.level < y.level;
+            }
+        }.lt);
+    }
+    var next: usize = 0;
+    while (next < layers.items.len and layers.items[next].level < 0) : (next += 1)
+        try self.paintLayered(layers.items[next], env, sc, atlas, base);
+
+    const clip = clipOf(c, b, env.scale);
+    if (clip) |cl| {
+        try sc.pushClip(gpa, cl.bounds, cl.radii);
+        const window = here.transform.mapBounds(cl.bounds);
         here.clip = if (at.clip) |outer| intersect(outer, window) else window;
     }
-
-    var n: usize = 0;
+    const stacks = stacksItems(c);
     var it = el.iterator();
-    while (it.next()) |_| n += 1;
-    const order = try env.arena.alloc(*Element, n);
-    it = el.iterator();
-    for (order) |*o| o.* = it.next().?;
-    const grid_or_flex = c.display == .flex or c.display == .inline_flex or c.display == .grid or c.display == .inline_grid;
-    std.sort.insertion(*Element, order, grid_or_flex, struct {
-        fn lt(container_stacks: bool, a: *Element, x: *Element) bool {
-            return stackLevel(a, container_stacks) < stackLevel(x, container_stacks);
-        }
-    }.lt);
-    for (order) |child| try self.paintElement(child, env, sc, atlas, here);
-    if (clips) sc.popClip();
+    while (it.next()) |child| {
+        if (stackLevel(child, stacks, isContext(child, stacks)) == 0) try self.paintElement(child, env, sc, atlas, here, false);
+    }
+    if (clip != null) sc.popClip();
+    for (layers.items[next..]) |l| try self.paintLayered(l, env, sc, atlas, base);
     if (isScroller(c)) try self.paintBars(el, sc, gpa, b, env.scale);
     try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
@@ -486,13 +571,12 @@ fn roundedContains(b: scene.Bounds, r: scene.Corners, x: f32, y: f32) bool {
     return true;
 }
 
-/// CSS paint order among siblings: negative z-index, then boxes in flow, then positioned boxes
-/// (and flex and grid items with a z-index) by z-index, each in tree order.
-fn stackLevel(el: *const Element, in_flex_or_grid: bool) i32 {
+/// CSS paint order in a stacking context: negative z-index, then boxes in flow, then
+/// positioned boxes and contexts by z-index, each in tree order. Zero is in flow.
+fn stackLevel(el: *const Element, in_flex_or_grid: bool, context: bool) i32 {
     const c = &el.computed;
-    const positioned = c.position != .static;
-    if (!positioned and !(in_flex_or_grid and c.z != null)) return 0;
-    return @as(i32, c.z orelse 0) * 2 + 1;
+    if (c.position != .static or (in_flex_or_grid and c.z != null)) return @as(i32, c.z orelse 0) * 2 + 1;
+    return if (context) 1 else 0;
 }
 
 const testing = std.testing;
@@ -548,3 +632,51 @@ test "a tree is styled, laid out and painted" {
 }
 
 const check: scene.Icon = .{ .parts = &.{.{ .d = "M5 12.5l4.5 4.5L19 7.5", .stroke = 1.7 }} };
+
+test "positioned boxes stack in their context, not among siblings" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 400, 300 },
+    };
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const cover: style.Style = .{ .position = .absolute, .z = 10, .inset = .{ .left = .zero, .top = .zero }, .width = .px(100), .height = .px(100) };
+    // The drawer is in a relative box without a z-index, which starts no context, so its
+    // z-index 72 is above the cover's 10. Under an opacity, which starts a context at level
+    // zero, the same z-index stays below.
+    const drawer = ui.div(&b, .{ .style = .{ .position = .fixed, .z = 72, .inset = .{ .left = .zero, .top = .zero }, .width = .px(50), .height = .px(100) } });
+    const bar = ui.div(&b, .{ .style = .{ .position = .relative, .z = 6, .height = .px(100) } });
+    const faded_drawer = ui.div(&b, .{ .style = .{ .position = .absolute, .z = 72, .inset = .{ .left = .px(60), .top = .zero }, .width = .px(30), .height = .px(50) } });
+    const root = ui.div(&b, .{})
+        .child(ui.div(&b, .{ .style = .{ .position = .relative, .height = .px(0) } }).child(drawer))
+        .child(bar)
+        .child(ui.div(&b, .{ .style = .{ .position = .relative, .opacity = 0.5, .inset = .{ .top = .px(-100) } } }).child(ui.div(&b, .{ .style = .{ .position = .relative, .height = .px(100) } }).child(faded_drawer)))
+        .child(ui.div(&b, .{ .style = cover }));
+    try testing.expect(!b.failed);
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(root, &env);
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    try frame.paint(root, &env, &sc, undefined);
+    const at = frame.hitTest(20, 80).?;
+    try testing.expectEqual(drawer, frame.hits.items[at].el);
+    // Painted out of tree order, it still bubbles to its parent.
+    try testing.expectEqual(root.first.?, frame.hits.items[frame.hits.items[at].parent].el);
+    try testing.expectEqual(root.last.?, frame.hits.items[frame.hitTest(70, 20).?].el);
+    try testing.expectEqual(bar, frame.hits.items[frame.hitTest(200, 80).?].el);
+    try testing.expect(faded_drawer.hit < frame.hitTest(70, 20).?);
+}

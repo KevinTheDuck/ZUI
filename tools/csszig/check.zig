@@ -5,6 +5,7 @@ const zui = @import("zui");
 const styles = @import("styles");
 
 test "generated styles compile and compose" {
+    @setEvalBranchQuota(100_000);
     inline for (.{ styles.tok, styles.variants, styles.cls, styles.attr }) |ns| {
         inline for (@typeInfo(ns).@"struct".decl_names) |d| _ = &@field(ns, d);
     }

@@ -168,9 +168,12 @@ densities and radii switching live.
   Window regions: undecorated windows move from the app's drag regions and resize from
   their edges through SDL's hit test, and title bar buttons minimize, maximize and close.
   The shell follows B2Course's rule for when to draw its own title bar.
-- Next: the shell's narrow layout (the rail as a drawer below B2Course's breakpoint),
-  inspector and Tracy zones; smooth scrolling and focus into view; stores, `watch` and props
-  for views.
+  Narrow windows: paint follows CSS stacking contexts, a `0%` flex basis is indefinite
+  against an auto height, and the shell's rail becomes B2Course's drawer below 900 px.
+  `SIZE=719,804 examples/parity.sh shell` matches Chromium within 0.04% with the drawer
+  closed or open (`SET=drawer=open`).
+- Next: inspector and Tracy zones; smooth scrolling and focus into view; stores, `watch` and
+  props for views.
 
 ## M4 · Animation
 

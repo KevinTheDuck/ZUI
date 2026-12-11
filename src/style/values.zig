@@ -31,6 +31,8 @@ pub const Len = union(enum) {
         vw: f32 = 0,
         vh: f32 = 0,
         token: ?LenToken = null,
+        /// Has a percentage term, even `0%`: unknown until layout knows what it refers to.
+        rel: bool = false,
     };
 
     pub const zero: Len = .{ .calc = .{} };
@@ -45,7 +47,7 @@ pub const Len = union(enum) {
         return .{ .calc = .{ .em = v } };
     }
     pub fn pct(v: f32) Len {
-        return .{ .calc = .{ .pct = v } };
+        return .{ .calc = .{ .pct = v, .rel = true } };
     }
     pub fn vw(v: f32) Len {
         return .{ .calc = .{ .vw = v } };
@@ -69,6 +71,7 @@ pub const Len = union(enum) {
             .vw = x.vw + y.vw,
             .vh = x.vh + y.vh,
             .token = x.token orelse y.token,
+            .rel = x.rel or y.rel,
         } };
     }
 };
@@ -78,6 +81,8 @@ pub const Length = struct {
     px: f32 = 0,
     pct: f32 = 0,
     auto: bool = false,
+    /// Has a percentage term, even `0%`, which is indefinite against an unknown size.
+    rel: bool = false,
 
     pub const auto_: Length = .{ .auto = true };
     pub const zero: Length = .{};
@@ -90,7 +95,7 @@ pub const Length = struct {
     /// The length if it is known: not auto, and without a percentage of an unknown basis.
     pub fn definite(self: Length, basis: ?f32) ?f32 {
         if (self.auto) return null;
-        if (self.pct == 0) return self.px;
+        if (self.pct == 0 and !self.rel) return self.px;
         return if (basis) |b| self.of(b) else null;
     }
 };
