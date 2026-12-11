@@ -993,6 +993,76 @@ test "flex-grow moves, and its siblings make room as it does" {
     try testing.expect(!h.window.needsFrame());
 }
 
+const Rows = struct {
+    props: Props,
+    pub const Props = struct { n: *reactive.Signal(u32) };
+
+    pub fn render(self: *Rows, cx: *RenderCx) *Element {
+        const n = self.props.n.get(cx);
+        const list = ui.div(cx, .{ .style = .{ .height = .px(40), .overflow = .auto } });
+        for (0..n) |i| list.add(ui.div(cx, .{ .key = .of(i), .style = .{ .height = .px(30) }, .focus = .of(i + 10) }));
+        return list;
+    }
+};
+
+const Page = struct {
+    n: reactive.Signal(u32) = .init(1),
+    renders: u32 = 0,
+
+    pub fn render(self: *Page, cx: *RenderCx) *Element {
+        self.renders += 1;
+        return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column } })
+            .child(ui.div(cx, .{ .style = .{ .height = .px(10) }, .focus = .of("before") }))
+            .child(ui.div(cx, .{ .style = .{ .width = .px(50 + 10 * @as(f32, @floatFromInt(self.n.value))) } }).child(cx.mount(.of("rows"), Rows, .{ .props = .{ .n = &self.n } })))
+            .child(ui.div(cx, .{ .style = .{ .height = .px(10) }, .focus = .of("after") }));
+    }
+};
+
+test "a child view that renders again is styled in place, and the rest keeps its styles" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    const page = v.get(app).?;
+    const frame = &h.window.frame;
+    const full = frame.full_nodes;
+    try testing.expectEqual(@as(usize, 1), frame.scrollers.items.len);
+
+    page.n.set(app, 3);
+    try h.settle();
+    // Only the rows rendered again; no full pass ran.
+    try testing.expectEqual(@as(u32, 1), page.renders);
+    try testing.expectEqual(full, frame.full_nodes);
+    try testing.expect(frame.tree.nodeCount() > full);
+    // One scroll container, the new one, with the new rows' height to scroll.
+    try testing.expectEqual(@as(usize, 1), frame.scrollers.items.len);
+    try testing.expectEqual(@as(f32, 90), frame.tree.rect(frame.scrollers.items[0].el.first.?.node).h * 3);
+    // Tab goes through the boxes in tree order, the new rows between the others.
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.of("before"), h.window.input.focused);
+    for (0..3) |i| {
+        try h.press("tab");
+        try testing.expectEqual(Element.Key.of(i + 10), h.window.input.focused);
+    }
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.of("after"), h.window.input.focused);
+
+    // Again: the rows' arena hands back the same memory, and they are still styled in place.
+    page.n.set(app, 2);
+    try h.settle();
+    try testing.expectEqual(full, frame.full_nodes);
+    try testing.expectEqual(@as(f32, 60), frame.tree.rect(frame.scrollers.items[0].el.first.?.node).h * 2);
+
+    // Many renders later, old nodes are let go by a full pass.
+    for (0..40) |k| {
+        page.n.set(app, @intCast(1 + k % 5));
+        try h.settle();
+    }
+    try testing.expect(frame.tree.nodeCount() <= 2 * frame.full_nodes + 256 + 32);
+}
+
 const Toast = struct {
     const rise = [_]style.Style.Keyframe{
         .{ .at = 0, .style = .{ .opacity = 0, .transform = .translate(.zero, .px(8)) } },

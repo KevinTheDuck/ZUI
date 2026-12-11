@@ -70,9 +70,18 @@ view_now: u64 = 0,
 in_leaver: bool = false,
 style_allocs: usize = 0,
 node_count: usize = 0,
+/// Layout nodes after the last full styling pass: views styled again since leave their old
+/// nodes behind, and past twice this many the next pass starts over.
+full_nodes: usize = 0,
 
 const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
-const Scroller = struct { el: *Element, computed: *style.Computed };
+const Scroller = struct {
+    el: *Element,
+    computed: *style.Computed,
+    /// The pass that last found it: one whose box went with a view that rendered again is
+    /// dropped without reading it.
+    seen: u32 = 0,
+};
 const CachedStyle = struct {
     computed: *style.Computed,
     states: style.Style.States,
@@ -188,6 +197,15 @@ fn statesOf(el: *const Element, env: *const Env) style.Style.States {
     return s;
 }
 
+fn dropUnseenScrollers(self: *Frame) void {
+    var n: usize = 0;
+    for (self.scrollers.items) |sc| if (sc.seen == self.visit_gen) {
+        self.scrollers.items[n] = sc;
+        n += 1;
+    };
+    self.scrollers.shrinkRetainingCapacity(n);
+}
+
 fn touchScrollers(self: *Frame) error{OutOfMemory}!void {
     for (self.scrollers.items) |sc| {
         if (sc.el.scroll == null) {
@@ -214,6 +232,8 @@ fn syncRetained(
     const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
     if (slot.gid != gid) return .rebuild;
     el.gid = gid;
+    el.order = self.next_order;
+    self.next_order += 1;
     const states = statesOf(el, env);
     var child_inh_hash = slot.own_inh_hash;
     if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
@@ -266,6 +286,7 @@ fn syncRetained(
         setGutter(shown.computed, self.scrollOf(el));
         for (self.scrollers.items) |*sc| if (sc.el == el) {
             sc.computed = shown.computed;
+            sc.seen = self.visit_gen;
         };
     }
     if (el.computed.display == .none) {
@@ -274,10 +295,17 @@ fn syncRetained(
     }
     var raw = el.first;
     var i: u32 = 0;
+    var replaced = false;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
             const r = if (env.views) |v| try v.f(v.ctx, c.view) else null;
-            if (r != c.resolved) return .rebuild;
+            // A view that rendered again may reuse its old root's memory: unstyled, it is new.
+            if (r != c.resolved or (r != null and !r.?.styled)) {
+                if (!try self.restyleView(el, c, r, i, env, child_inh_hash)) return .rebuild;
+                replaced = true;
+                i += 1;
+                continue;
+            }
             const rr = r orelse continue;
             if (try self.syncRetained(rr, el, i, env, c.key, child_inh_hash, layout_dirty) == .rebuild) return .rebuild;
             i += 1;
@@ -286,7 +314,38 @@ fn syncRetained(
             i += 1;
         }
     }
+    if (replaced) {
+        var ids: std.ArrayList(layout.NodeId) = .empty;
+        raw = el.first;
+        while (raw) |c| : (raw = c.next) {
+            const kid = if (c.kind == .view) c.resolved orelse continue else c;
+            try ids.append(env.arena, kid.node);
+        }
+        try self.tree.setChildren(el.node, ids.items);
+        layout_dirty.* = true;
+    }
     return .ok;
+}
+
+/// Styles a view that rendered again in place of its old tree, leaving the rest as it is.
+/// False when only a full pass will do: the view's box appears, goes or changes key, which
+/// presence may have to play out, or its parent's children are arranged for presence.
+fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, index: u32, env: *const Env, inh_hash: u64) Error!bool {
+    const old = c.resolved orelse return false;
+    const new = r orelse return false;
+    // The old root's memory may be the new root's, so its key is read from what was styled.
+    const was = self.cached_styles.get(old) orelse return false;
+    const new_key = if (c.key != .none) c.key else new.key;
+    if (was.gid != Element.idOf(parent.gid, new_key, index)) return false;
+    if (parent.shown != null or self.presence.parents.contains(parent.gid)) return false;
+    if (self.tree.nodeCount() > 2 * self.full_nodes + 256) return false;
+    if (self.cached_styles.count() > 2 * self.full_nodes + 256) return false;
+    c.resolved = new;
+    const view_was = self.view_now;
+    defer self.view_now = view_was;
+    self.view_now = c.view;
+    _ = try self.styleTree(new, parent, index, env, c.key, inh_hash);
+    return true;
 }
 
 fn beginMotion(self: *Frame) void {
@@ -376,6 +435,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.beginMotion();
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
             self.pruneMotion();
+            self.dropUnseenScrollers();
             try self.touchScrollers();
             if (layout_dirty) try self.runLayoutPasses(root);
             did_layout = true;
@@ -397,6 +457,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.pruneMotion();
         self.presence.prune(self.gpa, self.visit_gen);
         self.viewport_size = env.viewport;
+        self.full_nodes = self.tree.nodeCount();
         try self.runLayoutPasses(root);
     }
 
@@ -734,7 +795,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
             e.value_ptr.seen = self.visit_gen;
         }
         setGutter(comp, self.scrollOf(el));
-        try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp });
+        try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp, .seen = self.visit_gen });
     }
     el.node = try self.tree.add(comp, measure);
     if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
