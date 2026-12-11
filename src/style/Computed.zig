@@ -56,6 +56,10 @@ grid_auto_rows: []const Track = &.{},
 
 overflow_x: v.Overflow = .visible,
 overflow_y: v.Overflow = .visible,
+/// The scrollbar gutters showing: the vertical bar's width on the right and the horizontal
+/// bar's height at the bottom. The frame sets them from the scroll state; layout takes them
+/// as border.
+gutter: [2]f32 = .{ 0, 0 },
 
 background: []const Fill = &.{},
 /// Per layer, repeating; auto sizes are the padding box's.
@@ -89,6 +93,7 @@ text_transform: v.TextTransform = .none,
 cursor: v.Cursor = .default,
 pointer_events: bool = true,
 user_select: bool = true,
+scrollbar: Scrollbar = .{},
 
 text_overflow: v.TextOverflow = .clip,
 line_clamp: u8 = 0,
@@ -107,6 +112,15 @@ pub fn Sides(comptime T: type) type {
 }
 
 pub const ColorStop = struct { color: Color, at: ?Length };
+
+/// When no style sets one: a thin rounded thumb in a 10px gutter.
+pub const Scrollbar = struct {
+    size: f32 = 10,
+    track: Color = .transparent,
+    thumb: Color = .{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 0.5 },
+    thumb_inset: f32 = 3,
+    thumb_radius: f32 = 10,
+};
 
 pub const Fill = union(enum) {
     solid: Color,
@@ -163,6 +177,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.cursor = p.cursor;
         c.pointer_events = p.pointer_events;
         c.user_select = p.user_select;
+        c.scrollbar = p.scrollbar;
     }
     const parent_size = c.font_size;
     if (s.font_size) |fs| c.font_size = fontSize(fs, parent_size, cx);
@@ -225,6 +240,13 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
 
     if (s.overflow_x orelse s.overflow) |o| c.overflow_x = o;
     if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;
+    if (s.scrollbar) |sb| c.scrollbar = .{
+        .size = sb.size,
+        .track = resolveColor(sb.track, c.color, cx.theme),
+        .thumb = resolveColor(sb.thumb, c.color, cx.theme),
+        .thumb_inset = sb.thumb_inset,
+        .thumb_radius = sb.thumb_radius,
+    };
 
     if (s.background) |layers| c.background = try fillList(layers, c.color, em, cx);
     if (s.background_size) |l| c.background_size = try lengthPairs(l, em, cx);

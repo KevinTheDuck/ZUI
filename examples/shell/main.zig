@@ -171,6 +171,9 @@ const Shell = struct {
     rooted: Rooted = undefined,
     page: Page = .library,
     rail_open: bool = true,
+    /// Copies of the empty-state box after the first, to give the page something to scroll.
+    fill: u32 = 0,
+    content_scroll: zui.element.Scroll = .{},
 
     /// Applies `attrs`: the theme the view draws with and the rooted styles.
     fn apply(self: *Shell) void {
@@ -230,7 +233,7 @@ const Shell = struct {
                 .child(ui.div(b, .{ .class = &.{cls.main} })
                 .child(self.topbar(b))
                 .child(ui.div(b, .{ .class = &.{cls.main_body} })
-                .child(ui.div(b, .{ .class = &.{cls.content} }).child(self.library(b))))))
+                .child(ui.div(b, .{ .class = &.{cls.content}, .scroll = &self.content_scroll }).child(self.library(b))))))
             .child(statusbar(b));
     }
 
@@ -340,9 +343,14 @@ const Shell = struct {
                 .child(button(b, "open", &icons.upload, "Open file", null))
                 .child(button(b, "link", &icons.plus, "Add from link", null))
                 .child(button(b, "book", null, "Book to course", &icons.arrow))))
-            .child(ui.div(b, .{ .class = &.{cls.lib_list} })
-            .child(ui.div(b, .{ .class = &.{ cls.panel, cls.empty, local.empty_pad } })
-            .child(ui.text(b, .{}, "No courses yet. Open a course file, add one from a link, or turn a book into a course."))));
+            .child(self.list(b));
+    }
+
+    fn list(self: *Shell, b: *Build) *Element {
+        const l = ui.div(b, .{ .class = &.{cls.lib_list} });
+        for (0..self.fill + 1) |_| _ = l.child(ui.div(b, .{ .class = &.{ cls.panel, cls.empty, local.empty_pad } })
+            .child(ui.text(b, .{}, "No courses yet. Open a course file, add one from a link, or turn a book into a course.")));
+        return l;
     }
 
     fn button(b: *Build, name: []const u8, before: ?*const Icon, label: []const u8, after: ?*const Icon) *Element {
@@ -362,7 +370,7 @@ const Shell = struct {
 
 var shell_view: zui.View(Shell) = undefined;
 
-/// `theme=light,pack=moss-light,density=compact,radius=round,grid=off,rail=closed`
+/// `theme=light,pack=moss-light,density=compact,radius=round,grid=off,rail=closed,fill=12,scroll=300`
 fn setOptions(shell: *Shell, spec: []const u8) !void {
     var it = std.mem.tokenizeScalar(u8, spec, ',');
     while (it.next()) |kv| {
@@ -384,6 +392,10 @@ fn setOptions(shell: *Shell, spec: []const u8) !void {
             shell.attrs.grid = if (std.mem.eql(u8, v, "off")) null else .on;
         } else if (std.mem.eql(u8, k, "rail")) {
             shell.rail_open = !std.mem.eql(u8, v, "closed");
+        } else if (std.mem.eql(u8, k, "fill")) {
+            shell.fill = try std.fmt.parseInt(u32, v, 10);
+        } else if (std.mem.eql(u8, k, "scroll")) {
+            shell.content_scroll.offset[1] = try std.fmt.parseFloat(f32, v);
         } else return error.BadOption;
     }
 }

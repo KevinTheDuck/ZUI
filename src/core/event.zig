@@ -15,6 +15,7 @@ pub const Event = union(enum) {
     mouse_left: WindowId,
     mouse_down: Button,
     mouse_up: Button,
+    mouse_wheel: Wheel,
     key_down: Key,
     /// The window lost keyboard focus: held keys and buttons are let go.
     focus_lost: WindowId,
@@ -39,6 +40,17 @@ pub const Button = struct {
 };
 
 pub const MouseButton = enum { left, middle, right, other };
+
+/// A wheel or touchpad scroll at the pointer: how far to move the content, in logical
+/// pixels, positive to the right and down.
+pub const Wheel = struct {
+    window: WindowId,
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+    mods: Mods,
+};
 
 pub const Key = struct {
     window: WindowId,

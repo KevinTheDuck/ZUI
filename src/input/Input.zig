@@ -1,7 +1,8 @@
 //! Turns window events into what elements see, against the frame last painted: hover and
 //! active states along the path under the pointer, focus with tab order and `focus_visible`
 //! after keyboard use, mouse and key handlers bubbling from the target up, and keystroke
-//! sequences matched against the keymap into actions.
+//! sequences matched against the keymap into actions; and scrolling by wheel, keys and the
+//! scrollbars' thumbs and tracks.
 
 const std = @import("std");
 const core = @import("core");
@@ -34,6 +35,15 @@ pending_len: u8 = 0,
 pending_action: ?element.Action = null,
 pending_deadline: i64 = 0,
 scratch: std.ArrayList(u64) = .empty,
+/// A scrollbar thumb being dragged.
+drag: ?Drag = null,
+
+const Drag = struct {
+    gid: u64,
+    axis: u1,
+    /// The pointer's distance from the thumb's start along the track.
+    grab: f32,
+};
 
 pub const Error = error{OutOfMemory};
 
@@ -72,11 +82,16 @@ fn has(list: []const u64, gid: u64) bool {
     return std.mem.indexOfScalar(u64, list, gid) != null;
 }
 
-pub fn handle(self: *Input, frame: *const Frame, e: ev.Event, now_ms: i64) Error!Effects {
+pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effects {
     var fx: Effects = .{};
     switch (e) {
         .mouse_moved => |p| {
             self.pointer = .{ p.x, p.y };
+            if (self.drag) |d| {
+                fx.redraw = dragThumb(frame, d, .{ p.x, p.y });
+                fx.cursor = .default;
+                return fx;
+            }
             fx.redraw = try self.rehover(frame);
             const target = if (self.pressed != null) self.find(frame, self.active.items) else frame.hitTest(p.x, p.y);
             var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods };
@@ -89,6 +104,10 @@ pub fn handle(self: *Input, frame: *const Frame, e: ev.Event, now_ms: i64) Error
         },
         .mouse_down => |b| {
             self.pointer = .{ b.x, b.y };
+            if (b.button == .left) if (self.pressBar(frame, b.x, b.y)) {
+                fx.redraw = true;
+                return fx;
+            };
             _ = try self.rehover(frame);
             try self.active.resize(self.gpa, self.hovered.items.len);
             @memcpy(self.active.items, self.hovered.items);
@@ -101,6 +120,11 @@ pub fn handle(self: *Input, frame: *const Frame, e: ev.Event, now_ms: i64) Error
         },
         .mouse_up => |b| {
             self.pointer = .{ b.x, b.y };
+            if (self.drag != null) {
+                self.drag = null;
+                fx.redraw = try self.rehover(frame);
+                return fx;
+            }
             _ = try self.rehover(frame);
             fx.redraw = true;
             if (frame.hitTest(b.x, b.y)) |hit| {
@@ -121,6 +145,12 @@ pub fn handle(self: *Input, frame: *const Frame, e: ev.Event, now_ms: i64) Error
             self.active.clearRetainingCapacity();
             self.pressed = null;
         },
+        .mouse_wheel => |w| {
+            self.pointer = .{ w.x, w.y };
+            // Shift turns a vertical wheel sideways.
+            const d: [2]f32 = if (w.mods.shift and w.dx == 0) .{ w.dy, 0 } else .{ w.dx, w.dy };
+            if (frame.hitTest(w.x, w.y)) |hit| fx.redraw = scrollFrom(frame, hit, d);
+        },
         .key_down => |k| {
             if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
         },
@@ -128,6 +158,7 @@ pub fn handle(self: *Input, frame: *const Frame, e: ev.Event, now_ms: i64) Error
             fx.redraw = self.active.items.len > 0 or self.pending_len > 0;
             self.active.clearRetainingCapacity();
             self.pressed = null;
+            self.drag = null;
             self.clearPending();
         },
         else => {},
@@ -254,7 +285,113 @@ fn focusTarget(self: *const Input, frame: *const Frame) ?u32 {
     return 0;
 }
 
-fn keyDown(self: *Input, frame: *const Frame, k: ev.Key, now_ms: i64) bool {
+/// Scrolls the innermost container from `start` up that the user can scroll and that moves
+/// by `d`, as a wheel or key scroll goes to the nearest box that can take it.
+fn scrollFrom(frame: *Frame, start: u32, d: [2]f32) bool {
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (!Frame.isScroller(&el.computed)) continue;
+        const dx = if (userScrolls(el.computed.overflow_x)) d[0] else 0;
+        const dy = if (userScrolls(el.computed.overflow_y)) d[1] else 0;
+        if (frame.scrollOf(el).by(dx, dy)) return true;
+    }
+    return false;
+}
+
+fn userScrolls(o: style.Overflow) bool {
+    return o == .auto or o == .scroll;
+}
+
+/// A press on a scrollbar: on the thumb it starts a drag, elsewhere on the track it pages
+/// toward the pointer. Whether the press was on one.
+fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32) bool {
+    var i = frame.hitTest(x, y) orelse return false;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const h = frame.hits.items[i];
+        if (!Frame.isScroller(&h.el.computed)) continue;
+        const s = frame.scrollOf(h.el);
+        for ([_]u1{ 1, 0 }) |axis| {
+            const bar = s.bar(axis, h.bounds, edges(h.el), h.el.computed.scrollbar) orelse continue;
+            if (!inside(bar.track, x, y)) continue;
+            const at = if (axis == 1) y else x;
+            const start = if (axis == 1) bar.thumb.y else bar.thumb.x;
+            const len = if (axis == 1) bar.thumb.h else bar.thumb.w;
+            if (at >= start and at < start + len) {
+                self.drag = .{ .gid = h.el.gid, .axis = axis, .grab = at - start };
+            } else {
+                const page = @max(1, s.client[axis] * element.Scroll.page_fraction);
+                var d: [2]f32 = .{ 0, 0 };
+                d[axis] = if (at < start) -page else page;
+                _ = s.by(d[0], d[1]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Moves a dragged thumb's container so the thumb follows the pointer.
+fn dragThumb(frame: *Frame, d: Drag, p: [2]f32) bool {
+    for (frame.hits.items) |h| if (h.el.gid == d.gid) {
+        const s = frame.scrollOf(h.el);
+        const bar = s.bar(d.axis, h.bounds, edges(h.el), h.el.computed.scrollbar) orelse return false;
+        if (bar.travel <= 0) return false;
+        const track_start = if (d.axis == 1) bar.track.y else bar.track.x;
+        const along = std.math.clamp(p[d.axis] - d.grab - track_start, 0, bar.travel);
+        var to = s.offset;
+        to[d.axis] = along / bar.travel * s.max[d.axis];
+        const before = s.offset;
+        s.to(to[0], to[1]);
+        return before[0] != s.offset[0] or before[1] != s.offset[1];
+    };
+    return false;
+}
+
+fn edges(el: *const Element) scene.Edges {
+    const b = el.computed.border;
+    return .{ .top = b.top, .right = b.right, .bottom = b.bottom, .left = b.left };
+}
+
+fn inside(b: scene.Bounds, x: f32, y: f32) bool {
+    return x >= b.x and y >= b.y and x < b.x + b.w and y < b.y + b.h;
+}
+
+/// What an unhandled key does: scrolls the container around the focused box, or around the
+/// pointer when nothing is focused, by a line, a page or to an end.
+fn scrollKey(self: *const Input, frame: *Frame, k: ev.Key) bool {
+    if (k.mods.ctrl or k.mods.alt or k.mods.super) return false;
+    const start = if (self.focused != .none)
+        self.focusTarget(frame)
+    else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
+    const from = start orelse return false;
+    const line: f32 = element.Scroll.line_step;
+    const big = std.math.floatMax(f32) / 4;
+    const d: [2]f32 = switch (k.code) {
+        .up => .{ 0, -line },
+        .down => .{ 0, line },
+        .left => .{ -line, 0 },
+        .right => .{ line, 0 },
+        .page_up => .{ 0, -pageOf(frame, from) },
+        .page_down => .{ 0, pageOf(frame, from) },
+        .home => .{ 0, -big },
+        .end => .{ 0, big },
+        else => if (k.code == ev.KeyCode.char(' ')) .{ 0, if (k.mods.shift) -pageOf(frame, from) else pageOf(frame, from) } else return false,
+    };
+    return scrollFrom(frame, from, d);
+}
+
+/// A page for the nearest scroll container from `start`.
+fn pageOf(frame: *Frame, start: u32) f32 {
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (Frame.isScroller(&el.computed) and frame.scrollOf(el).max[1] > 0) return @max(1, frame.scrollOf(el).client[1] * element.Scroll.page_fraction);
+    }
+    return 0;
+}
+
+fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     const target = self.focusTarget(frame) orelse return false;
     var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
     var ran = false;
@@ -279,7 +416,8 @@ fn keyDown(self: *Input, frame: *const Frame, k: ev.Key, now_ms: i64) bool {
         };
     }
     std.mem.reverse([]const u8, buf[0..n]);
-    return self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms) or ran;
+    if (self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms)) return true;
+    return self.scrollKey(frame, k) or ran;
 }
 
 fn keystroke(self: *Input, frame: *const Frame, path: []const []const u8, ks: Keystroke, now_ms: i64) bool {
@@ -350,6 +488,7 @@ const testing = std.testing;
 const scene = @import("scene");
 const text = @import("text");
 const ui = element.ui;
+const Scroll = element.Scroll;
 
 const Save = struct {};
 const Hint = struct {};
@@ -511,4 +650,117 @@ test "pointer, focus, keys and actions follow the painted tree" {
     try testing.expect(input.tick(&h.frame, 3000).redraw);
     try testing.expectEqual(1, h.probe.hints);
     try testing.expectEqual(null, input.deadline());
+}
+
+const Scroller = struct {
+    arena: std.heap.ArenaAllocator,
+    fonts: text.Fonts,
+    texts: text.Cache = .{},
+    theme: style.Theme = .{},
+    frame: Frame,
+    sc: scene.Scene = .{},
+    first: *const Element = undefined,
+    fixed: *const Element = undefined,
+
+    fn render(h: *Scroller, input: *Input) !void {
+        _ = h.arena.reset(.retain_capacity);
+        var b: ui.Build = .{ .arena = h.arena.allocator() };
+        const box = ui.div(&b, .{ .style = .{ .width = .px(200), .height = .px(100), .overflow_y = .auto } });
+        for (0..10) |i| {
+            const row = ui.div(&b, .{ .style = .{ .height = .px(40) } });
+            if (i == 0) h.first = row;
+            _ = box.child(row);
+        }
+        const fixed = ui.div(&b, .{ .style = .{ .position = .fixed, .inset = .{ .left = .px(300), .top = .zero }, .width = .px(10), .height = .px(10) } });
+        h.fixed = fixed;
+        _ = box.child(fixed);
+        const root = ui.div(&b, .{}).child(box);
+        try testing.expect(!b.failed);
+        const env: Frame.Env = .{
+            .gpa = testing.allocator,
+            .arena = h.arena.allocator(),
+            .theme = &h.theme,
+            .fonts = &h.fonts,
+            .texts = &h.texts,
+            .default_family = undefined,
+            .viewport = .{ 400, 300 },
+            .states = input.states(),
+        };
+        try h.frame.layoutTree(root, &env);
+        h.sc.clear();
+        try h.frame.paint(root, &env, &h.sc, undefined);
+    }
+
+    fn deinit(h: *Scroller) void {
+        h.sc.deinit(testing.allocator);
+        h.frame.deinit();
+        h.texts.deinit(testing.allocator);
+        h.fonts.deinit();
+        h.arena.deinit();
+    }
+
+    fn state(h: *Scroller) Scroll {
+        var it = h.frame.scrolls.valueIterator();
+        return it.next().?.scroll;
+    }
+
+    fn offset(h: *Scroller) f32 {
+        return h.state().offset[1];
+    }
+};
+
+fn wheel(x: f32, y: f32, dy: f32) ev.Event {
+    return .{ .mouse_wheel = .{ .window = 1, .x = x, .y = y, .dx = 0, .dy = dy, .mods = .{} } };
+}
+
+test "scrolling by wheel, keys, thumb and track" {
+    const gpa = testing.allocator;
+    var keymap: Keymap = .init(gpa);
+    defer keymap.deinit();
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+    var h: Scroller = .{ .arena = .init(gpa), .fonts = try text.Fonts.init(gpa), .frame = .init(gpa) };
+    defer h.deinit();
+    try h.render(&input);
+
+    // 400 px of rows in 100: a vertical bar, whose gutter narrows the rows.
+    const s = h.state();
+    try testing.expectEqual([2]bool{ false, true }, s.bars);
+    try testing.expectEqual([2]f32{ 190, 100 }, s.client);
+    try testing.expectEqual([2]f32{ 0, 300 }, s.max);
+    try testing.expectEqual(@as(f32, 190), h.first.bounds.w);
+
+    // The wheel scrolls the content under the pointer, within its extent.
+    try testing.expect((try input.handle(&h.frame, wheel(50, 50, 120), 0)).redraw);
+    try h.render(&input);
+    try testing.expectEqual(@as(f32, 120), h.offset());
+    try testing.expectEqual(@as(f32, -120), h.first.bounds.y);
+    try testing.expectEqual(@as(f32, 0), h.fixed.bounds.y);
+    _ = try input.handle(&h.frame, wheel(50, 50, 1000), 0);
+    try testing.expectEqual(@as(f32, 300), h.offset());
+    try testing.expect(!(try input.handle(&h.frame, wheel(300, 200, 120), 0)).redraw);
+
+    // Keys scroll what is under the pointer when nothing has focus.
+    _ = try input.handle(&h.frame, press(.home, .{}), 0);
+    try testing.expectEqual(@as(f32, 300), h.offset());
+    _ = try input.handle(&h.frame, move(50, 50), 0);
+    _ = try input.handle(&h.frame, press(.home, .{}), 0);
+    try testing.expectEqual(@as(f32, 0), h.offset());
+    _ = try input.handle(&h.frame, press(.page_down, .{}), 0);
+    try testing.expectEqual(@as(f32, 87.5), h.offset());
+    _ = try input.handle(&h.frame, press(.down, .{}), 0);
+    try testing.expectEqual(@as(f32, 127.5), h.offset());
+
+    // The thumb (25 px of 100, 75 to travel) follows a drag; the track pages toward a press.
+    _ = try input.handle(&h.frame, press(.home, .{}), 0);
+    try h.render(&input);
+    _ = try input.handle(&h.frame, button(true, 195, 5), 0);
+    _ = try input.handle(&h.frame, move(195, 42.5), 0);
+    try testing.expectEqual(@as(f32, 150), h.offset());
+    _ = try input.handle(&h.frame, button(false, 195, 42.5), 0);
+    try testing.expect(input.drag == null);
+    try h.render(&input);
+    _ = try input.handle(&h.frame, button(true, 195, 90), 0);
+    _ = try input.handle(&h.frame, button(false, 195, 90), 0);
+    try testing.expectEqual(@as(f32, 237.5), h.offset());
 }

@@ -343,7 +343,31 @@ pub const GridAutoFlow = enum { row, column };
 
 pub const Display = enum { block, inline_block, flex, inline_flex, grid, inline_grid, none };
 pub const Position = enum { static, relative, absolute, fixed, sticky };
-pub const Overflow = enum { visible, hidden, clip, auto, scroll };
+pub const Overflow = enum {
+    visible,
+    hidden,
+    clip,
+    auto,
+    scroll,
+
+    /// Whether the box scrolls on this axis: by the user for `auto` and `scroll`, by the app
+    /// for `hidden`.
+    pub fn scrolls(o: Overflow) bool {
+        return o == .hidden or o == .auto or o == .scroll;
+    }
+};
+
+/// A classic scrollbar, as `::-webkit-scrollbar` styles one: a gutter beside the content
+/// with a track, and a thumb inset from the gutter's sides as a transparent border with
+/// `background-clip: padding-box` does, rounded.
+pub const Scrollbar = struct {
+    /// The gutter's thickness.
+    size: f32 = 10,
+    track: ColorRef = .transparent,
+    thumb: ColorRef = .of(.{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 0.5 }),
+    thumb_inset: f32 = 0,
+    thumb_radius: f32 = 0,
+};
 pub const FlexDirection = enum { row, row_reverse, column, column_reverse };
 pub const FlexWrap = enum { nowrap, wrap, wrap_reverse };
 /// `align-*` and `justify-items/self`; `auto` defers to the container, `normal` is stretch.

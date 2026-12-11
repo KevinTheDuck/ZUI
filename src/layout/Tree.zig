@@ -58,7 +58,8 @@ const Node = struct {
     first: u32 = 0,
     count: u32 = 0,
     rect: Rect = .{},
-    /// The extent of the content from the padding box's origin, for scrolling.
+    /// The extent of the content from the padding box's origin, padding included, for scrolling;
+/// at least the padding box.
     content: [2]f32 = .{ 0, 0 },
     /// The first baseline from the border box's top, once placed; null for a box without one.
     baseline: ?f32 = null,
@@ -170,8 +171,8 @@ fn paddingBorder(s: *const Computed, cb_width: ?f32) [4]f32 {
     const w = cb_width orelse 0;
     return .{
         s.padding.top.of(w) + s.border.top,
-        s.padding.right.of(w) + s.border.right,
-        s.padding.bottom.of(w) + s.border.bottom,
+        s.padding.right.of(w) + s.border.right + s.gutter[0],
+        s.padding.bottom.of(w) + s.border.bottom + s.gutter[1],
         s.padding.left.of(w) + s.border.left,
     };
 }
@@ -326,10 +327,11 @@ fn setContent(t: *Tree, id: NodeId, pb: [4]f32, size: [2]f32) void {
         reach[0] = @max(reach[0], c.rect.x + c.rect.w - s.border.left);
         reach[1] = @max(reach[1], c.rect.y + c.rect.h - s.border.top);
     }
-    const inner: [2]f32 = .{ size[0] - s.border.left - s.border.right, size[1] - s.border.top - s.border.bottom };
+    const end: [2]f32 = .{ s.border.right + s.gutter[0], s.border.bottom + s.gutter[1] };
+    const inner: [2]f32 = .{ size[0] - s.border.left - end[0], size[1] - s.border.top - end[1] };
     t.nodes.items[id].content = .{
-        @max(inner[0], reach[0] + pb[right] - s.border.right),
-        @max(inner[1], reach[1] + pb[bottom] - s.border.bottom),
+        @max(inner[0], reach[0] + pb[right] - end[0]),
+        @max(inner[1], reach[1] + pb[bottom] - end[1]),
     };
 }
 
@@ -1196,8 +1198,8 @@ fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Rect, viewport: Rect,
     const own_cb: Rect = if (s.position != .static or is_root) .{
         .x = origin[0] + s.border.left,
         .y = origin[1] + s.border.top,
-        .w = t.nodes.items[id].rect.w - s.border.left - s.border.right,
-        .h = t.nodes.items[id].rect.h - s.border.top - s.border.bottom,
+        .w = t.nodes.items[id].rect.w - s.border.left - s.border.right - s.gutter[0],
+        .h = t.nodes.items[id].rect.h - s.border.top - s.border.bottom - s.gutter[1],
     } else cb;
     const pb = paddingBorder(s, cb.w);
     for (t.childrenOf(id)) |child| {

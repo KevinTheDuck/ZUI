@@ -203,6 +203,9 @@ pub const Style = struct {
   in cascade order; the app calls it when the attributes change and passes the result as a
   class.
 - `@media` width and height conditions on plain class rules become the class's `media`.
+- `.x ::-webkit-scrollbar` and its `-thumb` and `-track` parts become class `x`'s inherited
+  `scrollbar`: the gutter's width, the colors, the thumb's radius, and the inset its
+  transparent border gives with `background-clip: padding-box`.
 - A report of every rule or declaration it did not translate, with file and line: other
   descendant and sibling selectors, pseudo-elements, other pseudo-classes, other `@media`,
   `@keyframes` and `animation` (until M4), `url()` images other than SVG data URLs, `min()`
@@ -242,7 +245,10 @@ CSS semantics, Taffy's algorithms, in Zig:
 - **Baselines**: text reports its first baseline, containers take their first item's, and
   flex rows align `baseline` items by it.
 - **Text measurement** callback with caching by (text id, style, available width).
-- **Scroll containers** lay out content unconstrained on the scroll axis.
+- **Scroll containers** (`overflow` `auto`, `scroll` or `hidden`) report how far their content
+  reaches, end padding included. A showing scrollbar's gutter counts as border: the frame
+  keeps room for the bars that showed last frame and lays out again when the content now
+  needs others, as Chromium does when a scrollbar appears.
 - **Container queries**: an element may declare breakpoints on its own width; prepaint compares
   the new width with last frame's and re-renders the owning view if a breakpoint was crossed.
 
@@ -481,7 +487,22 @@ takes platform events against the frame last painted:
   `deadline`, `pendingKeys` for a hint). Actions are values of any type, and they bubble to
   the first element with an `ActionHandler` for that type.
 
-Scroll, window regions and a capture phase come later.
+- Scrolling: the wheel (120 px a notch, as Chromium on Linux and Windows; Shift turns it
+  sideways) and keys left unhandled (arrows 40 px, Page Up/Down and Space seven eighths of
+  the box, Home and End) go to the innermost container that can move that way, from the
+  pointer for the wheel and from the focused box, or else the pointer, for keys. A press on a
+  thumb drags it, and a press elsewhere on the track pages toward the pointer.
+
+Scroll state lives in the frame per container, by global id, or in a `Scroll` the view owns
+and passes as `.scroll = &self.list` to scroll from code. Placing the tree moves a
+container's content by its offset, snapped to device pixels, so paint, hit testing and text
+positions follow without transforms; fixed boxes inside take the offset back. Content is
+clipped to the padding box beside the gutters, and the bars paint over it: the track, then
+the thumb inset from its part and rounded, as `::-webkit-scrollbar` styles it. `scrollbar`
+is an inherited style, so a rule on the app's root reaches every container.
+
+Smooth wheel animation, touchpad momentum, scrolling focus into view, window regions and a
+capture phase come later.
 
 ## 10. Platform layer
 

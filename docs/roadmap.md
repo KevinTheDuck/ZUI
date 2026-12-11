@@ -160,8 +160,13 @@ densities and radii switching live.
   rail switch live from keys and clicks, and match Chromium within 0.1% of pixels; the three
   packs with grain textures draw them as tiled SVG images (`url()` data URLs, which csszig
   parses into `zui.Svg`).
-- Next: scroll and window regions, inspector and Tracy zones; stores, `watch` and props for
-  views.
+  Scrolling: containers keep their offsets across frames (or in a view's own `Scroll`),
+  reserve classic scrollbar gutters and lay out again when bars appear, and scroll by wheel,
+  keys, thumb drags and track presses; the bars are styled from B2Course's
+  `::-webkit-scrollbar` rules. The shell's Library scrolled to any offset matches Chromium
+  within 0.06%.
+- Next: window regions, inspector and Tracy zones; smooth scrolling and focus into view;
+  stores, `watch` and props for views.
 
 ## M4 · Animation
 

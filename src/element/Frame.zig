@@ -11,6 +11,7 @@ const style = @import("style");
 const layout = @import("layout");
 const Element = @import("Element.zig");
 const paint_box = @import("paint.zig");
+const Scroll = @import("Scroll.zig");
 const Scene = scene.Scene;
 
 const Frame = @This();
@@ -20,6 +21,14 @@ tree: layout.Tree,
 /// The painted boxes, in paint order: the last one containing a point is on top.
 hits: std.ArrayList(Hit) = .empty,
 next_order: u32 = 0,
+/// Scroll positions of the containers without a handle of their own, by global id; dropped
+/// when a layout no longer has the container.
+scrolls: std.AutoHashMapUnmanaged(u64, Kept) = .empty,
+/// This frame's scroll containers, in tree order.
+scrollers: std.ArrayList(*Element) = .empty,
+layouts: u32 = 0,
+
+const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
 
 pub const Hit = struct {
     el: *const Element,
@@ -86,17 +95,88 @@ pub fn init(gpa: std.mem.Allocator) Frame {
 
 pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
+    self.scrolls.deinit(self.gpa);
+    self.scrollers.deinit(self.gpa);
     self.tree.deinit();
 }
 
 /// Styles and lays out the tree under `root`, which fills the viewport.
 pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.hits.clearRetainingCapacity();
+    self.scrollers.clearRetainingCapacity();
     self.next_order = 0;
+    self.layouts +%= 1;
     self.tree.reset();
     _ = try self.styleTree(root, null, 0, env);
     try self.tree.compute(root.node, env.viewport);
-    self.place(root, .{ 0, 0 });
+    // Room was kept for the bars that showed last frame; when the content now needs others,
+    // lay out again with those, as Chromium does when a scrollbar appears.
+    var passes: u8 = 0;
+    while (passes < 3 and self.updateBars()) : (passes += 1) try self.tree.compute(root.node, env.viewport);
+    for (self.scrollers.items) |el| {
+        const s = self.scrollOf(el);
+        const r = self.tree.rect(el.node);
+        const c = &el.computed;
+        s.client = .{
+            @max(0, r.w - c.border.left - c.border.right - c.gutter[0]),
+            @max(0, r.h - c.border.top - c.border.bottom - c.gutter[1]),
+        };
+        const content = self.tree.contentSize(el.node);
+        s.max = .{
+            if (c.overflow_x.scrolls()) @max(0, content[0] - s.client[0]) else 0,
+            if (c.overflow_y.scrolls()) @max(0, content[1] - s.client[1]) else 0,
+        };
+        s.clamp();
+    }
+    var it = self.scrolls.iterator();
+    while (it.next()) |e| if (e.value_ptr.seen != self.layouts) {
+        self.scrolls.removeByPtr(e.key_ptr);
+        it = self.scrolls.iterator();
+    };
+    self.place(root, .{ 0, 0 }, .{ 0, 0 }, env.scale);
+}
+
+/// The scroll state of a scroll container laid out this frame.
+pub fn scrollOf(self: *Frame, el: *const Element) *Scroll {
+    if (el.scroll) |s| return s;
+    return &self.scrolls.getPtr(el.gid).?.scroll;
+}
+
+pub fn isScroller(c: *const style.Computed) bool {
+    return c.display != .none and (c.overflow_x.scrolls() or c.overflow_y.scrolls());
+}
+
+/// Which bars each container needs for the layout just made; whether any changed.
+fn updateBars(self: *Frame) bool {
+    var changed = false;
+    for (self.scrollers.items) |el| {
+        const s = self.scrollOf(el);
+        const c = &el.computed;
+        const r = self.tree.rect(el.node);
+        const content = self.tree.contentSize(el.node);
+        const client: [2]f32 = .{
+            r.w - c.border.left - c.border.right - c.gutter[0],
+            r.h - c.border.top - c.border.bottom - c.gutter[1],
+        };
+        var want: [2]bool = undefined;
+        for (0..2) |i| {
+            const o = if (i == 0) c.overflow_x else c.overflow_y;
+            // Half a pixel of slack, as layout rounds.
+            want[i] = o == .scroll or (o == .auto and content[i] > client[i] + 0.5);
+        }
+        if (want[0] != s.bars[0] or want[1] != s.bars[1]) {
+            s.bars = want;
+            setGutter(el, s);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+/// The vertical bar takes room on the right, the horizontal one at the bottom.
+fn setGutter(el: *Element, s: *const Scroll) void {
+    const size = el.computed.scrollbar.size;
+    el.computed.gutter = .{ if (s.bars[1]) size else 0, if (s.bars[0]) size else 0 };
 }
 
 fn mix(a: u64, b: u64) u64 {
@@ -127,6 +207,15 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
         if (el.computed.width.auto) el.computed.width = .{ .px = el.icon_size };
         if (el.computed.height.auto) el.computed.height = .{ .px = el.icon_size };
     }
+    if (isScroller(&el.computed)) {
+        if (el.scroll == null) {
+            const e = try self.scrolls.getOrPut(self.gpa, el.gid);
+            if (!e.found_existing) e.value_ptr.* = .{};
+            e.value_ptr.seen = self.layouts;
+        }
+        setGutter(el, self.scrollOf(el));
+        try self.scrollers.append(self.gpa, el);
+    }
     el.lines = null;
     var measure: ?layout.Measure = null;
     if (el.kind == .text) {
@@ -150,11 +239,23 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     return el.node;
 }
 
-fn place(self: *Frame, el: *Element, origin: [2]f32) void {
+/// Makes bounds absolute. A scroll container moves its content by its offset, snapped to
+/// device pixels; `scrolled` is the sum of the containers' offsets so far, which a fixed box
+/// takes back.
+fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, scale: f32) void {
     const r = self.tree.rect(el.node);
     el.bounds = .{ .x = origin[0] + r.x, .y = origin[1] + r.y, .w = r.w, .h = r.h };
+    if (el.computed.position == .fixed) {
+        el.bounds.x += scrolled[0];
+        el.bounds.y += scrolled[1];
+    }
+    var off: [2]f32 = .{ 0, 0 };
+    if (isScroller(&el.computed)) {
+        const o = self.scrollOf(el).offset;
+        off = .{ @round(o[0] * scale) / scale, @round(o[1] * scale) / scale };
+    }
     var it = el.iterator();
-    while (it.next()) |c| self.place(c, .{ el.bounds.x, el.bounds.y });
+    while (it.next()) |c| self.place(c, .{ el.bounds.x - off[0], el.bounds.y - off[1] }, .{ scrolled[0] + off[0], scrolled[1] + off[1] }, scale);
 }
 
 const TextMeasure = struct {
@@ -300,9 +401,13 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
 
     const clips = c.overflow_x != .visible or c.overflow_y != .visible;
     if (clips) {
-        const border = paint_box.borderWidths(c, env.scale);
-        const inner: scene.Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = b.w - border.left - border.right, .h = b.h - border.top - border.bottom };
-        try sc.pushClip(gpa, inner, paint_box.radii(c, b.w, b.h).fit(b.w, b.h).inner(border));
+        // Content shows in the padding box, beside the scrollbars.
+        var border = paint_box.borderWidths(c, env.scale);
+        const radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h).inner(border);
+        border.right += c.gutter[0];
+        border.bottom += c.gutter[1];
+        const inner: scene.Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = @max(0, b.w - border.left - border.right), .h = @max(0, b.h - border.top - border.bottom) };
+        try sc.pushClip(gpa, inner, radii);
         const window = here.transform.mapBounds(inner);
         here.clip = if (at.clip) |outer| intersect(outer, window) else window;
     }
@@ -321,8 +426,26 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     }.lt);
     for (order) |child| try self.paintElement(child, env, sc, atlas, here);
     if (clips) sc.popClip();
+    if (isScroller(c)) try self.paintBars(el, sc, gpa, b, env.scale);
     try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
+}
+
+/// A container's scrollbars: the track, then the thumb inset from its part and rounded.
+fn paintBars(self: *Frame, el: *const Element, sc: *Scene, gpa: std.mem.Allocator, b: scene.Bounds, scale: f32) !void {
+    const s = self.scrollOf(el);
+    const sb = el.computed.scrollbar;
+    const border = paint_box.borderWidths(&el.computed, scale);
+    for ([_]u1{ 1, 0 }) |axis| {
+        const bar = s.bar(axis, b, border, sb) orelse continue;
+        if (sb.track.a > 0) try sc.addQuad(gpa, bar.track, .{ .background = sb.track });
+        if (sb.thumb.a <= 0) continue;
+        const k = sb.thumb_inset;
+        const t: scene.Bounds = .{ .x = bar.thumb.x + k, .y = bar.thumb.y + k, .w = bar.thumb.w - 2 * k, .h = bar.thumb.h - 2 * k };
+        if (t.w <= 0 or t.h <= 0) continue;
+        const r = @max(0, sb.thumb_radius - k);
+        try sc.addQuad(gpa, t, .{ .background = sb.thumb, .corner_radii = (scene.Corners{ .top_left = r, .top_right = r, .bottom_right = r, .bottom_left = r }).fit(t.w, t.h) });
+    }
 }
 
 fn intersect(a: scene.Bounds, b: scene.Bounds) scene.Bounds {

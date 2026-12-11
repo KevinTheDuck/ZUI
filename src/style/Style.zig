@@ -50,6 +50,8 @@ grid_auto_rows: ?[]const v.Track = null,
 overflow: ?v.Overflow = null,
 overflow_x: ?v.Overflow = null,
 overflow_y: ?v.Overflow = null,
+/// Inherited: every scroll container inside draws its bars so.
+scrollbar: ?v.Scrollbar = null,
 
 background: ?[]const v.Paint = null,
 /// `background-size` and `background-position`, per layer (repeating, as CSS lists do): each

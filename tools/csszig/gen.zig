@@ -214,6 +214,9 @@ const Selector = union(enum) {
     class: struct { name: []const u8, state: State },
     /// A class under the root with these attributes.
     rooted: struct { attrs: []const Attr, name: []const u8 },
+    /// `.x ::-webkit-scrollbar` and its `-thumb` and `-track` parts: the scrollbars of the
+    /// scroll containers in `.x`, which the class's inherited `scrollbar` gives them.
+    scrollbar: struct { name: []const u8, part: []const u8 },
     other: []const u8,
 };
 
@@ -222,6 +225,15 @@ fn classify(g: *Gen, sel: []const u8) error{OutOfMemory}!Selector {
     if (std.mem.indexOfScalar(u8, sel, ' ')) |sp| {
         const head = sel[0..sp];
         const tail = std.mem.trim(u8, sel[sp + 1 ..], " ");
+        const bar = "::-webkit-scrollbar";
+        if (std.mem.startsWith(u8, tail, bar)) {
+            const name = switch (try g.classify(head)) {
+                .root => g.root,
+                .class => |c| if (c.state == .base) c.name else return .{ .other = "scrollbar of a class in a state" },
+                else => return .{ .other = "scrollbar of a selector other than a class" },
+            };
+            return .{ .scrollbar = .{ .name = name, .part = tail[bar.len..] } };
+        }
         if (std.mem.indexOfAny(u8, tail, " >+~") == null) {
             const h = try g.classify(head);
             const t = try g.classify(tail);
@@ -327,6 +339,11 @@ fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8, media: ?[
             } else entry.value_ptr.states.getPtr(state);
             try g.translate(file, sel, rule, fields);
         },
+        .scrollbar => |sb| {
+            const entry = try g.classes.getOrPut(g.arena, sb.name);
+            if (!entry.found_existing) entry.value_ptr.* = .{};
+            try g.scrollbar(file, sel, rule, sb.part, entry.value_ptr.states.getPtr(.base));
+        },
         .rooted => |r| {
             const entry = try g.rooted.getOrPut(g.arena, r.name);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
@@ -341,6 +358,56 @@ fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8, media: ?[
             try g.translate(file, sel, rule, &same.fields);
         },
     }
+}
+
+/// A scrollbar part's declarations as the class's `scrollbar` fields. The thumb's transparent
+/// border insets it when its background is clipped to the padding box.
+fn scrollbar(g: *Gen, file: []const u8, sel: []const u8, rule: css.Rule, part: []const u8, fields: *Fields) error{OutOfMemory}!void {
+    const eql = std.mem.eql;
+    var inset: ?[]const u8 = null;
+    var padding_clip = false;
+    for (rule.decls) |d| {
+        var cx = g.ctx();
+        const done: bool = blk: {
+            const v = values.parse(g.arena, d.value) catch break :blk false;
+            const single = v.len == 1 and v[0].len == 1;
+            if (part.len == 0 and (eql(u8, d.name, "width") or eql(u8, d.name, "height")) and single) {
+                const px = values.px(&cx, v[0][0]) catch break :blk false;
+                try fields.put(g.arena, "scrollbar.size", try std.fmt.allocPrint(g.arena, "{d}", .{px}));
+                break :blk true;
+            }
+            const color_part = eql(u8, part, "-thumb") or eql(u8, part, "-track");
+            if (color_part and (eql(u8, d.name, "background") or eql(u8, d.name, "background-color")) and single) {
+                const c = values.colorRef(&cx, v[0][0]) catch break :blk false;
+                try fields.put(g.arena, if (eql(u8, part, "-thumb")) "scrollbar.thumb" else "scrollbar.track", c);
+                break :blk true;
+            }
+            if (!eql(u8, part, "-thumb")) break :blk false;
+            if (eql(u8, d.name, "border-radius") and single) {
+                const px = values.px(&cx, v[0][0]) catch break :blk false;
+                try fields.put(g.arena, "scrollbar.thumb_radius", try std.fmt.allocPrint(g.arena, "{d}", .{px}));
+                break :blk true;
+            }
+            if (eql(u8, d.name, "border") and v.len == 1 and v[0].len == 3) {
+                const n = v[0];
+                if (n[2] != .ident or !eql(u8, n[2].ident, "transparent")) break :blk false;
+                const px = values.px(&cx, n[0]) catch break :blk false;
+                inset = try std.fmt.allocPrint(g.arena, "{d}", .{px});
+                break :blk true;
+            }
+            if (eql(u8, d.name, "background-clip") and single and v[0][0] == .ident) {
+                padding_clip = eql(u8, v[0][0].ident, "padding-box");
+                break :blk true;
+            }
+            break :blk false;
+        };
+        if (done) {
+            g.translated += 1;
+        } else {
+            try g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s} {{ {s}: {s} }}", .{ sel, d.name, d.value }), "scrollbar declaration");
+        }
+    }
+    if (inset) |i| if (padding_clip) try fields.put(g.arena, "scrollbar.thumb_inset", i);
 }
 
 fn sameAttrs(a: []const Attr, b: []const Attr) bool {
@@ -1152,4 +1219,21 @@ test "media conditions" {
     try std.testing.expectEqualStrings(".min_width = 600, .max_height = 900", (try mediaCondition(a, "@media (min-width: 600px) and (max-height: 900px)")).?);
     try std.testing.expectEqual(null, try mediaCondition(a, "@media (prefers-reduced-motion: reduce)"));
     try std.testing.expectEqual(null, try mediaCondition(a, "@supports (display: grid)"));
+}
+
+test "scrollbar parts become the class's scrollbar" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "t.css",
+        \\.app ::-webkit-scrollbar { width: 10px; height: 10px; }
+        \\.app ::-webkit-scrollbar-thumb { background: #333; border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+        \\.app ::-webkit-scrollbar-track { background: transparent; }
+    );
+    try g.addSheet(sheet);
+    const f = g.classes.get("app").?.states.get(.base);
+    try std.testing.expectEqualStrings("10", f.get("scrollbar.size").?);
+    try std.testing.expectEqualStrings("3", f.get("scrollbar.thumb_inset").?);
+    try std.testing.expectEqualStrings("10", f.get("scrollbar.thumb_radius").?);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
 }

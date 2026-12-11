@@ -135,6 +135,22 @@ fn translate(e: *const c.SDL_Event) ?Event {
             };
             break :blk if (e.type == c.SDL_EVENT_MOUSE_BUTTON_DOWN) .{ .mouse_down = ev } else .{ .mouse_up = ev };
         },
+        c.SDL_EVENT_MOUSE_WHEEL => blk: {
+            const w = e.wheel;
+            const p = logical(w.windowID, w.mouse_x, w.mouse_y);
+            const flip: f32 = if (w.direction == c.SDL_MOUSEWHEEL_FLIPPED) -1 else 1;
+            // A notch scrolls 120 px, as Chromium does on Linux and Windows; SDL reports
+            // touchpads in fractions of a notch.
+            const step: f32 = 120;
+            break :blk .{ .mouse_wheel = .{
+                .window = w.windowID,
+                .x = p[0],
+                .y = p[1],
+                .dx = w.x * flip * step,
+                .dy = -w.y * flip * step,
+                .mods = mods(c.SDL_GetModState()),
+            } };
+        },
         c.SDL_EVENT_KEY_DOWN => .{ .key_down = .{
             .window = e.key.windowID,
             .code = @fromBackingInt(@intCast(e.key.key)),

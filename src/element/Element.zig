@@ -7,6 +7,7 @@ const layout = @import("layout");
 const scene = @import("scene");
 const text_mod = @import("text");
 const events = @import("events.zig");
+const Scroll = @import("Scroll.zig");
 
 const Element = @This();
 
@@ -27,6 +28,9 @@ view: u64 = 0,
 resolved: ?*Element = null,
 /// Makes the element focusable, under this name: `.focus = .of("search")`.
 focus: Key = .none,
+/// For a scroll container: a position the view keeps, to scroll from code. Without one the
+/// frame keeps it.
+scroll: ?*Scroll = null,
 /// The name bindings refer to in this subtree: `Studio`, `Editor`.
 key_context: ?[]const u8 = null,
 on_click: ?events.Handler(events.MouseEvent) = null,

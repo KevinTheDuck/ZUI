@@ -201,6 +201,10 @@ const packs = {
 const still = document.createElement('style');
 still.textContent = '*, *::before, *::after { transition: none !important; }';
 document.head.append(still);
+// The page at rest: entrance animations end at once, so the screenshot never catches one.
+const rest = document.createElement('style');
+rest.textContent = '*, *::before, *::after { animation-duration: 0s !important; animation-delay: 0s !important; }';
+document.head.append(rest);
 const app = document.querySelector('.app');
 for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
   const [k, v] = kv.split('=');
@@ -219,8 +223,23 @@ for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
     document.querySelector('.tb-rail-btn').classList.add('show');
   }
 }
+for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
+  const [k, v] = kv.split('=');
+  if (k === 'fill') {
+    const box = document.querySelector('.lib-list .empty');
+    for (let i = 0; i < +v; i++) box.parentNode.append(box.cloneNode(true));
+  }
+}
 document.body.offsetHeight;
 still.remove();
+// Scrolled once the fonts are in: scroll anchoring would otherwise move the offset when the
+// text above changes height.
+document.fonts.ready.then(() => {
+  for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
+    const [k, v] = kv.split('=');
+    if (k === 'scroll') document.querySelector('.content').scrollTop = +v;
+  }
+});
 </script>
 </body>
 </html>

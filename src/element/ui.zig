@@ -7,6 +7,7 @@ const style = @import("style");
 const scene = @import("scene");
 const Element = @import("Element.zig");
 const events = @import("events.zig");
+const Scroll = @import("Scroll.zig");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
 pub const Build = struct {
@@ -24,6 +25,8 @@ pub const Options = struct {
     /// Disabled elements still hover, but take no focus and run no handlers.
     disabled: bool = false,
     focus: Element.Key = .none,
+    /// A position the view keeps for this scroll container, to scroll from code.
+    scroll: ?*Scroll = null,
     key_context: ?[]const u8 = null,
     on_click: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
@@ -69,6 +72,7 @@ fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
         .selected = opts.selected,
         .disabled = opts.disabled,
         .focus = opts.focus,
+        .scroll = opts.scroll,
         .key_context = opts.key_context,
         .on_click = opts.on_click,
         .on_mouse_down = opts.on_mouse_down,
