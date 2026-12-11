@@ -529,8 +529,16 @@ time (`Env.now_ms`, the latest time the window's events and ticks brought), and
 swapchain's vsync. A window the pointer enters reports where, so the box under a pointer
 that has not moved yet takes key scrolls.
 
-Touchpad momentum, scrolling the viewport itself (B2Course's narrow layout scrolls the
-document), scrolling focus into view and a capture phase come later.
+The viewport scrolls too, as Chromium scrolls a document. A root with an auto height grows
+to its content (at least the window's height), and where it overflows the window along an
+axis on which its `overflow` is `visible`, `Frame.viewport` scrolls it, with Chromium's
+default Linux bars: 15 px, a 9 px round thumb between 18 px arrow buttons, the arrows'
+triangles placed and stepped as `NativeThemeFluent` draws them in device pixels. The bars
+lie over the window's edge and take no hits for the page. The wheel and keys fall back to
+the viewport when no container under the pointer or focus can move, a press on its arrows
+steps a line, and its thumb and track drag and page like any other.
+
+Touchpad momentum, scrolling focus into view and a capture phase come later.
 
 ## 10. Platform layer
 

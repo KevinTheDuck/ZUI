@@ -188,6 +188,8 @@ const Shell = struct {
     /// Copies of the empty-state box after the first, to give the page something to scroll.
     fill: u32 = 0,
     content_scroll: zui.element.Scroll = .{},
+    /// Where the page itself starts scrolled, on windows narrow enough that it scrolls.
+    page_scroll: f32 = 0,
     /// Draws minimize, maximize and close: the window has no system title bar.
     controls: bool = true,
     maximized: bool = false,
@@ -432,6 +434,8 @@ fn setOptions(shell: *Shell, spec: []const u8) !void {
             shell.fill = try std.fmt.parseInt(u32, v, 10);
         } else if (std.mem.eql(u8, k, "scroll")) {
             shell.content_scroll.offset[1] = try std.fmt.parseFloat(f32, v);
+        } else if (std.mem.eql(u8, k, "page")) {
+            shell.page_scroll = try std.fmt.parseFloat(f32, v);
         } else return error.BadOption;
     }
 }
@@ -552,6 +556,7 @@ pub fn main(init: std.process.Init) !void {
         defer renderer.deinit();
         var window: zui.app.Window = .init(app, shell_view, .{ @floatFromInt(size[0]), @floatFromInt(size[1]) }, scale);
         defer window.deinit();
+        window.frame.viewport.offset[1] = shell.page_scroll;
         _ = try window.draw(renderer.atlas());
         try drive(&window, renderer.atlas(), keys, clicks);
         if (window.needsFrame()) _ = try window.draw(renderer.atlas());

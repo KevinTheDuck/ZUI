@@ -156,7 +156,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.pointer = .{ w.x, w.y };
             // Shift turns a vertical wheel sideways.
             const d: [2]f32 = if (w.mods.shift and w.dx == 0) .{ w.dy, 0 } else .{ w.dx, w.dy };
-            if (frame.hitTest(w.x, w.y)) |hit| fx.redraw = self.scrollFrom(frame, hit, d, .wheel, now_ms);
+            fx.redraw = if (frame.hitTest(w.x, w.y)) |hit|
+                self.scrollFrom(frame, hit, d, .wheel, now_ms)
+            else
+                self.scrollBy(&frame.viewport, d, .wheel, now_ms);
         },
         .key_down => |k| {
             if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
@@ -320,7 +323,8 @@ fn scrollFrom(self: *const Input, frame: *Frame, start: u32, d: [2]f32, kind: el
         const dy = if (userScrolls(el.computed.overflow_y)) d[1] else 0;
         if (self.scrollBy(frame.scrollOf(el), .{ dx, dy }, kind, now_ms)) return true;
     }
-    return false;
+    // Then the page.
+    return self.scrollBy(&frame.viewport, d, kind, now_ms);
 }
 
 fn scrollBy(self: *const Input, s: *element.Scroll, d: [2]f32, kind: element.Scroll.Kind, now_ms: i64) bool {
@@ -332,48 +336,71 @@ fn userScrolls(o: style.Overflow) bool {
 }
 
 /// A press on a scrollbar: on the thumb it starts a drag, elsewhere on the track it pages
-/// toward the pointer. Whether the press was on one.
+/// A press on a scrollbar: on the thumb it starts a drag, on an arrow it steps a line, and
+/// elsewhere on the track it pages toward the pointer. Whether the press was on one.
 fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
+    // The viewport's bars cover the page.
+    if (frame.onViewportBar(x, y)) {
+        _ = self.pressScrollbar(&frame.viewport, viewport_gid, frame.viewportBounds(), .{}, Frame.viewport_scrollbar, x, y, now_ms);
+        return true;
+    }
     var i = frame.hitTest(x, y) orelse return false;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const h = frame.hits.items[i];
         if (!Frame.isScroller(&h.el.computed)) continue;
-        const s = frame.scrollOf(h.el);
-        for ([_]u1{ 1, 0 }) |axis| {
-            const bar = s.bar(axis, h.bounds, edges(h.el), h.el.computed.scrollbar) orelse continue;
-            if (!inside(bar.track, x, y)) continue;
-            const at = if (axis == 1) y else x;
-            const start = if (axis == 1) bar.thumb.y else bar.thumb.x;
-            const len = if (axis == 1) bar.thumb.h else bar.thumb.w;
-            if (at >= start and at < start + len) {
-                self.drag = .{ .gid = h.el.gid, .axis = axis, .grab = at - start };
-            } else {
-                const page = @max(1, s.client[axis] * element.Scroll.page_fraction);
-                var d: [2]f32 = .{ 0, 0 };
-                d[axis] = if (at < start) -page else page;
-                _ = self.scrollBy(s, d, .keyboard, now_ms);
-            }
+        if (self.pressScrollbar(frame.scrollOf(h.el), h.el.gid, h.bounds, edges(h.el), h.el.computed.scrollbar, x, y, now_ms)) return true;
+    }
+    return false;
+}
+
+/// The drag of the viewport's thumb, which no element has.
+const viewport_gid = std.math.maxInt(u64);
+
+fn pressScrollbar(self: *Input, s: *element.Scroll, gid: u64, b: scene.Bounds, e: scene.Edges, sb: style.Computed.Scrollbar, x: f32, y: f32, now_ms: i64) bool {
+    for ([_]u1{ 1, 0 }) |axis| {
+        const bar = s.bar(axis, b, e, sb) orelse continue;
+        if (!inside(bar.track, x, y)) continue;
+        const at = if (axis == 1) y else x;
+        const start = if (axis == 1) bar.thumb.y else bar.thumb.x;
+        const len = if (axis == 1) bar.thumb.h else bar.thumb.w;
+        var d: [2]f32 = .{ 0, 0 };
+        if (inside(bar.buttons[0], x, y)) {
+            d[axis] = -element.Scroll.line_step;
+        } else if (inside(bar.buttons[1], x, y)) {
+            d[axis] = element.Scroll.line_step;
+        } else if (at >= start and at < start + len) {
+            self.drag = .{ .gid = gid, .axis = axis, .grab = at - start };
             return true;
+        } else {
+            const page = @max(1, s.client[axis] * element.Scroll.page_fraction);
+            d[axis] = if (at < start) -page else page;
         }
+        _ = self.scrollBy(s, d, .keyboard, now_ms);
+        return true;
     }
     return false;
 }
 
 /// Moves a dragged thumb's container so the thumb follows the pointer.
 fn dragThumb(frame: *Frame, d: Drag, p: [2]f32) bool {
-    for (frame.hits.items) |h| if (h.el.gid == d.gid) {
-        const s = frame.scrollOf(h.el);
-        const bar = s.bar(d.axis, h.bounds, edges(h.el), h.el.computed.scrollbar) orelse return false;
-        if (bar.travel <= 0) return false;
-        const track_start = if (d.axis == 1) bar.track.y else bar.track.x;
-        const along = std.math.clamp(p[d.axis] - d.grab - track_start, 0, bar.travel);
-        var to = s.offset;
-        to[d.axis] = along / bar.travel * s.max[d.axis];
-        const before = s.offset;
-        s.to(to[0], to[1]);
-        return before[0] != s.offset[0] or before[1] != s.offset[1];
-    };
+    if (d.gid == viewport_gid) return follow(&frame.viewport, frame.viewportBounds(), .{}, Frame.viewport_scrollbar, d, p);
+    for (frame.hits.items) |h| if (h.el.gid == d.gid)
+        return follow(frame.scrollOf(h.el), h.bounds, edges(h.el), h.el.computed.scrollbar, d, p);
     return false;
+}
+
+fn follow(s: *element.Scroll, b: scene.Bounds, e: scene.Edges, sb: style.Computed.Scrollbar, d: Drag, p: [2]f32) bool {
+    const bar = s.bar(d.axis, b, e, sb) orelse return false;
+    if (bar.travel <= 0) return false;
+    // The thumb travels between the arrow buttons.
+    const first = bar.buttons[0];
+    const track_start = if (d.axis == 1) first.y + first.h else first.x + first.w;
+    const along = std.math.clamp(p[d.axis] - d.grab - track_start, 0, bar.travel);
+    var to = s.offset;
+    to[d.axis] = along / bar.travel * s.max[d.axis];
+    const before = s.offset;
+    s.to(to[0], to[1]);
+    return before[0] != s.offset[0] or before[1] != s.offset[1];
 }
 
 fn edges(el: *const Element) scene.Edges {
@@ -392,7 +419,8 @@ fn scrollKey(self: *const Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     const start = if (self.focused != .none)
         self.focusTarget(frame)
     else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
-    const from = start orelse return false;
+    // Nothing focused or pointed at: the page.
+    const from: u32 = start orelse @intCast(frame.hits.items.len);
     const line: f32 = element.Scroll.line_step;
     const big = std.math.floatMax(f32) / 4;
     const d: [2]f32 = switch (k.code) {
@@ -406,16 +434,19 @@ fn scrollKey(self: *const Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         .end => .{ 0, big },
         else => if (k.code == ev.KeyCode.char(' ')) .{ 0, if (k.mods.shift) -pageOf(frame, from) else pageOf(frame, from) } else return false,
     };
+    if (from == frame.hits.items.len) return self.scrollBy(&frame.viewport, d, .keyboard, now_ms);
     return self.scrollFrom(frame, from, d, .keyboard, now_ms);
 }
 
-/// A page for the nearest scroll container from `start`.
+/// A page for the nearest scroll container from `start`, or the viewport's; `start` past
+/// the hits starts at the viewport.
 fn pageOf(frame: *Frame, start: u32) f32 {
     var i = start;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    while (i < frame.hits.items.len) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (Frame.isScroller(&el.computed) and frame.scrollOf(el).max[1] > 0) return @max(1, frame.scrollOf(el).client[1] * element.Scroll.page_fraction);
     }
+    if (frame.viewport.max[1] > 0) return @max(1, frame.viewport.client[1] * element.Scroll.page_fraction);
     return 0;
 }
 
@@ -690,10 +721,17 @@ const Scroller = struct {
     first: *const Element = undefined,
     fixed: *const Element = undefined,
     now_ms: i64 = 0,
+    /// A page 1000 px tall instead, which the viewport scrolls.
+    page: bool = false,
 
     fn render(h: *Scroller, input: *Input) !void {
         _ = h.arena.reset(.retain_capacity);
         var b: ui.Build = .{ .arena = h.arena.allocator() };
+        if (h.page) {
+            const tall = ui.div(&b, .{ .style = .{ .height = .px(1000) } });
+            h.first = tall;
+            return h.draw(input, ui.div(&b, .{}).child(tall));
+        }
         const box = ui.div(&b, .{ .style = .{ .width = .px(200), .height = .px(100), .overflow_y = .auto } });
         for (0..10) |i| {
             const row = ui.div(&b, .{ .style = .{ .height = .px(40) } });
@@ -703,8 +741,10 @@ const Scroller = struct {
         const fixed = ui.div(&b, .{ .style = .{ .position = .fixed, .inset = .{ .left = .px(300), .top = .zero }, .width = .px(10), .height = .px(10) } });
         h.fixed = fixed;
         _ = box.child(fixed);
-        const root = ui.div(&b, .{}).child(box);
-        try testing.expect(!b.failed);
+        try h.draw(input, ui.div(&b, .{}).child(box));
+    }
+
+    fn draw(h: *Scroller, input: *Input, root: *Element) !void {
         const env: Frame.Env = .{
             .gpa = testing.allocator,
             .arena = h.arena.allocator(),
@@ -794,6 +834,52 @@ test "scrolling by wheel, keys, thumb and track" {
     _ = try input.handle(&h.frame, button(true, 195, 90), 0);
     _ = try input.handle(&h.frame, button(false, 195, 90), 0);
     try testing.expectEqual(@as(f32, 237.5), h.offset());
+}
+
+test "a page taller than the window scrolls by wheel, keys, arrows and thumb" {
+    const gpa = testing.allocator;
+    var keymap: Keymap = .init(gpa);
+    defer keymap.deinit();
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+    input.smooth_scroll = false;
+    var h: Scroller = .{ .arena = .init(gpa), .fonts = try text.Fonts.init(gpa), .frame = .init(gpa), .page = true };
+    defer h.deinit();
+    try h.render(&input);
+
+    // 1000 px in a 300 px window, beside a 15 px bar.
+    const v = &h.frame.viewport;
+    try testing.expectEqual([2]bool{ false, true }, v.bars);
+    try testing.expectEqual([2]f32{ 385, 300 }, v.client);
+    try testing.expectEqual([2]f32{ 0, 700 }, v.max);
+    try testing.expectEqual(@as(f32, 385), h.first.bounds.w);
+
+    // Nothing in the page scrolls, so the wheel and keys move the page.
+    _ = try input.handle(&h.frame, wheel(50, 50, 120), 0);
+    try h.render(&input);
+    try testing.expectEqual(@as(f32, 120), v.offset[1]);
+    try testing.expectEqual(@as(f32, -120), h.first.bounds.y);
+    _ = try input.handle(&h.frame, press(.end, .{}), 0);
+    try testing.expectEqual(@as(f32, 700), v.offset[1]);
+    _ = try input.handle(&h.frame, press(.home, .{}), 0);
+    _ = try input.handle(&h.frame, press(.page_down, .{}), 0);
+    try testing.expectEqual(@as(f32, 262.5), v.offset[1]);
+
+    // The bar is the page's, not under it; its arrows step a line and its thumb drags.
+    _ = try input.handle(&h.frame, press(.home, .{}), 0);
+    try h.render(&input);
+    try testing.expect(h.frame.hitTest(392, 150) == null);
+    _ = try input.handle(&h.frame, button(true, 392, 295), 0);
+    _ = try input.handle(&h.frame, button(false, 392, 295), 0);
+    try testing.expectEqual(element.Scroll.line_step, v.offset[1]);
+    _ = try input.handle(&h.frame, press(.home, .{}), 0);
+    try h.render(&input);
+    _ = try input.handle(&h.frame, button(true, 392, 25), 0);
+    try testing.expect(input.drag != null);
+    _ = try input.handle(&h.frame, move(392, 400), 0);
+    try testing.expectEqual(@as(f32, 700), v.offset[1]);
+    _ = try input.handle(&h.frame, button(false, 392, 200), 0);
+    try testing.expect(input.drag == null);
 }
 
 test "window regions: drag around interactive boxes, buttons act on click" {

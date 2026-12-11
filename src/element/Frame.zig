@@ -29,6 +29,11 @@ scrollers: std.ArrayList(*Element) = .empty,
 layouts: u32 = 0,
 /// A smooth scroll is under way: draw another frame.
 animating: bool = false,
+/// The document's scroll: the viewport scrolls when the root is larger than the window, as a
+/// page does past `html` and `body`, with Chromium's own scrollbars.
+viewport: Scroll = .{},
+/// The window's size at the last layout, the viewport's bounds.
+viewport_size: [2]f32 = .{ 0, 0 },
 /// Hit entries painted out of tree order, whose parent entry is known once the frame is done.
 adopted: std.ArrayList(struct { u32, *const Element }) = .empty,
 
@@ -116,11 +121,28 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.layouts +%= 1;
     self.tree.reset();
     _ = try self.styleTree(root, null, 0, env);
-    try self.tree.compute(root.node, env.viewport);
+    self.viewport_size = env.viewport;
+    try self.tree.compute(root.node, self.viewportClient());
     // Room was kept for the bars that showed last frame; when the content now needs others,
     // lay out again with those, as Chromium does when a scrollbar appears.
     var passes: u8 = 0;
-    while (passes < 3 and self.updateBars()) : (passes += 1) try self.tree.compute(root.node, env.viewport);
+    while (passes < 3) : (passes += 1) {
+        const inner = self.updateBars();
+        const outer = self.updateViewport(root);
+        if (!inner and !outer) break;
+        try self.tree.compute(root.node, self.viewportClient());
+    }
+    {
+        const v = &self.viewport;
+        const r = self.tree.rect(root.node);
+        v.client = self.viewportClient();
+        v.max = .{ @max(0, r.w - v.client[0]), @max(0, r.h - v.client[1]) };
+        if (!v.bars[0]) v.max[0] = 0;
+        if (!v.bars[1]) v.max[1] = 0;
+        v.clamp();
+        if (v.step(env.now_ms)) self.animating = true;
+        v.clamp();
+    }
     for (self.scrollers.items) |el| {
         const s = self.scrollOf(el);
         const r = self.tree.rect(el.node);
@@ -143,7 +165,54 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.scrolls.removeByPtr(e.key_ptr);
         it = self.scrolls.iterator();
     };
-    self.place(root, .{ 0, 0 }, .{ 0, 0 }, env.scale);
+    const o = self.viewport.offset;
+    const off: [2]f32 = .{ @round(o[0] * env.scale) / env.scale, @round(o[1] * env.scale) / env.scale };
+    self.place(root, .{ -off[0], -off[1] }, off, env.scale);
+}
+
+/// The viewport's content area: the window beside its scrollbars.
+fn viewportClient(self: *const Frame) [2]f32 {
+    const size = viewport_scrollbar.size;
+    return .{
+        @max(0, self.viewport_size[0] - if (self.viewport.bars[1]) size else 0),
+        @max(0, self.viewport_size[1] - if (self.viewport.bars[0]) size else 0),
+    };
+}
+
+pub const viewport_scrollbar: style.Computed.Scrollbar = style.Computed.Scrollbar.chromium;
+
+/// Which bars the viewport needs for the layout just made; whether that changed. An axis
+/// the root clips does not scroll, as the root's overflow passes to the viewport.
+fn updateViewport(self: *Frame, root: *const Element) bool {
+    const r = self.tree.rect(root.node);
+    const c = &root.computed;
+    const size = viewport_scrollbar.size;
+    var want: [2]bool = .{ false, false };
+    // Each bar narrows the room for the other.
+    for (0..2) |_| {
+        const room: [2]f32 = .{
+            self.viewport_size[0] - if (want[1]) size else 0,
+            self.viewport_size[1] - if (want[0]) size else 0,
+        };
+        want = .{
+            c.overflow_x == .visible and r.w > room[0] + 0.5,
+            c.overflow_y == .visible and r.h > room[1] + 0.5,
+        };
+    }
+    if (want[0] == self.viewport.bars[0] and want[1] == self.viewport.bars[1]) return false;
+    self.viewport.bars = want;
+    return true;
+}
+
+/// Whether a point is on the viewport's scrollbars, which cover the page.
+pub fn onViewportBar(self: *const Frame, x: f32, y: f32) bool {
+    const client = self.viewportClient();
+    return (self.viewport.bars[1] and x >= client[0]) or (self.viewport.bars[0] and y >= client[1]);
+}
+
+/// The viewport's bounds, for its bars.
+pub fn viewportBounds(self: *const Frame) scene.Bounds {
+    return .{ .x = 0, .y = 0, .w = self.viewport_size[0], .h = self.viewport_size[1] };
 }
 
 /// The scroll state of a scroll container laid out this frame.
@@ -334,6 +403,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     self.adopted.clearRetainingCapacity();
     try self.paintElement(root, env, sc, atlas, .{}, true);
     for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
+    try paintBars(&self.viewport, viewport_scrollbar, sc, env.gpa, self.viewportBounds(), .{}, env.scale);
 }
 
 /// A box its stacking context paints out of tree order: positioned, or a context itself.
@@ -428,6 +498,7 @@ pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
 
 /// The index of the topmost box under the point that takes pointer events.
 pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
+    if (self.onViewportBar(x, y)) return null;
     var i = self.hits.items.len;
     while (i > 0) {
         i -= 1;
@@ -531,25 +602,88 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     }
     if (clip != null) sc.popClip();
     for (layers.items[next..]) |l| try self.paintLayered(l, env, sc, atlas, base);
-    if (isScroller(c)) try self.paintBars(el, sc, gpa, b, env.scale);
+    if (isScroller(c)) try paintBars(self.scrollOf(el), c.scrollbar, sc, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
     try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
 }
 
 /// A container's scrollbars: the track, then the thumb inset from its part and rounded.
-fn paintBars(self: *Frame, el: *const Element, sc: *Scene, gpa: std.mem.Allocator, b: scene.Bounds, scale: f32) !void {
-    const s = self.scrollOf(el);
-    const sb = el.computed.scrollbar;
-    const border = paint_box.borderWidths(&el.computed, scale);
+/// A container's scrollbars: the track, then the thumb inset from its part and rounded, and
+/// arrow buttons where the style has them.
+fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, gpa: std.mem.Allocator, b: scene.Bounds, border: scene.Edges, scale: f32) !void {
     for ([_]u1{ 1, 0 }) |axis| {
         const bar = s.bar(axis, b, border, sb) orelse continue;
         if (sb.track.a > 0) try sc.addQuad(gpa, bar.track, .{ .background = sb.track });
+        if (sb.buttons > 0) for (bar.buttons, 0..) |button, end| try paintArrow(sc, gpa, button, axis, end == 1, sb.arrow, scale);
         if (sb.thumb.a <= 0) continue;
         const k = sb.thumb_inset;
-        const t: scene.Bounds = .{ .x = bar.thumb.x + k, .y = bar.thumb.y + k, .w = bar.thumb.w - 2 * k, .h = bar.thumb.h - 2 * k };
+        // With buttons the thumb meets them; without, it is inset all round.
+        const along: f32 = if (sb.buttons > 0) 0 else k;
+        const t: scene.Bounds = if (axis == 1)
+            .{ .x = bar.thumb.x + k, .y = bar.thumb.y + along, .w = bar.thumb.w - 2 * k, .h = bar.thumb.h - 2 * along }
+        else
+            .{ .x = bar.thumb.x + along, .y = bar.thumb.y + k, .w = bar.thumb.w - 2 * along, .h = bar.thumb.h - 2 * k };
         if (t.w <= 0 or t.h <= 0) continue;
         const r = @max(0, sb.thumb_radius - k);
         try sc.addQuad(gpa, t, .{ .background = sb.thumb, .corner_radii = (scene.Corners{ .top_left = r, .top_right = r, .bottom_right = r, .bottom_left = r }).fit(t.w, t.h) });
+    }
+    // Where both bars meet, the corner takes the track's color.
+    if (sb.buttons > 0 and s.bars[0] and s.bars[1] and sb.track.a > 0) {
+        try sc.addQuad(gpa, .{ .x = b.x + b.w - border.right - sb.size, .y = b.y + b.h - border.bottom - sb.size, .w = sb.size, .h = sb.size }, .{ .background = sb.track });
+    }
+}
+
+/// An arrow button's triangle as Chromium draws it (`NativeThemeFluent::GetArrowRect` and
+/// `NativeThemeBase::PathForArrow`), in device pixels: a square 9 px across at 1x, kept the
+/// parity of the bar so it lands on whole pixels, moved a pixel away from the thumb, and a
+/// triangle in it filled where pixel centers fall inside, unsmoothed.
+fn paintArrow(sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1, end: bool, color: @FieldType(style.Computed.Scrollbar, "arrow"), scale: f32) !void {
+    if (color.a <= 0) return;
+    const bx = @round(button.x * scale);
+    const by = @round(button.y * scale);
+    const bw = @round(button.w * scale);
+    const bh = @round(button.h * scale);
+    const short = @min(bw, bh);
+    const long = @max(bw, bh);
+    const k = long / 18;
+    var side = @ceil(9 * k);
+    side += @mod(short - side, 2);
+    var x = @floor(bx + (bw - side) / 2);
+    var y = @floor(by + (bh - side) / 2);
+    const nudge = @round(k) * @as(f32, if (end) 1 else -1);
+    if (axis == 1) y += nudge else x += nudge;
+    // Along the bar: where the base and the point are.
+    const reach = @floor(@round(side) / 2) + 1;
+    const base: f32, const point: f32 = if (axis == 1) blk: {
+        // Pointing up; down flips about the square's middle.
+        const b = y + side - @floor(reach / 2) + 1;
+        const p = b - reach;
+        const mid = y + side / 2;
+        break :blk if (end) .{ 2 * mid - b, 2 * mid - p } else .{ b, p };
+    } else blk: {
+        // Pointing right; left flips.
+        const b = x + @floor(reach / 2);
+        const p = b + reach;
+        const mid = x + side / 2;
+        break :blk if (end) .{ b, p } else .{ 2 * mid - b, 2 * mid - p };
+    };
+    const across0 = if (axis == 1) x else y;
+    const lo = @min(base, point);
+    const hi = @max(base, point);
+    var row = @floor(lo);
+    while (row < hi) : (row += 1) {
+        const c = row + 0.5;
+        if (c < lo or c > hi) continue;
+        // The triangle's width at this row, from the full side at the base to none at the point.
+        const half = side / 2 * (1 - @abs(c - base) / reach);
+        const first = @ceil(across0 + side / 2 - half - 0.5);
+        const last = @floor(across0 + side / 2 + half - 0.5);
+        if (last < first) continue;
+        const q: scene.Bounds = if (axis == 1)
+            .{ .x = first / scale, .y = row / scale, .w = (last + 1 - first) / scale, .h = 1 / scale }
+        else
+            .{ .x = row / scale, .y = first / scale, .w = 1 / scale, .h = (last + 1 - first) / scale };
+        try sc.addQuad(gpa, q, .{ .background = color });
     }
 }
 

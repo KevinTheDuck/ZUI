@@ -120,6 +120,21 @@ pub const Scrollbar = struct {
     thumb: Color = .{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 0.5 },
     thumb_inset: f32 = 3,
     thumb_radius: f32 = 10,
+    /// Arrow buttons at both ends, this long; then the thumb is inset only across the bar.
+    buttons: f32 = 0,
+    arrow: Color = .transparent,
+
+    /// Chromium's own scrollbar on Linux, in a light color scheme: what the viewport shows
+    /// when the page styles none.
+    pub const chromium: Scrollbar = .{
+        .size = 15,
+        .track = .rgba8(0xFC, 0xFC, 0xFC, 1),
+        .thumb = .rgba8(0x8B, 0x8B, 0x8B, 1),
+        .thumb_inset = 3,
+        .thumb_radius = 7.5,
+        .buttons = 18,
+        .arrow = .rgba8(0x8B, 0x8B, 0x8B, 1),
+    };
 };
 
 pub const Fill = union(enum) {

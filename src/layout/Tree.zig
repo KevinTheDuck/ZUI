@@ -111,16 +111,18 @@ pub fn contentSize(t: *const Tree, id: NodeId) [2]f32 {
     return t.nodes.items[id].content;
 }
 
-/// Lays out the tree from `root`, which fills a viewport of `size` unless its style sizes it.
+/// Lays out the tree from `root` in a viewport whose content area is `size`. Unless its
+/// style sizes it, the root fills the width, and the height or its content's if taller,
+/// which the viewport then scrolls.
 pub fn compute(t: *Tree, root: NodeId, size: [2]f32) Error!void {
     for (t.nodes.items) |*n| n.cached = 0;
     const s = t.nodes.items[root].style;
     const cb: [2]?f32 = .{ size[0], size[1] };
-    const known: [2]?f32 = .{
-        styled(s, 0, cb[0], cb[0]) orelse size[0],
-        styled(s, 1, cb[1], cb[0]) orelse size[1],
-    };
-    const got = try t.layout(root, known, cb, .{ .{ .definite = size[0] }, .{ .definite = size[1] } }, .place);
+    const avail: [2]Avail = .{ .{ .definite = size[0] }, .{ .definite = size[1] } };
+    const width = styled(s, 0, cb[0], cb[0]) orelse size[0];
+    const height = styled(s, 1, cb[1], cb[0]) orelse
+        @max(size[1], (try t.layout(root, .{ width, null }, cb, .{ avail[0], .max_content }, .size))[1]);
+    const got = try t.layout(root, .{ width, height }, cb, avail, .place);
     t.nodes.items[root].rect = .{ .w = got[0], .h = got[1] };
     const viewport: Rect = .{ .w = size[0], .h = size[1] };
     try t.placeAbsolute(root, .{ 0, 0 }, viewport, viewport, true);

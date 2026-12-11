@@ -166,6 +166,8 @@ pub fn clamp(self: *Scroll) void {
 /// One bar's gutter and thumb in window coordinates.
 pub const Bar = struct {
     track: scene.Bounds,
+    /// The arrow buttons at the start and end; empty without them.
+    buttons: [2]scene.Bounds,
     /// The thumb's whole part; the painted thumb is inset from it.
     thumb: scene.Bounds,
     /// How far the thumb can travel along the track.
@@ -182,16 +184,27 @@ pub fn bar(self: *const Scroll, axis: u1, b: scene.Bounds, border: scene.Edges, 
         .{ .x = b.x + b.w - border.right - sb.size, .y = y0, .w = sb.size, .h = self.client[1] }
     else
         .{ .x = x0, .y = b.y + b.h - border.bottom - sb.size, .w = self.client[0], .h = sb.size };
-    const len = if (axis == 1) track.h else track.w;
+    const whole = if (axis == 1) track.h else track.w;
+    const button = @min(sb.buttons, whole / 2);
+    const len = whole - 2 * button;
     const content = self.client[axis] + self.max[axis];
     const thumb_len = if (content > 0) @min(len, @max(@round(len * self.client[axis] / content), sb.size)) else len;
     const travel = len - thumb_len;
-    const pos = if (self.max[axis] > 0) @round(travel * self.offset[axis] / self.max[axis]) else 0;
-    const thumb: scene.Bounds = if (axis == 1)
-        .{ .x = track.x, .y = track.y + pos, .w = track.w, .h = thumb_len }
+    const pos = button + if (self.max[axis] > 0) @round(travel * self.offset[axis] / self.max[axis]) else 0;
+    return .{
+        .track = track,
+        .buttons = .{ along(track, axis, 0, button), along(track, axis, whole - button, button) },
+        .thumb = along(track, axis, pos, thumb_len),
+        .travel = travel,
+    };
+}
+
+/// The part of a track from `at` along it, `len` long.
+fn along(track: scene.Bounds, axis: u1, at: f32, len: f32) scene.Bounds {
+    return if (axis == 1)
+        .{ .x = track.x, .y = track.y + at, .w = track.w, .h = len }
     else
-        .{ .x = track.x + pos, .y = track.y, .w = thumb_len, .h = track.h };
-    return .{ .track = track, .thumb = thumb, .travel = travel };
+        .{ .x = track.x + at, .y = track.y, .w = len, .h = track.h };
 }
 
 test "offsets stay within the content" {

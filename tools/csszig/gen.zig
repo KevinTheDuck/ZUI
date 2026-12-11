@@ -311,7 +311,7 @@ fn mediaCondition(arena: std.mem.Allocator, at: []const u8) error{OutOfMemory}!?
 
 fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8, media: ?[]const u8) error{OutOfMemory}!void {
     const kind = try g.classify(sel);
-    if (media != null and !(kind == .class and kind.class.state == .base))
+    if (media != null and kind != .root and !(kind == .class and kind.class.state == .base))
         return g.note(file, rule.line, sel, "only plain class rules inside @media");
     switch (kind) {
         .other => |why| return g.note(file, rule.line, sel, why),

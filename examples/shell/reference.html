@@ -247,6 +247,7 @@ document.fonts.ready.then(() => {
   for (const kv of location.hash.slice(1).split(',').filter(Boolean)) {
     const [k, v] = kv.split('=');
     if (k === 'scroll') document.querySelector('.content').scrollTop = +v;
+    if (k === 'page') document.scrollingElement.scrollTop = +v;
   }
 });
 </script>
