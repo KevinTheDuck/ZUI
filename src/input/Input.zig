@@ -39,6 +39,8 @@ pending_deadline: i64 = 0,
 scratch: std.ArrayList(u64) = .empty,
 /// A scrollbar thumb being dragged.
 drag: ?Drag = null,
+/// Focus moved from code: the next frame scrolls the focused box into view.
+reveal: bool = false,
 /// A scrollbar arrow or track held down, which scrolls on after a moment.
 held: ?Held = null,
 
@@ -142,8 +144,12 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.pressed = b.button;
             fx.redraw = true;
             const hit = frame.hitTest(b.x, b.y);
-            self.focusAt(frame, hit);
             var me = mouseEvent(b);
+            if (hit) |t| {
+                _ = capture(frame, t, "on_mouse_down_capture", &me);
+                if (!me.propagate) return fx;
+            }
+            self.focusAt(frame, hit);
             if (hit) |t| _ = bubble(frame, t, "on_mouse_down", &me);
         },
         .mouse_up => |b| {
@@ -233,6 +239,7 @@ pub fn pendingKeys(self: *const Input) []const Keystroke {
 
 pub fn focus(self: *Input, name: Element.Key) void {
     self.focused = name;
+    self.reveal = true;
 }
 
 pub fn blur(self: *Input) void {
@@ -259,6 +266,33 @@ fn mouseEvent(b: ev.Button) element.MouseEvent {
 }
 
 /// Calls `field` on the box at `start` and its ancestors until one stops the event.
+/// Runs the capture handlers named `field` from the root down to `target`; whether any ran.
+/// A handler that stops the event stops the rest.
+fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anytype) bool {
+    var path: [256]u32 = undefined;
+    var n: usize = 0;
+    var i = target;
+    while (i != Frame.no_parent and n < path.len) : (i = frame.hits.items[i].parent) {
+        path[n] = i;
+        n += 1;
+    }
+    var ran = false;
+    while (n > 0) {
+        n -= 1;
+        const h = frame.hits.items[path[n]];
+        if (h.el.disabled) continue;
+        const handler = @field(h.el, field) orelse continue;
+        if (@TypeOf(e) == *element.MouseEvent) {
+            const p = h.local(e.x, e.y);
+            e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+        }
+        handler.call(e);
+        ran = true;
+        if (!e.propagate) break;
+    }
+    return ran;
+}
+
 fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: *element.MouseEvent) bool {
     var ran = false;
     var i = start;
@@ -572,7 +606,8 @@ fn pageOf(frame: *Frame, start: u32) f32 {
 fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     const target = self.focusTarget(frame) orelse return false;
     var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
-    var ran = false;
+    var ran = capture(frame, target, "on_key_down_capture", &ke);
+    if (!ke.propagate) return true;
     var i = target;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
@@ -598,7 +633,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     return self.scrollKey(frame, k, now_ms) or ran;
 }
 
-fn keystroke(self: *Input, frame: *const Frame, path: []const []const u8, ks: Keystroke, now_ms: i64) bool {
+fn keystroke(self: *Input, frame: *Frame, path: []const []const u8, ks: Keystroke, now_ms: i64) bool {
     if (self.pending_len == Keymap.max_keys) self.clearPending();
     var seq: [Keymap.max_keys]Keystroke = undefined;
     @memcpy(seq[0..self.pending_len], self.pending[0..self.pending_len]);
@@ -638,28 +673,50 @@ fn clearPending(self: *Input) void {
 }
 
 /// Moves focus to the next (or previous) focusable box in tree order, wrapping around.
-fn tab(self: *Input, frame: *const Frame, back: bool) void {
+/// Moves focus to the next focusable box in tab order (or the previous), wrapping around,
+/// and scrolls it into view as Blink does for focus.
+fn tab(self: *Input, frame: *Frame, back: bool) void {
     var best: ?*const Element = null;
     var first: ?*const Element = null;
+    var best_i: u32 = 0;
+    var first_i: u32 = 0;
     var cur_order: ?u32 = null;
     if (self.focused != .none) {
         for (frame.hits.items) |h| if (h.el.focus == self.focused) {
             cur_order = h.el.order;
         };
     }
-    for (frame.hits.items) |h| {
+    for (frame.hits.items, 0..) |h, i| {
         const el = h.el;
         if (el.focus == .none or el.disabled) continue;
         // The first in the direction of travel, for wrapping around.
-        if (first == null or (if (back) el.order > first.?.order else el.order < first.?.order)) first = el;
+        if (first == null or (if (back) el.order > first.?.order else el.order < first.?.order)) {
+            first = el;
+            first_i = @intCast(i);
+        }
         const c = cur_order orelse continue;
         const ahead = if (back) el.order < c else el.order > c;
-        if (ahead and (best == null or (if (back) el.order > best.?.order else el.order < best.?.order))) best = el;
+        if (ahead and (best == null or (if (back) el.order > best.?.order else el.order < best.?.order))) {
+            best = el;
+            best_i = @intCast(i);
+        }
     }
     if (best orelse first) |el| {
         self.focused = el.focus;
         self.focus_visible = true;
+        _ = frame.scrollIntoView(if (best != null) best_i else first_i, .center_if_needed, null, 0);
     }
+}
+
+/// Scrolls the focused box into view, after `focus` moved focus from code; whether anything
+/// moved. The window calls it once the frame that has the box is laid out.
+pub fn revealFocus(self: *Input, frame: *Frame) bool {
+    if (!self.reveal) return false;
+    self.reveal = false;
+    if (self.focused == .none) return false;
+    for (frame.hits.items, 0..) |h, i| if (h.el.focus == self.focused)
+        return frame.scrollIntoView(@intCast(i), .center_if_needed, null, 0);
+    return false;
 }
 
 const testing = std.testing;
@@ -842,6 +899,8 @@ const Scroller = struct {
     now_ms: i64 = 0,
     /// A page 1000 px tall instead, which the viewport scrolls.
     page: bool = false,
+    /// Rows that take focus.
+    focusable: bool = false,
 
     fn render(h: *Scroller, input: *Input) !void {
         _ = h.arena.reset(.retain_capacity);
@@ -853,7 +912,7 @@ const Scroller = struct {
         }
         const box = ui.div(&b, .{ .style = .{ .width = .px(200), .height = .px(100), .overflow_y = .auto } });
         for (0..10) |i| {
-            const row = ui.div(&b, .{ .style = .{ .height = .px(40) } });
+            const row = ui.div(&b, .{ .style = .{ .height = .px(40) }, .focus = if (h.focusable) Element.Key.of(i) else .none });
             if (i == 0) h.first = row;
             _ = box.child(row);
         }
@@ -889,8 +948,12 @@ const Scroller = struct {
     }
 
     fn state(h: *Scroller) Scroll {
+        return h.scroll().*;
+    }
+
+    fn scroll(h: *Scroller) *Scroll {
         var it = h.frame.scrolls.valueIterator();
-        return it.next().?.scroll;
+        return &it.next().?.scroll;
     }
 
     fn offset(h: *Scroller) f32 {
@@ -1049,6 +1112,118 @@ test "a held arrow or track scrolls on after 250 ms, while the pointer stays on 
     const bar = v.bar(1, h.frame.viewportBounds(), .{}, Frame.viewport_scrollbar).?;
     try testing.expectApproxEqAbs(@as(f32, 250), bar.thumb.y + bar.thumb.h, 1);
     _ = try input.handle(&h.frame, button(false, 392, 250), 1500);
+}
+
+const Phases = struct {
+    log: [8]u8 = undefined,
+    n: usize = 0,
+    stop_at: u8 = 0,
+
+    fn add(p: *Phases, c: u8) void {
+        p.log[p.n] = c;
+        p.n += 1;
+    }
+    fn outerCapture(p: *Phases, e: *element.KeyEvent) void {
+        p.add('O');
+        if (p.stop_at == 'O') e.stop();
+    }
+    fn innerCapture(p: *Phases, _: *element.KeyEvent) void {
+        p.add('I');
+    }
+    fn innerBubble(p: *Phases, _: *element.KeyEvent) void {
+        p.add('i');
+    }
+    fn outerBubble(p: *Phases, _: *element.KeyEvent) void {
+        p.add('o');
+    }
+    fn mouseCapture(p: *Phases, e: *element.MouseEvent) void {
+        p.add('M');
+        e.stop();
+    }
+    fn mouseDown(p: *Phases, _: *element.MouseEvent) void {
+        p.add('m');
+    }
+};
+
+test "capture handlers run from the root down before bubbling, and can end the event" {
+    const gpa = testing.allocator;
+    var keymap: Keymap = .init(gpa);
+    defer keymap.deinit();
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+    var p: Phases = .{};
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const inner = ui.div(&b, .{
+        .style = .{ .width = .px(50), .height = .px(50) },
+        .focus = .of("inner"),
+        .on_key_down_capture = .of(&p, Phases.innerCapture),
+        .on_key_down = .of(&p, Phases.innerBubble),
+        .on_mouse_down = .of(&p, Phases.mouseDown),
+    });
+    const root = ui.div(&b, .{
+        .on_key_down_capture = .of(&p, Phases.outerCapture),
+        .on_key_down = .of(&p, Phases.outerBubble),
+    }).child(inner);
+    var h: Scroller = .{ .arena = .init(gpa), .fonts = try text.Fonts.init(gpa), .frame = .init(gpa) };
+    defer h.deinit();
+    try h.draw(&input, root);
+    input.focus(.of("inner"));
+
+    _ = try input.handle(&h.frame, press(.char('x'), .{}), 0);
+    try testing.expectEqualStrings("OIio", p.log[0..p.n]);
+    p.n = 0;
+    p.stop_at = 'O';
+    try testing.expect((try input.handle(&h.frame, press(.char('x'), .{}), 0)).redraw);
+    try testing.expectEqualStrings("O", p.log[0..p.n]);
+
+    // A mouse capture that stops the press keeps it from the box and from focus.
+    p.n = 0;
+    input.blur();
+    var b2: ui.Build = .{ .arena = arena.allocator() };
+    const root2 = ui.div(&b2, .{ .on_mouse_down_capture = .of(&p, Phases.mouseCapture) }).child(ui.div(&b2, .{
+        .style = .{ .width = .px(50), .height = .px(50) },
+        .focus = .of("inner"),
+        .on_mouse_down = .of(&p, Phases.mouseDown),
+    }));
+    try h.draw(&input, root2);
+    _ = try input.handle(&h.frame, button(true, 10, 10), 0);
+    try testing.expectEqualStrings("M", p.log[0..p.n]);
+    try testing.expect(input.focused == .none);
+}
+
+test "tabbing scrolls the focused box into view as Blink does" {
+    const gpa = testing.allocator;
+    var keymap: Keymap = .init(gpa);
+    defer keymap.deinit();
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+    var h: Scroller = .{ .arena = .init(gpa), .fonts = try text.Fonts.init(gpa), .frame = .init(gpa), .focusable = true };
+    defer h.deinit();
+    try h.render(&input);
+
+    // Shown rows stay put, a partly hidden one comes to the nearest edge, and a hidden one
+    // is centered.
+    const want = [_]f32{ 0, 0, 20, 90 };
+    for (want, 0..) |off, i| {
+        _ = try input.handle(&h.frame, press(.tab, .{}), 0);
+        try testing.expectEqual(Element.Key.of(i), input.focused);
+        try testing.expectEqual(off, h.offset());
+        try h.render(&input);
+    }
+    // Centering stays within the content.
+    h.scroll().to(0, 300);
+    try h.render(&input);
+    _ = try input.handle(&h.frame, press(.tab, .{ .shift = true }), 0);
+    try testing.expectEqual(Element.Key.of(2), input.focused);
+    try testing.expectEqual(@as(f32, 50), h.offset());
+
+    // Focus from code is revealed once a frame has the box.
+    input.focus(.of(9));
+    try h.render(&input);
+    try testing.expect(input.revealFocus(&h.frame));
+    try testing.expectEqual(@as(f32, 300), h.offset());
 }
 
 test "window regions: drag around interactive boxes, buttons act on click" {

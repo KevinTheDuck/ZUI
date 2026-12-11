@@ -8,6 +8,8 @@ const v = @import("values.zig");
 
 const Style = @This();
 
+/// What the inspector calls the style: a class's name.
+name: ?[]const u8 = null,
 display: ?v.Display = null,
 position: ?v.Position = null,
 inset: v.Edges(v.Len) = .{},
@@ -125,8 +127,9 @@ pub const Media = struct {
 
 /// Sets every property `src` sets.
 pub fn merge(dst: *Style, src: *const Style) void {
+    @setEvalBranchQuota(20_000);
     inline for (@typeInfo(Style).@"struct".field_names) |name| {
-        if (comptime isVariant(name) or std.mem.eql(u8, name, "media")) continue;
+        if (comptime isVariant(name) or std.mem.eql(u8, name, "media") or std.mem.eql(u8, name, "name")) continue;
         mergeField(@FieldType(Style, name), &@field(dst, name), &@field(src, name));
     }
 }

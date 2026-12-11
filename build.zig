@@ -10,18 +10,19 @@ const Feature = struct {
 
 /// Ordered: a feature may only depend on features listed before it.
 const features = [_]Feature{
+    .{ .name = "trace" },
     .{ .name = "core" },
     .{ .name = "anim", .deps = &.{"core"} },
     .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
     .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
-    .{ .name = "render", .deps = &.{ "core", "scene", "platform" }, .sdl = true },
+    .{ .name = "render", .deps = &.{ "trace", "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
     .{ .name = "style", .deps = &.{ "core", "anim", "scene", "text" } },
-    .{ .name = "layout", .deps = &.{ "core", "style", "text" } },
-    .{ .name = "element", .deps = &.{ "core", "anim", "scene", "text", "style", "layout" }, .fonts = true },
+    .{ .name = "layout", .deps = &.{ "trace", "core", "style", "text" } },
+    .{ .name = "element", .deps = &.{ "trace", "core", "anim", "scene", "text", "style", "layout" }, .fonts = true },
     .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
-    .{ .name = "app", .deps = &.{ "core", "reactive", "scene", "platform", "render", "text", "style", "element", "input" }, .fonts = true },
+    .{ .name = "app", .deps = &.{ "trace", "core", "reactive", "scene", "platform", "render", "text", "style", "element", "input" }, .fonts = true },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
@@ -33,6 +34,9 @@ pub fn build(b: *std.Build) void {
     const sdl = b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3");
     const fonts = addFontLibraries(b, target, optimize);
     const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
+    const tracy = b.option(bool, "tracy", "Profile with Tracy (fetches its client)") orelse false;
+    const trace_options = b.addOptions();
+    trace_options.addOption(bool, "tracy", tracy);
     const test_step = b.step("test", "Run every feature's tests");
 
     var modules: [features.len]*std.Build.Module = undefined;
@@ -44,6 +48,17 @@ pub fn build(b: *std.Build) void {
         });
         for (f.deps) |dep| mod.addImport(dep, modules[indexOf(dep, i)]);
         if (f.sdl) mod.addImport("sdl3", sdl);
+        if (std.mem.eql(u8, f.name, "trace")) {
+            mod.addImport("trace_options", trace_options.createModule());
+            if (tracy) if (b.lazyDependency("tracy", .{})) |dep| {
+                mod.addCSourceFile(.{ .file = dep.path("public/TracyClient.cpp"), .flags = &.{ "-DTRACY_ENABLE=1", "-fno-sanitize=undefined" } });
+                mod.link_libcpp = true;
+                if (target.result.os.tag == .windows) {
+                    mod.linkSystemLibrary("ws2_32", .{});
+                    mod.linkSystemLibrary("dbghelp", .{});
+                }
+            };
+        }
         if (f.fonts) {
             mod.addImport("fonts", fonts);
             mod.addImport("bundled_fonts", bundled_fonts);

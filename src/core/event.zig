@@ -79,6 +79,11 @@ pub const KeyCode = enum(u32) {
     pub fn char(comptime ch: u8) KeyCode {
         return @fromBackingInt(@intCast(ch));
     }
+
+    /// F1 to F12.
+    pub fn function(n: u8) KeyCode {
+        return @fromBackingInt(0x4000003a + @as(u32, n) - 1);
+    }
 };
 
 pub const Mods = packed struct(u8) {

@@ -42,6 +42,10 @@ on_mouse_up: ?events.Handler(events.MouseEvent) = null,
 on_mouse_move: ?events.Handler(events.MouseEvent) = null,
 /// Keys while the element or a descendant has focus, before the keymap sees them.
 on_key_down: ?events.Handler(events.KeyEvent) = null,
+/// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
+/// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
+on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
+on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
 actions: []const events.ActionHandler = &.{},
 
 first: ?*Element = null,

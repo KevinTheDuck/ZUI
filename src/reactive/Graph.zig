@@ -242,7 +242,7 @@ fn graphOf(cx: anytype) *Graph {
 
 /// Whether a write of `b` over `a` changes nothing: `eql` where the type has it, else plain
 /// equality (slices and pointers by address).
-fn same(comptime T: type, a: T, b: T) bool {
+pub fn same(comptime T: type, a: T, b: T) bool {
     switch (@typeInfo(T)) {
         .@"struct", .@"union", .@"enum" => if (@hasDecl(T, "eql")) return a.eql(b),
         else => {},

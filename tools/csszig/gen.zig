@@ -1005,7 +1005,7 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
         }
         if (class.media.count() > 0) empty = false;
         if (empty) continue;
-        try w.print("    pub const {s}: Style = .{{\n", .{try zigName(g.arena, e.key_ptr.*)});
+        try w.print("    pub const {s}: Style = .{{\n        .name = \"{s}\",\n", .{ try zigName(g.arena, e.key_ptr.*), e.key_ptr.* });
         try writeFields(g.arena, w, class.states.get(.base), 2);
         for (std.enums.values(State)[1..]) |s| {
             const f = class.states.get(s);

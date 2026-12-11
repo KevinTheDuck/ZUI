@@ -334,14 +334,13 @@ fn shape(arena: std.mem.Allocator, name: []const u8, a: []const Attr) DocumentEr
         const r = [2]f32{ @min(rx orelse 0, w / 2), @min(ry orelse 0, h / 2) };
         if (r[0] <= 0 or r[1] <= 0) return try std.fmt.allocPrint(arena, "M{d} {d}h{d}v{d}h{d}z", .{ x, y, w, h, -w });
         return try std.fmt.allocPrint(arena, "M{d} {d}h{d}a{d} {d} 0 0 1 {d} {d}v{d}a{d} {d} 0 0 1 {d} {d}h{d}a{d} {d} 0 0 1 {d} {d}v{d}a{d} {d} 0 0 1 {d} {d}z", .{
-            x + r[0],     y,    w - 2 * r[0],
-            r[0],         r[1], r[0],
-            r[1],         h - 2 * r[1],
-            r[0],         r[1], -r[0],
-            r[1],         -(w - 2 * r[0]),
-            r[0],         r[1], -r[0],
-            -r[1],        -(h - 2 * r[1]),
-            r[0],         r[1], r[0],
+            x + r[0],        y,            w - 2 * r[0],
+            r[0],            r[1],         r[0],
+            r[1],            h - 2 * r[1], r[0],
+            r[1],            -r[0],        r[1],
+            -(w - 2 * r[0]), r[0],         r[1],
+            -r[0],           -r[1],        -(h - 2 * r[1]),
+            r[0],            r[1],         r[0],
             -r[1],
         });
     }

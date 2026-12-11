@@ -99,5 +99,5 @@ fn hitTest(win: ?*c.SDL_Window, area: [*c]const c.SDL_Point, data: ?*anyopaque) 
     const display = c.SDL_GetWindowDisplayScale(win);
     const k = if (display > 0) c.SDL_GetWindowPixelDensity(win) / display else 1;
     const region = h.f(h.ctx, @as(f32, @floatFromInt(area.*.x)) * k, @as(f32, @floatFromInt(area.*.y)) * k);
-    return @intCast(@intFromEnum(region));
+    return @intCast(@backingInt(region));
 }

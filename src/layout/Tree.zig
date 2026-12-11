@@ -59,7 +59,7 @@ const Node = struct {
     count: u32 = 0,
     rect: Rect = .{},
     /// The extent of the content from the padding box's origin, padding included, for scrolling;
-/// at least the padding box.
+    /// at least the padding box.
     content: [2]f32 = .{ 0, 0 },
     /// The first baseline from the border box's top, once placed; null for a box without one.
     baseline: ?f32 = null,

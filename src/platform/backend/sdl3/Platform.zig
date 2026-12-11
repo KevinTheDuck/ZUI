@@ -95,6 +95,11 @@ pub fn now(_: *const Platform) i64 {
     return @intCast(c.SDL_GetTicks());
 }
 
+/// A monotonic clock in nanoseconds, for timing.
+pub fn ticksNs() u64 {
+    return c.SDL_GetTicksNS();
+}
+
 /// Sleeps until an event arrives.
 pub fn waitEvent(_: *Platform) ?Event {
     var e: c.SDL_Event = undefined;

@@ -492,7 +492,7 @@ fn url(cx: *Ctx, args: Value) Error![]const u8 {
         try parts.append(cx.arena, try cx.print(".{{ {s} }}", .{try std.mem.join(cx.arena, ", ", fields.items)}));
     }
     return cx.print(".{{ .svg = &zui.Svg{{ .size = .{{ {d}, {d} }}, .view = .{{ {d}, {d}, {d}, {d} }}, .parts = &.{{ {s} }} }} }}", .{
-        doc.size[0],                                    doc.size[1], doc.view[0], doc.view[1], doc.view[2], doc.view[3],
+        doc.size[0],                                   doc.size[1], doc.view[0], doc.view[1], doc.view[2], doc.view[3],
         try std.mem.join(cx.arena, ", ", parts.items),
     });
 }

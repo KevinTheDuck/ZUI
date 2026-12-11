@@ -5,6 +5,7 @@ const std = @import("std");
 const core = @import("core");
 const platform = @import("platform");
 const render = @import("render");
+const trace = @import("trace");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 
@@ -59,6 +60,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer renderer.deinit();
     var window: Window = .init(app, root, logicalSize(pw), pw.scale());
     defer window.deinit();
+    window.clock = platform.Platform.ticksNs;
     var hits: Hits = .{ .window = &window, .pw = pw, .opts = &opts };
     const hit_test: platform.Window.HitTest = .{ .ctx = &hits, .f = Hits.region };
     pw.setHitTest(&hit_test);
@@ -91,7 +93,14 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         try window.tick(p.now());
         if (window.needsFrame()) {
             const fx = try window.draw(renderer.atlas());
-            try renderer.draw(&window.scene, opts.background);
+            const start = platform.Platform.ticksNs();
+            {
+                const z = trace.zone(@src(), "render");
+                defer z.end();
+                try renderer.draw(&window.scene, opts.background);
+            }
+            window.stats.render_ns = platform.Platform.ticksNs() - start;
+            trace.frame();
             p.setCursor(fx.cursor);
         }
     }

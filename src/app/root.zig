@@ -1,6 +1,7 @@
 pub const App = @import("App.zig");
 pub const Window = @import("Window.zig");
 pub const Headless = @import("Headless.zig");
+pub const Inspector = @import("Inspector.zig");
 pub const run = @import("run.zig").run;
 pub const RunOptions = @import("run.zig").Options;
 
@@ -8,4 +9,5 @@ test {
     _ = App;
     _ = Window;
     _ = Headless;
+    _ = Inspector;
 }

@@ -86,8 +86,17 @@ Built so far (`app`):
   flushed, and changed views render, lay out and paint. `run` drives it with SDL and sleeps
   when idle. `Headless` drives it in tests, with simulated pointer and keys, a stub atlas, and
   `dump` for text snapshots of the laid-out tree.
-- **Handlers.** For now they are `Handler.of(ptr, fn)`. A view keeps `app` to write signals.
-  Props, stores, `watch` and the `bind` form above are still to come.
+- **Handlers.** `Handler.of(ptr, fn)`, or `ui.bind(cx, self, View.select, .{i})` to carry
+  arguments, copied into the view's arena. A view keeps `app` to write signals.
+- **Props.** A view with a `props` field is placed with `child.withProps(cx, p)`: when `p`
+  differs from what it has (compared as signal writes compare), it takes them and renders
+  again; otherwise its tree is kept.
+- **Stores.** `app.global(T)` is the app's one `T`, made on first use from `T.init(app)` (which
+  may fail and may ask for other stores) or from field defaults, and freed with the app,
+  newest first.
+- **Watchers.** `app.watch(&signal, ctx, f)` calls `f(ctx, old, new)` after each change of a
+  `Signal` or `Derived`, not at first, when the graph is flushed after a frame's events and
+  before it renders; `app.unwatch` stops it.
 
 **Handlers without closures.** Zig has no closures, so event handlers are *bound methods*: a
 function pointer, the receiving entity's id, and a small argument tuple copied into the frame
@@ -546,7 +555,18 @@ while the pointer is off the pressed part. A pressed thumb or arrow paints in th
 pressed color (`#636363` for Chromium's, whose arrow also shrinks to 7 px); its bars have
 no hover state, and B2Course's styled bars have neither.
 
-Touchpad momentum, scrolling focus into view and a capture phase come later.
+Focus moved with Tab, or from code with `Input.focus`, is scrolled into view as Blink does
+(`Frame.scrollIntoView` with `center_if_needed`): a box that shows stays, a partly hidden one
+comes to the nearest edge, and a hidden one is centered, in each scroll container around it
+from the innermost out, then the page. `scrollIntoView` takes `start`, `center`, `end` and
+`nearest` too, and a smooth scroll kind.
+
+Capture handlers (`on_key_down_capture`, `on_mouse_down_capture`) run from the root down to
+the target before any bubbling handler, as `addEventListener(…, true)` does; stopping the
+event there ends it, so neither the target, the keymap nor focus sees it.
+
+Touchpad momentum needs scroll phases and the wheel's source, which SDL3 does not report on
+any platform; it waits for a native platform backend.
 
 ## 10. Platform layer
 
@@ -588,7 +608,11 @@ so components are written with it.
 - **Parity harness** (B2Course side): the same screen rendered by the 0.3.x web build in a
   headless browser and by the native app, with the same fonts, size and data, compared per
   region. Thresholds are per screen; the report shows overlays. This is how "1:1" is checked.
-- **Inspector**: an in-app overlay (toggle with a key) showing element bounds, resolved style,
-  layout values, layers, draw-call count and frame timings. Porting a screen is mostly done in
-  this inspector next to the browser's devtools.
-- **Profiling**: Tracy zones around every phase.
+- **Inspector** (F12, `app.Inspector`): outlines the box under the pointer in devtools' margin,
+  border, padding and content colors and lists its classes (csszig names each class's style),
+  box, display, spacing, font and backgrounds, with the last frame's views, layout, paint and
+  render times, primitives, draw calls and layouts. It lays out its own tree after the app's.
+  Porting a screen is mostly done in this inspector next to the browser's devtools.
+- **Profiling**: Tracy zones around every phase (`zig build -Dtracy=true` builds the Tracy
+  0.15 client in; the `trace` feature compiles to nothing otherwise): draw, views, layout,
+  paint and render, with a frame mark per frame.

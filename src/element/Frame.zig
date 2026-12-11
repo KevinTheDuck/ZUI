@@ -218,6 +218,66 @@ pub fn viewportBounds(self: *const Frame) scene.Bounds {
     return .{ .x = 0, .y = 0, .w = self.viewport_size[0], .h = self.viewport_size[1] };
 }
 
+/// Where `scrollIntoView` puts a box along each axis, as CSS's `scrollIntoView` and Blink's
+/// focus do: `center_if_needed` leaves a box that shows, brings a partly hidden one to the
+/// nearest edge and centers a hidden one; `nearest` moves it the least.
+pub const Align = enum { start, center, end, nearest, center_if_needed };
+
+/// Scrolls the containers around hit `i`, innermost first, then the page, until its border
+/// box shows as `how` says; smoothly with `kind`, else at once. Whether anything moved.
+pub fn scrollIntoView(self: *Frame, i: u32, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
+    var r = self.hits.items[i].bounds;
+    var moved = false;
+    var j = self.hits.items[i].parent;
+    while (j != no_parent) : (j = self.hits.items[j].parent) {
+        const h = self.hits.items[j];
+        if (!isScroller(&h.el.computed)) continue;
+        const border = paint_box.borderWidths(&h.el.computed, self.scale);
+        const s = self.scrollOf(h.el);
+        moved = reveal(s, &r, .{ h.bounds.x + border.left, h.bounds.y + border.top }, how, kind, now_ms) or moved;
+    }
+    return reveal(&self.viewport, &r, .{ 0, 0 }, how, kind, now_ms) or moved;
+}
+
+/// Scrolls `s`, whose client box starts at `at`, to show `r`, and moves `r` with its content.
+fn reveal(s: *Scroll, r: *scene.Bounds, at: [2]f32, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
+    var dest = s.offset;
+    for ([_]u1{ 0, 1 }) |axis| {
+        if (s.max[axis] <= 0) continue;
+        const lo = if (axis == 0) r.x else r.y;
+        const len = if (axis == 0) r.w else r.h;
+        const start = at[axis];
+        const end = start + s.client[axis];
+        const to_start = lo - start;
+        const to_end = lo + len - end;
+        const to_center = lo + len / 2 - (start + end) / 2;
+        const nearest: f32 = if (to_start < 0 and to_end < 0)
+            (if (len > s.client[axis]) to_end else to_start)
+        else if (to_start > 0 and to_end > 0)
+            (if (len > s.client[axis]) to_start else to_end)
+        else
+            0;
+        const d: f32 = switch (how) {
+            .start => to_start,
+            .end => to_end,
+            .center => to_center,
+            .nearest => nearest,
+            .center_if_needed => if (to_start >= 0 and to_end <= 0)
+                0
+            else if (lo + len <= start or lo >= end)
+                to_center
+            else
+                nearest,
+        };
+        dest[axis] = std.math.clamp(s.offset[axis] + d, 0, s.max[axis]);
+        const shift = dest[axis] - s.offset[axis];
+        if (axis == 0) r.x -= shift else r.y -= shift;
+    }
+    if (dest[0] == s.offset[0] and dest[1] == s.offset[1]) return false;
+    if (kind) |k| s.animateTo(dest, k, now_ms) else s.to(dest[0], dest[1]);
+    return true;
+}
+
 /// The scroll state of a scroll container laid out this frame.
 pub fn scrollOf(self: *Frame, el: *const Element) *Scroll {
     if (el.scroll) |s| return s;

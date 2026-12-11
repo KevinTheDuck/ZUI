@@ -125,7 +125,7 @@ match browser screenshots; 10,000 cached lines lay out in under 1 ms.
 out of `tokens.css`, `layout.css` and `primitives.css`, with all 9 theme packs, both modes,
 densities and radii switching live.
 
-**Status (started):**
+**Status: done.**
 
 - Done: generational `SlotMap`; signals, derived values and effects with dependency tracking
   rebuilt per run and Reactively's clean/check/dirty propagation, so readers rerun only when a
@@ -181,7 +181,16 @@ densities and radii switching live.
   `SET=fill=12,page=300 SIZE=719,804 examples/parity.sh shell` matches Chromium within 0.14%
   at any page offset (the reference is captured through DevTools, `examples/shot.mjs`, as
   headless `--screenshot` misplaces a scrolled document).
-- Next: inspector and Tracy zones; focus into view; stores, `watch` and props for views.
+  Views take props and render again only when they change; stores (`app.global`) and
+  watchers (`app.watch`) work as Pinia's and Vue's do; `ui.bind` carries handler arguments.
+  Focus moves are scrolled into view as Blink does, and key and mouse-down handlers have a
+  capture phase. The F12 inspector outlines and describes the box under the pointer with the
+  frame's timings and counts, and `-Dtracy=true` adds Tracy zones to every phase.
+- Exit met: the shell renders from styles compiled out of B2Course's CSS, with all 9 packs,
+  both modes, densities, radii, the closed rail and the narrow drawer switching live, within
+  0.1% of Chromium's pixels.
+- Left for later milestones: touchpad momentum (SDL3 reports no scroll phases; a native
+  backend), the CI matrix (M0) and macOS and Windows runs (M2, M7).
 
 ## M4 · Animation
 

@@ -34,6 +34,8 @@ pub const Options = struct {
     on_mouse_up: ?events.Handler(events.MouseEvent) = null,
     on_mouse_move: ?events.Handler(events.MouseEvent) = null,
     on_key_down: ?events.Handler(events.KeyEvent) = null,
+    on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
+    on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
     /// Copied into the frame arena.
     actions: []const events.ActionHandler = &.{},
 };
@@ -43,6 +45,35 @@ const none_element: Element = .{ .kind = .none };
 pub const none: *const Element = &none_element;
 
 /// The `Build` of a context: a `*Build`, or anything with a `build: *Build` field.
+/// A handler that calls `f(ptr, event, args...)`, the arguments copied into the frame arena:
+/// `.on_click = ui.bind(cx, self, Rail.select, .{i})` for
+/// `fn select(self: *Rail, e: *MouseEvent, i: usize) void`.
+pub fn bind(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) events.Handler(BoundEvent(f)) {
+    const E = BoundEvent(f);
+    const Bound = struct {
+        ptr: @TypeOf(ptr),
+        args: @TypeOf(args),
+
+        fn call(ctx: *anyopaque, e: *E) void {
+            const self: *const @This() = @ptrCast(@alignCast(ctx));
+            @call(.auto, f, .{ self.ptr, e } ++ self.args);
+        }
+
+        fn ignore(_: *anyopaque, _: *E) void {}
+    };
+    const b = buildOf(cx);
+    const bound = b.arena.create(Bound) catch {
+        b.failed = true;
+        return .{ .ctx = undefined, .f = Bound.ignore };
+    };
+    bound.* = .{ .ptr = ptr, .args = args };
+    return .{ .ctx = bound, .f = Bound.call };
+}
+
+fn BoundEvent(comptime f: anytype) type {
+    return @typeInfo(@typeInfo(@TypeOf(f)).@"fn".param_types[1].?).pointer.child;
+}
+
 fn buildOf(cx: anytype) *Build {
     return if (@TypeOf(cx) == *Build) cx else cx.build;
 }
@@ -81,6 +112,8 @@ fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
         .on_mouse_up = opts.on_mouse_up,
         .on_mouse_move = opts.on_mouse_move,
         .on_key_down = opts.on_key_down,
+        .on_key_down_capture = opts.on_key_down_capture,
+        .on_mouse_down_capture = opts.on_mouse_down_capture,
         .actions = actions,
     };
     return e;
@@ -139,4 +172,21 @@ test "builders nest, skip none and survive a full arena" {
     const dead = div(&f, .{}).child(div(&f, .{}));
     try std.testing.expectEqual(Element.Kind.none, dead.kind);
     try std.testing.expect(f.failed);
+}
+
+test "bound handlers carry their arguments" {
+    const State = struct {
+        got: usize = 0,
+        fn pick(s: *@This(), _: *events.MouseEvent, i: usize, j: usize) void {
+            s.got = i * 10 + j;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var b: Build = .{ .arena = arena.allocator() };
+    var state: State = .{};
+    const h = bind(&b, &state, State.pick, .{ @as(usize, 4), @as(usize, 2) });
+    var e: events.MouseEvent = .{ .x = 0, .y = 0 };
+    h.call(&e);
+    try std.testing.expectEqual(@as(usize, 42), state.got);
 }

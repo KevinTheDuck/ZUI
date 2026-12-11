@@ -6,6 +6,11 @@
 //! only when one of them changed (or `notify` asks); otherwise its tree from an earlier frame
 //! is reused. A parent places a child view with `child.element(cx)`, which the frame replaces
 //! by the child's current tree, so a child renders without its parent and the other way round.
+//! A view with a `props` field takes them from its parent with `child.withProps(cx, p)`, and
+//! renders again when they differ.
+//!
+//! Stores are app-wide state (Pinia's stores): `app.global(T)` makes the one `T` on first use.
+//! `app.watch(&signal, ctx, f)` calls `f` with the old and new value after each change.
 
 const std = @import("std");
 const core = @import("core");
@@ -36,6 +41,14 @@ frame_requested: bool = true,
 size: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
 /// Whether the window is maximized, for a title bar that draws its own restore button.
 maximized: reactive.Signal(bool) = .init(false),
+globals: std.AutoArrayHashMapUnmanaged(u64, Owned) = .empty,
+watchers: core.SlotMap(Owned) = .empty,
+
+/// Something the app made and frees: a store or a watcher.
+const Owned = struct {
+    ptr: *anyopaque,
+    destroy: *const fn (app: *App, ptr: *anyopaque) void,
+};
 
 pub const Error = error{OutOfMemory} || text.Fonts.Error;
 
@@ -67,6 +80,12 @@ pub fn destroy(app: *App) void {
     var it = app.views.iterator();
     while (it.next()) |id| app.releaseId(id);
     app.views.deinit(app.gpa);
+    var ws = app.watchers.iterator();
+    while (ws.next()) |id| app.unwatch(.{ .id = id });
+    app.watchers.deinit(app.gpa);
+    // Stores last, newest first, as later ones may use earlier ones.
+    while (app.globals.pop()) |kv| kv.value.destroy(app, kv.value.ptr);
+    app.globals.deinit(app.gpa);
     app.keymap.deinit();
     app.texts.deinit(app.gpa);
     app.fonts.deinit();
@@ -84,6 +103,87 @@ pub fn requestFrame(app: *App) void {
     app.frame_requested = true;
 }
 
+/// The app's one `T`, made on first use from `T.init(app)` if it has one (which may fail),
+/// else from its field defaults. It lives as long as the app, and its `Signal` and `Derived`
+/// fields are released with it, after its `deinit(self, app)` if it has one.
+pub fn global(app: *App, comptime T: type) error{OutOfMemory}!*T {
+    const key = comptime std.hash.Wyhash.hash(0, @typeName(T));
+    if (app.globals.get(key)) |g| return @ptrCast(@alignCast(g.ptr));
+    const ptr = try app.gpa.create(T);
+    errdefer app.gpa.destroy(ptr);
+    ptr.* = if (@hasDecl(T, "init")) switch (@typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?)) {
+        .error_union => try T.init(app),
+        else => T.init(app),
+    } else .{};
+    try app.globals.put(app.gpa, key, .{ .ptr = ptr, .destroy = destroyer(T) });
+    return ptr;
+}
+
+fn destroyer(comptime T: type) *const fn (*App, *anyopaque) void {
+    return struct {
+        fn f(a: *App, p: *anyopaque) void {
+            const t: *T = @ptrCast(@alignCast(p));
+            if (@hasDecl(T, "deinit")) t.deinit(a);
+            reactive.release(&a.graph, t);
+            a.gpa.destroy(t);
+        }
+    }.f;
+}
+
+/// A watcher made by `watch`; stop it with `unwatch`.
+pub const Watch = struct { id: core.Id };
+
+/// Calls `f(ctx, old, new)` whenever the value of `source` (a `*Signal(T)` or `*Derived(T)`)
+/// changes, as Vue's `watch` does: not at first, and after the events of a frame are handled,
+/// before it renders. Values are compared as signal writes compare them.
+pub fn watch(app: *App, source: anytype, ctx: anytype, comptime f: fn (@TypeOf(ctx), Value(@TypeOf(source)), Value(@TypeOf(source))) void) error{OutOfMemory}!Watch {
+    const T = Value(@TypeOf(source));
+    const W = struct {
+        source: @TypeOf(source),
+        ctx: @TypeOf(ctx),
+        last: T = undefined,
+        node: core.Id = .none,
+
+        fn read(w: *@This(), g: *reactive.Graph) error{OutOfMemory}!T {
+            const prev = g.begin(w.node);
+            const v = w.source.get(g);
+            try g.end(prev);
+            return v;
+        }
+
+        fn run(p: *anyopaque, g: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
+            const w: *@This() = @ptrCast(@alignCast(p));
+            const v = try w.read(g);
+            if (reactive.same(T, w.last, v)) return;
+            const old = w.last;
+            w.last = v;
+            f(w.ctx, old, v);
+        }
+
+        fn destroy(a: *App, p: *anyopaque) void {
+            const w: *@This() = @ptrCast(@alignCast(p));
+            a.graph.remove(w.node);
+            a.gpa.destroy(w);
+        }
+    };
+    const w = try app.gpa.create(W);
+    errdefer app.gpa.destroy(w);
+    w.* = .{ .source = source, .ctx = ctx };
+    w.node = try app.graph.observer(w, W.run);
+    errdefer app.graph.remove(w.node);
+    w.last = try w.read(&app.graph);
+    return .{ .id = try app.watchers.insert(app.gpa, .{ .ptr = w, .destroy = W.destroy }) };
+}
+
+fn Value(comptime S: type) type {
+    return @FieldType(@typeInfo(S).pointer.child, "value");
+}
+
+pub fn unwatch(app: *App, w: Watch) void {
+    const o = app.watchers.remove(w.id) orelse return;
+    o.destroy(app, o.ptr);
+}
+
 /// A handle to a view of type `T`; stale once the view is released.
 pub fn View(comptime T: type) type {
     return struct {
@@ -98,6 +198,18 @@ pub fn View(comptime T: type) type {
         /// Where the view goes in a parent's tree.
         pub fn element(self: @This(), cx: *RenderCx) *Element {
             return ui.viewElement(cx, .none, @backingInt(self.id));
+        }
+
+        /// Where the view goes, with `props` from its parent: when they differ from the ones
+        /// it has (compared as signal writes compare), it takes them and renders again.
+        pub fn withProps(self: @This(), cx: *RenderCx, props: @FieldType(T, "props")) *Element {
+            const n = (cx.app.views.get(self.id) orelse return self.element(cx)).*;
+            const v: *T = @ptrCast(@alignCast(n.ptr));
+            if (!reactive.same(@TypeOf(props), v.props, props)) {
+                v.props = props;
+                n.dirty = true;
+            }
+            return self.element(cx);
         }
 
         /// Renders the view again on the next frame, after a change no signal records.
@@ -347,4 +459,100 @@ test "a smooth scroll draws frames until it ends" {
     try h.advance(100);
     try testing.expectEqual(@as(f32, 120), l.scroll.offset[1]);
     try testing.expect(!h.window.needsFrame());
+}
+
+const Prefs = struct {
+    theme: reactive.Signal(u8) = .init(0),
+    seen: std.ArrayList([2]u8) = .empty,
+
+    pub fn deinit(self: *Prefs, app: *App) void {
+        self.seen.deinit(app.gpa);
+    }
+
+    fn saw(self: *Prefs, old: u8, new: u8) void {
+        self.seen.append(testing.allocator, .{ old, new }) catch {};
+    }
+};
+
+const Sessions = struct {
+    prefs: *Prefs,
+
+    pub fn init(app: *App) error{OutOfMemory}!Sessions {
+        return .{ .prefs = try app.global(Prefs) };
+    }
+};
+
+test "stores are made once on first use; watchers see each change once" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const s = try app.global(Sessions);
+    const p = try app.global(Prefs);
+    try testing.expectEqual(p, s.prefs);
+    try testing.expectEqual(s, try app.global(Sessions));
+
+    const w = try app.watch(&p.theme, p, Prefs.saw);
+    try app.graph.flush();
+    try testing.expectEqual(@as(usize, 0), p.seen.items.len);
+    p.theme.set(app, 2);
+    p.theme.set(app, 3);
+    try app.graph.flush();
+    try testing.expectEqualSlices([2]u8, &.{.{ 0, 3 }}, p.seen.items);
+    p.theme.set(app, 3);
+    try app.graph.flush();
+    try testing.expectEqual(@as(usize, 1), p.seen.items.len);
+    app.unwatch(w);
+    p.theme.set(app, 4);
+    try app.graph.flush();
+    try testing.expectEqual(@as(usize, 1), p.seen.items.len);
+}
+
+const Badge = struct {
+    props: struct { n: u32 = 0 } = .{},
+    renders: u32 = 0,
+
+    pub fn render(self: *Badge, cx: *RenderCx) *Element {
+        self.renders += 1;
+        return ui.div(cx, .{ .style = .{ .width = .px(@floatFromInt(10 * self.props.n)), .height = .px(10) } });
+    }
+};
+
+const Parent = struct {
+    n: reactive.Signal(u32) = .init(1),
+    other: reactive.Signal(u32) = .init(0),
+    badge: View(Badge) = undefined,
+
+    pub fn render(self: *Parent, cx: *RenderCx) *Element {
+        _ = self.other.get(cx);
+        return ui.div(cx, .{}).child(self.badge.withProps(cx, .{ .n = self.n.get(cx) }));
+    }
+};
+
+test "a child view renders again only when its props change" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const parent = try app.view(Parent, .{});
+    const badge = try app.view(Badge, .{});
+    parent.get(app).?.badge = badge;
+    var h: Headless = .init(app, parent, .{ 100, 50 });
+    defer h.deinit();
+    try h.settle();
+    const b = badge.get(app).?;
+    try testing.expectEqual(1, b.renders);
+    try expectDump(&h,
+        \\div 0 0 100x50
+        \\  div 0 0 10x10
+        \\
+    );
+    // The parent renders with the same props: the badge keeps its tree.
+    parent.get(app).?.other.set(app, 1);
+    try h.settle();
+    try testing.expectEqual(1, b.renders);
+    parent.get(app).?.n.set(app, 3);
+    try h.settle();
+    try testing.expectEqual(2, b.renders);
+    try expectDump(&h,
+        \\div 0 0 100x50
+        \\  div 0 0 30x10
+        \\
+    );
 }
