@@ -267,6 +267,16 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
 /// for the theme reveal: the window's frame before a change, kept while the next grows over
 /// it. Drawn offscreen first, as the scene may show the frozen frame itself.
 pub fn freeze(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color) Error!void {
+    try self.offscreen(scene, size, clear, true);
+}
+
+/// Renders `scene`, `size` device pixels, offscreen and keeps nothing: a frame drawn as a
+/// window would draw it, atlas uploads and all, for headless runs that time frames.
+pub fn render(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color) Error!void {
+    try self.offscreen(scene, size, clear, false);
+}
+
+fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, keep: bool) Error!void {
     if (size[0] == 0 or size[1] == 0) return;
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
@@ -276,6 +286,11 @@ pub fn freeze(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color) 
     try self.frame.ensure(self.device, self.format, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
     try self.encode(cmd, scene, &self.frame, clear);
+    if (!keep) {
+        pending_cmd = null;
+        if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
+        return;
+    }
     const tex = self.frame.texture.?;
     try self.frozen.ensure(self.device, self.format, size[0], size[1]);
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
