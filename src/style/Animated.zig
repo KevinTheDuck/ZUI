@@ -5,6 +5,7 @@ const std = @import("std");
 const core = @import("core");
 const v = @import("values.zig");
 const Computed = @import("Computed.zig");
+const Style = @import("Style.zig");
 const Color = core.Color;
 const Length = v.Length;
 const Sides = Computed.Sides;
@@ -20,6 +21,30 @@ pub fn affectsLayout(p: Prop) bool {
         .border, .width, .height, .inset, .padding, .margin, .gap => true,
         else => false,
     };
+}
+
+/// The properties a style sets, as a keyframe gives them.
+pub fn specified(s: *const Style) std.EnumSet(Prop) {
+    var out: std.EnumSet(Prop) = .empty;
+    if (s.background != null) out.insert(.background);
+    if (anySet(s.border.width) or anySet(s.border.color)) out.insert(.border);
+    if (s.color != null) out.insert(.color);
+    if (s.opacity != null) out.insert(.opacity);
+    if (s.transform != null) out.insert(.transform);
+    if (s.shadow != null) out.insert(.shadow);
+    if (s.width != null) out.insert(.width);
+    if (s.height != null) out.insert(.height);
+    if (anySet(s.inset)) out.insert(.inset);
+    if (anySet(s.padding)) out.insert(.padding);
+    if (anySet(s.margin)) out.insert(.margin);
+    if (s.gap != null or s.row_gap != null or s.column_gap != null) out.insert(.gap);
+    if (anySet(s.radius)) out.insert(.radius);
+    return out;
+}
+
+fn anySet(x: anytype) bool {
+    inline for (@typeInfo(@TypeOf(x)).@"struct".field_names) |name| if (@field(x, name) != null) return true;
+    return false;
 }
 
 pub fn covers(props: v.Transition.Props, p: Prop) bool {

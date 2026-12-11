@@ -87,6 +87,9 @@ pointer_events: ?bool = null,
 user_select: ?bool = null,
 transition: ?[]const v.Transition = null,
 transition_delay: ?v.Transition.Delay = null,
+animation: ?[]const Animation = null,
+/// `animation-delay`, set apart from `animation`: it replaces the delay of every animation.
+animation_delay: ?Animation.Delay = null,
 
 /// Rules under `@media`: each applies after every class's own properties when the viewport
 /// matches, and before state variants.
@@ -103,6 +106,36 @@ pub fn bg(comptime c: v.ColorRef) []const v.Paint {
 }
 
 /// The states an element can be in; variants apply in this order, so `disabled` wins.
+/// One frame of a CSS `@keyframes`: the properties it sets, `at` 0 to 1. A property that no
+/// frame sets at 0 or 1 starts or ends at the box's own value there, as in CSS.
+pub const Keyframe = struct {
+    at: f32,
+    style: Style,
+    /// The easing from this frame to the next one that sets the same property; the
+    /// animation's when null.
+    ease: ?v.EaseRef = null,
+};
+
+/// CSS `animation`. It starts when it first applies to a box, its first style included, and
+/// runs for as long as it keeps applying.
+pub const Animation = struct {
+    keyframes: []const Keyframe,
+    ms: f32,
+    delay_ms: f32 = 0,
+    /// Added once per sibling index (`animation-delay: calc(var(--i) * 32ms)`).
+    delay_per_index_ms: f32 = 0,
+    /// Eases each interval between keyframes, as `animation-timing-function` does.
+    ease: v.EaseRef = .{ .easing = .ease },
+    iterations: f32 = 1,
+    direction: Direction = .normal,
+    fill: Fill = .none,
+
+    pub const infinite = std.math.inf(f32);
+    pub const Direction = enum { normal, reverse, alternate, alternate_reverse };
+    pub const Fill = enum { none, forwards, backwards, both };
+    pub const Delay = struct { ms: f32 = 0, per_index_ms: f32 = 0 };
+};
+
 pub const States = packed struct(u8) {
     hover: bool = false,
     focus_visible: bool = false,

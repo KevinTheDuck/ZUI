@@ -36,6 +36,8 @@ keymap: input.Keymap,
 theme: *const style.Theme,
 /// Counts `setTheme` calls: a theme rewritten in place keeps its pointer.
 theme_version: u64 = 0,
+/// Transitions jump and animations play once instantly; see `setReducedMotion`.
+reduced_motion: bool = false,
 /// The window currently running handlers, ticks, or rendering.
 active_window: ?*Window = null,
 /// A view changed or the theme did: windows draw a new frame.
@@ -111,6 +113,13 @@ pub fn destroy(app: *App) void {
 pub fn setTheme(app: *App, theme: *const style.Theme) void {
     app.theme = theme;
     app.theme_version +%= 1;
+    app.frame_requested = true;
+}
+
+/// Motion off, for people it makes unwell: transitions jump to their end, and animations
+/// play once instantly, ending where a forwards fill would hold them.
+pub fn setReducedMotion(app: *App, on: bool) void {
+    app.reduced_motion = on;
     app.frame_requested = true;
 }
 
@@ -816,6 +825,50 @@ test "hovering runs transitions of paint and layout values over time" {
     try h.move(50, 10);
     try h.advance(25);
     try testing.expectEqual(@as(f32, 200), hits.items[1].bounds.w);
+}
+
+const Toast = struct {
+    const rise = [_]style.Style.Keyframe{
+        .{ .at = 0, .style = .{ .opacity = 0, .transform = .translate(.zero, .px(8)) } },
+        .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } },
+    };
+    const toast: style.Style = .{
+        .width = .px(50),
+        .height = .px(20),
+        .animation = &.{.{ .keyframes = &rise, .ms = 200, .ease = .{ .easing = .linear }, .fill = .both }},
+    };
+
+    pub fn render(_: *Toast, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).child(ui.div(cx, .{ .class = &.{&toast} }));
+    }
+};
+
+test "keyframe animations play from a box's first frame, and reduced motion skips them" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Toast, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    const hits = &h.window.frame.hits;
+    try testing.expectEqual(@as(f32, 0), hits.items[1].el.computed.opacity);
+    try testing.expect(h.window.needsFrame());
+    try h.advance(100);
+    try testing.expectEqual(@as(f32, 0.5), hits.items[1].el.computed.opacity);
+    try testing.expectEqual(@as(f32, 4), hits.items[1].el.computed.transform.y.px);
+    try h.advance(100);
+    try testing.expectEqual(@as(f32, 1), hits.items[1].el.computed.opacity);
+    try testing.expect(!h.window.needsFrame());
+
+    const app2 = try App.create(testing.allocator, .{});
+    defer app2.destroy();
+    app2.setReducedMotion(true);
+    const v2 = try app2.view(Toast, .{});
+    var h2: Headless = .init(app2, v2, .{ 100, 100 });
+    defer h2.deinit();
+    try h2.settle();
+    try testing.expectEqual(@as(f32, 1), h2.window.frame.hits.items[1].el.computed.opacity);
+    try testing.expect(!h2.window.needsFrame());
 }
 
 const Prefs = struct {

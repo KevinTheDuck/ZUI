@@ -13,6 +13,7 @@ const Element = @import("Element.zig");
 const paint_box = @import("paint.zig");
 const Scroll = @import("Scroll.zig");
 const Transitions = @import("Transitions.zig");
+const Animations = @import("Animations.zig");
 const Scene = scene.Scene;
 
 const Frame = @This();
@@ -56,6 +57,7 @@ last_states_version: ?u64 = null,
 last_views_version: ?u64 = null,
 tree_valid: bool = false,
 transitions: Transitions = .{},
+animations: Animations = .{},
 style_allocs: usize = 0,
 node_count: usize = 0,
 
@@ -118,6 +120,9 @@ pub const Env = struct {
     now_ms: i64 = 0,
     /// Changes when the theme's values do, so styles resolved from it are made again.
     theme_version: u64 = 0,
+    /// Transitions jump and animations play once instantly, as `prefers-reduced-motion`
+    /// styles usually make them.
+    reduced_motion: bool = false,
     states: ?States = null,
     states_version: ?u64 = null,
     views: ?Views = null,
@@ -148,6 +153,7 @@ pub fn deinit(self: *Frame) void {
     self.adopted.deinit(self.gpa);
     self.cached_styles.deinit(self.gpa);
     self.transitions.deinit(self.gpa);
+    self.animations.deinit(self.gpa);
     self.style_arena.deinit();
     if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
@@ -231,7 +237,7 @@ fn syncRetained(
         slot.root_font_size = rfs;
         child_inh_hash = slot.own_inh_hash;
     }
-    const shown = try self.transitions.show(self.gpa, env.arena, gid, slot.computed, index, env.theme, env.now_ms, self.visit_gen);
+    const shown = try self.motion(gid, slot.computed, index, env, if (parent == null) 16 else self.root_font_size);
     el.computed = shown.computed;
     el.node = slot.node;
     self.tree.setStyle(slot.node, shown.computed);
@@ -265,6 +271,25 @@ fn syncRetained(
         }
     }
     return .ok;
+}
+
+fn beginMotion(self: *Frame) void {
+    self.transitions.begin();
+    self.animations.begin();
+}
+
+fn pruneMotion(self: *Frame) void {
+    self.transitions.prune(self.visit_gen);
+    self.animations.prune(self.visit_gen);
+}
+
+/// What box `gid` shows: its target style with its running transitions, then its
+/// animations, laid over it.
+fn motion(self: *Frame, gid: u64, target: *style.Computed, index: u32, env: *const Env, rfs: f32) Error!Transitions.Shown {
+    const t = try self.transitions.show(self.gpa, env.arena, gid, target, index, env.theme, env.now_ms, self.visit_gen, env.reduced_motion);
+    const cx: style.Computed.Context = .{ .theme = env.theme, .arena = env.arena, .viewport = env.viewport, .root_font_size = rfs };
+    const a = try self.animations.show(self.gpa, gid, t.computed, index, cx, env.now_ms, self.visit_gen, env.reduced_motion);
+    return .{ .computed = a.computed, .relayout = t.relayout or a.relayout };
 }
 
 fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
@@ -304,14 +329,14 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     const same_versions = env.states_version != null and env.states_version == self.last_states_version and env.views_version != null and env.views_version == self.last_views_version;
 
     var did_layout = false;
-    if (can_retain and same_versions and self.transitions.running == 0) {
+    if (can_retain and same_versions and self.transitions.running == 0 and self.animations.running == 0) {
         try self.touchScrollers();
         did_layout = true;
     } else if (can_retain) {
         var layout_dirty = false;
-        self.transitions.begin();
+        self.beginMotion();
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
-            self.transitions.prune(self.visit_gen);
+            self.pruneMotion();
             try self.touchScrollers();
             if (layout_dirty) try self.runLayoutPasses(root);
             did_layout = true;
@@ -325,14 +350,14 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         }
         self.scrollers.clearRetainingCapacity();
         self.tree.reset();
-        self.transitions.begin();
+        self.beginMotion();
         _ = try self.styleTree(root, null, 0, env, .none, 0);
-        self.transitions.prune(self.visit_gen);
+        self.pruneMotion();
         self.viewport_size = env.viewport;
         try self.runLayoutPasses(root);
     }
 
-    if (self.transitions.running > 0) self.animating = true;
+    if (self.transitions.running > 0 or self.animations.running > 0) self.animating = true;
     {
         const v = &self.viewport;
         const r = self.tree.rect(root.node);
@@ -655,7 +680,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     }
 
     const target = comp;
-    comp = (try self.transitions.show(self.gpa, env.arena, gid, target, index, env.theme, env.now_ms, self.visit_gen)).computed;
+    comp = (try self.motion(gid, target, index, env, rfs)).computed;
     if (comp != target) own_inh_hash = comp.inheritedHash();
     el.computed = comp;
     el.styled = true;

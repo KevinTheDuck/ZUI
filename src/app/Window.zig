@@ -176,6 +176,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .arena = self.arena.allocator(),
         .theme = app.theme,
         .theme_version = app.theme_version,
+        .reduced_motion = app.reduced_motion,
         .fonts = &app.fonts,
         .texts = &app.texts,
         .default_family = app.default_family,

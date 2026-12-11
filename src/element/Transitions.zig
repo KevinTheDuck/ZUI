@@ -51,6 +51,7 @@ pub fn show(
     theme: *const style.Theme,
     now_ms: i64,
     gen: u32,
+    reduced: bool,
 ) error{OutOfMemory}!Shown {
     if (target.transitions.len == 0) {
         if (self.entries.fetchRemove(gid)) |kv| return .{ .computed = target, .relayout = layoutRunning(kv.value.running) };
@@ -72,7 +73,7 @@ pub fn show(
 
     for (std.enums.values(Prop)) |p| {
         const i = @backingInt(p);
-        const timing = timingOf(target, p, index, theme, now_ms);
+        const timing = if (reduced) null else timingOf(target, p, index, theme, now_ms);
         if (Animated.eql(p, &e.to, &after)) {
             if (e.running.contains(p) and timing == null) e.running.remove(p);
             continue;
@@ -180,29 +181,29 @@ test "a changed target moves from the shown value; the first style does not move
     const theme: style.Theme = .{};
 
     var s0 = styled(100, 100);
-    try testing.expectEqual(&s0, (try tr.show(testing.allocator, a, 1, &s0, 0, &theme, 0, 1)).computed);
+    try testing.expectEqual(&s0, (try tr.show(testing.allocator, a, 1, &s0, 0, &theme, 0, 1, false)).computed);
 
     var s1 = styled(200, 100);
-    var shown = try tr.show(testing.allocator, a, 1, &s1, 0, &theme, 1000, 2);
+    var shown = try tr.show(testing.allocator, a, 1, &s1, 0, &theme, 1000, 2, false);
     try testing.expectEqual(@as(f32, 100), shown.computed.width.px);
     try testing.expect(shown.relayout);
-    shown = try tr.show(testing.allocator, a, 1, &s1, 0, &theme, 1050, 3);
+    shown = try tr.show(testing.allocator, a, 1, &s1, 0, &theme, 1050, 3, false);
     try testing.expectEqual(@as(f32, 150), shown.computed.width.px);
     try testing.expectEqual(@as(u32, 2), tr.running);
 
     // Retargeted halfway: from 150 toward 300.
     var s2 = styled(300, 100);
-    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1050, 4);
+    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1050, 4, false);
     try testing.expectEqual(@as(f32, 150), shown.computed.width.px);
-    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1100, 5);
+    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1100, 5, false);
     try testing.expectEqual(@as(f32, 225), shown.computed.width.px);
-    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1150, 6);
+    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1150, 6, false);
     try testing.expectEqual(&s2, shown.computed);
     try testing.expect(shown.relayout);
 
     // Not covered any more: it jumps.
     var s3 = styled(50, 0);
-    try testing.expectEqual(&s3, (try tr.show(testing.allocator, a, 1, &s3, 0, &theme, 1200, 7)).computed);
+    try testing.expectEqual(&s3, (try tr.show(testing.allocator, a, 1, &s3, 0, &theme, 1200, 7, false)).computed);
 }
 
 test "going back mid-way takes as long as it took to get there, as Chromium does" {
@@ -215,14 +216,14 @@ test "going back mid-way takes as long as it took to get there, as Chromium does
 
     var out = styled(0, 100);
     var over = styled(100, 100);
-    _ = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 0, 1);
-    _ = try tr.show(testing.allocator, a, 1, &over, 0, &theme, 0, 2);
+    _ = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 0, 1, false);
+    _ = try tr.show(testing.allocator, a, 1, &over, 0, &theme, 0, 2, false);
     // A quarter of the way, the pointer leaves: back to 0 in 25ms, not 100ms.
-    var shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 25, 3);
+    var shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 25, 3, false);
     try testing.expectEqual(@as(f32, 25), shown.computed.width.px);
-    shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 35, 4);
+    shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 35, 4, false);
     try testing.expectApproxEqAbs(@as(f32, 15), shown.computed.width.px, 1e-4);
-    shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 50, 5);
+    shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 50, 5, false);
     try testing.expectEqual(&out, shown.computed);
 }
 
@@ -239,14 +240,14 @@ test "per-index delays stagger siblings, and pruning forgets elements not shown"
     const t: []const style.Transition = &.{.{ .props = .{ .opacity = true }, .ms = 100, .delay_ms = 10, .delay_per_index_ms = 20, .ease = .{ .easing = .linear } }};
     from.transitions = t;
     to.transitions = t;
-    for (0..3) |i| _ = try tr.show(testing.allocator, a, i, &from, @intCast(i), &theme, 0, 1);
+    for (0..3) |i| _ = try tr.show(testing.allocator, a, i, &from, @intCast(i), &theme, 0, 1, false);
     var at: [3]f32 = undefined;
-    for (0..3) |i| _ = try tr.show(testing.allocator, a, i, &to, @intCast(i), &theme, 0, 2);
-    for (0..3) |i| at[i] = (try tr.show(testing.allocator, a, i, &to, @intCast(i), &theme, 60, 3)).computed.opacity;
+    for (0..3) |i| _ = try tr.show(testing.allocator, a, i, &to, @intCast(i), &theme, 0, 2, false);
+    for (0..3) |i| at[i] = (try tr.show(testing.allocator, a, i, &to, @intCast(i), &theme, 60, 3, false)).computed.opacity;
     try testing.expectEqualSlices(f32, &.{ 0.5, 0.3, 0.1 }, &at);
 
     tr.begin();
-    _ = try tr.show(testing.allocator, a, 0, &to, 0, &theme, 60, 4);
+    _ = try tr.show(testing.allocator, a, 0, &to, 0, &theme, 60, 4, false);
     tr.prune(4);
     try testing.expectEqual(@as(u32, 1), tr.entries.count());
 }

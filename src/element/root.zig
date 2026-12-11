@@ -13,6 +13,7 @@ pub const ActionId = events.ActionId;
 pub const ActionHandler = events.ActionHandler;
 
 test {
+    _ = @import("Animations.zig");
     _ = @import("Transitions.zig");
     _ = Element;
     _ = Frame;

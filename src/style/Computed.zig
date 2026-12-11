@@ -79,6 +79,9 @@ backdrop_blur: f32 = 0,
 transitions: []const v.Transition = &.{},
 /// Overrides the delays in `transitions` when set.
 transition_delay: ?v.Transition.Delay = null,
+animations: []const Style.Animation = &.{},
+/// Overrides the delays in `animations` when set.
+animation_delay: ?Style.Animation.Delay = null,
 
 // Inherited.
 font: []const []const u8 = &.{},
@@ -291,6 +294,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.backdrop_blur, s.backdrop_blur);
     set(&c.transitions, s.transition);
     if (s.transition_delay) |d| c.transition_delay = d;
+    set(&c.animations, s.animation);
+    if (s.animation_delay) |d| c.animation_delay = d;
     return c;
 }
 

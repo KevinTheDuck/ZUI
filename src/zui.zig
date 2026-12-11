@@ -27,6 +27,9 @@ pub const Signal = reactive.Signal;
 pub const Derived = reactive.Derived;
 pub const Style = style.Style;
 pub const Theme = style.Theme;
+pub const Transition = style.Transition;
+pub const Keyframe = style.Keyframe;
+pub const Animation = style.Animation;
 pub const Icon = scene.Icon;
 pub const Svg = scene.Svg;
 
