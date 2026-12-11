@@ -25,8 +25,14 @@ next_order: u32 = 0,
 /// when a layout no longer has the container.
 scrolls: std.AutoHashMapUnmanaged(u64, Kept) = .empty,
 /// This frame's scroll containers, in tree order.
-scrollers: std.ArrayList(*Element) = .empty,
+scrollers: std.ArrayList(Scroller) = .empty,
+/// Persistent computed styles & TextMeasures across retained frames until theme/viewport changes or cap eviction.
+style_arena: std.heap.ArenaAllocator,
+cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
+/// Heap-stable pointer to the active `Env`, cleared after `layoutTree`.
+env_box: ?*?*const Env = null,
 layouts: u32 = 0,
+visit_gen: u32 = 0,
 /// A smooth scroll is under way: draw another frame.
 animating: bool = false,
 /// Device pixels per logical pixel at the last layout.
@@ -34,12 +40,35 @@ scale: f32 = 1,
 /// The document's scroll: the viewport scrolls when the root is larger than the window, as a
 /// page does past `html` and `body`, with Chromium's own scrollbars.
 viewport: Scroll = .{},
+viewport_scrollbar: style.Computed.Scrollbar = default_viewport_scrollbar,
+root_font_size: f32 = 16,
 /// The window's size at the last layout, the viewport's bounds.
 viewport_size: [2]f32 = .{ 0, 0 },
 /// Hit entries painted out of tree order, whose parent entry is known once the frame is done.
 adopted: std.ArrayList(struct { u32, *const Element }) = .empty,
+last_root: ?*const Element = null,
+last_theme: ?*const style.Theme = null,
+last_theme_version: u64 = 0,
+last_viewport: [2]f32 = .{ 0, 0 },
+last_scale: f32 = 0,
+last_states_version: ?u64 = null,
+last_views_version: ?u64 = null,
+tree_valid: bool = false,
+style_allocs: usize = 0,
+node_count: usize = 0,
 
 const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
+const Scroller = struct { el: *Element, computed: *style.Computed };
+const CachedStyle = struct {
+    computed: *style.Computed,
+    states: style.Style.States,
+    gid: u64,
+    parent_inh_hash: u64,
+    own_inh_hash: u64,
+    root_font_size: f32,
+    node: layout.NodeId,
+    measure: ?layout.Measure = null,
+};
 
 pub const Hit = struct {
     el: *const Element,
@@ -85,8 +114,12 @@ pub const Env = struct {
     scale: f32 = 1,
     /// The frame's time, which smooth scrolls move to.
     now_ms: i64 = 0,
+    /// Changes when the theme's values do, so styles resolved from it are made again.
+    theme_version: u64 = 0,
     states: ?States = null,
+    states_version: ?u64 = null,
     views: ?Views = null,
+    views_version: ?u64 = null,
 };
 
 /// Resolves view elements to their views' roots, rendering the views that changed; null for
@@ -103,7 +136,7 @@ pub const States = struct {
 };
 
 pub fn init(gpa: std.mem.Allocator) Frame {
-    return .{ .gpa = gpa, .tree = .init(gpa) };
+    return .{ .gpa = gpa, .tree = .init(gpa), .style_arena = .init(gpa) };
 }
 
 pub fn deinit(self: *Frame) void {
@@ -111,20 +144,114 @@ pub fn deinit(self: *Frame) void {
     self.scrolls.deinit(self.gpa);
     self.scrollers.deinit(self.gpa);
     self.adopted.deinit(self.gpa);
+    self.cached_styles.deinit(self.gpa);
+    self.style_arena.deinit();
+    if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
 }
 
-/// Styles and lays out the tree under `root`, which fills the viewport.
-pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
-    self.hits.clearRetainingCapacity();
-    self.scrollers.clearRetainingCapacity();
-    self.next_order = 0;
-    self.animating = false;
-    self.scale = env.scale;
-    self.layouts +%= 1;
-    self.tree.reset();
-    _ = try self.styleTree(root, null, 0, env);
-    self.viewport_size = env.viewport;
+const SyncResult = enum { ok, rebuild };
+
+fn statesOf(el: *const Element, env: *const Env) style.Style.States {
+    var s: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
+    if (env.states) |st| {
+        const got = st.f(st.ctx, el);
+        s.hover = got.hover;
+        s.active = got.active;
+        s.focus_visible = got.focus_visible;
+    }
+    return s;
+}
+
+fn touchScrollers(self: *Frame) error{OutOfMemory}!void {
+    for (self.scrollers.items) |sc| {
+        if (sc.el.scroll == null) {
+            const e = try self.scrolls.getOrPut(self.gpa, sc.el.gid);
+            if (!e.found_existing) e.value_ptr.* = .{};
+            e.value_ptr.seen = self.visit_gen;
+        }
+    }
+}
+
+fn syncRetained(
+    self: *Frame,
+    el: *Element,
+    parent: ?*const Element,
+    index: u32,
+    env: *const Env,
+    key_override: Element.Key,
+    parent_inh_hash: u64,
+    layout_dirty: *bool,
+) Error!SyncResult {
+    if (!el.styled) return .rebuild;
+    const slot = self.cached_styles.getPtr(el) orelse return .rebuild;
+    const key = if (key_override != .none) key_override else el.key;
+    const gid = mix(if (parent) |p| p.gid else 0, if (key != .none) @backingInt(key) else @as(u64, index) << 1);
+    if (slot.gid != gid) return .rebuild;
+    el.gid = gid;
+    const states = statesOf(el, env);
+    var child_inh_hash = slot.own_inh_hash;
+    if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
+        const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+        const rfs: f32 = if (parent == null) 16 else self.root_font_size;
+        var new_comp = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+            .theme = env.theme,
+            .arena = self.style_arena.allocator(),
+            .viewport = env.viewport,
+            .root_font_size = rfs,
+        });
+        self.style_allocs += 1;
+        if (el.kind == .icon) {
+            if (new_comp.width.auto) new_comp.width = .{ .px = el.icon_size };
+            if (new_comp.height.auto) new_comp.height = .{ .px = el.icon_size };
+        }
+        if ((new_comp.display == .none) != (slot.computed.display == .none)) return .rebuild;
+        if (isScroller(&new_comp) != isScroller(slot.computed)) return .rebuild;
+        if (parent == null) {
+            if (new_comp.font_size != self.root_font_size) return .rebuild;
+            const prev_sb_size = self.viewport_scrollbar.size;
+            self.viewport_scrollbar = resolveViewportScrollbar(env.theme, &new_comp);
+            if (self.viewport_scrollbar.size != prev_sb_size) {
+                self.tree.markDirty(slot.node);
+                layout_dirty.* = true;
+            }
+        }
+        new_comp.gutter = slot.computed.gutter;
+        if (!slot.computed.layoutEqual(&new_comp)) {
+            self.tree.markDirty(slot.node);
+            layout_dirty.* = true;
+        }
+        slot.computed.* = new_comp;
+        slot.states = states;
+        slot.parent_inh_hash = parent_inh_hash;
+        slot.own_inh_hash = new_comp.inheritedHash();
+        slot.root_font_size = rfs;
+        child_inh_hash = slot.own_inh_hash;
+    }
+    el.computed = slot.computed;
+    el.node = slot.node;
+    if (el.computed.display == .none) {
+        el.lines = null;
+        return .ok;
+    }
+    var raw = el.first;
+    var i: u32 = 0;
+    while (raw) |c| : (raw = c.next) {
+        if (c.kind == .view) {
+            const r = if (env.views) |v| try v.f(v.ctx, c.view) else null;
+            if (r != c.resolved) return .rebuild;
+            const rr = r orelse continue;
+            if (try self.syncRetained(rr, el, i, env, c.key, child_inh_hash, layout_dirty) == .rebuild) return .rebuild;
+            i += 1;
+        } else {
+            if (try self.syncRetained(c, el, i, env, .none, child_inh_hash, layout_dirty) == .rebuild) return .rebuild;
+            i += 1;
+        }
+    }
+    return .ok;
+}
+
+fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
     try self.tree.compute(root.node, self.viewportClient());
     // Room was kept for the bars that showed last frame; when the content now needs others,
     // lay out again with those, as Chromium does when a scrollbar appears.
@@ -133,8 +260,58 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         const inner = self.updateBars();
         const outer = self.updateViewport(root);
         if (!inner and !outer) break;
+        if (outer) self.tree.markDirty(root.node);
         try self.tree.compute(root.node, self.viewportClient());
     }
+    self.layouts +%= 1;
+}
+
+/// Styles and lays out the tree under `root`, which fills the viewport.
+pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
+    if (self.env_box == null) {
+        self.env_box = try self.gpa.create(?*const Env);
+        self.env_box.?.* = null;
+    }
+    self.env_box.?.* = env;
+    defer self.env_box.?.* = null;
+
+    self.hits.clearRetainingCapacity();
+    self.next_order = 0;
+    self.animating = false;
+    self.scale = env.scale;
+    self.visit_gen +%= 1;
+    const was_valid = self.tree_valid;
+    self.tree_valid = false;
+
+    const same_viewport = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1];
+    const can_retain = was_valid and self.last_root == root and root.styled and same_viewport and self.last_scale == env.scale and self.style_allocs < 4096;
+    const same_versions = env.states_version != null and env.states_version == self.last_states_version and env.views_version != null and env.views_version == self.last_views_version;
+
+    var did_layout = false;
+    if (can_retain and same_versions) {
+        try self.touchScrollers();
+        did_layout = true;
+    } else if (can_retain) {
+        var layout_dirty = false;
+        if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
+            try self.touchScrollers();
+            if (layout_dirty) try self.runLayoutPasses(root);
+            did_layout = true;
+        }
+    }
+    if (!did_layout) {
+        if (!same_viewport or self.style_allocs >= 4096 or self.cached_styles.count() > self.node_count * 2 + 256) {
+            _ = self.style_arena.reset(.retain_capacity);
+            self.cached_styles.clearRetainingCapacity();
+            self.style_allocs = 0;
+        }
+        self.scrollers.clearRetainingCapacity();
+        self.tree.reset();
+        _ = try self.styleTree(root, null, 0, env, .none, 0);
+        self.viewport_size = env.viewport;
+        try self.runLayoutPasses(root);
+    }
+
     {
         const v = &self.viewport;
         const r = self.tree.rect(root.node);
@@ -146,10 +323,11 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         if (v.step(env.now_ms)) self.animating = true;
         v.clamp();
     }
-    for (self.scrollers.items) |el| {
+    for (self.scrollers.items) |sc| {
+        const el = sc.el;
         const s = self.scrollOf(el);
         const r = self.tree.rect(el.node);
-        const c = &el.computed;
+        const c = el.computed;
         s.client = .{
             @max(0, r.w - c.border.left - c.border.right - c.gutter[0]),
             @max(0, r.h - c.border.top - c.border.bottom - c.gutter[1]),
@@ -164,32 +342,48 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         s.clamp();
     }
     var it = self.scrolls.iterator();
-    while (it.next()) |e| if (e.value_ptr.seen != self.layouts) {
+    while (it.next()) |e| if (e.value_ptr.seen != self.visit_gen) {
         self.scrolls.removeByPtr(e.key_ptr);
-        it = self.scrolls.iterator();
     };
     const o = self.viewport.offset;
     const off: [2]f32 = .{ @round(o[0] * env.scale) / env.scale, @round(o[1] * env.scale) / env.scale };
     self.place(root, .{ -off[0], -off[1] }, off, env.scale);
+
+    self.last_root = root;
+    self.last_theme = env.theme;
+    self.last_theme_version = env.theme_version;
+    self.last_viewport = env.viewport;
+    self.last_scale = env.scale;
+    self.last_states_version = env.states_version;
+    self.last_views_version = env.views_version;
+    self.node_count = self.tree.nodeCount();
+    self.tree_valid = true;
 }
 
 /// The viewport's content area: the window beside its scrollbars.
 fn viewportClient(self: *const Frame) [2]f32 {
-    const size = viewport_scrollbar.size;
+    const size = self.viewport_scrollbar.size;
     return .{
         @max(0, self.viewport_size[0] - if (self.viewport.bars[1]) size else 0),
         @max(0, self.viewport_size[1] - if (self.viewport.bars[0]) size else 0),
     };
 }
 
-pub const viewport_scrollbar: style.Computed.Scrollbar = style.Computed.Scrollbar.chromium;
+pub const default_viewport_scrollbar: style.Computed.Scrollbar = style.Computed.Scrollbar.chromium;
+
+/// The page's own bars: the theme's, else Chromium's. A root's `scrollbar` styles the bars
+/// inside it, as `.app ::-webkit-scrollbar` does, not the page's.
+fn resolveViewportScrollbar(theme: *const style.Theme, root_comp: *const style.Computed) style.Computed.Scrollbar {
+    if (theme.viewport_scrollbar) |sb| return style.Computed.resolveScrollbar(sb, root_comp.color, theme);
+    return default_viewport_scrollbar;
+}
 
 /// Which bars the viewport needs for the layout just made; whether that changed. An axis
 /// the root clips does not scroll, as the root's overflow passes to the viewport.
 fn updateViewport(self: *Frame, root: *const Element) bool {
     const r = self.tree.rect(root.node);
-    const c = &root.computed;
-    const size = viewport_scrollbar.size;
+    const c = root.computed;
+    const size = self.viewport_scrollbar.size;
     var want: [2]bool = .{ false, false };
     // Each bar narrows the room for the other.
     for (0..2) |_| {
@@ -231,8 +425,8 @@ pub fn scrollIntoView(self: *Frame, i: u32, how: Align, kind: ?Scroll.Kind, now_
     var j = self.hits.items[i].parent;
     while (j != no_parent) : (j = self.hits.items[j].parent) {
         const h = self.hits.items[j];
-        if (!isScroller(&h.el.computed)) continue;
-        const border = paint_box.borderWidths(&h.el.computed, self.scale);
+        if (!isScroller(h.el.computed)) continue;
+        const border = paint_box.borderWidths(h.el.computed, self.scale);
         const s = self.scrollOf(h.el);
         moved = reveal(s, &r, .{ h.bounds.x + border.left, h.bounds.y + border.top }, how, kind, now_ms) or moved;
     }
@@ -291,9 +485,10 @@ pub fn isScroller(c: *const style.Computed) bool {
 /// Which bars each container needs for the layout just made; whether any changed.
 fn updateBars(self: *Frame) bool {
     var changed = false;
-    for (self.scrollers.items) |el| {
+    for (self.scrollers.items) |sc| {
+        const el = sc.el;
         const s = self.scrollOf(el);
-        const c = &el.computed;
+        const c = sc.computed;
         const r = self.tree.rect(el.node);
         const content = self.tree.contentSize(el.node);
         const client: [2]f32 = .{
@@ -308,7 +503,8 @@ fn updateBars(self: *Frame) bool {
         }
         if (want[0] != s.bars[0] or want[1] != s.bars[1]) {
             s.bars = want;
-            setGutter(el, s);
+            setGutter(c, s);
+            self.tree.markDirty(el.node);
             changed = true;
         }
     }
@@ -316,9 +512,9 @@ fn updateBars(self: *Frame) bool {
 }
 
 /// The vertical bar takes room on the right, the horizontal one at the bottom.
-fn setGutter(el: *Element, s: *const Scroll) void {
-    const size = el.computed.scrollbar.size;
-    el.computed.gutter = .{ if (s.bars[1]) size else 0, if (s.bars[0]) size else 0 };
+fn setGutter(c: *style.Computed, s: *const Scroll) void {
+    const size = c.scrollbar.size;
+    c.gutter = .{ if (s.bars[1]) size else 0, if (s.bars[0]) size else 0 };
 }
 
 fn mix(a: u64, b: u64) u64 {
@@ -327,56 +523,157 @@ fn mix(a: u64, b: u64) u64 {
     return h.final();
 }
 
-fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env) Error!layout.NodeId {
+fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env, key_override: Element.Key, parent_inh_hash: u64) Error!layout.NodeId {
+    const key = if (key_override != .none) key_override else el.key;
     // Positional ids are tagged apart from keys, so a key never equals an index.
-    el.gid = mix(if (parent) |p| p.gid else 0, if (el.key != .none) @backingInt(el.key) else @as(u64, index) << 1);
+    const gid = mix(if (parent) |p| p.gid else 0, if (key != .none) @backingInt(key) else @as(u64, index) << 1);
+    el.gid = gid;
     el.order = self.next_order;
     self.next_order += 1;
-    var states: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
-    if (env.states) |s| {
-        const got = s.f(s.ctx, el);
-        states.hover = got.hover;
-        states.active = got.active;
-        states.focus_visible = got.focus_visible;
+    const states = statesOf(el, env);
+
+    const style_alloc = self.style_arena.allocator();
+    const rfs: f32 = if (parent == null) 16 else self.root_font_size;
+    var comp: *style.Computed = undefined;
+    var own_inh_hash: u64 = 0;
+    var measure: ?layout.Measure = null;
+
+    if (el.styled) if (self.cached_styles.getPtr(el)) |slot| {
+        if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs) {
+            comp = slot.computed;
+            own_inh_hash = slot.own_inh_hash;
+            measure = slot.measure;
+        } else {
+            const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+            comp = try style_alloc.create(style.Computed);
+            comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+                .theme = env.theme,
+                .arena = style_alloc,
+                .viewport = env.viewport,
+                .root_font_size = rfs,
+            });
+            self.style_allocs += 1;
+            if (el.kind == .icon) {
+                if (comp.width.auto) comp.width = .{ .px = el.icon_size };
+                if (comp.height.auto) comp.height = .{ .px = el.icon_size };
+            }
+            own_inh_hash = comp.inheritedHash();
+            measure = slot.measure;
+            slot.computed = comp;
+            slot.states = states;
+            slot.gid = gid;
+            slot.parent_inh_hash = parent_inh_hash;
+            slot.own_inh_hash = own_inh_hash;
+            slot.root_font_size = rfs;
+        }
+    } else {
+        const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+        comp = try style_alloc.create(style.Computed);
+        comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+            .theme = env.theme,
+            .arena = style_alloc,
+            .viewport = env.viewport,
+            .root_font_size = rfs,
+        });
+        self.style_allocs += 1;
+        if (el.kind == .icon) {
+            if (comp.width.auto) comp.width = .{ .px = el.icon_size };
+            if (comp.height.auto) comp.height = .{ .px = el.icon_size };
+        }
+        own_inh_hash = comp.inheritedHash();
+        if (el.kind == .text) {
+            const m = try style_alloc.create(TextMeasure);
+            m.* = .{ .el = el, .env_box = self.env_box.? };
+            measure = .{ .ctx = m, .f = TextMeasure.measure, .baseline = TextMeasure.baseline };
+        }
+        try self.cached_styles.put(self.gpa, el, .{
+            .computed = comp,
+            .states = states,
+            .gid = gid,
+            .parent_inh_hash = parent_inh_hash,
+            .own_inh_hash = own_inh_hash,
+            .root_font_size = rfs,
+            .node = 0,
+            .measure = measure,
+        });
+    } else {
+        const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+        comp = try style_alloc.create(style.Computed);
+        comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+            .theme = env.theme,
+            .arena = style_alloc,
+            .viewport = env.viewport,
+            .root_font_size = rfs,
+        });
+        self.style_allocs += 1;
+        if (el.kind == .icon) {
+            if (comp.width.auto) comp.width = .{ .px = el.icon_size };
+            if (comp.height.auto) comp.height = .{ .px = el.icon_size };
+        }
+        own_inh_hash = comp.inheritedHash();
+        if (el.kind == .text) {
+            const m = try style_alloc.create(TextMeasure);
+            m.* = .{ .el = el, .env_box = self.env_box.? };
+            measure = .{ .ctx = m, .f = TextMeasure.measure, .baseline = TextMeasure.baseline };
+        }
+        try self.cached_styles.put(self.gpa, el, .{
+            .computed = comp,
+            .states = states,
+            .gid = gid,
+            .parent_inh_hash = parent_inh_hash,
+            .own_inh_hash = own_inh_hash,
+            .root_font_size = rfs,
+            .node = 0,
+            .measure = measure,
+        });
     }
-    const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
-    el.computed = try style.Computed.compute(&cascaded, if (parent) |p| &p.computed else null, .{
-        .theme = env.theme,
-        .arena = env.arena,
-        .viewport = env.viewport,
-    });
-    if (el.kind == .icon) {
-        if (el.computed.width.auto) el.computed.width = .{ .px = el.icon_size };
-        if (el.computed.height.auto) el.computed.height = .{ .px = el.icon_size };
+
+    if (parent == null) {
+        self.root_font_size = comp.font_size;
+        self.viewport_scrollbar = resolveViewportScrollbar(env.theme, comp);
     }
-    if (isScroller(&el.computed)) {
+
+    el.computed = comp;
+    el.styled = true;
+    el.lines = null;
+    if (comp.display == .none) {
+        el.node = try self.tree.add(comp, null);
+        if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
+        return el.node;
+    }
+    if (isScroller(comp)) {
         if (el.scroll == null) {
             const e = try self.scrolls.getOrPut(self.gpa, el.gid);
             if (!e.found_existing) e.value_ptr.* = .{};
-            e.value_ptr.seen = self.layouts;
+            e.value_ptr.seen = self.visit_gen;
         }
-        setGutter(el, self.scrollOf(el));
-        try self.scrollers.append(self.gpa, el);
+        setGutter(comp, self.scrollOf(el));
+        try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp });
     }
-    el.lines = null;
-    var measure: ?layout.Measure = null;
-    if (el.kind == .text) {
-        const m = try env.arena.create(TextMeasure);
-        m.* = .{ .el = el, .env = env };
-        measure = .{ .ctx = m, .f = TextMeasure.measure, .baseline = TextMeasure.baseline };
-    }
-    el.node = try self.tree.add(&el.computed, measure);
-    var raw = el.first;
-    while (raw) |c| : (raw = c.next) if (c.kind == .view) {
-        c.resolved = if (env.views) |v| try v.f(v.ctx, c.view) else null;
-    };
+    el.node = try self.tree.add(comp, measure);
+    if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
+
     var n: usize = 0;
-    var it = el.iterator();
-    while (it.next()) |_| n += 1;
+    var raw = el.first;
+    while (raw) |c| : (raw = c.next) {
+        if (c.kind == .view) {
+            c.resolved = if (env.views) |v| try v.f(v.ctx, c.view) else null;
+            if (c.resolved != null) n += 1;
+        } else n += 1;
+    }
     const ids = try env.arena.alloc(layout.NodeId, n);
-    it = el.iterator();
+    raw = el.first;
     var i: u32 = 0;
-    while (it.next()) |c| : (i += 1) ids[i] = try self.styleTree(c, el, i, env);
+    while (raw) |c| : (raw = c.next) {
+        if (c.kind == .view) {
+            const r = c.resolved orelse continue;
+            ids[i] = try self.styleTree(r, el, i, env, c.key, own_inh_hash);
+            i += 1;
+        } else {
+            ids[i] = try self.styleTree(c, el, i, env, .none, own_inh_hash);
+            i += 1;
+        }
+    }
     try self.tree.setChildren(el.node, ids);
     return el.node;
 }
@@ -385,6 +682,10 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
 /// device pixels; `scrolled` is the sum of the containers' offsets so far, which a fixed box
 /// takes back.
 fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, scale: f32) void {
+    if (el.computed.display == .none) {
+        el.bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        return;
+    }
     const r = self.tree.rect(el.node);
     el.bounds = .{ .x = origin[0] + r.x, .y = origin[1] + r.y, .w = r.w, .h = r.h };
     if (el.computed.position == .fixed) {
@@ -392,26 +693,29 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, scale: f3
         el.bounds.y += scrolled[1];
     }
     var off: [2]f32 = .{ 0, 0 };
-    if (isScroller(&el.computed)) {
+    if (isScroller(el.computed)) {
         const o = self.scrollOf(el).offset;
         off = .{ @round(o[0] * scale) / scale, @round(o[1] * scale) / scale };
     }
+    const traps_fixed = !el.computed.transform.isIdentity() or el.computed.backdrop_blur > 0;
+    const child_scrolled: [2]f32 = if (traps_fixed) off else .{ scrolled[0] + off[0], scrolled[1] + off[1] };
     var it = el.iterator();
-    while (it.next()) |c| self.place(c, .{ el.bounds.x - off[0], el.bounds.y - off[1] }, .{ scrolled[0] + off[0], scrolled[1] + off[1] }, scale);
+    while (it.next()) |c| self.place(c, .{ el.bounds.x - off[0], el.bounds.y - off[1] }, child_scrolled, scale);
 }
 
 const TextMeasure = struct {
     el: *Element,
-    env: *const Env,
+    env_box: *const ?*const Env,
 
     fn measure(ctx: *anyopaque, known: [2]?f32, avail: [2]layout.Avail) layout.Tree.Error![2]f32 {
         const m: *TextMeasure = @ptrCast(@alignCast(ctx));
+        const env = m.env_box.* orelse return error.MeasureFailed;
         const width: ?f32 = known[0] orelse switch (avail[0]) {
             .definite => |d| d,
             .min_content => 0,
             .max_content => null,
         };
-        const lines = textLayout(m.el, m.env, width) catch |err| return switch (err) {
+        const lines = textLayout(m.el, env, width) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.MeasureFailed,
         };
@@ -420,7 +724,8 @@ const TextMeasure = struct {
 
     fn baseline(ctx: *anyopaque, width: f32) layout.Tree.Error!?f32 {
         const m: *TextMeasure = @ptrCast(@alignCast(ctx));
-        const lines = textLayout(m.el, m.env, width) catch |err| return switch (err) {
+        const env = m.env_box.* orelse return error.MeasureFailed;
+        const lines = textLayout(m.el, env, width) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.MeasureFailed,
         };
@@ -433,19 +738,47 @@ fn layoutUnit(v: f32) f32 {
     return @ceil(v * 64) / 64;
 }
 
+fn applyTextTransform(arena: std.mem.Allocator, src: []const u8, tt: style.TextTransform) error{OutOfMemory}![]const u8 {
+    if (tt == .none or src.len == 0) return src;
+    const out = try arena.dupe(u8, src);
+    switch (tt) {
+        .none => unreachable,
+        .uppercase => for (out) |*ch| {
+            ch.* = std.ascii.toUpper(ch.*);
+        },
+        .lowercase => for (out) |*ch| {
+            ch.* = std.ascii.toLower(ch.*);
+        },
+        .capitalize => {
+            var word_start = true;
+            for (out) |*ch| {
+                const c = ch.*;
+                if (std.ascii.isAlphanumeric(c)) {
+                    if (word_start) {
+                        ch.* = std.ascii.toUpper(c);
+                        word_start = false;
+                    }
+                } else {
+                    word_start = true;
+                }
+            }
+        },
+    }
+    return out;
+}
+
 fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {
-    const c = &el.computed;
-    const fam = for (c.font) |name| {
-        if (env.fonts.family(name)) |f| break f;
-    } else env.default_family;
+    const c = el.computed;
+    const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
     const s: text.Layout.Style = .{
-        .font = try env.fonts.font(fam, c.weight),
+        .font = try env.fonts.fontStyled(fam, c.weight, c.font_style),
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,
         .white_space = c.white_space,
     };
-    return env.texts.get(env.gpa, env.fonts, el.text, s, .{
+    const str = try applyTextTransform(env.arena, el.text, c.text_transform);
+    return env.texts.get(env.gpa, env.fonts, str, s, .{
         .width = width,
         .max_lines = c.line_clamp,
         .ellipsis = c.text_overflow == .ellipsis,
@@ -453,20 +786,23 @@ fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
     });
 }
 
-/// Where a box paints: the transform and clip its ancestors set up.
+/// Where a box paints: the transform, clip and containing-block widths its ancestors set up.
 const Place = struct {
     transform: scene.Transform = .identity,
     clip: ?scene.Bounds = null,
     parent: u32 = no_parent,
+    cb_width: f32 = 0,
+    abs_cb_width: f32 = 0,
+    fixed_cb_width: f32 = 0,
 };
 
 /// Paints the tree laid out by `layoutTree`.
 pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas) Error!void {
     self.hits.clearRetainingCapacity();
     self.adopted.clearRetainingCapacity();
-    try self.paintElement(root, env, sc, atlas, .{}, true);
+    try self.paintElement(root, env, sc, atlas, .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] }, true);
     for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
-    try paintBars(&self.viewport, viewport_scrollbar, sc, env.gpa, self.viewportBounds(), .{}, env.scale);
+    try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, self.viewportBounds(), .{}, env.scale);
 }
 
 /// A box its stacking context paints out of tree order: positioned, or a context itself.
@@ -477,6 +813,9 @@ const Layered = struct {
     context: bool,
     /// The clips of its ancestors within the context, outermost first, in the context's space.
     clips: []const Clip,
+    cb_width: f32,
+    abs_cb_width: f32,
+    fixed_cb_width: f32,
 };
 
 const Clip = struct { bounds: scene.Bounds, radii: scene.Corners };
@@ -502,8 +841,8 @@ fn clipOf(c: *const style.Computed, b: scene.Bounds, scale: f32) ?Clip {
 /// Whether a box starts a stacking context: what it paints stays between its own background
 /// and what paints after it.
 fn isContext(el: *const Element, in_flex_or_grid: bool) bool {
-    const c = &el.computed;
-    return (c.position != .static and c.z != null) or c.position == .fixed or c.position == .sticky or
+    const c = el.computed;
+    return (c.position != .static and c.z != null) or c.position == .fixed or
         (in_flex_or_grid and c.z != null) or c.opacity < 1 or !c.transform.isIdentity() or c.backdrop_blur > 0;
 }
 
@@ -511,30 +850,73 @@ fn stacksItems(c: *const style.Computed) bool {
     return c.display == .flex or c.display == .inline_flex or c.display == .grid or c.display == .inline_grid;
 }
 
+fn contentWidth(el: *const Element, cb_width: f32) f32 {
+    const c = el.computed;
+    return @max(0, el.bounds.w - c.border.left - c.border.right - c.gutter[0] - c.padding.left.of(cb_width) - c.padding.right.of(cb_width));
+}
+
+fn paddingBoxWidth(el: *const Element) f32 {
+    const c = el.computed;
+    return @max(0, el.bounds.w - c.border.left - c.border.right - c.gutter[0]);
+}
+
 /// The boxes a context paints by stack level, in tree order: those in its subtree that are
 /// not inside a nested context.
-fn collectLayers(list: *std.ArrayList(Layered), arena: std.mem.Allocator, el: *Element, clips: []const Clip, scale: f32) Error!void {
+fn collectLayers(
+    list: *std.ArrayList(Layered),
+    arena: std.mem.Allocator,
+    el: *Element,
+    clips: []const Clip,
+    cb_width: f32,
+    abs_cb_width: f32,
+    fixed_cb_width: f32,
+    is_root: bool,
+    scale: f32,
+) Error!void {
     var inner = clips;
-    if (clipOf(&el.computed, paintBounds(el, scale), scale)) |cl| {
+    if (clipOf(el.computed, paintBounds(el, scale), scale)) |cl| {
         const more = try arena.alloc(Clip, clips.len + 1);
         @memcpy(more[0..clips.len], clips);
         more[clips.len] = cl;
         inner = more;
     }
-    const stacks = stacksItems(&el.computed);
+    const c = el.computed;
+    const is_fixed_cb = !c.transform.isIdentity() or c.backdrop_blur > 0;
+    const el_inner = contentWidth(el, cb_width);
+    const el_pad = paddingBoxWidth(el);
+    const next_abs = if (c.position != .static or is_fixed_cb or is_root) el_pad else abs_cb_width;
+    const next_fixed = if (is_fixed_cb) el_pad else fixed_cb_width;
+    const stacks = stacksItems(c);
     var it = el.iterator();
     while (it.next()) |child| {
         if (child.computed.display == .none) continue;
         const context = isContext(child, stacks);
         const level = stackLevel(child, stacks, context);
-        if (level != 0) try list.append(arena, .{ .el = child, .parent = el, .level = level, .context = context, .clips = inner });
-        if (!context) try collectLayers(list, arena, child, inner, scale);
+        const child_cb = switch (child.computed.position) {
+            .fixed => next_fixed,
+            .absolute => next_abs,
+            else => el_inner,
+        };
+        if (level != 0) try list.append(arena, .{
+            .el = child,
+            .parent = el,
+            .level = level,
+            .context = context,
+            .clips = inner,
+            .cb_width = child_cb,
+            .abs_cb_width = next_abs,
+            .fixed_cb_width = next_fixed,
+        });
+        if (!context) try collectLayers(list, arena, child, inner, child_cb, next_abs, next_fixed, false, scale);
     }
 }
 
 /// Paints a layered box inside the clips its ancestors set, with the context's transform.
 fn paintLayered(self: *Frame, l: Layered, env: *const Env, sc: *Scene, atlas: scene.Atlas, base: Place) Error!void {
     var at = base;
+    at.cb_width = l.cb_width;
+    at.abs_cb_width = l.abs_cb_width;
+    at.fixed_cb_width = l.fixed_cb_width;
     for (l.clips) |cl| {
         try sc.pushClip(env.gpa, cl.bounds, cl.radii);
         const window = base.transform.mapBounds(cl.bounds);
@@ -553,7 +935,8 @@ pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
     while (i != no_parent) : (i = self.hits.items[i].parent) {
         const el = self.hits.items[i].el;
         if (el.window_region != .none) return el.window_region;
-        const interactive = el.on_click != null or el.on_mouse_down != null or el.on_mouse_up != null or el.focus != .none;
+        const h = el.eventsOf();
+        const interactive = h.on_click != null or h.on_mouse_down != null or h.on_mouse_up != null or el.focus != .none;
         if (interactive) return .none;
     }
     return .none;
@@ -571,18 +954,74 @@ pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
     return null;
 }
 
+fn localTransformOf(el: *const Element) scene.Transform {
+    const c = el.computed;
+    return (scene.Transform.translate(c.transform.x.of(el.bounds.w), c.transform.y.of(el.bounds.h))
+        .mul(.scale(c.transform.sx, c.transform.sy))
+        .mul(.rotate(std.math.degreesToRadians(c.transform.deg))))
+        .around(el.bounds.x + el.bounds.w / 2, el.bounds.y + el.bounds.h / 2);
+}
+
+fn unionBounds(a: scene.Bounds, b: scene.Bounds) scene.Bounds {
+    if (a.isEmpty()) return b;
+    if (b.isEmpty()) return a;
+    const x0 = @min(a.x, b.x);
+    const y0 = @min(a.y, b.y);
+    const x1 = @max(a.x + a.w, b.x + b.w);
+    const y1 = @max(a.y + a.h, b.y + b.h);
+    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+}
+
+fn canFoldOpacity(el: *const Element) bool {
+    var it = el.iterator();
+    if (it.next() != null) return false;
+    const c = el.computed;
+    if (c.backdrop_blur > 0 or c.shadows.len > 0 or c.outline_width > 0 or isScroller(c)) return false;
+    return switch (el.kind) {
+        .div => c.background.len <= 1 and (c.background.len == 0 or c.background[0] != .svg),
+        .icon => c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
+        .text => !c.text_decoration.through and c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
+        .none, .view => false,
+    };
+}
+
+fn subtreeBounds(el: *const Element, scale: f32) scene.Bounds {
+    const c = el.computed;
+    var bounds = paintBounds(el, scale);
+    for (c.shadows) |s| {
+        if (!s.inset) {
+            const sh = bounds.offset(s.x, s.y).outset(s.spread + 1.5 * s.blur);
+            bounds = unionBounds(bounds, sh);
+        }
+    }
+    if (c.outline_width > 0) {
+        const w = @max(1, @floor(c.outline_width * scale)) / scale;
+        bounds = unionBounds(bounds, bounds.outset(c.outline_offset + w));
+    }
+    const clips_children = c.overflow_x != .visible and c.overflow_y != .visible;
+    if (!clips_children) {
+        var it = el.iterator();
+        while (it.next()) |child| {
+            if (child.computed.display == .none) continue;
+            var cb = subtreeBounds(child, scale);
+            if (!child.computed.transform.isIdentity()) {
+                cb = localTransformOf(child).mapBounds(cb);
+            }
+            bounds = unionBounds(bounds, cb);
+        }
+    }
+    return bounds;
+}
+
 fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas, at: Place, context: bool) Error!void {
-    const c = &el.computed;
+    const c = el.computed;
     if (c.display == .none) return;
     const gpa = env.gpa;
     const transformed = !c.transform.isIdentity();
     const b = paintBounds(el, env.scale);
     var here = at;
     if (transformed) {
-        const t = (scene.Transform.translate(c.transform.x.of(el.bounds.w), c.transform.y.of(el.bounds.h))
-            .mul(.scale(c.transform.sx, c.transform.sy))
-            .mul(.rotate(std.math.degreesToRadians(c.transform.deg))))
-            .around(el.bounds.x + el.bounds.w / 2, el.bounds.y + el.bounds.h / 2);
+        const t = localTransformOf(el);
         try sc.pushTransform(gpa, t);
         here.transform = at.transform.mul(t);
     }
@@ -599,15 +1038,21 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     el.hit = index;
     here.parent = index;
     const layered = c.opacity < 1;
-    if (layered) try sc.pushLayer(gpa, .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] }, c.opacity);
+    if (layered) {
+        if (c.opacity <= 0 or canFoldOpacity(el)) {
+            try sc.pushOpacity(gpa, c.opacity);
+        } else {
+            try sc.pushLayer(gpa, subtreeBounds(el, env.scale), c.opacity);
+        }
+    }
 
     if (c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
     try paint_box.box(sc, gpa, env.arena, atlas, c, b, env.scale);
 
     if (el.kind == .text and el.text.len > 0) {
-        const pl = c.padding.left.of(0) + c.border.left;
-        const pr = c.padding.right.of(0) + c.border.right;
-        const pt = c.padding.top.of(0) + c.border.top;
+        const pl = c.padding.left.of(at.cb_width) + c.border.left;
+        const pr = c.padding.right.of(at.cb_width) + c.border.right;
+        const pt = c.padding.top.of(at.cb_width) + c.border.top;
         const width = @max(0, el.bounds.w - pl - pr);
         const lines = try textLayout(el, env, width);
         el.lines = lines;
@@ -617,17 +1062,43 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
             else => 0,
         };
         try lines.drawAligned(env.fonts, sc, gpa, atlas, .{ el.bounds.x + pl, el.bounds.y + pt }, c.color, width, @"align");
+        if (c.text_decoration.any() and lines.lines.items.len > 0) {
+            const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
+            const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
+            const fnt = env.fonts.get(try env.fonts.fontStyled(fam, c.weight, c.font_style));
+            const ascent = fnt.ascent * c.font_size / fnt.upem;
+            const descent = fnt.descent * c.font_size / fnt.upem;
+            for (lines.lines.items) |line| {
+                if (line.width <= 0) continue;
+                const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
+                const lx = @round((el.bounds.x + pl + dx) * env.scale) / env.scale;
+                const lw = @round(line.width * env.scale) / env.scale;
+                const base_y = el.bounds.y + pt + line.baseline;
+                if (c.text_decoration.under) {
+                    const uy = @round((base_y + @max(1, descent * 0.25)) * env.scale) / env.scale;
+                    try sc.addQuad(gpa, .{ .x = lx, .y = uy, .w = lw, .h = thick }, .{ .background = c.color });
+                }
+                if (c.text_decoration.through) {
+                    const my = @round((base_y - ascent * 0.35) * env.scale) / env.scale;
+                    try sc.addQuad(gpa, .{ .x = lx, .y = my, .w = lw, .h = thick }, .{ .background = c.color });
+                }
+                if (c.text_decoration.over) {
+                    const oy = @round((base_y - ascent) * env.scale) / env.scale;
+                    try sc.addQuad(gpa, .{ .x = lx, .y = oy, .w = lw, .h = thick }, .{ .background = c.color });
+                }
+            }
+        }
     }
 
     if (el.kind == .icon) if (el.icon) |ic| {
         const border = paint_box.borderWidths(c, env.scale);
-        const pl = c.padding.left.of(b.w) + border.left;
-        const pt = c.padding.top.of(b.w) + border.top;
+        const pl = c.padding.left.of(at.cb_width) + border.left;
+        const pt = c.padding.top.of(at.cb_width) + border.top;
         const content: scene.Bounds = .{
             .x = b.x + pl,
             .y = b.y + pt,
-            .w = b.w - pl - c.padding.right.of(b.w) - border.right,
-            .h = b.h - pt - c.padding.bottom.of(b.w) - border.bottom,
+            .w = b.w - pl - c.padding.right.of(at.cb_width) - border.right,
+            .h = b.h - pt - c.padding.bottom.of(at.cb_width) - border.bottom,
         };
         // An icon the atlas cannot take is left out, as text glyphs are.
         sc.addIcon(gpa, atlas, ic, content, c.color) catch |err| switch (err) {
@@ -638,10 +1109,16 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
 
     // A stacking context paints its layered boxes by level: negative ones under its content,
     // the rest over it.
+    const is_root = at.parent == no_parent;
+    const is_fixed_cb = !c.transform.isIdentity() or c.backdrop_blur > 0;
+    const el_pad = paddingBoxWidth(el);
+    here.cb_width = contentWidth(el, at.cb_width);
+    here.abs_cb_width = if (c.position != .static or is_fixed_cb or is_root) el_pad else at.abs_cb_width;
+    here.fixed_cb_width = if (is_fixed_cb) el_pad else at.fixed_cb_width;
     const base = here;
     var layers: std.ArrayList(Layered) = .empty;
     if (context) {
-        try collectLayers(&layers, env.arena, el, &.{}, env.scale);
+        try collectLayers(&layers, env.arena, el, &.{}, at.cb_width, at.abs_cb_width, at.fixed_cb_width, is_root, env.scale);
         std.sort.insertion(Layered, layers.items, {}, struct {
             fn lt(_: void, x: Layered, y: Layered) bool {
                 return x.level < y.level;
@@ -665,22 +1142,21 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     }
     if (clip != null) sc.popClip();
     for (layers.items[next..]) |l| try self.paintLayered(l, env, sc, atlas, base);
-    if (isScroller(c)) try paintBars(self.scrollOf(el), c.scrollbar, sc, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
+    if (isScroller(c)) try paintBars(self.scrollOf(el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
     try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
 }
 
-/// A container's scrollbars: the track, then the thumb inset from its part and rounded.
 /// A container's scrollbars: the track, then the thumb inset from its part and rounded, and
 /// arrow buttons where the style has them.
-fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, gpa: std.mem.Allocator, b: scene.Bounds, border: scene.Edges, scale: f32) !void {
+fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, atlas: scene.Atlas, gpa: std.mem.Allocator, b: scene.Bounds, border: scene.Edges, scale: f32) Error!void {
     for ([_]u1{ 1, 0 }) |axis| {
         const bar = s.bar(axis, b, border, sb) orelse continue;
         if (sb.track.a > 0) try sc.addQuad(gpa, bar.track, .{ .background = sb.track });
         const held: ?Scroll.Part = if (s.pressed) |p| (if (p.axis == axis) p.part else null) else null;
         if (sb.buttons > 0) for (bar.buttons, 0..) |button, end| {
             const pressed = held == @as(Scroll.Part, if (end == 1) .forward else .back);
-            try paintArrow(sc, gpa, button, axis, end == 1, if (pressed) sb.arrow_pressed orelse sb.arrow else sb.arrow, pressed, scale);
+            try paintArrow(atlas, sc, gpa, button, axis, end == 1, if (pressed) sb.arrow_pressed orelse sb.arrow else sb.arrow, pressed, scale);
         };
         const thumb = if (held == .thumb) sb.thumb_pressed orelse sb.thumb else sb.thumb;
         if (thumb.a <= 0) continue;
@@ -701,11 +1177,15 @@ fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, gpa: st
     }
 }
 
+fn arrowMaskKey(side: u32, reach: u32, axis: u1, end: bool) u64 {
+    var h = std.hash.Wyhash.init(0xa440_0001);
+    h.update(std.mem.asBytes(&[_]u32{ side, reach, axis, @intFromBool(end) }));
+    return h.final();
+}
+
 /// An arrow button's triangle as Chromium draws it (`NativeThemeFluent::GetArrowRect` and
-/// `NativeThemeBase::PathForArrow`), in device pixels: a square 9 px across at 1x, kept the
-/// parity of the bar so it lands on whole pixels, moved a pixel away from the thumb, and a
-/// triangle in it filled where pixel centers fall inside, unsmoothed. Pressed, it is 7 px.
-fn paintArrow(sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1, end: bool, color: @FieldType(style.Computed.Scrollbar, "arrow"), pressed: bool, scale: f32) !void {
+/// `NativeThemeBase::PathForArrow`), cached as a single mono sprite in the atlas.
+fn paintArrow(atlas: scene.Atlas, sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1, end: bool, color: @FieldType(style.Computed.Scrollbar, "arrow"), pressed: bool, scale: f32) Error!void {
     if (color.a <= 0) return;
     const bx = @round(button.x * scale);
     const by = @round(button.y * scale);
@@ -720,39 +1200,71 @@ fn paintArrow(sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1
     var y = @floor(by + (bh - side) / 2);
     const nudge = @round(k) * @as(f32, if (end) 1 else -1);
     if (axis == 1) y += nudge else x += nudge;
-    // Along the bar: where the base and the point are.
+    // Along the bar: where the base and the point are, relative to (x, y).
     const reach = @floor(@round(side) / 2) + 1;
-    const base: f32, const point: f32 = if (axis == 1) blk: {
-        // Pointing up; down flips about the square's middle.
-        const b = y + side - @floor(reach / 2) + 1;
+    const rel_base: f32, const rel_point: f32 = if (axis == 1) blk: {
+        const b = side - @floor(reach / 2) + 1;
         const p = b - reach;
-        const mid = y + side / 2;
+        const mid = side / 2;
         break :blk if (end) .{ 2 * mid - b, 2 * mid - p } else .{ b, p };
     } else blk: {
-        // Pointing right; left flips.
-        const b = x + @floor(reach / 2);
+        const b = @floor(reach / 2);
         const p = b + reach;
-        const mid = x + side / 2;
+        const mid = side / 2;
         break :blk if (end) .{ b, p } else .{ 2 * mid - b, 2 * mid - p };
     };
-    const across0 = if (axis == 1) x else y;
-    const lo = @min(base, point);
-    const hi = @max(base, point);
-    var row = @floor(lo);
-    while (row < hi) : (row += 1) {
-        const c = row + 0.5;
-        if (c < lo or c > hi) continue;
-        // The triangle's width at this row, from the full side at the base to none at the point.
-        const half = side / 2 * (1 - @abs(c - base) / reach);
-        const first = @ceil(across0 + side / 2 - half - 0.5);
-        const last = @floor(across0 + side / 2 + half - 0.5);
-        if (last < first) continue;
-        const q: scene.Bounds = if (axis == 1)
-            .{ .x = first / scale, .y = row / scale, .w = (last + 1 - first) / scale, .h = 1 / scale }
-        else
-            .{ .x = row / scale, .y = first / scale, .w = 1 / scale, .h = (last + 1 - first) / scale };
-        try sc.addQuad(gpa, q, .{ .background = color });
-    }
+    const rel_lo = @min(rel_base, rel_point);
+    const rel_hi = @max(rel_base, rel_point);
+    const along_start = @floor(rel_lo);
+    const along_end = @ceil(rel_hi);
+    if (along_end <= along_start or side <= 0) return;
+    const side_i: u32 = @intFromFloat(side);
+    const reach_i: u32 = @intFromFloat(reach);
+    const along_i: u32 = @intFromFloat(along_end - along_start);
+    const w_px: u32 = if (axis == 1) side_i else along_i;
+    const h_px: u32 = if (axis == 1) along_i else side_i;
+    const key: scene.Atlas.Key = .{ .kind = .mono, .id = arrowMaskKey(side_i, reach_i, axis, end) };
+    const tile = atlas.get(key) orelse blk: {
+        const len = @as(usize, w_px) * @as(usize, h_px);
+        var stack_buf: [64 * 64]u8 = undefined;
+        const heap_buf = if (len > stack_buf.len) try gpa.alloc(u8, len) else null;
+        defer if (heap_buf) |hb| gpa.free(hb);
+        const pixels = heap_buf orelse stack_buf[0..len];
+        @memset(pixels, 0);
+        var row = along_start;
+        while (row < rel_hi) : (row += 1) {
+            const c = row + 0.5;
+            if (c < rel_lo or c > rel_hi) continue;
+            // The triangle's width at this row, from the full side at the base to none at the point.
+            const half = side / 2 * (1 - @abs(c - rel_base) / reach);
+            const first = @max(0, @ceil(side / 2 - half - 0.5));
+            const last = @min(side - 1, @floor(side / 2 + half - 0.5));
+            if (last < first) continue;
+            const ri: usize = @intFromFloat(row - along_start);
+            const ci0: usize = @intFromFloat(first);
+            const ci1: usize = @intFromFloat(last);
+            var ci = ci0;
+            while (ci <= ci1) : (ci += 1) {
+                if (axis == 1) {
+                    pixels[ri * w_px + ci] = 255;
+                } else {
+                    pixels[ci * w_px + ri] = 255;
+                }
+            }
+        }
+        break :blk atlas.insert(key, .{ .width = w_px, .height = h_px, .pixels = pixels, .origin = .{ 0, 0 } }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+    };
+    const x0_px = if (axis == 1) x else x + along_start;
+    const y0_px = if (axis == 1) y + along_start else y;
+    try sc.addMonoSprite(gpa, .{
+        .x = x0_px / scale,
+        .y = y0_px / scale,
+        .w = @as(f32, @floatFromInt(w_px)) / scale,
+        .h = @as(f32, @floatFromInt(h_px)) / scale,
+    }, tile, color);
 }
 
 fn intersect(a: scene.Bounds, b: scene.Bounds) scene.Bounds {
@@ -783,12 +1295,25 @@ fn roundedContains(b: scene.Bounds, r: scene.Corners, x: f32, y: f32) bool {
 /// CSS paint order in a stacking context: negative z-index, then boxes in flow, then
 /// positioned boxes and contexts by z-index, each in tree order. Zero is in flow.
 fn stackLevel(el: *const Element, in_flex_or_grid: bool, context: bool) i32 {
-    const c = &el.computed;
+    const c = el.computed;
     if (c.position != .static or (in_flex_or_grid and c.z != null)) return @as(i32, c.z orelse 0) * 2 + 1;
     return if (context) 1 else 0;
 }
 
 const testing = std.testing;
+
+const null_test_atlas: scene.Atlas = .{ .ptr = undefined, .vtable = &.{
+    .get = struct {
+        fn f(_: *anyopaque, k: scene.Atlas.Key) ?scene.Atlas.Tile {
+            return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 0, 0 }, .origin = .{ 0, 0 } };
+        }
+    }.f,
+    .insert = struct {
+        fn f(_: *anyopaque, k: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+            return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 0, 0 }, .origin = .{ 0, 0 } };
+        }
+    }.f,
+} };
 
 test "a tree is styled, laid out and painted" {
     const gpa = testing.allocator;
@@ -815,8 +1340,8 @@ test "a tree is styled, laid out and painted" {
     const chip: style.Style = .{ .padding = .xy(.px(10), .px(4)), .background = &.{.color(.hex("#1b1b1b"))}, .radius = .all(.px(999)), .border = .all(1, .hex("#333333")) };
     const root = ui.div(&b, .{ .style = .{ .font = .{ .stack = &.{"Outfit"} }, .font_size = .px(14), .color = .hex("#f2f2f2") } })
         .child(ui.div(&b, .{ .style = row })
-        .child(ui.text(&b, .{ .class = &.{chip} }, "Intro"))
-        .child(ui.text(&b, .{ .class = &.{chip}, .key = .of("b") }, "Pointers and references"))
+        .child(ui.text(&b, .{ .class = &.{&chip} }, "Intro"))
+        .child(ui.text(&b, .{ .class = &.{&chip}, .key = .of("b") }, "Pointers and references"))
         .child(ui.icon(&b, .{}, &check, 16))
         .child(ui.icon(&b, .{ .style = .{ .width = .px(20) } }, &check, 16)));
     try testing.expect(!b.failed);
@@ -880,7 +1405,7 @@ test "positioned boxes stack in their context, not among siblings" {
     try frame.layoutTree(root, &env);
     var sc: Scene = .{};
     defer sc.deinit(gpa);
-    try frame.paint(root, &env, &sc, undefined);
+    try frame.paint(root, &env, &sc, null_test_atlas);
     const at = frame.hitTest(20, 80).?;
     try testing.expectEqual(drawer, frame.hits.items[at].el);
     // Painted out of tree order, it still bubbles to its parent.
@@ -888,4 +1413,422 @@ test "positioned boxes stack in their context, not among siblings" {
     try testing.expectEqual(root.last.?, frame.hits.items[frame.hitTest(70, 20).?].el);
     try testing.expectEqual(bar, frame.hits.items[frame.hitTest(200, 80).?].el);
     try testing.expect(faded_drawer.hit < frame.hitTest(70, 20).?);
+}
+
+test "text and icon resolve percentage padding against their containing block width" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 200, 300 },
+    };
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const pad10 = style.Edges(style.Len).all(.pct(10));
+    const root = ui.div(&b, .{ .style = .{ .display = .flex, .flex_direction = .column, .width = .px(200) } })
+        .child(ui.text(&b, .{ .style = .{ .padding = pad10, .font = .{ .stack = &.{"Outfit"} }, .font_size = .px(14), .color = .of(.white) } }, "Hi"))
+        .child(ui.icon(&b, .{ .style = .{ .padding = pad10, .color = .of(.white) } }, &check, 56));
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(root, &env);
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    var dummy: u8 = 0;
+    const atlas: scene.Atlas = .{ .ptr = &dummy, .vtable = &.{
+        .get = struct {
+            fn f(_: *anyopaque, k: scene.Atlas.Key) ?scene.Atlas.Tile {
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 16, 16 }, .origin = .{ 0, 0 } };
+            }
+        }.f,
+        .insert = struct {
+            fn f(_: *anyopaque, k: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 16, 16 }, .origin = .{ 0, 0 } };
+            }
+        }.f,
+    } };
+    try frame.paint(root, &env, &sc, atlas);
+    // Both text glyph and icon are offset by 10% of the 200px containing block (20px).
+    try testing.expect(sc.mono_sprites.items.len >= 3);
+    try testing.expect(sc.mono_sprites.items[0].bounds.x >= 20);
+    const icon_sprite = sc.mono_sprites.items[sc.mono_sprites.items.len - 1];
+    try testing.expectApproxEqAbs(@as(f32, 20), icon_sprite.bounds.x, 0.5);
+}
+
+test "view elements preserve their wrapper key in gid across reorders" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const va = ui.div(&b, .{});
+    const vb = ui.div(&b, .{});
+    const Resolver = struct {
+        a: *Element,
+        b: *Element,
+        fn f(ctx: *anyopaque, id: u64) Error!?*Element {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return if (id == 1) self.a else self.b;
+        }
+    };
+    var res: Resolver = .{ .a = va, .b = vb };
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 200, 100 },
+        .views = .{ .ctx = &res, .f = Resolver.f },
+    };
+    const r1 = ui.div(&b, .{}).child(ui.viewElement(&b, .of("a"), 1)).child(ui.viewElement(&b, .of("b"), 2));
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(r1, &env);
+    const gid_a1 = va.gid;
+    const gid_b1 = vb.gid;
+
+    const r2 = ui.div(&b, .{}).child(ui.viewElement(&b, .of("b"), 2)).child(ui.viewElement(&b, .of("a"), 1));
+    try frame.layoutTree(r2, &env);
+    try testing.expectEqual(gid_a1, va.gid);
+    try testing.expectEqual(gid_b1, vb.gid);
+    try testing.expect(gid_a1 != gid_b1);
+}
+
+test "display none prunes child views and layout nodes" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+
+    const Probe = struct {
+        calls: u32 = 0,
+        fn resolve(ctx: *anyopaque, _: u64) Error!?*Element {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.calls += 1;
+            return null;
+        }
+    };
+    var probe: Probe = .{};
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 200, 100 },
+        .views = .{ .ctx = &probe, .f = Probe.resolve },
+    };
+
+    const hidden = ui.div(&b, .{ .style = .{ .display = .none } })
+        .child(ui.div(&b, .{ .style = .{ .width = .px(50), .height = .px(50) } }))
+        .child(ui.viewElement(&b, .none, 42));
+    const root = ui.div(&b, .{}).child(hidden);
+
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(root, &env);
+    try testing.expectEqual(@as(u32, 0), probe.calls);
+    try testing.expectEqual(@as(usize, 2), frame.tree.nodeCount());
+}
+
+test "leaf opacity folds inline and group opacity uses tight subtree bounds" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+
+    const leaf_box = ui.div(&b, .{ .style = .{ .width = .px(40), .height = .px(20), .background = &.{.color(.of(.white))}, .opacity = 0.5 } });
+    const zero_box = ui.div(&b, .{ .style = .{ .width = .px(30), .height = .px(20), .background = &.{.color(.of(.white))}, .opacity = 0 } });
+    const group = ui.div(&b, .{ .style = .{ .width = .px(50), .height = .px(30), .opacity = 0.5 } })
+        .child(ui.div(&b, .{ .style = .{ .width = .px(50), .height = .px(30), .background = &.{.color(.of(.white))} } }))
+        .child(ui.div(&b, .{ .style = .{ .width = .px(80), .height = .px(40), .background = &.{.color(.of(.black))} } }));
+    const root = ui.div(&b, .{ .style = .{ .display = .flex, .flex_direction = .column } })
+        .child(leaf_box)
+        .child(zero_box)
+        .child(group);
+
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 800, 600 },
+    };
+    try frame.layoutTree(root, &env);
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    var dummy: u8 = 0;
+    const atlas: scene.Atlas = .{ .ptr = &dummy, .vtable = &.{
+        .get = struct {
+            fn f(_: *anyopaque, k: scene.Atlas.Key) ?scene.Atlas.Tile {
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 8, 8 }, .origin = .{ 0, 0 } };
+            }
+        }.f,
+        .insert = struct {
+            fn f(_: *anyopaque, k: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 8, 8 }, .origin = .{ 0, 0 } };
+            }
+        }.f,
+    } };
+    try frame.paint(root, &env, &sc, atlas);
+    // Only `group` creates an offscreen layer (index 1); `leaf_box` folded inline and `zero_box` skipped layers + quads.
+    try testing.expectEqual(@as(usize, 2), sc.layers.items.len);
+    const gb = sc.layers.items[1].bounds;
+    try testing.expect(gb.w <= 80 and gb.h <= 70);
+    // leaf_box + 2 children inside group = 3 quads (`zero_box` skipped emitting quads while still hit-testable).
+    try testing.expectEqual(@as(usize, 3), sc.quads.items.len);
+    try testing.expectEqual(zero_box, frame.hits.items[frame.hitTest(10, 25).?].el);
+}
+
+test "visual-only hover state update skips layout while scrollbars draw single-sprite arrows" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+
+    const btn_style: style.Style = .{
+        .width = .px(100),
+        .height = .px(40),
+        .background = &.{.color(.of(.black))},
+        .hover = &.{ .background = &.{.color(.of(.white))} },
+    };
+    const root = ui.div(&b, .{})
+        .child(ui.div(&b, .{ .style = btn_style }))
+        .child(ui.div(&b, .{ .style = .{ .height = .px(100) } }));
+
+    const HoverState = struct {
+        hovered: bool = false,
+        version: u64 = 1,
+        fn states(ctx: *anyopaque, _: *const Element) style.Style.States {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return .{ .hover = self.hovered };
+        }
+    };
+    var hs: HoverState = .{};
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+
+    var env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 200, 80 },
+        .states = .{ .ctx = &hs, .f = HoverState.states },
+        .states_version = hs.version,
+        .views_version = 1,
+    };
+    try frame.layoutTree(root, &env);
+    const initial_layouts = frame.layouts;
+
+    // Hover changes visual-only background: Tier 2 syncRetained skips `tree.compute`.
+    hs.hovered = true;
+    hs.version += 1;
+    env.states_version = hs.version;
+    try frame.layoutTree(root, &env);
+    try testing.expectEqual(initial_layouts, frame.layouts);
+    try testing.expect(root.first.?.computed.background[0].solid.eql8(.white));
+
+    // Paint viewport scrollbar and verify arrow buttons use single mono sprites (2 arrows -> 2 sprites).
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    var inserts: usize = 0;
+    const atlas: scene.Atlas = .{ .ptr = &inserts, .vtable = &.{
+        .get = struct {
+            fn f(_: *anyopaque, _: scene.Atlas.Key) ?scene.Atlas.Tile {
+                return null;
+            }
+        }.f,
+        .insert = struct {
+            fn f(ptr: *anyopaque, k: scene.Atlas.Key, bm: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+                const count: *usize = @ptrCast(@alignCast(ptr));
+                count.* += 1;
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ bm.width, bm.height }, .origin = bm.origin };
+            }
+        }.f,
+    } };
+    try frame.paint(root, &env, &sc, atlas);
+    try testing.expectEqual(@as(usize, 2), inserts);
+    try testing.expectEqual(@as(usize, 2), sc.mono_sprites.items.len);
+}
+
+test "inherited property change invalidates descendants even if incremental sync falls back to rebuild" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+
+    const parent_style: style.Style = .{
+        .color = .of(.black),
+        .hover = &.{ .color = .of(.white) },
+    };
+    const view_a = ui.div(&b, .{});
+    const view_b = ui.div(&b, .{});
+    const view_el = ui.viewElement(&b, .none, 1);
+    const leaf_txt = ui.text(&b, .{}, "Hi");
+    const middle = ui.div(&b, .{}).child(leaf_txt);
+    const root = ui.div(&b, .{ .style = parent_style }).child(view_el).child(middle);
+
+    const State = struct {
+        hovered: bool = false,
+        active_view: *Element,
+        fn states(ctx: *anyopaque, _: *const Element) style.Style.States {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return .{ .hover = self.hovered };
+        }
+        fn resolveView(ctx: *anyopaque, _: u64) Error!?*Element {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.active_view;
+        }
+    };
+    var st: State = .{ .active_view = view_a };
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    var env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 200, 100 },
+        .states = .{ .ctx = &st, .f = State.states },
+        .states_version = 1,
+        .views = .{ .ctx = &st, .f = State.resolveView },
+        .views_version = 1,
+    };
+    try frame.layoutTree(root, &env);
+    try testing.expect(leaf_txt.computed.color.eql8(.black));
+    const initial_layouts = frame.layouts;
+
+    // Hover changes root's inherited color AND child 0's view swaps simultaneously:
+    // syncRetained updates root's cached own_inh_hash before aborting at child 0 and
+    // falling back to Tier 3 styleTree, which must still invalidate middle and leaf_txt.
+    st.hovered = true;
+    st.active_view = view_b;
+    env.states_version = 2;
+    env.views_version = 2;
+    try frame.layoutTree(root, &env);
+    try testing.expect(frame.layouts > initial_layouts);
+    try testing.expect(leaf_txt.computed.color.eql8(.white));
+}
+
+test "rem units, text_transform, font_style, text_decoration, and theme viewport scrollbars work end to end" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+
+    const theme: style.Theme = .{
+        .viewport_scrollbar = .{
+            .size = 12,
+            .track = .hex("#111111"),
+            .thumb = .hex("#aaaaaa"),
+            .thumb_inset = 2,
+            .thumb_radius = 4,
+            .buttons = 10,
+            .arrow = .hex("#ffffff"),
+        },
+    };
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+
+    const txt = ui.text(&b, .{ .style = .{
+        .font_style = .italic,
+        .text_decoration = .{ .under = true, .through = true },
+        .text_transform = .uppercase,
+        .width = .rem(5),
+    } }, "hello world");
+    const root = ui.box(&b).size(20).hPx(300).child(txt).finish();
+
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 200, 100 },
+    };
+    try frame.layoutTree(root, &env);
+    try testing.expectEqual(@as(f32, 100), txt.bounds.w);
+    try testing.expectEqual(@as(f32, 12), frame.viewport_scrollbar.size);
+
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    const atlas: scene.Atlas = .{ .ptr = undefined, .vtable = &.{
+        .get = struct {
+            fn f(_: *anyopaque, k: scene.Atlas.Key) ?scene.Atlas.Tile {
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 4, 4 }, .origin = .{ 0, 0 } };
+            }
+        }.f,
+        .insert = struct {
+            fn f(_: *anyopaque, k: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+                return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 4, 4 }, .origin = .{ 0, 0 } };
+            }
+        }.f,
+    } };
+    try frame.paint(root, &env, &sc, atlas);
+    try testing.expectEqualStrings("HELLO WORLD", txt.lines.?.text.items);
+    // 2 quads per wrapped line (underline + line_through) + viewport scrollbar track & thumb (2 quads).
+    try testing.expectEqual(txt.lines.?.lines.items.len * 2 + 2, sc.quads.items.len);
+    // 11 glyphs (mock atlas returns non-null tiles for all glyphs) + 2 scrollbar arrow sprites.
+    try testing.expectEqual(@as(usize, 13), sc.mono_sprites.items.len);
 }

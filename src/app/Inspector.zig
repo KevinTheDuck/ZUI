@@ -98,7 +98,7 @@ fn ms(ns: u64) f64 {
 
 /// The four boxes as devtools tint them: each ring between one box and the next inside it.
 fn outline(sc: *scene.Scene, gpa: std.mem.Allocator, el: *const Element, b: scene.Bounds, basis: f32) !void {
-    const c = &el.computed;
+    const c = el.computed;
     const m = sides(c.margin, basis);
     const bw: [4]f32 = .{ c.border.top, c.border.right, c.border.bottom, c.border.left };
     const p = sides(c.padding, basis);
@@ -135,7 +135,7 @@ fn ring(sc: *scene.Scene, gpa: std.mem.Allocator, outer: scene.Bounds, inner: sc
 }
 
 fn describe(arena: std.mem.Allocator, lines: *std.ArrayList([]const u8), el: *const Element, b: scene.Bounds, basis: f32) error{OutOfMemory}!void {
-    const c = &el.computed;
+    const c = el.computed;
     var name: std.Io.Writer.Allocating = .init(arena);
     const w = &name.writer;
     w.writeAll(@tagName(el.kind)) catch return error.OutOfMemory;

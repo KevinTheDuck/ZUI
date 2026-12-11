@@ -71,6 +71,7 @@ backdrop_blur: ?f32 = null,
 font: ?v.FontRef = null,
 font_size: ?v.Len = null,
 weight: ?u16 = null,
+font_style: ?v.FontStyle = null,
 color: ?v.ColorRef = null,
 line_height: ?v.LineHeight = null,
 letter_spacing: ?v.Len = null,
@@ -79,6 +80,7 @@ white_space: ?v.WhiteSpace = null,
 text_overflow: ?v.TextOverflow = null,
 line_clamp: ?u8 = null,
 text_transform: ?v.TextTransform = null,
+text_decoration: ?v.TextDecoration = null,
 
 cursor: ?v.Cursor = null,
 pointer_events: ?bool = null,
@@ -95,6 +97,10 @@ focus_visible: ?*const Style = null,
 selected: ?*const Style = null,
 active: ?*const Style = null,
 disabled: ?*const Style = null,
+
+pub fn bg(comptime c: v.ColorRef) []const v.Paint {
+    return &.{.{ .solid = c }};
+}
 
 /// The states an element can be in; variants apply in this order, so `disabled` wins.
 pub const States = packed struct(u8) {
@@ -152,11 +158,11 @@ fn isVariant(name: []const u8) bool {
 }
 
 /// The cascaded style of an element with these classes and own style, in these states.
-pub fn cascade(classes: []const Style, own: ?*const Style, states: States, viewport: [2]f32) Style {
+pub fn cascade(classes: []const *const Style, own: ?*const Style, states: States, viewport: [2]f32) Style {
     var out: Style = .{};
-    for (classes) |*c| out.merge(c);
-    for (classes) |*c| for (c.media) |m| if (m.matches(viewport)) out.merge(m.style);
-    for (classes) |*c| out.mergeVariants(c, states);
+    for (classes) |c| out.merge(c);
+    for (classes) |c| for (c.media) |m| if (m.matches(viewport)) out.merge(m.style);
+    for (classes) |c| out.mergeVariants(c, states);
     if (own) |s| {
         out.merge(s);
         for (s.media) |m| if (m.matches(viewport)) out.merge(m.style);
@@ -184,18 +190,18 @@ test "classes merge in order, variants on top, own style last" {
         .disabled = &.{ .opacity = 0.45 },
     };
     const sm: Style = .{ .height = .px(30), .opacity = 0.9 };
-    var s = cascade(&.{ btn, sm }, null, .{}, wide);
+    var s = cascade(&.{ &btn, &sm }, null, .{}, wide);
     try std.testing.expectEqual(@as(f32, 30), s.height.?.calc.px);
     try std.testing.expectEqual(@as(f32, 0.9), s.opacity.?);
     try std.testing.expectEqual(@as(f32, 14), s.padding.left.?.calc.px);
 
-    s = cascade(&.{ btn, sm }, null, .{ .hover = true }, wide);
+    s = cascade(&.{ &btn, &sm }, null, .{ .hover = true }, wide);
     try std.testing.expectEqual(@as(f32, 0.8), s.opacity.?);
-    s = cascade(&.{ btn, sm }, null, .{ .hover = true, .disabled = true }, wide);
+    s = cascade(&.{ &btn, &sm }, null, .{ .hover = true, .disabled = true }, wide);
     try std.testing.expectEqual(@as(f32, 0.45), s.opacity.?);
 
     const own: Style = .{ .padding = .{ .top = .px(2) }, .opacity = 0.5 };
-    s = cascade(&.{btn}, &own, .{ .hover = true }, wide);
+    s = cascade(&.{&btn}, &own, .{ .hover = true }, wide);
     try std.testing.expectEqual(@as(f32, 0.5), s.opacity.?);
     try std.testing.expectEqual(@as(f32, 2), s.padding.top.?.calc.px);
     try std.testing.expectEqual(@as(f32, 14), s.padding.right.?.calc.px);
@@ -208,9 +214,9 @@ test "media rules apply when the viewport matches, under state variants" {
         .hover = &.{ .opacity = 0.5 },
         .media = &.{.{ .max_width = 1280, .style = &.{ .display = .none, .opacity = 0.8 } }},
     };
-    try std.testing.expectEqual(v.Display.flex, cascade(&.{label}, null, .{}, .{ 1281, 800 }).display.?);
-    const narrow = cascade(&.{label}, null, .{}, wide);
+    try std.testing.expectEqual(v.Display.flex, cascade(&.{&label}, null, .{}, .{ 1281, 800 }).display.?);
+    const narrow = cascade(&.{&label}, null, .{}, wide);
     try std.testing.expectEqual(v.Display.none, narrow.display.?);
     try std.testing.expectEqual(@as(f32, 0.8), narrow.opacity.?);
-    try std.testing.expectEqual(@as(f32, 0.5), cascade(&.{label}, null, .{ .hover = true }, wide).opacity.?);
+    try std.testing.expectEqual(@as(f32, 0.5), cascade(&.{&label}, null, .{ .hover = true }, wide).opacity.?);
 }

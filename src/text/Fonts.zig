@@ -36,6 +36,7 @@ painter: ?*c.hb_raster_paint_t = null,
 
 pub const FamilyId = enum(u16) { _ };
 pub const FontId = enum(u16) { _ };
+pub const Slant = enum(u2) { normal, italic, oblique };
 
 pub const Error = error{ OutOfMemory, FontLoad, UnknownFamily };
 
@@ -54,6 +55,8 @@ const Family = struct {
     index: u32,
     /// The file it was loaded from, owned; null for data the caller keeps.
     path: ?[]const u8,
+    /// File bytes owned by `Fonts` when loaded via `addFamilyOwnedMemory`; null for caller-owned or mmapped data.
+    owned_data: ?[]u8 = null,
     /// Tried in order for characters its fonts lack, before the system. Owned.
     fallbacks: []Fallback = &.{},
     blob: *c.hb_blob_t,
@@ -61,6 +64,9 @@ const Family = struct {
     /// The face's own weight, and the range of its `wght` axis if it is variable.
     weight: u16,
     wght: ?[2]f32,
+    is_italic: bool = false,
+    ital: ?[2]f32 = null,
+    slnt: ?[2]f32 = null,
 
     /// The weight the face reaches when asked for `weight`.
     fn reach(f: Family, weight: u16) f32 {
@@ -95,8 +101,11 @@ pub const Font = struct {
     char_size: c.FT_F26Dot6 = 0,
     /// Color glyphs: bitmaps (CBDT, sbix) or layers (COLR) drawn into the color atlas.
     color: bool,
+    slant: Slant = .normal,
     /// Synthetic bold: outlines are stroked and filled, as Skia does for fonts Fontations loads.
     embolden: bool = false,
+    /// Synthetic oblique: outlines are sheared horizontally for faces without italic/slant axes.
+    oblique: bool = false,
 };
 
 /// One shaped glyph in font units.
@@ -126,6 +135,7 @@ pub fn deinit(self: *Fonts) void {
     for (self.families.items) |f| {
         c.hb_face_destroy(f.face);
         c.hb_blob_destroy(f.blob);
+        if (f.owned_data) |d| self.gpa.free(d);
         self.gpa.free(f.name);
         if (f.path) |p| self.gpa.free(p);
         freeFallbacks(self.gpa, f.fallbacks);
@@ -149,16 +159,22 @@ pub fn addFamily(self: *Fonts, name: []const u8, data: []const u8) Error!FamilyI
 /// Registers face `index` of a font collection (.ttc) kept alive by the caller.
 pub fn addFamilyAt(self: *Fonts, name: []const u8, data: []const u8, index: u32) Error!FamilyId {
     const blob = c.hb_blob_create(data.ptr, @intCast(data.len), c.HB_MEMORY_MODE_READONLY, null, null) orelse return error.OutOfMemory;
-    return self.addBlob(name, blob, index, null);
+    return self.addBlob(name, blob, index, null, null);
+}
+
+/// Registers face `index` from a caller-allocated byte buffer, taking ownership on success.
+pub fn addFamilyOwnedMemory(self: *Fonts, name: []const u8, data: []u8, index: u32, path: ?[]const u8) Error!FamilyId {
+    const blob = c.hb_blob_create(data.ptr, @intCast(data.len), c.HB_MEMORY_MODE_READONLY, null, null) orelse return error.OutOfMemory;
+    return self.addBlob(name, blob, index, path, data);
 }
 
 /// Registers face `index` of a font file, read once and kept until `deinit`.
 pub fn addFamilyFile(self: *Fonts, name: []const u8, path: [:0]const u8, index: u32) Error!FamilyId {
     const blob = c.hb_blob_create_from_file_or_fail(path) orelse return error.FontLoad;
-    return self.addBlob(name, blob, index, path);
+    return self.addBlob(name, blob, index, path, null);
 }
 
-fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path: ?[]const u8) Error!FamilyId {
+fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path: ?[]const u8, owned_data: ?[]u8) Error!FamilyId {
     errdefer c.hb_blob_destroy(blob);
     const face = c.hb_face_create(blob, index) orelse return error.OutOfMemory;
     errdefer c.hb_face_destroy(face);
@@ -173,15 +189,25 @@ fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path:
     defer c.hb_font_destroy(probe);
     var axis: c.hb_ot_var_axis_info_t = undefined;
     const variable = c.hb_ot_var_find_axis_info(face, tag("wght"), &axis) != 0;
+    var ital_axis: c.hb_ot_var_axis_info_t = undefined;
+    const has_ital = c.hb_ot_var_find_axis_info(face, tag("ital"), &ital_axis) != 0;
+    var slnt_axis: c.hb_ot_var_axis_info_t = undefined;
+    const has_slnt = c.hb_ot_var_find_axis_info(face, tag("slnt"), &slnt_axis) != 0;
+    const is_italic = c.hb_style_get_value(probe, c.HB_STYLE_TAG_ITALIC) >= 0.5 or
+        c.hb_style_get_value(probe, c.HB_STYLE_TAG_SLANT_ANGLE) != 0;
     try self.families.append(self.gpa, .{
         .name = owned_name,
         .data = @as([*]const u8, @ptrCast(ptr))[0..len],
         .index = index,
         .path = owned_path,
+        .owned_data = owned_data,
         .blob = blob,
         .face = face,
         .weight = @intFromFloat(std.math.clamp(c.hb_style_get_value(probe, c.HB_STYLE_TAG_WEIGHT), 1, 1000)),
         .wght = if (variable) .{ axis.min_value, axis.max_value } else null,
+        .is_italic = is_italic,
+        .ital = if (has_ital) .{ ital_axis.min_value, ital_axis.max_value } else null,
+        .slnt = if (has_slnt) .{ slnt_axis.min_value, slnt_axis.max_value } else null,
     });
     return @fromBackingInt(@intCast(self.families.items.len - 1));
 }
@@ -247,7 +273,7 @@ pub fn fallback(self: *Fonts, id: FontId, cp: u21, found: *Found) Error!?FontId 
                 const fam = try self.namedSystemFamily(name, weight) orelse continue;
                 // Chromium fakes bold for an installed face more than 200 lighter than asked.
                 const face = self.families.items[@backingInt(fam)].reach(weight);
-                break :blk try self.fontWith(fam, weight, @as(f32, @floatFromInt(weight)) > face + 200);
+                break :blk try self.fontWith(fam, weight, .normal, @as(f32, @floatFromInt(weight)) > face + 200, false);
             },
         };
         if (self.has(f, cp)) return f;
@@ -278,7 +304,7 @@ pub fn fallback(self: *Fonts, id: FontId, cp: u21, found: *Found) Error!?FontId 
 fn systemFallback(self: *Fonts, fam: FamilyId, weight: u16, cp: u21) Error!?FontId {
     // fontconfig's FC_WEIGHT_BOLD, which Chromium counts a fallback face bold from.
     const bold = self.families.items[@backingInt(fam)].weight >= 700;
-    const f = try self.fontWith(fam, weight, weight >= bold_threshold and !bold);
+    const f = try self.fontWith(fam, weight, .normal, weight >= bold_threshold and !bold, false);
     return if (self.has(f, cp)) f else null;
 }
 
@@ -331,11 +357,22 @@ fn namedSystemFamily(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyI
 
 /// The family for a system font file, loaded once.
 fn loadMatch(self: *Fonts, match: ?system.Match) Error!?FamilyId {
-    const m = match orelse return null;
+    var m = match orelse return null;
     defer m.deinit(self.gpa);
-    const index = if (m.postscript) |ps| self.faceNamed(m.path, ps) orelse m.index else m.index;
+    const index = if (m.postscript) |ps|
+        (if (m.data) |d| self.faceNamedMemory(d, ps) else self.faceNamed(m.path, ps)) orelse m.index
+    else
+        m.index;
     for (self.families.items, 0..) |f, i| {
         if (f.index == index and f.path != null and std.mem.eql(u8, f.path.?, m.path)) return @fromBackingInt(@intCast(i));
+    }
+    if (m.data) |data| {
+        const fam = self.addFamilyOwnedMemory(m.family, data, index, m.path) catch |err| switch (err) {
+            error.FontLoad => return null,
+            else => |e| return e,
+        };
+        m.data = null;
+        return fam;
     }
     return self.addFamilyFile(m.family, m.path, index) catch |err| switch (err) {
         error.FontLoad => null,
@@ -359,9 +396,42 @@ fn faceNamed(self: *Fonts, path: [:0]const u8, ps: []const u8) ?u32 {
     return null;
 }
 
+fn faceNamedMemory(self: *Fonts, data: []const u8, ps: []const u8) ?u32 {
+    var faces: c.FT_Long = 1;
+    var i: c.FT_Long = 0;
+    while (i < faces) : (i += 1) {
+        var face: c.FT_Face = null;
+        if (c.FT_New_Memory_Face(self.library, data.ptr, @intCast(data.len), i, &face) != 0) return null;
+        defer _ = c.FT_Done_Face(face);
+        faces = face.*.num_faces;
+        const name = c.FT_Get_Postscript_Name(face) orelse continue;
+        if (std.mem.eql(u8, std.mem.span(name), ps)) return @intCast(i);
+    }
+    return null;
+}
+
 pub fn family(self: *const Fonts, name: []const u8) ?FamilyId {
     for (self.families.items, 0..) |f, i| {
         if (std.ascii.eqlIgnoreCase(f.name, name)) return @fromBackingInt(@intCast(i));
+    }
+    return null;
+}
+
+/// Resolves the first available family in `stack` (registered families first, then installed or
+/// generic system fonts), falling back to `fallback_fam`.
+pub fn resolveFamily(self: *Fonts, stack: []const []const u8, weight: u16, fallback_fam: FamilyId) Error!FamilyId {
+    for (stack) |name| {
+        if (self.family(name)) |fam| return fam;
+        if (try self.namedSystemFamily(name, weight)) |fam| return fam;
+    }
+    return fallback_fam;
+}
+
+/// Loads a default UI family from the host system (`system-ui`, `sans-serif`, `serif`),
+/// returning `null` if no system font lookup backend or matching font is present.
+pub fn addSystemDefault(self: *Fonts) Error!?FamilyId {
+    for ([_][]const u8{ "system-ui", "sans-serif", "serif" }) |name| {
+        if (try self.namedSystemFamily(name, 400)) |fam| return fam;
     }
     return null;
 }
@@ -370,26 +440,47 @@ pub fn family(self: *const Fonts, name: []const u8) ?FamilyId {
 /// reach is synthesized as Chromium does for a web font: for a static face lighter than 600, or a
 /// variable one that goes no heavier than 400.
 pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
-    const f = self.families.items[@backingInt(fam)];
-    const reachable = if (f.wght) |r| r[1] > 400 else false;
-    return self.fontWith(fam, weight, weight >= bold_threshold and f.weight < bold_threshold and !reachable);
+    return self.fontStyled(fam, weight, .normal);
 }
 
-fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, synthetic_bold: bool) Error!FontId {
+/// The font for `family` at `weight` and `slant`, synthesizing oblique when no italic face or
+/// `ital`/`slnt` variation axis is available.
+pub fn fontStyled(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant) Error!FontId {
+    const f = self.families.items[@backingInt(fam)];
+    const reachable = if (f.wght) |r| r[1] > 400 else false;
+    const synthetic_bold = weight >= bold_threshold and f.weight < bold_threshold and !reachable;
+    const synthetic_oblique = slant != .normal and !f.is_italic and f.ital == null and f.slnt == null;
+    return self.fontWith(fam, weight, slant, synthetic_bold, synthetic_oblique);
+}
+
+fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant, synthetic_bold: bool, synthetic_oblique: bool) Error!FontId {
     for (self.fonts.items, 0..) |f, i| {
-        if (f.family == fam and f.weight == weight and f.embolden == synthetic_bold) return @fromBackingInt(@intCast(i));
+        if (f.family == fam and f.weight == weight and f.slant == slant and f.embolden == synthetic_bold and f.oblique == synthetic_oblique)
+            return @fromBackingInt(@intCast(i));
     }
-    const data = self.families.items[@backingInt(fam)].data;
+    const fam_info = self.families.items[@backingInt(fam)];
+    const data = fam_info.data;
     var ft: c.FT_Face = null;
-    const index = self.families.items[@backingInt(fam)].index;
+    const index = fam_info.index;
     if (c.FT_New_Memory_Face(self.library, data.ptr, @intCast(data.len), @intCast(index), &ft) != 0) return error.FontLoad;
     errdefer _ = c.FT_Done_Face(ft);
-    setWeight(self.library, ft, weight);
+    setVariations(self.library, ft, weight, slant);
 
-    const hb = c.hb_font_create(self.families.items[@backingInt(fam)].face) orelse return error.OutOfMemory;
+    const hb = c.hb_font_create(fam_info.face) orelse return error.OutOfMemory;
     errdefer c.hb_font_destroy(hb);
-    const variation: c.hb_variation_t = .{ .tag = tag("wght"), .value = @floatFromInt(weight) };
-    c.hb_font_set_variations(hb, &variation, 1);
+    var vars: [3]c.hb_variation_t = undefined;
+    var vn: usize = 0;
+    vars[vn] = .{ .tag = tag("wght"), .value = @floatFromInt(weight) };
+    vn += 1;
+    if (slant == .italic) if (fam_info.ital) |r| {
+        vars[vn] = .{ .tag = tag("ital"), .value = std.math.clamp(@as(f32, 1), r[0], r[1]) };
+        vn += 1;
+    };
+    if (slant != .normal) if (fam_info.slnt) |r| {
+        vars[vn] = .{ .tag = tag("slnt"), .value = std.math.clamp(@as(f32, -14), r[0], r[1]) };
+        vn += 1;
+    };
+    c.hb_font_set_variations(hb, &vars, @intCast(vn));
     var extents: c.hb_font_extents_t = undefined;
     _ = c.hb_font_get_h_extents(hb, &extents);
     var space_gid: c.hb_codepoint_t = 0;
@@ -400,14 +491,16 @@ fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, synthetic_bold: bool) Erro
         .weight = weight,
         .ft = ft,
         .hb = hb,
-        .upem = @floatFromInt(c.hb_face_get_upem(self.families.items[@backingInt(fam)].face)),
+        .upem = @floatFromInt(c.hb_face_get_upem(fam_info.face)),
         .ascent = @floatFromInt(extents.ascender),
         .descent = @floatFromInt(-extents.descender),
         .line_gap = @floatFromInt(extents.line_gap),
         .space = @floatFromInt(c.hb_font_get_glyph_h_advance(hb, space_gid)),
         .color = ft.*.face_flags & c.FT_FACE_FLAG_COLOR != 0,
+        .slant = slant,
         // FreeType leaves color bitmaps as they are.
         .embolden = synthetic_bold and ft.*.face_flags & c.FT_FACE_FLAG_COLOR == 0,
+        .oblique = synthetic_oblique and ft.*.face_flags & c.FT_FACE_FLAG_COLOR == 0,
     });
     return @fromBackingInt(@intCast(self.fonts.items.len - 1));
 }
@@ -416,7 +509,7 @@ pub fn get(self: *const Fonts, id: FontId) *const Font {
     return &self.fonts.items[@backingInt(id)];
 }
 
-fn setWeight(library: c.FT_Library, ft: c.FT_Face, weight: u16) void {
+fn setVariations(library: c.FT_Library, ft: c.FT_Face, weight: u16, slant: Slant) void {
     var mm: [*c]c.FT_MM_Var = null;
     if (c.FT_Get_MM_Var(ft, &mm) != 0) return;
     defer _ = c.FT_Done_MM_Var(library, mm);
@@ -426,6 +519,10 @@ fn setWeight(library: c.FT_Library, ft: c.FT_Face, weight: u16) void {
         const axis = mm.*.axis[i];
         coords[i] = if (axis.tag == tag("wght"))
             std.math.clamp(@as(c.FT_Fixed, weight) << 16, axis.minimum, axis.maximum)
+        else if (slant == .italic and axis.tag == tag("ital"))
+            std.math.clamp(@as(c.FT_Fixed, 1 << 16), axis.minimum, axis.maximum)
+        else if (slant != .normal and axis.tag == tag("slnt"))
+            std.math.clamp(@as(c.FT_Fixed, -14 << 16), axis.minimum, axis.maximum)
         else
             axis.def;
     }
@@ -496,6 +593,10 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
         const stroke: c.FT_Pos = @intFromFloat(@round(boldStroke(px) * 64));
         _ = c.FT_Outline_Embolden(&slot.*.outline, stroke);
         c.FT_Outline_Translate(&slot.*.outline, -@divTrunc(stroke, 2), -@divTrunc(stroke, 2));
+    }
+    if (f.oblique) {
+        var mat: c.FT_Matrix = .{ .xx = 1 << 16, .xy = 0x0366A, .yx = 0, .yy = 1 << 16 };
+        c.FT_Outline_Transform(&slot.*.outline, &mat);
     }
     if (sub != 0) c.FT_Outline_Translate(&slot.*.outline, @as(c.FT_Pos, sub) * (64 / subpixel_steps), 0);
     if (c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL) != 0) return null;
@@ -627,6 +728,10 @@ const ColorBitmap = struct {
 fn colorBitmap(self: *Fonts, f: *Font, gid: u32, strike: f32, px: f32) Error!?ColorBitmap {
     const face = self.families.items[@backingInt(f.family)].face;
     if (c.hb_ot_color_has_png(face) != 0) {
+        var prev_x_ppem: c_uint = 0;
+        var prev_y_ppem: c_uint = 0;
+        c.hb_font_get_ppem(f.hb, &prev_x_ppem, &prev_y_ppem);
+        defer c.hb_font_set_ppem(f.hb, prev_x_ppem, prev_y_ppem);
         const ppem: c_uint = @intFromFloat(strike);
         c.hb_font_set_ppem(f.hb, ppem, ppem);
         const blob = c.hb_ot_color_glyph_reference_png(f.hb, gid) orelse return null;
@@ -932,4 +1037,71 @@ test "bold a family cannot reach is synthesized by stroking its outlines" {
     try std.testing.expect(ink[1] > ink[0] * 11 / 10);
     try std.testing.expectApproxEqAbs(center[0][0], center[1][0], 0.2);
     try std.testing.expectApproxEqAbs(center[0][1], center[1][1], 0.2);
+}
+
+test "fontStyled synthesizes oblique for non-italic faces and caches distinct FontIds" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    const normal = try fonts.fontStyled(outfit, 400, .normal);
+    const italic = try fonts.fontStyled(outfit, 400, .italic);
+    const italic_again = try fonts.fontStyled(outfit, 400, .italic);
+    try std.testing.expect(normal != italic);
+    try std.testing.expectEqual(italic, italic_again);
+    try std.testing.expect(!fonts.get(normal).oblique);
+    try std.testing.expect(fonts.get(italic).oblique);
+
+    var shaped: std.ArrayList(Shaped) = .empty;
+    defer shaped.deinit(gpa);
+    try fonts.shape(italic, "I", &shaped);
+    var mem: TestAtlas = .{ .gpa = gpa };
+    defer if (mem.last) |l| gpa.free(l);
+    const tile = try fonts.glyph(mem.atlas(), italic, shaped.items[0].id, 24, 0, 0) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(tile.size[0] > 0 and tile.size[1] > 0);
+}
+
+test "resolveFamily resolves registered names first and falls back to system font stacks" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+
+    try std.testing.expectEqual(outfit, try fonts.resolveFamily(&.{ "Missing", "Outfit" }, 400, outfit));
+    fonts.use_system = false;
+    try std.testing.expectEqual(outfit, try fonts.resolveFamily(&.{ "NoSuchFont", "sans-serif" }, 400, outfit));
+    try std.testing.expectEqual(@as(?FamilyId, null), try fonts.addSystemDefault());
+
+    fonts.use_system = true;
+    if (try fonts.addSystemDefault()) |sys_fam| {
+        const resolved = try fonts.resolveFamily(&.{ "NoSuchFont", "sans-serif" }, 400, outfit);
+        try std.testing.expectEqual(sys_fam, resolved);
+    }
+}
+
+test "loadMatch handles owned font memory bytes and deduplicates by path and index" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+
+    const makeMatch = struct {
+        fn f(alloc: std.mem.Allocator) !system.Match {
+            return .{
+                .family = try alloc.dupe(u8, "OwnedOutfit"),
+                .path = try alloc.dupeSentinel(u8, "mem:OwnedOutfit", 0),
+                .index = 0,
+                .data = try alloc.dupe(u8, @import("bundled_fonts").outfit),
+            };
+        }
+    }.f;
+
+    const f1 = (try fonts.loadMatch(try makeMatch(gpa))).?;
+    const f2 = (try fonts.loadMatch(try makeMatch(gpa))).?;
+    try std.testing.expectEqual(f1, f2);
+
+    const font_id = try fonts.font(f1, 400);
+    var shaped: std.ArrayList(Shaped) = .empty;
+    defer shaped.deinit(gpa);
+    try fonts.shape(font_id, "A", &shaped);
+    try std.testing.expectEqual(@as(usize, 1), shaped.items.len);
 }

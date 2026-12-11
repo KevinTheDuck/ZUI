@@ -7,6 +7,7 @@ const Platform = @This();
 
 cursors: [@typeInfo(event.Cursor).@"enum".field_names.len]?*c.SDL_Cursor = @splat(null),
 cursor: event.Cursor = .default,
+event_buf: [4096]u8 = undefined,
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -73,21 +74,29 @@ pub fn videoDriver(_: *const Platform) [*:0]const u8 {
     return c.SDL_GetCurrentVideoDriver() orelse "none";
 }
 
-pub fn pollEvent(_: *Platform) ?Event {
+pub fn pollEvent(self: *Platform) ?Event {
     var e: c.SDL_Event = undefined;
     while (c.SDL_PollEvent(&e)) {
-        if (translate(&e)) |ev| return ev;
+        if (self.translate(&e)) |ev| return ev;
     }
     return null;
 }
 
+fn remainingMs(deadline: i64, now_ms: i64) ?i32 {
+    if (deadline <= now_ms) return null;
+    return @intCast(@min(deadline - now_ms, std.math.maxInt(i32)));
+}
+
 /// Sleeps until an event arrives or `ms` milliseconds pass.
-pub fn waitEventTimeout(_: *Platform, ms: i32) ?Event {
+pub fn waitEventTimeout(self: *Platform, ms: i32) ?Event {
+    if (ms <= 0) return self.pollEvent();
+    const deadline = self.now() + ms;
     var e: c.SDL_Event = undefined;
-    while (c.SDL_WaitEventTimeout(&e, ms)) {
-        if (translate(&e)) |ev| return ev;
+    while (true) {
+        const left = remainingMs(deadline, self.now()) orelse return self.pollEvent();
+        if (!c.SDL_WaitEventTimeout(&e, left)) return null;
+        if (self.translate(&e)) |ev| return ev;
     }
-    return null;
 }
 
 /// Milliseconds since the platform started, for timing input.
@@ -100,22 +109,48 @@ pub fn ticksNs() u64 {
     return c.SDL_GetTicksNS();
 }
 
+/// Wakes a sleeping `waitEvent` / `waitEventTimeout` from any thread.
+pub fn wake() void {
+    var e = std.mem.zeroes(c.SDL_Event);
+    e.type = c.SDL_EVENT_USER;
+    _ = c.SDL_PushEvent(&e);
+}
+
 /// Sleeps until an event arrives.
-pub fn waitEvent(_: *Platform) ?Event {
+pub fn waitEvent(self: *Platform) ?Event {
     var e: c.SDL_Event = undefined;
     while (c.SDL_WaitEvent(&e)) {
-        if (translate(&e)) |ev| return ev;
+        if (self.translate(&e)) |ev| return ev;
     }
     return null;
 }
 
-fn translate(e: *const c.SDL_Event) ?Event {
+fn copyUtf8Truncated(dst: []u8, src: []const u8) []const u8 {
+    if (src.len <= dst.len) {
+        @memcpy(dst[0..src.len], src);
+        return dst[0..src.len];
+    }
+    var n = dst.len;
+    while (n > 0 and (src[n] & 0b1100_0000) == 0b1000_0000) n -= 1;
+    @memcpy(dst[0..n], src[0..n]);
+    return dst[0..n];
+}
+
+fn copyEventText(self: *Platform, raw: [*c]const u8) []const u8 {
+    const ptr = raw orelse return &.{};
+    return copyUtf8Truncated(&self.event_buf, std.mem.span(ptr));
+}
+
+fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
     return switch (e.type) {
         c.SDL_EVENT_QUIT => .quit,
         c.SDL_EVENT_WINDOW_CLOSE_REQUESTED => .{ .close_requested = e.window.windowID },
         c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => .{ .resized = e.window.windowID },
         c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => .{ .scale_changed = e.window.windowID },
         c.SDL_EVENT_WINDOW_EXPOSED => .{ .exposed = e.window.windowID },
+        c.SDL_EVENT_WINDOW_MINIMIZED => .{ .minimized = e.window.windowID },
+        c.SDL_EVENT_WINDOW_RESTORED => .{ .restored = e.window.windowID },
+        c.SDL_EVENT_WINDOW_OCCLUDED => .{ .occluded = e.window.windowID },
         c.SDL_EVENT_WINDOW_MOUSE_LEAVE => .{ .mouse_left = e.window.windowID },
         // Where the pointer came in, which may be all there is until it moves.
         c.SDL_EVENT_WINDOW_MOUSE_ENTER => blk: {
@@ -170,6 +205,32 @@ fn translate(e: *const c.SDL_Event) ?Event {
             .mods = mods(e.key.mod),
             .repeat = e.key.repeat,
         } },
+        c.SDL_EVENT_KEY_UP => .{ .key_up = .{
+            .window = e.key.windowID,
+            .code = @fromBackingInt(@intCast(e.key.key)),
+            .mods = mods(e.key.mod),
+            .repeat = e.key.repeat,
+        } },
+        c.SDL_EVENT_TEXT_INPUT => .{ .text_input = .{
+            .window = e.text.windowID,
+            .text = self.copyEventText(e.text.text),
+        } },
+        c.SDL_EVENT_TEXT_EDITING => .{ .text_editing = .{
+            .window = e.edit.windowID,
+            .text = self.copyEventText(e.edit.text),
+            .start = e.edit.start,
+            .length = e.edit.length,
+        } },
+        c.SDL_EVENT_DROP_FILE => blk: {
+            const p = logical(e.drop.windowID, e.drop.x, e.drop.y);
+            break :blk .{ .drop_file = .{
+                .window = e.drop.windowID,
+                .x = p[0],
+                .y = p[1],
+                .path = self.copyEventText(e.drop.data),
+            } };
+        },
+        c.SDL_EVENT_USER => .wake,
         else => null,
     };
 }
@@ -189,4 +250,21 @@ fn mods(m: c.SDL_Keymod) event.Mods {
         .alt = m & c.SDL_KMOD_ALT != 0,
         .super = m & c.SDL_KMOD_GUI != 0,
     };
+}
+
+test "remainingMs tracks deadline and clamps to i32" {
+    try std.testing.expectEqual(@as(?i32, 40), remainingMs(100, 60));
+    try std.testing.expectEqual(@as(?i32, null), remainingMs(100, 100));
+    try std.testing.expectEqual(@as(?i32, null), remainingMs(100, 150));
+    try std.testing.expectEqual(@as(?i32, std.math.maxInt(i32)), remainingMs(@as(i64, std.math.maxInt(i32)) + 500, 0));
+}
+
+test "copyUtf8Truncated preserves valid UTF-8 codepoint boundaries" {
+    var buf: [5]u8 = undefined;
+    try std.testing.expectEqualStrings("abc", copyUtf8Truncated(&buf, "abc"));
+    try std.testing.expectEqualStrings("abcde", copyUtf8Truncated(&buf, "abcde"));
+    try std.testing.expectEqualStrings("abcde", copyUtf8Truncated(&buf, "abcdef"));
+    // 4-byte emoji (U+1F600 = F0 9F 98 80) starts at index 2; truncating at 5 must drop the whole rune.
+    const text = "ab\xf0\x9f\x98\x80z";
+    try std.testing.expectEqualStrings("ab", copyUtf8Truncated(&buf, text));
 }

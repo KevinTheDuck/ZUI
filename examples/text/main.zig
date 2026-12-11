@@ -120,7 +120,7 @@ pub fn main(init: std.process.Init) !void {
         const event = if (dirty) platform.pollEvent() else platform.waitEvent();
         if (event) |e| switch (e) {
             .quit, .close_requested => return,
-            .resized, .scale_changed, .exposed => dirty = true,
+            .resized, .scale_changed, .exposed, .restored => dirty = true,
             .mouse_down => |b| if (b.button == .left) {
                 selection.press(.{ b.x, b.y }, b.clicks, b.mods.shift);
                 dirty = true;
@@ -151,7 +151,7 @@ pub fn main(init: std.process.Init) !void {
                     dirty = true;
                 }
             },
-            .mouse_left, .mouse_wheel, .focus_lost => {},
+            .mouse_left, .mouse_wheel, .focus_lost, .minimized, .occluded, .key_up, .text_input, .text_editing, .drop_file, .wake => {},
         };
         if (dirty and event == null) {
             scene.scale = window.scale();

@@ -6,6 +6,7 @@ const core = @import("core");
 const platform = @import("platform");
 const render = @import("render");
 const trace = @import("trace");
+const input = @import("input");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 
@@ -20,6 +21,14 @@ pub const Options = struct {
     decorated: bool = true,
     /// How far in from the edges an undecorated window resizes, in logical pixels.
     resize_border: f32 = 6,
+    /// Hotkey that toggles the layout inspector (`null` disables the shortcut).
+    inspector_hotkey: ?input.Keystroke = .{ .code = core.event.KeyCode.function(12) },
+    /// Minimum logical window size, or `null` for unconstrained.
+    min_size: ?[2]u32 = null,
+    /// Maximum logical window size, or `null` for unconstrained.
+    max_size: ?[2]u32 = null,
+    /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
+    on_close_requested: ?*const fn (*App) bool = null,
 };
 
 /// Answers the system's hit tests from the last painted frame: the resize edges of an
@@ -51,21 +60,35 @@ const Hits = struct {
     }
 };
 
+/// Wakes a sleeping `run()` event loop from any background thread.
+pub fn wake() void {
+    platform.Platform.wake();
+}
+
+fn allowClose(app: *App, opts: Options) bool {
+    return if (opts.on_close_requested) |f| f(app) else true;
+}
+
 pub fn run(app: *App, root: anytype, opts: Options) !void {
     var p = try platform.Platform.init();
     defer p.deinit();
     const pw = try platform.Window.open(.{ .title = opts.title, .width = opts.size[0], .height = opts.size[1], .decorated = opts.decorated });
     defer pw.close();
+    if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
+    if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
     var renderer = try render.Renderer.init(app.gpa, pw);
     defer renderer.deinit();
     var window: Window = .init(app, root, logicalSize(pw), pw.scale());
     defer window.deinit();
+    window.inspector_hotkey = opts.inspector_hotkey;
+    window.setVisible(!pw.isMinimized() and !pw.isOccluded());
+    window.scene.reduced_effects = renderer.isSoftware();
     window.clock = platform.Platform.ticksNs;
     var hits: Hits = .{ .window = &window, .pw = pw, .opts = &opts };
     const hit_test: platform.Window.HitTest = .{ .ctx = &hits, .f = Hits.region };
     pw.setHitTest(&hit_test);
     defer pw.setHitTest(null);
-    app.maximized.set(app, pw.isMaximized());
+    window.setMaximized(pw.isMaximized());
 
     while (true) {
         var next = if (window.needsFrame()) p.pollEvent() else if (window.input.deadline()) |d|
@@ -74,12 +97,16 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             p.waitEvent();
         while (next) |e| : (next = p.pollEvent()) {
             switch (e) {
-                .quit, .close_requested => return,
+                .quit => return,
+                .close_requested => if (allowClose(app, opts)) return else continue,
                 .resized, .scale_changed => {
                     window.resize(logicalSize(pw), pw.scale());
-                    if (pw.isMaximized() != app.maximized.peek()) app.maximized.set(app, pw.isMaximized());
+                    if (pw.isMaximized() != window.maximized.peek()) window.setMaximized(pw.isMaximized());
+                    if (e == .scale_changed) {
+                        if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
+                        if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
+                    }
                 },
-                .exposed => window.dirty = true,
                 else => {},
             }
             const fx = try window.handle(e, p.now());
@@ -87,7 +114,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             if (fx.window) |action| switch (action) {
                 .minimize => pw.minimize(),
                 .toggle_maximize => pw.toggleMaximize(),
-                .close => return,
+                .close => if (allowClose(app, opts)) return,
             };
         }
         try window.tick(p.now());
@@ -110,4 +137,22 @@ fn logicalSize(pw: platform.Window) [2]f32 {
     const px = pw.sizePx();
     const s = pw.scale();
     return .{ @as(f32, @floatFromInt(px[0])) / s, @as(f32, @floatFromInt(px[1])) / s };
+}
+
+test "allowClose honors on_close_requested callback with app state" {
+    const State = struct { allow: bool = false };
+    const app = try App.create(std.testing.allocator, .{});
+    defer app.destroy();
+    const st = try app.global(State);
+
+    const cb = struct {
+        fn f(a: *App) bool {
+            return (a.global(State) catch return true).allow;
+        }
+    }.f;
+
+    try std.testing.expect(allowClose(app, .{}));
+    try std.testing.expect(!allowClose(app, .{ .on_close_requested = cb }));
+    st.allow = true;
+    try std.testing.expect(allowClose(app, .{ .on_close_requested = cb }));
 }

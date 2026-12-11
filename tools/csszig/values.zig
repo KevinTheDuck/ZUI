@@ -103,9 +103,29 @@ const Parser = struct {
     fn node(p: *Parser) Error!Node {
         const ch = p.s[p.i];
         if (ch == '"' or ch == '\'') {
-            const end = std.mem.indexOfScalarPos(u8, p.s, p.i + 1, ch) orelse return error.Unsupported;
-            defer p.i = end + 1;
-            return .{ .string = p.s[p.i + 1 .. end] };
+            var j = p.i + 1;
+            var has_escape = false;
+            while (j < p.s.len) : (j += 1) {
+                const c = p.s[j];
+                if (c == '\\') {
+                    has_escape = true;
+                    j += 1;
+                    if (j >= p.s.len) return error.Unsupported;
+                    continue;
+                }
+                if (c == ch) break;
+            }
+            if (j >= p.s.len or p.s[j] != ch) return error.Unsupported;
+            const raw = p.s[p.i + 1 .. j];
+            p.i = j + 1;
+            if (!has_escape) return .{ .string = raw };
+            var unescaped: std.ArrayList(u8) = .empty;
+            var k: usize = 0;
+            while (k < raw.len) : (k += 1) {
+                if (raw[k] == '\\' and k + 1 < raw.len) k += 1;
+                try unescaped.append(p.arena, raw[k]);
+            }
+            return .{ .string = try unescaped.toOwnedSlice(p.arena) };
         }
         if (ch == '#') {
             const start = p.i;
@@ -176,6 +196,7 @@ pub const Lin = struct {
     px: f32 = 0,
     d: f32 = 0,
     em: f32 = 0,
+    rem: f32 = 0,
     pct: f32 = 0,
     vw: f32 = 0,
     vh: f32 = 0,
@@ -200,6 +221,7 @@ pub fn lin(cx: *Ctx, n: Node) Error!Lin {
             if (u.len == 0) return .{ .number = x.v };
             if (eql(u, "px")) return .{ .px = x.v };
             if (eql(u, "em")) return .{ .em = x.v };
+            if (eql(u, "rem")) return .{ .rem = x.v };
             if (eql(u, "%")) return .{ .pct = x.v };
             if (eql(u, "vw")) return .{ .vw = x.v };
             if (eql(u, "vh")) return .{ .vh = x.v };
@@ -271,6 +293,7 @@ fn add(cx: *Ctx, a: Lin, b: Lin, sign: f32) Error!Lin {
         .px = a.px + sign * b.px,
         .d = a.d + sign * b.d,
         .em = a.em + sign * b.em,
+        .rem = a.rem + sign * b.rem,
         .pct = a.pct + sign * b.pct,
         .vw = a.vw + sign * b.vw,
         .vh = a.vh + sign * b.vh,
@@ -292,14 +315,14 @@ fn mul(cx: *Ctx, a: Lin, b: Lin) Error!Lin {
     const f = k.number.?;
     if (l.token != null and (f != 1 or k.density or k.index)) return cx.fail("a token scaled", .{});
     if (k.density) {
-        if (l.em != 0 or l.pct != 0 or l.vw != 0 or l.vh != 0 or l.ms != 0) return cx.fail("density on non-px", .{});
+        if (l.em != 0 or l.rem != 0 or l.pct != 0 or l.vw != 0 or l.vh != 0 or l.ms != 0) return cx.fail("density on non-px", .{});
         return .{ .d = l.px * f + l.d, .token = l.token };
     }
     if (k.index) {
-        if (!(l.px == 0 and l.em == 0 and l.pct == 0 and l.d == 0 and l.token == null)) return cx.fail("index on a length", .{});
+        if (!(l.px == 0 and l.em == 0 and l.rem == 0 and l.pct == 0 and l.d == 0 and l.token == null)) return cx.fail("index on a length", .{});
         return .{ .per_index_ms = l.ms * f };
     }
-    return .{ .px = l.px * f, .d = l.d * f, .em = l.em * f, .pct = l.pct * f, .vw = l.vw * f, .vh = l.vh * f, .ms = l.ms * f, .per_index_ms = l.per_index_ms * f, .token = l.token };
+    return .{ .px = l.px * f, .d = l.d * f, .em = l.em * f, .rem = l.rem * f, .pct = l.pct * f, .vw = l.vw * f, .vh = l.vh * f, .ms = l.ms * f, .per_index_ms = l.per_index_ms * f, .token = l.token };
 }
 
 fn eql(a: []const u8, b: []const u8) bool {
@@ -320,7 +343,7 @@ pub fn len(cx: *Ctx, n: Node) Error![]const u8 {
 
 pub fn lenOf(cx: *Ctx, v: Lin) Error![]const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
-    inline for (.{ "px", "d", "em", "pct", "vw", "vh" }) |f| {
+    inline for (.{ "px", "d", "em", "rem", "pct", "vw", "vh" }) |f| {
         const x = @field(v, f);
         if (x != 0) try parts.append(cx.arena, try cx.print("." ++ f ++ " = {s}", .{try num(cx, x)}));
     }
@@ -339,7 +362,7 @@ pub fn lenOf(cx: *Ctx, v: Lin) Error![]const u8 {
 pub fn px(cx: *Ctx, n: Node) Error!f32 {
     const v = try lin(cx, n);
     if (v.number) |x| if (x == 0 and !v.density) return 0;
-    if (v.number != null or v.token != null or v.d != 0 or v.em != 0 or v.pct != 0 or v.vw != 0 or v.vh != 0 or v.ms != 0)
+    if (v.number != null or v.token != null or v.d != 0 or v.em != 0 or v.rem != 0 or v.pct != 0 or v.vw != 0 or v.vh != 0 or v.ms != 0)
         return cx.fail("only px here", .{});
     return v.px;
 }
@@ -347,7 +370,7 @@ pub fn px(cx: *Ctx, n: Node) Error!f32 {
 pub fn ms(cx: *Ctx, n: Node) Error!f32 {
     const v = try lin(cx, n);
     if (v.number) |x| if (x == 0) return 0;
-    if (!(v.isLength() and v.px == 0 and v.d == 0 and v.em == 0 and v.pct == 0 and v.token == null and v.per_index_ms == 0)) return cx.fail("not a time", .{});
+    if (!(v.isLength() and v.px == 0 and v.d == 0 and v.em == 0 and v.rem == 0 and v.pct == 0 and v.token == null and v.per_index_ms == 0)) return cx.fail("not a time", .{});
     return v.ms;
 }
 
@@ -756,6 +779,8 @@ test "lengths and calc()" {
     try tokens.put(testing.allocator, "--r-md", .{ .kind = .len, .name = "r_md" });
     try expectLen(".px(12)", "12px", &tokens);
     try expectLen(".em(-0.02)", "-0.02em", &tokens);
+    try expectLen(".rem(1.5)", "1.5rem", &tokens);
+    try expectLen(".{ .calc = .{ .px = 4, .rem = 1 } }", "calc(1rem + 4px)", &tokens);
     try expectLen(".zero", "0", &tokens);
     try expectLen(".d(36)", "calc(36px * var(--d))", &tokens);
     try expectLen(".token(tok.r_md)", "var(--r-md)", &tokens);
@@ -792,4 +817,7 @@ test "colors, paints and shadows" {
     try testing.expectEqualStrings(
         \\.{ .svg = &zui.Svg{ .size = .{ 8, 4 }, .view = .{ 0, 0, 8, 4 }, .parts = &.{ .{ .d = "M1 2h1v1h-1z", .fill = zui.Color.rgba8(255, 0, 0, 0.5) }, .{ .d = "M0 2 Q4 0 8 2", .stroke = zui.Color.rgba8(0, 0, 0, 1), .style = .{ .width = 1, .cap = .butt, .join = .miter, .miter_limit = 4 } } } } }
     , try paint(&cx, (try parse(a, "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Crect x='1' y='2' width='1' height='1' fill='%23f00' fill-opacity='.5'/%3E%3Cpath d='M0 2 Q4 0 8 2' fill='none' stroke='%23000'/%3E%3C/svg%3E\")"))[0]));
+    const quoted = try parse(a, "'O\\'Brien', \"A\\\"B\"");
+    try testing.expectEqualStrings("O'Brien", quoted[0][0].string);
+    try testing.expectEqualStrings("A\"B", quoted[1][0].string);
 }

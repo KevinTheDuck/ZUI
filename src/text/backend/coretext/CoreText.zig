@@ -40,6 +40,7 @@ const Fns = struct {
     CFRelease: *const fn (Ref) callconv(.c) void,
     CFStringCreateWithBytes: *const fn (?Ref, [*]const u8, Index, u32, u8) callconv(.c) ?Ref,
     CFStringGetLength: *const fn (Ref) callconv(.c) Index,
+    CFStringGetMaximumSizeForEncoding: *const fn (Index, u32) callconv(.c) Index,
     CFStringGetCString: *const fn (Ref, [*]u8, Index, u32) callconv(.c) u8,
     CFStringCompare: *const fn (Ref, Ref, u32) callconv(.c) Index,
     CFURLGetFileSystemRepresentation: *const fn (Ref, u8, [*]u8, Index) callconv(.c) u8,
@@ -352,18 +353,46 @@ fn string(self: *CoreText, s: [:0]const u8) ?Ref {
 fn nameIs(self: *CoreText, s: ?Ref, want: []const u8, ignore_case: bool) bool {
     const str = s orelse return false;
     defer self.fn_.cf.CFRelease(str);
-    var buf: [256]u8 = undefined;
-    if (self.fn_.cf.CFStringGetCString(str, &buf, buf.len, utf8) == 0) return false;
-    const got = std.mem.sliceTo(&buf, 0);
-    return if (ignore_case) std.ascii.eqlIgnoreCase(got, want) else std.mem.eql(u8, got, want);
+    const want_cf = self.fn_.cf.CFStringCreateWithBytes(null, want.ptr, @intCast(want.len), utf8, 0) orelse return false;
+    defer self.fn_.cf.CFRelease(want_cf);
+    // kCFCompareCaseInsensitive = 1
+    return self.fn_.cf.CFStringCompare(str, want_cf, if (ignore_case) 1 else 0) == 0;
 }
 
 fn copyString(self: *CoreText, gpa: std.mem.Allocator, s: ?Ref) !?[]u8 {
     const str = s orelse return null;
     defer self.fn_.cf.CFRelease(str);
-    var buf: [256]u8 = undefined;
-    if (self.fn_.cf.CFStringGetCString(str, &buf, buf.len, utf8) == 0) return null;
-    return try gpa.dupe(u8, std.mem.sliceTo(&buf, 0));
+    const f = &self.fn_.cf;
+    const max_len = f.CFStringGetMaximumSizeForEncoding(f.CFStringGetLength(str), utf8) + 1;
+    if (max_len <= 0) return null;
+    var stack: [256]u8 = undefined;
+    if (max_len <= stack.len) {
+        if (f.CFStringGetCString(str, &stack, stack.len, utf8) == 0) return null;
+        return try gpa.dupe(u8, std.mem.sliceTo(&stack, 0));
+    }
+    const heap = try gpa.alloc(u8, @intCast(max_len));
+    defer gpa.free(heap);
+    if (f.CFStringGetCString(str, heap.ptr, max_len, utf8) == 0) return null;
+    const nul = std.mem.indexOfScalar(u8, heap, 0) orelse return null;
+    return try gpa.dupe(u8, heap[0..nul]);
+}
+
+fn copyUrlPath(self: *CoreText, gpa: std.mem.Allocator, url: Ref) error{OutOfMemory}!?[:0]u8 {
+    const f = &self.fn_.cf;
+    var stack: [1024]u8 = undefined;
+    if (f.CFURLGetFileSystemRepresentation(url, 1, &stack, stack.len) != 0) {
+        return try gpa.dupeSentinel(u8, std.mem.sliceTo(&stack, 0), 0);
+    }
+    var cap: usize = 2048;
+    while (cap <= 65536) : (cap *= 2) {
+        const heap = try gpa.alloc(u8, cap);
+        defer gpa.free(heap);
+        if (f.CFURLGetFileSystemRepresentation(url, 1, heap.ptr, @intCast(cap)) != 0) {
+            const nul = std.mem.indexOfScalar(u8, heap, 0) orelse continue;
+            return try gpa.dupeSentinel(u8, heap[0..nul], 0);
+        }
+    }
+    return null;
 }
 
 /// The file of `font`, with its PostScript name to find the face in a collection.
@@ -371,15 +400,15 @@ fn match(self: *CoreText, gpa: std.mem.Allocator, font: Ref) !?Match {
     const f = &self.fn_;
     const url = f.ct.CTFontCopyAttribute(font, self.attr.kCTFontURLAttribute) orelse return null;
     defer f.cf.CFRelease(url);
-    var path: [1024]u8 = undefined;
-    if (f.cf.CFURLGetFileSystemRepresentation(url, 1, &path, path.len) == 0) return null;
+    const path = try self.copyUrlPath(gpa, url) orelse return null;
+    errdefer gpa.free(path);
     const fam = try self.copyString(gpa, f.ct.CTFontCopyFamilyName(font)) orelse return null;
     errdefer gpa.free(fam);
     const ps = try self.copyString(gpa, f.ct.CTFontCopyPostScriptName(font));
     errdefer if (ps) |p| gpa.free(p);
     return .{
         .family = fam,
-        .path = try gpa.dupeSentinel(u8, std.mem.sliceTo(&path, 0), 0),
+        .path = path,
         .index = 0,
         .postscript = ps,
     };

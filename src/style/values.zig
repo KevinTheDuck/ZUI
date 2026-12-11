@@ -9,13 +9,43 @@ const text = @import("text");
 const Color = core.Color;
 
 /// Theme tokens, one index space per kind; an app names them (`pub const panel_2: ColorToken =
-/// @enumFromInt(3)`) and its `Theme` holds their values.
-pub const ColorToken = enum(u16) { _ };
-pub const LenToken = enum(u16) { _ };
-pub const EaseToken = enum(u16) { _ };
-pub const FontToken = enum(u16) { _ };
-pub const ShadowToken = enum(u16) { _ };
-pub const PaintToken = enum(u16) { _ };
+/// @enumFromInt(3)`) or maps enums via `ColorToken.from(MyColor.panel)` and `Theme.enumValues`.
+pub const ColorToken = enum(u16) {
+    _,
+    pub fn from(e: anytype) ColorToken {
+        return @fromBackingInt(@backingInt(e));
+    }
+};
+pub const LenToken = enum(u16) {
+    _,
+    pub fn from(e: anytype) LenToken {
+        return @fromBackingInt(@backingInt(e));
+    }
+};
+pub const EaseToken = enum(u16) {
+    _,
+    pub fn from(e: anytype) EaseToken {
+        return @fromBackingInt(@backingInt(e));
+    }
+};
+pub const FontToken = enum(u16) {
+    _,
+    pub fn from(e: anytype) FontToken {
+        return @fromBackingInt(@backingInt(e));
+    }
+};
+pub const ShadowToken = enum(u16) {
+    _,
+    pub fn from(e: anytype) ShadowToken {
+        return @fromBackingInt(@backingInt(e));
+    }
+};
+pub const PaintToken = enum(u16) {
+    _,
+    pub fn from(e: anytype) PaintToken {
+        return @fromBackingInt(@backingInt(e));
+    }
+};
 
 /// A CSS length: a `calc()` sum of px, density-scaled px (`calc(Npx * var(--d))`), em, % and
 /// viewport units, plus at most one length token.
@@ -27,6 +57,7 @@ pub const Len = union(enum) {
         px: f32 = 0,
         d: f32 = 0,
         em: f32 = 0,
+        rem: f32 = 0,
         pct: f32 = 0,
         vw: f32 = 0,
         vh: f32 = 0,
@@ -45,6 +76,9 @@ pub const Len = union(enum) {
     }
     pub fn em(v: f32) Len {
         return .{ .calc = .{ .em = v } };
+    }
+    pub fn rem(v: f32) Len {
+        return .{ .calc = .{ .rem = v } };
     }
     pub fn pct(v: f32) Len {
         return .{ .calc = .{ .pct = v, .rel = true } };
@@ -67,6 +101,7 @@ pub const Len = union(enum) {
             .px = x.px + y.px,
             .d = x.d + y.d,
             .em = x.em + y.em,
+            .rem = x.rem + y.rem,
             .pct = x.pct + y.pct,
             .vw = x.vw + y.vw,
             .vh = x.vh + y.vh,
@@ -117,6 +152,10 @@ pub const ColorRef = union(enum) {
         return .{ .color = c };
     }
 
+    pub fn rgba8(r: u8, g: u8, b: u8, a: f32) ColorRef {
+        return .{ .color = .rgba8(r, g, b, a) };
+    }
+
     /// `color-mix(in srgb, a p%, b)`.
     pub fn mixed(comptime a: ColorRef, comptime p: f32, comptime b: ColorRef) ColorRef {
         return .{ .mix = &.{ .a = a, .a_pct = p, .b = b } };
@@ -165,6 +204,18 @@ pub const Paint = union(enum) {
 
     pub fn color(c: ColorRef) Paint {
         return .{ .solid = c };
+    }
+
+    pub fn hex(comptime s: []const u8) Paint {
+        return .{ .solid = .hex(s) };
+    }
+
+    pub fn tok(t: ColorToken) Paint {
+        return .{ .solid = .{ .token = t } };
+    }
+
+    pub fn solidColor(c: Color) Paint {
+        return .{ .solid = .of(c) };
     }
 };
 
@@ -295,10 +346,10 @@ pub fn Corners(comptime T: type) type {
 
 pub const Border = struct {
     width: Edges(f32) = .{},
-    color: ?ColorRef = null,
+    color: Edges(ColorRef) = .{},
 
     pub fn all(width: f32, color: ColorRef) Border {
-        return .{ .width = .all(width), .color = color };
+        return .{ .width = .all(width), .color = .all(color) };
     }
 };
 
@@ -347,7 +398,7 @@ pub const Place = struct {
 pub const GridAutoFlow = enum { row, column };
 
 pub const Display = enum { block, inline_block, flex, inline_flex, grid, inline_grid, none };
-pub const Position = enum { static, relative, absolute, fixed, sticky };
+pub const Position = enum { static, relative, absolute, fixed };
 pub const Overflow = enum {
     visible,
     hidden,
@@ -372,6 +423,10 @@ pub const Scrollbar = struct {
     thumb: ColorRef = .of(.{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 0.5 }),
     thumb_inset: f32 = 0,
     thumb_radius: f32 = 0,
+    buttons: f32 = 0,
+    arrow: ColorRef = .transparent,
+    thumb_pressed: ?ColorRef = null,
+    arrow_pressed: ?ColorRef = null,
 };
 pub const FlexDirection = enum { row, row_reverse, column, column_reverse };
 pub const FlexWrap = enum { nowrap, wrap, wrap_reverse };
@@ -380,9 +435,25 @@ pub const Align = enum { auto, start, end, center, stretch, baseline };
 /// `justify-content` and `align-content`; `stretch` is also `normal`, which flexbox treats as
 /// start and grid as stretching auto tracks.
 pub const Justify = enum { start, end, center, space_between, space_around, space_evenly, stretch };
-pub const TextAlign = enum { start, left, center, right, end, justify };
+pub const TextAlign = enum { start, left, center, right, end };
 pub const TextOverflow = enum { clip, ellipsis };
 pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
+pub const FontStyle = text.Fonts.Slant;
+pub const TextDecoration = packed struct(u8) {
+    under: bool = false,
+    through: bool = false,
+    over: bool = false,
+    _: u5 = 0,
+
+    pub const none: TextDecoration = .{};
+    pub const underline: TextDecoration = .{ .under = true };
+    pub const line_through: TextDecoration = .{ .through = true };
+    pub const overline: TextDecoration = .{ .over = true };
+
+    pub fn any(self: TextDecoration) bool {
+        return self.under or self.through or self.over;
+    }
+};
 pub const WhiteSpace = text.Layout.WhiteSpace;
 pub const Cursor = core.event.Cursor;
 

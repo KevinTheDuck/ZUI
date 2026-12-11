@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("core");
+const reactive = @import("reactive");
 const scene_mod = @import("scene");
 const element = @import("element");
 const input_mod = @import("input");
@@ -26,9 +27,15 @@ arena: std.heap.ArenaAllocator,
 /// The latest time events or ticks brought, which the next frame is drawn at.
 now_ms: i64 = 0,
 size: [2]f32,
+/// Per-window logical size and maximized signals.
+size_signal: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
+maximized: reactive.Signal(bool) = .init(false),
+/// Hotkey that toggles the layout inspector overlay (`null` disables the shortcut).
+inspector_hotkey: ?input_mod.Keystroke = .{ .code = core.event.KeyCode.function(12) },
 /// Device pixels per logical pixel.
 scale: f32,
 dirty: bool = true,
+visible: bool = true,
 inspector: Inspector,
 /// The last frame's timings and counts, for the inspector.
 stats: Inspector.Stats = .{},
@@ -47,11 +54,15 @@ pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
         .arena = .init(app.gpa),
         .inspector = .init(app.gpa),
         .size = size,
+        .size_signal = .init(size),
         .scale = scale,
     };
 }
 
 pub fn deinit(self: *Window) void {
+    if (self.app.active_window == self) self.app.active_window = null;
+    self.size_signal.deinit(&self.app.graph);
+    self.maximized.deinit(&self.app.graph);
     self.inspector.deinit();
     self.scene.deinit(self.app.gpa);
     self.input.deinit();
@@ -63,9 +74,14 @@ fn ticks(self: *const Window) u64 {
     return if (self.clock) |c| c() else 0;
 }
 
-/// Whether something changed since the last frame.
+/// Whether something changed since the last frame and the window is visible.
 pub fn needsFrame(self: *const Window) bool {
-    return self.dirty or self.app.frame_requested or self.frame.animating;
+    return self.visible and (self.dirty or self.app.frame_requested or self.frame.animating);
+}
+
+pub fn setVisible(self: *Window, visible: bool) void {
+    if (visible and !self.visible) self.dirty = true;
+    self.visible = visible;
 }
 
 pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
@@ -73,20 +89,44 @@ pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
     self.size = size;
     self.scale = scale;
     self.dirty = true;
+    self.size_signal.set(self.app, size);
     self.app.size.set(self.app, size);
+}
+
+pub fn setMaximized(self: *Window, maximized: bool) void {
+    self.maximized.set(self.app, maximized);
+    self.app.maximized.set(self.app, maximized);
 }
 
 /// Handles one event; the result's cursor is for the platform to show.
 pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.Input.Effects {
+    const prev_window = self.app.active_window;
+    self.app.active_window = self;
+    defer self.app.active_window = prev_window;
     self.now_ms = now_ms;
     switch (e) {
-        .key_down => |k| if (k.code == core.event.KeyCode.function(12) and !k.repeat) {
-            self.inspector.on = !self.inspector.on;
-            self.dirty = true;
-            return .{ .redraw = true };
+        .key_down => |k| if (self.inspector_hotkey) |hk| {
+            if (!k.repeat and k.code == hk.code and std.meta.eql(k.mods, hk.mods)) {
+                self.inspector.on = !self.inspector.on;
+                self.dirty = true;
+                return .{ .redraw = true };
+            }
         },
         .mouse_moved, .mouse_left => if (self.inspector.on) {
             self.dirty = true;
+        },
+        .minimized, .occluded => {
+            self.setVisible(false);
+            return .{};
+        },
+        .restored, .exposed => {
+            self.setVisible(true);
+            self.dirty = true;
+            return .{};
+        },
+        .wake => {
+            self.dirty = true;
+            return .{ .redraw = true };
         },
         else => {},
     }
@@ -98,6 +138,9 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
 
 /// Runs what a timed-out key sequence does; `input.deadline()` says when it is due.
 pub fn tick(self: *Window, now_ms: i64) Error!void {
+    const prev_window = self.app.active_window;
+    self.app.active_window = self;
+    defer self.app.active_window = prev_window;
     self.now_ms = now_ms;
     if (self.input.tick(&self.frame, now_ms).redraw) self.dirty = true;
     try self.app.graph.flush();
@@ -107,6 +150,9 @@ pub fn tick(self: *Window, now_ms: i64) Error!void {
 pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects {
     const z = trace.zone(@src(), "draw");
     defer z.end();
+    const prev_window = self.app.active_window;
+    self.app.active_window = self;
+    defer self.app.active_window = prev_window;
     const app = self.app;
     const t0 = self.ticks();
     try app.graph.flush();
@@ -129,6 +175,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .gpa = app.gpa,
         .arena = self.arena.allocator(),
         .theme = app.theme,
+        .theme_version = app.theme_version,
         .fonts = &app.fonts,
         .texts = &app.texts,
         .default_family = app.default_family,
@@ -136,7 +183,9 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .scale = self.scale,
         .now_ms = self.now_ms,
         .states = self.input.states(),
+        .states_version = self.input.states_version,
         .views = app.viewResolver(),
+        .views_version = app.views_version,
     };
     const layouts = self.frame.layouts;
     {
@@ -178,7 +227,7 @@ const Page = struct {
     const card: @import("style").Style = .{ .name = "card", .width = .px(80), .height = .px(40), .margin = .all(.px(5)), .padding = .all(.px(4)) };
 
     pub fn render(_: *Page, cx: *App.RenderCx) *element.Element {
-        return ui.div(cx, .{}).child(ui.div(cx, .{ .class = &.{card} }));
+        return ui.div(cx, .{}).child(ui.div(cx, .{ .class = &.{&card} }));
     }
 };
 
@@ -202,4 +251,82 @@ test "F12 toggles the inspector, which outlines and describes the box under the 
     try h.press("f12");
     try testing.expect(!h.window.inspector.on);
     try testing.expectEqual(quads, h.window.scene.quads.items.len);
+}
+
+test "minimized and occluded windows pause animation frames until restored or exposed" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const page = try app.view(Page, .{});
+    var h: Headless = .init(app, page, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    h.window.frame.animating = true;
+    try testing.expect(h.window.needsFrame());
+
+    _ = try h.window.handle(.{ .minimized = 0 }, 0);
+    try testing.expect(!h.window.needsFrame());
+    _ = try h.window.handle(.{ .restored = 0 }, 0);
+    try testing.expect(h.window.needsFrame());
+
+    _ = try h.window.handle(.{ .occluded = 0 }, 0);
+    try testing.expect(!h.window.needsFrame());
+    _ = try h.window.handle(.{ .exposed = 0 }, 0);
+    try testing.expect(h.window.needsFrame());
+}
+
+test "per-window size and maximized signals stay isolated and inspector_hotkey is configurable" {
+    const View = struct {
+        w_seen: f32 = 0,
+        max_seen: bool = false,
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            self.w_seen = cx.windowSize()[0];
+            self.max_seen = cx.isMaximized();
+            return ui.div(cx, .{});
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v1 = try app.view(View, .{});
+    const v2 = try app.view(View, .{});
+    var h1: Headless = .init(app, v1, .{ 300, 200 });
+    defer h1.deinit();
+    var h2: Headless = .init(app, v2, .{ 500, 400 });
+    defer h2.deinit();
+    try h1.settle();
+    try h2.settle();
+    try testing.expectEqual(@as(f32, 300), v1.get(app).?.w_seen);
+    try testing.expectEqual(@as(f32, 500), v2.get(app).?.w_seen);
+
+    h1.window.resize(.{ 640, 480 }, 1);
+    h1.window.setMaximized(true);
+    try h1.settle();
+    try testing.expectEqual(@as(f32, 640), v1.get(app).?.w_seen);
+    try testing.expect(v1.get(app).?.max_seen);
+    try testing.expectEqual(@as(f32, 500), v2.get(app).?.w_seen);
+    try testing.expect(!v2.get(app).?.max_seen);
+
+    // Disabling inspector_hotkey prevents F12 from opening inspector.
+    h1.window.inspector_hotkey = null;
+    try h1.press("f12");
+    try testing.expect(!h1.window.inspector.on);
+
+    // Custom inspector hotkey (ctrl-shift-i) opens inspector.
+    h1.window.inspector_hotkey = try input_mod.Keystroke.parse("ctrl-shift-i");
+    try h1.press("ctrl-shift-i");
+    try testing.expect(h1.window.inspector.on);
+}
+
+test "wake event marks the window dirty and requests redraw" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const page = try app.view(Page, .{});
+    var h: Headless = .init(app, page, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expect(!h.window.needsFrame());
+
+    const fx = try h.window.handle(.wake, 0);
+    try testing.expect(fx.redraw);
+    try testing.expect(h.window.dirty);
+    try testing.expect(h.window.needsFrame());
 }

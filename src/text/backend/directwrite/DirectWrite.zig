@@ -255,7 +255,7 @@ const source_vtbl = [8]*const anyopaque{
     &Source.textBefore,     &Source.direction, &Source.localeName, &Source.numberSubstitution,
 };
 
-/// The file of `font` and its face index, and its family's English name.
+/// The file of `font`, its stream bytes, and its face index and family's English name.
 fn match(gpa: std.mem.Allocator, f: *Com) error{OutOfMemory}!?Match {
     var face: ?*Com = null;
     if (f.method(13, fn (*Com, *?*Com) callconv(.winapi) HRESULT)(f, &face) < 0 or face == null) return null;
@@ -276,22 +276,55 @@ fn match(gpa: std.mem.Allocator, f: *Com) error{OutOfMemory}!?Match {
     var loader: ?*Com = null;
     if (file.method(4, fn (*Com, *?*Com) callconv(.winapi) HRESULT)(file, &loader) < 0 or loader == null) return null;
     defer loader.?.release();
+
+    const data = try readStream(gpa, loader.?, key, key_size) orelse return null;
+    errdefer gpa.free(data);
+
+    const name = try familyName(gpa, f) orelse return null;
+    errdefer gpa.free(name);
+
+    const path = (try localPath(gpa, loader.?, key, key_size)) orelse
+        try std.fmt.allocPrintSentinel(gpa, "dwrite:{s}:{d}", .{ name, index }, 0);
+    errdefer gpa.free(path);
+
+    return .{ .family = name, .path = path, .index = index, .data = data };
+}
+
+fn readStream(gpa: std.mem.Allocator, loader: *Com, key: ?*const anyopaque, key_size: u32) error{OutOfMemory}!?[]u8 {
+    // IDWriteFontFileLoader::CreateStreamFromKey (slot 3) -> IDWriteFontFileStream.
+    var stream_opt: ?*Com = null;
+    if (loader.method(3, fn (*Com, ?*const anyopaque, u32, *?*Com) callconv(.winapi) HRESULT)(loader, key, key_size, &stream_opt) < 0 or stream_opt == null) return null;
+    const stream = stream_opt.?;
+    defer stream.release();
+
+    var file_size: u64 = 0;
+    if (stream.method(5, fn (*Com, *u64) callconv(.winapi) HRESULT)(stream, &file_size) < 0) return null;
+    if (file_size == 0 or file_size > 256 * 1024 * 1024) return null;
+
+    var start: ?*const anyopaque = null;
+    var frag_ctx: ?*anyopaque = null;
+    if (stream.method(3, fn (*Com, *?*const anyopaque, u64, u64, *?*anyopaque) callconv(.winapi) HRESULT)(stream, &start, 0, file_size, &frag_ctx) < 0 or start == null) return null;
+    defer stream.method(4, fn (*Com, ?*anyopaque) callconv(.winapi) void)(stream, frag_ctx);
+
+    const len: usize = @intCast(file_size);
+    const out = try gpa.alloc(u8, len);
+    @memcpy(out, @as([*]const u8, @ptrCast(start.?))[0..len]);
+    return out;
+}
+
+fn localPath(gpa: std.mem.Allocator, loader: *Com, key: ?*const anyopaque, key_size: u32) error{OutOfMemory}!?[:0]u8 {
     var local: ?*Com = null;
-    if (loader.?.method(0, fn (*Com, *const Guid, *?*Com) callconv(.winapi) HRESULT)(loader.?, &iid_local_loader, &local) < 0 or local == null) return null;
+    if (loader.method(0, fn (*Com, *const Guid, *?*Com) callconv(.winapi) HRESULT)(loader, &iid_local_loader, &local) < 0 or local == null) return null;
     defer local.?.release();
     var path_len: u32 = 0;
     if (local.?.method(4, fn (*Com, ?*const anyopaque, u32, *u32) callconv(.winapi) HRESULT)(local.?, key, key_size, &path_len) < 0) return null;
     const wide_path = try gpa.alloc(u16, path_len + 1);
     defer gpa.free(wide_path);
     if (local.?.method(5, fn (*Com, ?*const anyopaque, u32, [*]u16, u32) callconv(.winapi) HRESULT)(local.?, key, key_size, wide_path.ptr, path_len + 1) < 0) return null;
-    const path = std.unicode.utf16LeToUtf8AllocZ(gpa, wide_path[0..path_len]) catch |err| switch (err) {
+    return std.unicode.utf16LeToUtf8AllocZ(gpa, wide_path[0..path_len]) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
-    errdefer gpa.free(path);
-
-    const name = try familyName(gpa, f) orelse return null;
-    return .{ .family = name, .path = path, .index = index };
 }
 
 fn familyName(gpa: std.mem.Allocator, f: *Com) error{OutOfMemory}!?[]u8 {

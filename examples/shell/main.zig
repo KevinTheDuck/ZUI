@@ -202,73 +202,74 @@ const Shell = struct {
         self.app.setTheme(&self.theme);
     }
 
-    fn changed(self: *Shell) void {
+    fn changed(self: *Shell, cx: *zui.EventCx) void {
         self.apply();
-        shell_view.notify(self.app);
+        cx.notify();
     }
 
-    fn toggleTheme(self: *Shell, _: *const ToggleTheme) void {
+    fn toggleTheme(self: *Shell, cx: *zui.EventCx, _: *const ToggleTheme) void {
         self.attrs.theme = if (self.attrs.theme == .light) .dark else .light;
-        self.changed();
+        self.changed(cx);
     }
-    fn nextPack(self: *Shell, _: *const NextPack) void {
+    fn nextPack(self: *Shell, cx: *zui.EventCx, _: *const NextPack) void {
         self.pack = (self.pack + 1) % packs.len;
         self.attrs.theme_pack = packs[self.pack].id;
-        self.changed();
+        self.changed(cx);
     }
-    fn nextDensity(self: *Shell, _: *const NextDensity) void {
+    fn nextDensity(self: *Shell, cx: *zui.EventCx, _: *const NextDensity) void {
         self.attrs.density = if (self.attrs.density) |d| switch (d) {
             .compact => .spacious,
             .spacious => null,
         } else .compact;
-        self.changed();
+        self.changed(cx);
     }
-    fn nextRadius(self: *Shell, _: *const NextRadius) void {
+    fn nextRadius(self: *Shell, cx: *zui.EventCx, _: *const NextRadius) void {
         self.attrs.radius = if (self.attrs.radius) |r| switch (r) {
             .sharp => .round,
             .round => null,
         } else .sharp;
-        self.changed();
+        self.changed(cx);
     }
-    fn clickTheme(self: *Shell, _: *zui.element.MouseEvent) void {
-        self.toggleTheme(&.{});
+    fn clickTheme(self: *Shell, cx: *zui.EventCx) void {
+        self.toggleTheme(cx, &.{});
     }
-    fn clickRail(self: *Shell, _: *zui.element.MouseEvent) void {
+    fn clickRail(self: *Shell, cx: *zui.EventCx) void {
         if (self.narrow == true) self.drawer_open = !self.drawer_open else self.rail_open = !self.rail_open;
-        shell_view.notify(self.app);
+        cx.notify();
     }
-    fn clickScrim(self: *Shell, _: *zui.element.MouseEvent) void {
+    fn clickScrim(self: *Shell, cx: *zui.EventCx) void {
         self.drawer_open = false;
-        shell_view.notify(self.app);
+        cx.notify();
     }
 
     pub fn render(self: *Shell, cx: *zui.RenderCx) *Element {
         const b = cx.build;
-        self.maximized = self.app.maximized.get(cx);
+        self.maximized = cx.isMaximized();
         // B2Course's narrow layout, below 900 px: the rail becomes a drawer, closed when the
         // window crosses the line.
-        const narrow = self.app.size.get(cx)[0] <= narrow_width;
+        const narrow = cx.windowSize()[0] <= narrow_width;
         if (self.narrow != null and self.narrow != narrow) self.drawer_open = false;
         self.narrow = narrow;
         self.rail_shown = if (narrow) self.drawer_open else self.rail_open;
-        return ui.div(b, .{ .class = &.{cls.app}, .key_context = "Shell", .actions = &.{
-            .of(ToggleTheme, self, toggleTheme),
-            .of(NextPack, self, nextPack),
-            .of(NextDensity, self, nextDensity),
-            .of(NextRadius, self, nextRadius),
+        return ui.div(b, .{ .class = &.{&cls.app}, .key_context = "Shell", .actions = &.{
+            cx.on(self, toggleTheme, .{}),
+            cx.on(self, nextPack, .{}),
+            cx.on(self, nextDensity, .{}),
+            cx.on(self, nextRadius, .{}),
         } })
-            .child(ui.div(b, .{ .class = &.{cls.bg_grid}, .style = self.rooted.bg_grid }))
-            .child(ui.div(b, .{ .class = &.{cls.shell} })
-                .child(self.rail(b))
-                .childIf(self.narrow == true and self.drawer_open, ui.div(b, .{ .class = &.{cls.rail_scrim}, .on_click = .of(self, clickScrim) }))
-                .child(ui.div(b, .{ .class = &.{cls.main} })
-                .child(self.topbar(b))
-                .child(ui.div(b, .{ .class = &.{cls.main_body} })
-                .child(ui.div(b, .{ .class = &.{cls.content}, .scroll = &self.content_scroll }).child(self.library(b))))))
+            .child(ui.div(b, .{ .class = &.{&cls.bg_grid}, .style = self.rooted.bg_grid }))
+            .child(ui.div(b, .{ .class = &.{&cls.shell} })
+                .child(self.rail(cx))
+                .child(if (self.narrow == true and self.drawer_open) ui.div(b, .{ .class = &.{&cls.rail_scrim}, .on_click = cx.on(self, clickScrim, .{}) }) else null)
+                .child(ui.div(b, .{ .class = &.{&cls.main} })
+                .child(self.topbar(cx))
+                .child(ui.div(b, .{ .class = &.{&cls.main_body} })
+                .child(ui.div(b, .{ .class = &.{&cls.content}, .scroll = &self.content_scroll }).child(self.library(b))))))
             .child(statusbar(b));
     }
 
-    fn rail(self: *Shell, b: *Build) *Element {
+    fn rail(self: *Shell, cx: *zui.RenderCx) *Element {
+        const b = cx.build;
         var shell_style = self.rooted.rail_shell;
         var rail_style = self.rooted.rail;
         if (!self.rail_shown) {
@@ -280,102 +281,103 @@ const Shell = struct {
         var ind = self.rooted.rail_ind;
         ind.merge(&.{ .transform = .{ .y = .px(@as(f32, @floatFromInt(active)) * 48) } });
 
-        const nav_el = ui.div(b, .{ .class = &.{cls.rail_nav} })
-            .child(ui.div(b, .{ .class = &.{cls.rail_ind}, .style = ind }));
+        const nav_el = ui.div(b, .{ .class = &.{&cls.rail_nav} })
+            .child(ui.div(b, .{ .class = &.{&cls.rail_ind}, .style = ind }));
         for (nav) |item| {
             const on = item.page == self.page;
             const btn = ui.div(b, .{
                 .key = .of(item.label),
-                .class = if (on) &.{ cls.rail_btn, cls.rail_stag, cls.rail_btn_on } else &.{ cls.rail_btn, cls.rail_stag, local.rail_btn_idle },
+                .class = if (on) &.{ &cls.rail_btn, &cls.rail_stag, &cls.rail_btn_on } else &.{ &cls.rail_btn, &cls.rail_stag, &local.rail_btn_idle },
                 .style = stag,
                 .focus = .of(item.label),
             })
                 .child(ui.icon(b, .{}, item.icon, 19))
-                .child(ui.text(b, .{ .class = &.{cls.rail_tip} }, item.label));
-            _ = nav_el.child(btn);
+                .child(ui.text(b, .{ .class = &.{&cls.rail_tip} }, item.label));
+            nav_el.add(btn);
         }
 
-        const theme_btn = ui.div(b, .{ .class = &.{ cls.rail_btn, cls.rail_btn_sm, cls.rail_stag, local.rail_btn_idle }, .style = stag, .focus = .of("theme"), .on_click = .of(self, clickTheme) })
-            .child(ui.div(b, .{ .class = &.{local.ti}, .style = self.rooted.ti_sun }).child(ui.icon(b, .{}, &icons.sun, 17)))
-            .child(ui.div(b, .{ .class = &.{local.ti}, .style = self.rooted.ti_moon }).child(ui.icon(b, .{}, &icons.moon, 17)));
+        const theme_btn = ui.div(b, .{ .class = &.{ &cls.rail_btn, &cls.rail_btn_sm, &cls.rail_stag, &local.rail_btn_idle }, .style = stag, .focus = .of("theme"), .on_click = cx.on(self, clickTheme, .{}) })
+            .child(ui.div(b, .{ .class = &.{&local.ti}, .style = self.rooted.ti_sun }).child(ui.icon(b, .{}, &icons.sun, 17)))
+            .child(ui.div(b, .{ .class = &.{&local.ti}, .style = self.rooted.ti_moon }).child(ui.icon(b, .{}, &icons.moon, 17)));
 
-        return ui.div(b, .{ .class = &.{cls.rail_shell}, .style = shell_style })
-            .child(ui.div(b, .{ .class = &.{cls.rail}, .style = rail_style })
-            .child(ui.div(b, .{ .class = &.{ cls.rail_logo, cls.rail_stag }, .style = stag, .focus = .of("logo") }).child(ui.icon(b, .{}, &icons.logo, 26)))
-            .child(ui.div(b, .{ .class = &.{ cls.rail_sep, cls.rail_stag }, .style = stag }))
+        return ui.div(b, .{ .class = &.{&cls.rail_shell}, .style = shell_style })
+            .child(ui.div(b, .{ .class = &.{&cls.rail}, .style = rail_style })
+            .child(ui.div(b, .{ .class = &.{ &cls.rail_logo, &cls.rail_stag }, .style = stag, .focus = .of("logo") }).child(ui.icon(b, .{}, &icons.logo, 26)))
+            .child(ui.div(b, .{ .class = &.{ &cls.rail_sep, &cls.rail_stag }, .style = stag }))
             .child(nav_el)
-            .child(ui.div(b, .{ .class = &.{cls.rail_foot} })
+            .child(ui.div(b, .{ .class = &.{&cls.rail_foot} })
             .child(railButton(b, stag, "focus", &icons.eye_off))
             .child(theme_btn)
             .child(railButton(b, stag, "settings", &icons.gear))
-            .child(ui.div(b, .{ .class = &.{ cls.rail_sep, cls.rail_stag }, .style = stag }))
-            .child(ui.div(b, .{ .class = &.{ cls.rail_btn, cls.rail_btn_sm, cls.rail_stag, local.rail_btn_idle }, .style = stag, .focus = .of("hide"), .on_click = .of(self, clickRail) })
+            .child(ui.div(b, .{ .class = &.{ &cls.rail_sep, &cls.rail_stag }, .style = stag }))
+            .child(ui.div(b, .{ .class = &.{ &cls.rail_btn, &cls.rail_btn_sm, &cls.rail_stag, &local.rail_btn_idle }, .style = stag, .focus = .of("hide"), .on_click = cx.on(self, clickRail, .{}) })
             .child(ui.icon(b, .{}, &icons.panel_close, 17)))));
     }
 
     fn railButton(b: *Build, stag: Style, name: []const u8, icon: *const Icon) *Element {
-        return ui.div(b, .{ .key = .of(name), .class = &.{ cls.rail_btn, cls.rail_btn_sm, cls.rail_stag, local.rail_btn_idle }, .style = stag, .focus = .of(name) })
+        return ui.div(b, .{ .key = .of(name), .class = &.{ &cls.rail_btn, &cls.rail_btn_sm, &cls.rail_stag, &local.rail_btn_idle }, .style = stag, .focus = .of(name) })
             .child(ui.icon(b, .{}, icon, 17));
     }
 
-    fn topbar(self: *Shell, b: *Build) *Element {
+    fn topbar(self: *Shell, cx: *zui.RenderCx) *Element {
+        const b = cx.build;
         var bar = self.rooted.topbar;
         if (!self.rail_shown) bar.merge(if (self.narrow == true) &local.topbar_narrow else &local.topbar_closed);
         const show = ui.div(b, .{
-            .class = if (self.rail_shown) &.{cls.tb_rail_btn} else &.{ cls.tb_rail_btn, cls.tb_rail_btn_show },
+            .class = if (self.rail_shown) &.{&cls.tb_rail_btn} else &.{ &cls.tb_rail_btn, &cls.tb_rail_btn_show },
             .style = self.rooted.tb_rail_btn,
             .focus = if (self.rail_shown) .none else .of("show-rail"),
-            .on_click = .of(self, clickRail),
+            .on_click = cx.on(self, clickRail, .{}),
         }).child(ui.icon(b, .{}, &icons.panel_open, 17));
         const pack = packs[self.pack];
-        const pill = ui.div(b, .{ .class = &.{cls.tp_pill} });
-        for (&pill_stops[self.pack]) |*stop| _ = pill.child(ui.div(b, .{ .class = stop[0..1] }));
+        const pill = ui.div(b, .{ .class = &.{&cls.tp_pill} });
+        for (&pill_stops[self.pack]) |*stop| pill.add(ui.div(b, .{ .class = &.{stop} }));
 
-        return ui.div(b, .{ .class = &.{cls.topbar_shell}, .style = self.rooted.topbar_shell })
-            .child(ui.div(b, .{ .class = &.{cls.topbar_inner}, .style = self.rooted.topbar_inner })
-            .child(ui.div(b, .{ .class = &.{cls.topbar}, .style = bar, .window_region = .drag })
-            .child(ui.div(b, .{ .class = &.{cls.tb_left} })
+        return ui.div(b, .{ .class = &.{&cls.topbar_shell}, .style = self.rooted.topbar_shell })
+            .child(ui.div(b, .{ .class = &.{&cls.topbar_inner}, .style = self.rooted.topbar_inner })
+            .child(ui.div(b, .{ .class = &.{&cls.topbar}, .style = bar, .window_region = .drag })
+            .child(ui.div(b, .{ .class = &.{&cls.tb_left} })
                 .child(show)
-                .child(ui.div(b, .{ .class = &.{cls.crumbs} })
-                .child(ui.text(b, .{ .class = &.{ cls.crumb, local.crumb_lead } }, "B2Course"))
-                .child(ui.text(b, .{ .class = &.{ cls.crumb_sep, local.crumb_lead } }, "/"))
-                .child(ui.text(b, .{ .class = &.{ cls.crumb, cls.crumb_cur } }, "Library"))))
-            .child(ui.div(b, .{ .class = &.{cls.tb_center} }))
-            .child(ui.div(b, .{ .class = &.{cls.tb_right} })
-            .child(ui.div(b, .{ .class = &.{ cls.btn, cls.ag_trigger }, .focus = .of("ask") })
+                .child(ui.div(b, .{ .class = &.{&cls.crumbs} })
+                .child(ui.text(b, .{ .class = &.{ &cls.crumb, &local.crumb_lead } }, "B2Course"))
+                .child(ui.text(b, .{ .class = &.{ &cls.crumb_sep, &local.crumb_lead } }, "/"))
+                .child(ui.text(b, .{ .class = &.{ &cls.crumb, &cls.crumb_cur } }, "Library"))))
+            .child(ui.div(b, .{ .class = &.{&cls.tb_center} }))
+            .child(ui.div(b, .{ .class = &.{&cls.tb_right} })
+            .child(ui.div(b, .{ .class = &.{ &cls.btn, &cls.ag_trigger }, .focus = .of("ask") })
                 .child(ui.icon(b, .{}, &icons.spark, 15))
-                .child(ui.text(b, .{ .class = &.{local.tb_label} }, "Ask")))
-            .child(ui.div(b, .{ .class = &.{cls.tb_search}, .focus = .of("jump") })
+                .child(ui.text(b, .{ .class = &.{&local.tb_label} }, "Ask")))
+            .child(ui.div(b, .{ .class = &.{&cls.tb_search}, .focus = .of("jump") })
                 .child(ui.icon(b, .{}, &icons.search, 15))
-                .child(ui.text(b, .{ .class = &.{ local.tb_label, local.search_label } }, "Jump to…"))
-                .child(ui.div(b, .{ .class = &.{local.keys} })
-                .child(ui.text(b, .{ .class = &.{cls.kbd} }, "Space"))
-                .child(ui.text(b, .{ .class = &.{cls.kbd} }, "F"))))
-            .child(ui.div(b, .{ .class = &.{cls.tp_wrap} })
-                .child(ui.div(b, .{ .class = &.{ cls.btn, cls.tp_trigger }, .focus = .of("pack") })
+                .child(ui.text(b, .{ .class = &.{ &local.tb_label, &local.search_label } }, "Jump to…"))
+                .child(ui.div(b, .{ .class = &.{&local.keys} })
+                .child(ui.text(b, .{ .class = &.{&cls.kbd} }, "Space"))
+                .child(ui.text(b, .{ .class = &.{&cls.kbd} }, "F"))))
+            .child(ui.div(b, .{ .class = &.{&cls.tp_wrap} })
+                .child(ui.div(b, .{ .class = &.{ &cls.btn, &cls.tp_trigger }, .focus = .of("pack") })
                 .child(pill)
-                .child(ui.text(b, .{ .class = &.{cls.tp_name} }, pack.name))
+                .child(ui.text(b, .{ .class = &.{&cls.tp_name} }, pack.name))
                 .child(ui.icon(b, .{}, &icons.chevron, 11))))
-            .childIf(self.controls, self.windowControls(b)))));
+            .child(if (self.controls) self.windowControls(b) else null))));
     }
 
     /// Only where the window has no system title bar, as in B2Course's desktop app.
     fn windowControls(self: *Shell, b: *Build) *Element {
-        return ui.div(b, .{ .class = &.{cls.win_ctrls} })
-            .child(ui.div(b, .{ .class = &.{cls.win_btn}, .focus = .of("min"), .window_region = .minimize }).child(ui.icon(b, .{}, &icons.win_min, 16)))
-            .child(ui.div(b, .{ .class = &.{cls.win_btn}, .focus = .of("max"), .window_region = .maximize }).child(ui.icon(b, .{}, if (self.maximized) &icons.win_restore else &icons.win_max, 16)))
-            .child(ui.div(b, .{ .class = &.{ cls.win_btn, cls.win_btn_close }, .focus = .of("close"), .window_region = .close }).child(ui.icon(b, .{}, &icons.close, 16)));
+        return ui.div(b, .{ .class = &.{&cls.win_ctrls} })
+            .child(ui.div(b, .{ .class = &.{&cls.win_btn}, .focus = .of("min"), .window_region = .minimize }).child(ui.icon(b, .{}, &icons.win_min, 16)))
+            .child(ui.div(b, .{ .class = &.{&cls.win_btn}, .focus = .of("max"), .window_region = .maximize }).child(ui.icon(b, .{}, if (self.maximized) &icons.win_restore else &icons.win_max, 16)))
+            .child(ui.div(b, .{ .class = &.{ &cls.win_btn, &cls.win_btn_close }, .focus = .of("close"), .window_region = .close }).child(ui.icon(b, .{}, &icons.close, 16)));
     }
 
     fn library(self: *Shell, b: *Build) *Element {
-        return ui.div(b, .{ .class = &.{cls.page}, .style = self.rooted.page })
-            .child(ui.div(b, .{ .class = &.{ cls.page_header, cls.lib_head }, .style = self.rooted.page_header })
+        return ui.div(b, .{ .class = &.{&cls.page}, .style = self.rooted.page })
+            .child(ui.div(b, .{ .class = &.{ &cls.page_header, &cls.lib_head }, .style = self.rooted.page_header })
                 .child(ui.div(b, .{})
-                    .child(ui.text(b, .{ .class = &.{cls.eyebrow} }, "Library"))
-                    .child(ui.div(b, .{ .class = &.{local.title_row} })
-                    .child(ui.text(b, .{ .class = &.{cls.h1} }, "Your courses"))
-                    .child(ui.text(b, .{ .class = &.{ cls.label, cls.mono } }, "0 courses · 0 chapters"))))
-                .child(ui.div(b, .{ .class = &.{cls.lib_actions} })
+                    .child(ui.text(b, .{ .class = &.{&cls.eyebrow} }, "Library"))
+                    .child(ui.div(b, .{ .class = &.{&local.title_row} })
+                    .child(ui.text(b, .{ .class = &.{&cls.h1} }, "Your courses"))
+                    .child(ui.text(b, .{ .class = &.{ &cls.label, &cls.mono } }, "0 courses · 0 chapters"))))
+                .child(ui.div(b, .{ .class = &.{&cls.lib_actions} })
                 .child(button(b, "open", &icons.upload, "Open file", null))
                 .child(button(b, "link", &icons.plus, "Add from link", null))
                 .child(button(b, "book", null, "Book to course", &icons.arrow))))
@@ -383,14 +385,14 @@ const Shell = struct {
     }
 
     fn list(self: *Shell, b: *Build) *Element {
-        const l = ui.div(b, .{ .class = &.{cls.lib_list} });
-        for (0..self.fill + 1) |_| _ = l.child(ui.div(b, .{ .class = &.{ cls.panel, cls.empty, local.empty_pad } })
+        const l = ui.div(b, .{ .class = &.{&cls.lib_list} });
+        for (0..self.fill + 1) |_| _ = l.child(ui.div(b, .{ .class = &.{ &cls.panel, &cls.empty, &local.empty_pad } })
             .child(ui.text(b, .{}, "No courses yet. Open a course file, add one from a link, or turn a book into a course.")));
         return l;
     }
 
     fn button(b: *Build, name: []const u8, before: ?*const Icon, label: []const u8, after: ?*const Icon) *Element {
-        const e = ui.div(b, .{ .key = .of(name), .class = &.{ cls.btn, cls.btn_sm }, .focus = .of(name) });
+        const e = ui.div(b, .{ .key = .of(name), .class = &.{ &cls.btn, &cls.btn_sm }, .focus = .of(name) });
         if (before) |i| _ = e.child(ui.icon(b, .{}, i, 14));
         _ = e.child(ui.text(b, .{}, label));
         if (after) |i| _ = e.child(ui.icon(b, .{}, i, 13));
@@ -398,13 +400,11 @@ const Shell = struct {
     }
 
     fn statusbar(b: *Build) *Element {
-        return ui.div(b, .{ .class = &.{cls.statusbar} })
-            .child(ui.div(b, .{ .class = &.{cls.sb_left} }).child(ui.text(b, .{ .class = &.{cls.mode} }, "NORMAL")))
-            .child(ui.div(b, .{ .class = &.{cls.sb_right} }));
+        return ui.div(b, .{ .class = &.{&cls.statusbar} })
+            .child(ui.div(b, .{ .class = &.{&cls.sb_left} }).child(ui.text(b, .{ .class = &.{&cls.mode} }, "NORMAL")))
+            .child(ui.div(b, .{ .class = &.{&cls.sb_right} }));
     }
 };
-
-var shell_view: zui.View(Shell) = undefined;
 
 /// `theme=light,pack=moss-light,density=compact,radius=round,grid=off,rail=closed,fill=12,scroll=300`
 fn setOptions(shell: *Shell, spec: []const u8) !void {
@@ -563,14 +563,16 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const app = try zui.App.create(gpa, .{});
+    const app = try zui.App.create(gpa, .{
+        .default_font = .{ .bytes = .{ .name = "Outfit", .data = zui.bundled_fonts.outfit } },
+    });
     defer app.destroy();
     _ = try app.fonts.addFamily("JetBrains Mono", zui.bundled_fonts.jetbrains_mono);
     try app.keymap.bind("t", .of(NextPack{}), "Shell");
     try app.keymap.bind("d", .of(NextDensity{}), "Shell");
     try app.keymap.bind("r", .of(NextRadius{}), "Shell");
     try app.keymap.bind("ctrl-shift-l", .of(ToggleTheme{}), "Shell");
-    shell_view = try app.view(Shell, .{ .app = app });
+    const shell_view = try app.view(Shell, .{ .app = app });
     const shell = shell_view.get(app).?;
     try setOptions(shell, options);
     shell.apply();

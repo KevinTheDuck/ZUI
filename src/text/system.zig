@@ -13,11 +13,15 @@ pub const Match = struct {
     /// For a collection whose face index the system does not give: the face's PostScript name,
     /// owned by the caller.
     postscript: ?[]u8 = null,
+    /// Owned font file bytes when the backend reads the stream directly (e.g. DirectWrite on
+    /// Windows, avoiding ANSI `CreateFileA` path limits in HarfBuzz).
+    data: ?[]u8 = null,
 
     pub fn deinit(m: Match, gpa: std.mem.Allocator) void {
         gpa.free(m.family);
         gpa.free(m.path);
         if (m.postscript) |p| gpa.free(p);
+        if (m.data) |d| gpa.free(d);
     }
 };
 

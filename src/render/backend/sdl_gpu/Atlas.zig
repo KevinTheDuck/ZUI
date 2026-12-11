@@ -110,6 +110,7 @@ fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
 const Spot = struct { page: u32, x: u32, y: u32 };
 
 fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
+    if (w > page_size or h > page_size) return error.AtlasFull;
     var count: usize = 0;
     var i = self.pages.items.len;
     while (i > 0) {
@@ -166,6 +167,7 @@ pub fn flush(self: *Atlas, copy: *c.SDL_GPUCopyPass) Error!void {
     if (bytes > self.transfer_capacity) {
         if (self.transfer) |t| c.SDL_ReleaseGPUTransferBuffer(self.device, t);
         self.transfer = null;
+        self.transfer_capacity = 0;
         const capacity = std.math.ceilPowerOfTwoAssert(u32, @max(bytes, 1 << 16));
         const info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = capacity, .props = 0 };
         self.transfer = c.SDL_CreateGPUTransferBuffer(self.device, &info) orelse return error.Upload;
@@ -187,4 +189,15 @@ pub fn flush(self: *Atlas, copy: *c.SDL_GPUCopyPass) Error!void {
     }
     self.uploads.clearRetainingCapacity();
     self.staging.clearRetainingCapacity();
+}
+
+test "oversized bitmaps are rejected before allocating GPU pages" {
+    var atlas: Atlas = .init(std.testing.allocator, undefined);
+    defer atlas.deinit();
+    const pixels: [page_size - 1]u8 = @splat(255);
+    try std.testing.expectError(error.AtlasFull, atlas.interface().insert(
+        .{ .kind = .mono, .id = 1 },
+        .{ .width = page_size - 1, .height = 1, .pixels = &pixels },
+    ));
+    try std.testing.expectEqual(@as(usize, 0), atlas.pages.items.len);
 }

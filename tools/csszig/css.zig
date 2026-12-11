@@ -45,7 +45,11 @@ fn blankComments(src: []u8) void {
     while (i < src.len) : (i += 1) {
         const ch = src[i];
         if (quote != 0) {
-            if (ch == quote) quote = 0;
+            if (ch == '\\' and i + 1 < src.len) {
+                i += 1;
+            } else if (ch == quote) {
+                quote = 0;
+            }
             continue;
         }
         if (ch == '"' or ch == '\'') {
@@ -83,7 +87,11 @@ const Parser = struct {
         while (p.pos < p.src.len) : (p.pos += 1) {
             const ch = p.src[p.pos];
             if (quote != 0) {
-                if (ch == quote) quote = 0;
+                if (ch == '\\' and p.pos + 1 < p.src.len) {
+                    p.pos += 1;
+                } else if (ch == quote) {
+                    quote = 0;
+                }
             } else if (ch == '"' or ch == '\'') {
                 quote = ch;
             } else if (ch == '(' or ch == '[') {
@@ -181,9 +189,15 @@ pub fn splitTop(arena: std.mem.Allocator, s: []const u8, sep: u8) error{OutOfMem
     var depth: usize = 0;
     var quote: u8 = 0;
     var start: usize = 0;
-    for (s, 0..) |ch, i| {
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
         if (quote != 0) {
-            if (ch == quote) quote = 0;
+            if (ch == '\\' and i + 1 < s.len) {
+                i += 1;
+            } else if (ch == quote) {
+                quote = 0;
+            }
         } else if (ch == '"' or ch == '\'') {
             quote = ch;
         } else if (ch == '(' or ch == '[') {
@@ -224,4 +238,16 @@ test "rules, at-rules, comments and lines" {
     try std.testing.expectEqualStrings("'A, B', sans-serif", sheet.rules[2].decls[0].value);
     try std.testing.expectEqual(1, sheet.skipped.len);
     try std.testing.expectEqualStrings("@keyframes spin", sheet.skipped[0].prelude);
+}
+
+test "escaped quotes inside strings do not split declarations or selectors" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const sheet = try parse(arena.allocator(), "q.css",
+        \\.a[title="x\"y;z"], .b { font-family: "Font \"1\" /* not comment */", 'O\'Brien'; }
+    );
+    try std.testing.expectEqual(@as(usize, 1), sheet.rules.len);
+    try std.testing.expectEqual(@as(usize, 2), sheet.rules[0].selectors.len);
+    try std.testing.expectEqualStrings(".a[title=\"x\\\"y;z\"]", sheet.rules[0].selectors[0]);
+    try std.testing.expectEqualStrings("\"Font \\\"1\\\" /* not comment */\", 'O\\'Brien'", sheet.rules[0].decls[0].value);
 }

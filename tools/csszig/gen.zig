@@ -517,7 +517,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         .{ "grid", ".grid" },   .{ "inline-grid", ".inline_grid" },   .{ "none", ".none" },
     }));
     if (is(name, "position")) return set(cx, out, "position", try keyword(cx, v, &.{
-        .{ "static", ".static" }, .{ "relative", ".relative" }, .{ "absolute", ".absolute" }, .{ "fixed", ".fixed" }, .{ "sticky", ".sticky" },
+        .{ "static", ".static" }, .{ "relative", ".relative" }, .{ "absolute", ".absolute" }, .{ "fixed", ".fixed" },
     }));
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
         if (is(name, side)) return set(cx, out, "inset." ++ side, try values.len(cx, try one(cx, v)));
@@ -607,6 +607,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
         if (is(name, "border-" ++ side)) return border(cx, out, v, &.{side});
         if (is(name, "border-" ++ side ++ "-width")) return set(cx, out, "border.width." ++ side, try values.num(cx, try values.px(cx, try one(cx, v))));
+        if (is(name, "border-" ++ side ++ "-color")) return set(cx, out, "border.color." ++ side, try values.colorRef(cx, try one(cx, v)));
     }
     if (is(name, "border-width")) {
         if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("border-width", .{});
@@ -620,7 +621,18 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| try set(cx, out, "border.width." ++ side, try values.num(cx, try values.px(cx, n[k])));
         return;
     }
-    if (is(name, "border-color")) return set(cx, out, "border.color", try values.colorRef(cx, try one(cx, v)));
+    if (is(name, "border-color")) {
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("border-color", .{});
+        const n = v[0];
+        const idx: [4]usize = switch (n.len) {
+            1 => .{ 0, 0, 0, 0 },
+            2 => .{ 0, 1, 0, 1 },
+            3 => .{ 0, 1, 2, 1 },
+            else => .{ 0, 1, 2, 3 },
+        };
+        inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| try set(cx, out, "border.color." ++ side, try values.colorRef(cx, n[k]));
+        return;
+    }
     if (is(name, "border-style")) {
         const n = try one(cx, v);
         if (n == .ident and is(n.ident, "solid")) return;
@@ -690,6 +702,9 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         return set(cx, out, "font", try cx.print(".{{ .stack = {s} }}", .{try values.fontStack(cx, v)}));
     }
     if (is(name, "font-size")) return set(cx, out, "font_size", try values.len(cx, try one(cx, v)));
+    if (is(name, "font-style")) return set(cx, out, "font_style", try keyword(cx, v, &.{
+        .{ "normal", ".normal" }, .{ "italic", ".italic" }, .{ "oblique", ".oblique" },
+    }));
     if (is(name, "font-weight")) {
         const n = try one(cx, v);
         if (n == .ident) return set(cx, out, "weight", if (is(n.ident, "normal")) "400" else if (is(n.ident, "bold")) "700" else return cx.fail("font weight", .{}));
@@ -708,7 +723,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         return set(cx, out, "letter_spacing", try values.len(cx, n));
     }
     if (is(name, "text-align")) return set(cx, out, "text_align", try keyword(cx, v, &.{
-        .{ "start", ".start" }, .{ "left", ".left" }, .{ "center", ".center" }, .{ "right", ".right" }, .{ "end", ".end" }, .{ "justify", ".justify" },
+        .{ "start", ".start" }, .{ "left", ".left" }, .{ "center", ".center" }, .{ "right", ".right" }, .{ "end", ".end" },
     }));
     if (is(name, "white-space")) return set(cx, out, "white_space", try keyword(cx, v, &.{
         .{ "normal", ".normal" }, .{ "nowrap", ".nowrap" }, .{ "pre", ".pre" }, .{ "pre-wrap", ".pre_wrap" },
@@ -718,10 +733,29 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "text-transform")) return set(cx, out, "text_transform", try keyword(cx, v, &.{
         .{ "none", ".none" }, .{ "uppercase", ".uppercase" }, .{ "lowercase", ".lowercase" }, .{ "capitalize", ".capitalize" },
     }));
-    if (is(name, "text-decoration")) {
-        const n = try one(cx, v);
-        if (n == .ident and is(n.ident, "none")) return;
-        return cx.fail("text decoration", .{});
+    if (is(name, "text-decoration") or is(name, "text-decoration-line")) {
+        if (v.len != 1 or v[0].len == 0) return cx.fail("text decoration", .{});
+        var has_under = false;
+        var has_through = false;
+        var has_over = false;
+        var is_none = false;
+        for (v[0]) |n| {
+            if (n != .ident) return cx.fail("text decoration", .{});
+            if (is(n.ident, "none")) {
+                is_none = true;
+            } else if (is(n.ident, "underline")) {
+                has_under = true;
+            } else if (is(n.ident, "line-through")) {
+                has_through = true;
+            } else if (is(n.ident, "overline")) {
+                has_over = true;
+            } else {
+                return cx.fail("text decoration", .{});
+            }
+        }
+        if (is_none and (has_under or has_through or has_over or v[0].len > 1)) return cx.fail("text decoration", .{});
+        if (is_none) return set(cx, out, "text_decoration", ".none");
+        return set(cx, out, "text_decoration", try cx.print(".{{ .under = {}, .through = {}, .over = {} }}", .{ has_under, has_through, has_over }));
     }
     if (is(name, "cursor")) return set(cx, out, "cursor", try keyword(cx, v, &.{
         .{ "default", ".default" },       .{ "auto", ".default" },          .{ "pointer", ".pointer" },      .{ "text", ".text" },
@@ -799,8 +833,10 @@ fn border(cx: *Ctx, out: *std.ArrayList(Assign), v: Value, comptime which: []con
     }
     if (none) width = 0;
     const w = try values.num(cx, width);
-    inline for (which) |side| try set(cx, out, "border.width." ++ side, w);
-    if (color) |c| try set(cx, out, "border.color", c);
+    inline for (which) |side| {
+        try set(cx, out, "border.width." ++ side, w);
+        if (color) |c| try set(cx, out, "border.color." ++ side, c);
+    }
 }
 
 fn tracks(cx: *Ctx, v: Value) values.Error![]const u8 {
@@ -1235,5 +1271,45 @@ test "scrollbar parts become the class's scrollbar" {
     try std.testing.expectEqualStrings("10", f.get("scrollbar.size").?);
     try std.testing.expectEqualStrings("3", f.get("scrollbar.thumb_inset").?);
     try std.testing.expectEqualStrings("10", f.get("scrollbar.thumb_radius").?);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+}
+
+test "font-style, text-decoration, and rem translate cleanly" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "u.css",
+        \\.card { font-style: italic; text-decoration: underline line-through; padding-top: 1.5rem; }
+        \\.plain { font-style: oblique; text-decoration: none; }
+    );
+    try g.addSheet(sheet);
+    const card = g.classes.get("card").?.states.get(.base);
+    try std.testing.expectEqualStrings(".italic", card.get("font_style").?);
+    try std.testing.expectEqualStrings(".{ .under = true, .through = true, .over = false }", card.get("text_decoration").?);
+    try std.testing.expectEqualStrings(".rem(1.5)", card.get("padding.top").?);
+    const plain = g.classes.get("plain").?.states.get(.base);
+    try std.testing.expectEqualStrings(".oblique", plain.get("font_style").?);
+    try std.testing.expectEqualStrings(".none", plain.get("text_decoration").?);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+}
+
+test "per-side border colors and border-color shorthand translate cleanly" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "b.css",
+        \\.edges { border-width: 2px; border-color: #111 #222; border-bottom-color: #333; }
+        \\.top { border-top: 1px solid #444; }
+    );
+    try g.addSheet(sheet);
+    const edges = g.classes.get("edges").?.states.get(.base);
+    try std.testing.expectEqualStrings(".of(.hex(\"#111\"))", edges.get("border.color.top").?);
+    try std.testing.expectEqualStrings(".of(.hex(\"#222\"))", edges.get("border.color.right").?);
+    try std.testing.expectEqualStrings(".of(.hex(\"#333\"))", edges.get("border.color.bottom").?);
+    try std.testing.expectEqualStrings(".of(.hex(\"#222\"))", edges.get("border.color.left").?);
+    const top = g.classes.get("top").?.states.get(.base);
+    try std.testing.expectEqualStrings("1", top.get("border.width.top").?);
+    try std.testing.expectEqualStrings(".of(.hex(\"#444\"))", top.get("border.color.top").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), top.get("border.color.left"));
     try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
 }

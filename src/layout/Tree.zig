@@ -15,11 +15,12 @@ const Length = style.Length;
 const Tree = @This();
 
 gpa: std.mem.Allocator,
-nodes: std.ArrayList(Node) = .empty,
+nodes: std.MultiArrayList(Node) = .empty,
 children: std.ArrayList(NodeId) = .empty,
 scratch: std.heap.ArenaAllocator,
 
 pub const NodeId = u32;
+pub const no_node: NodeId = std.math.maxInt(NodeId);
 pub const Error = error{ OutOfMemory, MeasureFailed };
 
 /// How much room an axis offers: a size, or none, asking for the smallest or largest size the
@@ -52,9 +53,18 @@ pub const Measure = struct {
 /// A box relative to its parent's border box.
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
 
+const Placed = struct {
+    valid: bool = false,
+    known: [2]?f32 = .{ null, null },
+    cb: [2]?f32 = .{ null, null },
+    avail: [2]Avail = .{ .max_content, .max_content },
+    size: [2]f32 = .{ 0, 0 },
+};
+
 const Node = struct {
     style: *const Computed,
     measure: ?Measure,
+    parent: NodeId = no_node,
     first: u32 = 0,
     count: u32 = 0,
     rect: Rect = .{},
@@ -65,6 +75,10 @@ const Node = struct {
     baseline: ?f32 = null,
     cache: [cache_slots]Cached = undefined,
     cached: u8 = 0,
+    cache_next: u8 = 0,
+    placed: Placed = .{},
+    dirty: bool = true,
+    has_abs: bool = false,
 };
 
 const cache_slots = 8;
@@ -84,71 +98,106 @@ pub fn deinit(t: *Tree) void {
 
 /// Empties the tree, keeping its memory for the next frame.
 pub fn reset(t: *Tree) void {
-    t.nodes.clearRetainingCapacity();
+    t.nodes.len = 0;
     t.children.clearRetainingCapacity();
     _ = t.scratch.reset(.retain_capacity);
 }
 
+pub fn nodeCount(t: *const Tree) usize {
+    return t.nodes.len;
+}
+
 pub fn add(t: *Tree, s: *const Computed, measure: ?Measure) error{OutOfMemory}!NodeId {
-    const id: NodeId = @intCast(t.nodes.items.len);
+    const id: NodeId = @intCast(t.nodes.len);
     try t.nodes.append(t.gpa, .{ .style = s, .measure = measure });
     return id;
 }
 
 pub fn setChildren(t: *Tree, parent: NodeId, kids: []const NodeId) error{OutOfMemory}!void {
-    const n = &t.nodes.items[parent];
-    n.first = @intCast(t.children.items.len);
-    n.count = @intCast(kids.len);
+    t.nodes.items(.first)[parent] = @intCast(t.children.items.len);
+    t.nodes.items(.count)[parent] = @intCast(kids.len);
     try t.children.appendSlice(t.gpa, kids);
+    const parents = t.nodes.items(.parent);
+    for (kids) |k| parents[k] = parent;
+    t.markDirty(parent);
+}
+
+pub fn setStyle(t: *Tree, id: NodeId, s: *const Computed) void {
+    t.nodes.items(.style)[id] = s;
+}
+
+pub fn markDirty(t: *Tree, id: NodeId) void {
+    const parents = t.nodes.items(.parent);
+    const dirty = t.nodes.items(.dirty);
+    const cached = t.nodes.items(.cached);
+    const cache_next = t.nodes.items(.cache_next);
+    const placed = t.nodes.items(.placed);
+    var cur = id;
+    while (cur != no_node) : (cur = parents[cur]) {
+        if (dirty[cur] and cached[cur] == 0 and !placed[cur].valid) break;
+        dirty[cur] = true;
+        cached[cur] = 0;
+        cache_next[cur] = 0;
+        placed[cur].valid = false;
+    }
 }
 
 pub fn rect(t: *const Tree, id: NodeId) Rect {
-    return t.nodes.items[id].rect;
+    return t.nodes.items(.rect)[id];
 }
 
 /// The size of `id`'s content measured from its padding box, which scrolling reaches.
 pub fn contentSize(t: *const Tree, id: NodeId) [2]f32 {
-    return t.nodes.items[id].content;
+    return t.nodes.items(.content)[id];
 }
 
 /// Lays out the tree from `root` in a viewport whose content area is `size`. Unless its
 /// style sizes it, the root fills the width, and the height or its content's if taller,
 /// which the viewport then scrolls.
 pub fn compute(t: *Tree, root: NodeId, size: [2]f32) Error!void {
-    for (t.nodes.items) |*n| n.cached = 0;
-    const s = t.nodes.items[root].style;
+    _ = t.scratch.reset(.retain_capacity);
+    const s = t.nodes.items(.style)[root];
     const cb: [2]?f32 = .{ size[0], size[1] };
     const avail: [2]Avail = .{ .{ .definite = size[0] }, .{ .definite = size[1] } };
     const width = styled(s, 0, cb[0], cb[0]) orelse size[0];
     const height = styled(s, 1, cb[1], cb[0]) orelse
         @max(size[1], (try t.layout(root, .{ width, null }, cb, .{ avail[0], .max_content }, .size))[1]);
     const got = try t.layout(root, .{ width, height }, cb, avail, .place);
-    t.nodes.items[root].rect = .{ .w = got[0], .h = got[1] };
+    t.nodes.items(.rect)[root] = .{ .w = got[0], .h = got[1] };
     const viewport: Rect = .{ .w = size[0], .h = size[1] };
     try t.placeAbsolute(root, .{ 0, 0 }, viewport, viewport, true);
 }
 
 fn childrenOf(t: *const Tree, id: NodeId) []const NodeId {
-    const n = t.nodes.items[id];
-    return t.children.items[n.first..][0..n.count];
+    const first = t.nodes.items(.first)[id];
+    const count = t.nodes.items(.count)[id];
+    return t.children.items[first..][0..count];
 }
 
 fn layout(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
-    const n = &t.nodes.items[id];
     if (mode == .size) {
-        for (n.cache[0..n.cached]) |c| {
+        const cached = t.nodes.items(.cached)[id];
+        const cache = &t.nodes.items(.cache)[id];
+        for (cache[0..cached]) |c| {
             if (std.meta.eql(c.known, known) and std.meta.eql(c.cb, cb) and std.meta.eql(c.avail, avail)) return c.size;
         }
+    } else {
+        const pl = t.nodes.items(.placed)[id];
+        if (!t.nodes.items(.dirty)[id] and pl.valid and std.meta.eql(pl.known, known) and std.meta.eql(pl.cb, cb) and std.meta.eql(pl.avail, avail)) {
+            return pl.size;
+        }
     }
-    const s = n.style;
+    const s = t.nodes.items(.style)[id];
+    const measure = t.nodes.items(.measure)[id];
+    const count = t.nodes.items(.count)[id];
     const size: [2]f32 = if (s.display == .none)
         .{ 0, 0 }
-    else if (n.measure != null and n.count == 0) blk: {
+    else if (measure != null and count == 0) blk: {
         const got = try t.leaf(id, known, cb, avail);
-        if (mode == .place) if (n.measure.?.baseline) |f| {
+        if (mode == .place) if (measure.?.baseline) |f| {
             const pb = paddingBorder(s, cb[0]);
-            const b = try f(n.measure.?.ctx, @max(0, got[0] - along(pb, 0)));
-            t.nodes.items[id].baseline = if (b) |v| pb[top] + v else null;
+            const b = try f(measure.?.ctx, @max(0, got[0] - along(pb, 0)));
+            t.nodes.items(.baseline)[id] = if (b) |v| pb[top] + v else null;
         };
         break :blk got;
     } else switch (s.display) {
@@ -156,10 +205,28 @@ fn layout(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mo
         .grid, .inline_grid => try t.grid(id, known, cb, avail, mode),
         else => try t.block(id, known, cb, avail, mode),
     };
-    const after = &t.nodes.items[id];
-    const slot = after.cached % cache_slots;
-    after.cache[slot] = .{ .known = known, .cb = cb, .avail = avail, .size = size };
-    if (after.cached < cache_slots) after.cached += 1;
+    const cache_next = &t.nodes.items(.cache_next)[id];
+    const cached = &t.nodes.items(.cached)[id];
+    t.nodes.items(.cache)[id][cache_next.*] = .{ .known = known, .cb = cb, .avail = avail, .size = size };
+    cache_next.* = (cache_next.* + 1) % cache_slots;
+    if (cached.* < cache_slots) cached.* += 1;
+    if (mode == .place) {
+        const styles = t.nodes.items(.style);
+        const abs_flags = t.nodes.items(.has_abs);
+        var abs = s.position == .absolute or s.position == .fixed;
+        if (!abs) {
+            for (t.childrenOf(id)) |child| {
+                const cs = styles[child];
+                if (abs_flags[child] or cs.position == .absolute or cs.position == .fixed) {
+                    abs = true;
+                    break;
+                }
+            }
+        }
+        abs_flags[id] = abs;
+        t.nodes.items(.placed)[id] = .{ .valid = true, .known = known, .cb = cb, .avail = avail, .size = size };
+        t.nodes.items(.dirty)[id] = false;
+    }
     return size;
 }
 
@@ -231,8 +298,8 @@ fn finish(s: *const Computed, axis: u1, content: f32, pb: [4]f32, cb: [2]?f32) f
 }
 
 fn leaf(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error![2]f32 {
-    const n = t.nodes.items[id];
-    const s = n.style;
+    const s = t.nodes.items(.style)[id];
+    const measure = t.nodes.items(.measure)[id];
     const pb = paddingBorder(s, cb[0]);
     var size: [2]?f32 = undefined;
     var inner_known: [2]?f32 = undefined;
@@ -244,7 +311,7 @@ fn leaf(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Erro
         inner_avail[i] = avail[i].minus(along(pb, a));
     }
     if (size[0] != null and size[1] != null) return .{ size[0].?, size[1].? };
-    const m = try n.measure.?.f(n.measure.?.ctx, inner_known, inner_avail);
+    const m = try measure.?.f(measure.?.ctx, inner_known, inner_avail);
     return .{
         size[0] orelse finish(s, 0, m[0], pb, cb),
         size[1] orelse finish(s, 1, m[1], pb, cb),
@@ -261,13 +328,13 @@ fn blockLevel(d: style.Display) bool {
 
 /// Moves a relatively positioned box by its insets.
 fn offsetRelative(r: *Rect, s: *const Computed, cb: [2]f32) void {
-    if (s.position != .relative and s.position != .sticky) return;
+    if (s.position != .relative) return;
     if (s.inset.left.definite(cb[0])) |l| r.x += l else if (s.inset.right.definite(cb[0])) |rr| r.x -= rr;
     if (s.inset.top.definite(cb[1])) |tp| r.y += tp else if (s.inset.bottom.definite(cb[1])) |b| r.y -= b;
 }
 
 fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
-    const s = t.nodes.items[id].style;
+    const s = t.nodes.items(.style)[id];
     const pb = paddingBorder(s, cb[0]);
     var width = known[0] orelse styled(s, 0, cb[0], cb[0]);
     // A block-level box fills the width it is offered; others shrink to fit their content.
@@ -280,9 +347,9 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     var y: f32 = 0;
     var widest: f32 = 0;
     var prev_margin: ?f32 = null;
-    if (mode == .place) t.nodes.items[id].baseline = null;
+    if (mode == .place) t.nodes.items(.baseline)[id] = null;
     for (t.childrenOf(id)) |child| {
-        const cs = t.nodes.items[child].style;
+        const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
         const m = margins(cs, inner_w);
         const fills = blockLevel(cs.display) and cs.width.auto;
@@ -304,9 +371,9 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
                 m[left].?;
             var r: Rect = .{ .x = pb[left] + x, .y = pb[top] + y, .w = size[0], .h = size[1] };
             offsetRelative(&r, cs, .{ inner_w orelse 0, inner_h orelse 0 });
-            t.nodes.items[child].rect = r;
-            if (t.nodes.items[id].baseline == null) if (t.nodes.items[child].baseline) |b| {
-                t.nodes.items[id].baseline = r.y + b;
+            t.nodes.items(.rect)[child] = r;
+            if (t.nodes.items(.baseline)[id] == null) if (t.nodes.items(.baseline)[child]) |b| {
+                t.nodes.items(.baseline)[id] = r.y + b;
             };
         }
         y += size[1];
@@ -321,17 +388,19 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
 
 /// The reach of `id`'s in-flow children from its padding box, padding included.
 fn setContent(t: *Tree, id: NodeId, pb: [4]f32, size: [2]f32) void {
-    const s = t.nodes.items[id].style;
+    const styles = t.nodes.items(.style);
+    const rects = t.nodes.items(.rect);
+    const s = styles[id];
     var reach: [2]f32 = .{ 0, 0 };
     for (t.childrenOf(id)) |child| {
-        const c = t.nodes.items[child];
-        if (c.style.display == .none) continue;
-        reach[0] = @max(reach[0], c.rect.x + c.rect.w - s.border.left);
-        reach[1] = @max(reach[1], c.rect.y + c.rect.h - s.border.top);
+        if (styles[child].display == .none) continue;
+        const cr = rects[child];
+        reach[0] = @max(reach[0], cr.x + cr.w - s.border.left);
+        reach[1] = @max(reach[1], cr.y + cr.h - s.border.top);
     }
     const end: [2]f32 = .{ s.border.right + s.gutter[0], s.border.bottom + s.gutter[1] };
     const inner: [2]f32 = .{ size[0] - s.border.left - end[0], size[1] - s.border.top - end[1] };
-    t.nodes.items[id].content = .{
+    t.nodes.items(.content)[id] = .{
         @max(inner[0], reach[0] + pb[right] - end[0]),
         @max(inner[1], reach[1] + pb[bottom] - end[1]),
     };
@@ -361,7 +430,7 @@ const Item = struct {
 const Line = struct { start: usize, end: usize, cross: f32 = 0, pos: f32 = 0 };
 
 fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
-    const s = t.nodes.items[id].style;
+    const s = t.nodes.items(.style)[id];
     const row = s.flex_direction == .row or s.flex_direction == .row_reverse;
     const ma: u1 = if (row) 0 else 1;
     const ca: u1 = 1 - ma;
@@ -382,7 +451,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
     var list: std.ArrayList(Item) = .empty;
     for (t.childrenOf(id)) |child| {
-        const cs = t.nodes.items[child].style;
+        const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
         try list.append(t.scratch.allocator(), .{
             .id = child,
@@ -402,7 +471,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
     const content_avail: Avail = if (inner_avail[ma] == .min_content) .min_content else .max_content;
     for (items) |*it| {
-        const cs = t.nodes.items[it.id].style;
+        const cs = t.nodes.items(.style)[it.id];
         const cross_known = t.itemCrossKnown(it.*, s, inner, ca);
         var cross_size: [2]?f32 = undefined;
         cross_size[ma] = null;
@@ -466,7 +535,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     // Cross sizes.
     for (lines.items) |*line| {
         for (items[line.start..line.end]) |*it| {
-            const cs = t.nodes.items[it.id].style;
+            const cs = t.nodes.items(.style)[it.id];
             if (sizeOf(cs, ca).definite(inner[ca])) |c| {
                 it.cross = clamp(@max(c, along(it.pb, ca)), it.cross_mm);
             } else {
@@ -527,7 +596,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         const line_items = items[line.start..line.end];
         // Stretched items take the line's cross size.
         for (line_items) |*it| {
-            const cs = t.nodes.items[it.id].style;
+            const cs = t.nodes.items(.style)[it.id];
             const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
             if (al == .stretch and sizeOf(cs, ca).auto and it.margin[startSide(ca)] != null and it.margin[endSide(ca)] != null) {
                 it.cross = clamp(@max(line.cross - marginsAlong(it.margin, ca), along(it.pb, ca)), it.cross_mm);
@@ -556,7 +625,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             pos += it.main + me + gap_main + d[1];
 
             // Cross axis: auto margins, then align-self.
-            const cs = t.nodes.items[it.id].style;
+            const cs = t.nodes.items(.style)[it.id];
             const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
             const cfree = line.cross - it.cross - marginsAlong(it.margin, ca);
             const cms = it.margin[startSide(ca)];
@@ -593,28 +662,28 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             r.x = pb[left] + xy[0];
             r.y = pb[top] + xy[1];
             const box: [2]f32 = .{ out[0] - along(pb, 0), out[1] - along(pb, 1) };
-            offsetRelative(&r, t.nodes.items[it.id].style, box);
-            t.nodes.items[it.id].rect = r;
+            offsetRelative(&r, t.nodes.items(.style)[it.id], box);
+            t.nodes.items(.rect)[it.id] = r;
         }
         // Baseline alignment in rows: items aligned to `baseline` move down so their first
         // baselines meet the lowest one in the line.
         if (ma == 0) for (lines.items) |line| {
             var lowest: ?f32 = null;
             for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
-                const b = t.nodes.items[it.id].baseline orelse it.cross;
+                const b = t.nodes.items(.baseline)[it.id] orelse it.cross;
                 const at = b + (it.margin[top] orelse 0);
                 lowest = if (lowest) |l| @max(l, at) else at;
             };
             const low = lowest orelse continue;
             for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
-                const b = t.nodes.items[it.id].baseline orelse it.cross;
-                t.nodes.items[it.id].rect.y += low - (b + (it.margin[top] orelse 0));
+                const b = t.nodes.items(.baseline)[it.id] orelse it.cross;
+                t.nodes.items(.rect)[it.id].y += low - (b + (it.margin[top] orelse 0));
             };
         };
         // The container's baseline is its first item's.
-        t.nodes.items[id].baseline = null;
-        if (items.len > 0) if (t.nodes.items[items[0].id].baseline) |b| {
-            t.nodes.items[id].baseline = t.nodes.items[items[0].id].rect.y + b;
+        t.nodes.items(.baseline)[id] = null;
+        if (items.len > 0) if (t.nodes.items(.baseline)[items[0].id]) |b| {
+            t.nodes.items(.baseline)[id] = t.nodes.items(.rect)[items[0].id].y + b;
         };
         t.setContent(id, pb, out);
     }
@@ -622,7 +691,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 }
 
 fn isBaseline(t: *const Tree, s: *const Computed, it: Item) bool {
-    const cs = t.nodes.items[it.id].style;
+    const cs = t.nodes.items(.style)[it.id];
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
     return al == .baseline and it.margin[top] != null and it.margin[bottom] != null;
 }
@@ -630,7 +699,7 @@ fn isBaseline(t: *const Tree, s: *const Computed, it: Item) bool {
 /// The cross size an item is laid out at while finding its main size: its own, or the line's
 /// when it will stretch in a container of known cross size.
 fn itemCrossKnown(t: *const Tree, it: Item, s: *const Computed, inner: [2]?f32, ca: u1) ?f32 {
-    const cs = t.nodes.items[it.id].style;
+    const cs = t.nodes.items(.style)[it.id];
     if (sizeOf(cs, ca).definite(inner[ca])) |c| return clamp(@max(c, along(it.pb, ca)), it.cross_mm);
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
     if (al != .stretch or s.flex_wrap != .nowrap) return null;
@@ -647,7 +716,7 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
     for (items) |it| used += it.hypo + marginsAlong(it.margin, ma);
     const grow = used < main_inner;
     for (items) |*it| {
-        const cs = t.nodes.items[it.id].style;
+        const cs = t.nodes.items(.style)[it.id];
         const factor = if (grow) cs.flex_grow else cs.flex_shrink;
         it.main = it.hypo;
         it.frozen = factor == 0 or (grow and it.base > it.hypo) or (!grow and it.base < it.hypo);
@@ -660,7 +729,7 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
         for (items) |it| {
             if (it.frozen) continue;
             open = true;
-            const cs = t.nodes.items[it.id].style;
+            const cs = t.nodes.items(.style)[it.id];
             factors += if (grow) cs.flex_grow else cs.flex_shrink;
             scaled += cs.flex_shrink * it.base;
         }
@@ -673,7 +742,7 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
         var total: f32 = 0;
         for (items) |*it| {
             if (it.frozen) continue;
-            const cs = t.nodes.items[it.id].style;
+            const cs = t.nodes.items(.style)[it.id];
             var target = it.base;
             if (remaining != 0) {
                 if (grow) {
@@ -793,11 +862,29 @@ const Occupancy = struct {
 
     fn free(o: *const Occupancy, major: u32, minor: u32, span_major: u32, span_minor: u32) bool {
         if (minor + span_minor > o.across) return false;
+        return o.freeOpen(major, minor, span_major, span_minor);
+    }
+
+    fn freeOpen(o: *const Occupancy, major: u32, minor: u32, span_major: u32, span_minor: u32) bool {
         for (major..major + span_major) |m| {
             if (m >= o.lines()) continue;
-            for (minor..minor + span_minor) |n| if (o.cells.items[m * o.across + n]) return false;
+            const end = @min(minor + span_minor, o.across);
+            if (minor >= end) continue;
+            for (minor..end) |n| if (o.cells.items[m * o.across + n]) return false;
         }
         return true;
+    }
+
+    fn growAcross(o: *Occupancy, gpa: std.mem.Allocator, new_across: u32) error{OutOfMemory}!void {
+        if (new_across <= o.across) return;
+        const rows = o.lines();
+        var next: std.ArrayList(bool) = .empty;
+        try next.appendNTimes(gpa, false, @as(usize, rows) * new_across);
+        for (0..rows) |r| {
+            @memcpy(next.items[r * new_across ..][0..o.across], o.cells.items[r * o.across ..][0..o.across]);
+        }
+        o.cells = next;
+        o.across = new_across;
     }
 
     fn take(o: *Occupancy, gpa: std.mem.Allocator, major: u32, minor: u32, span_major: u32, span_minor: u32) error{OutOfMemory}!void {
@@ -819,7 +906,7 @@ fn placeItems(t: *Tree, areas: []Area, s: *const Computed, counts: *[2]u32) erro
     const resolved = try gpa.alloc([2]?u32, areas.len);
     var across: u32 = @intCast(@max(1, explicit[minor]));
     for (areas, resolved) |*a, *r| {
-        const cs = t.nodes.items[a.id].style;
+        const cs = t.nodes.items(.style)[a.id];
         const places = [2]style.Place{ cs.grid_column, cs.grid_row };
         for (0..2) |ax| {
             const p = resolvePlace(places[ax], explicit[ax]);
@@ -837,7 +924,8 @@ fn placeItems(t: *Tree, areas: []Area, s: *const Computed, counts: *[2]u32) erro
     for (areas, resolved) |*a, r| {
         if (r[major] == null or r[minor] != null) continue;
         var n: u32 = 0;
-        while (!occ.free(r[major].?, n, a.span[major], a.span[minor])) n += 1;
+        while (!occ.freeOpen(r[major].?, n, a.span[major], a.span[minor])) n += 1;
+        try occ.growAcross(gpa, n + a.span[minor]);
         a.start[major] = r[major].?;
         a.start[minor] = n;
         try occ.take(gpa, a.start[major], n, a.span[major], a.span[minor]);
@@ -888,7 +976,7 @@ const Contribution = enum { minimum, min_content, max_content };
 /// An item's outer size on `axis` for track sizing; `other` is the size of its area on the
 /// other axis when that is known.
 fn contribution(t: *Tree, a: Area, axis: u1, kind: Contribution, other: ?f32, inner: [2]?f32) Error!f32 {
-    const cs = t.nodes.items[a.id].style;
+    const cs = t.nodes.items(.style)[a.id];
     const m = marginsAlong(a.margin, axis);
     const mm = minMax(cs, axis, inner[axis]);
     if (sizeOf(cs, axis).definite(inner[axis])) |v| return clamp(@max(v, along(a.pb, axis)), mm) + m;
@@ -915,13 +1003,14 @@ fn contribution(t: *Tree, a: Area, axis: u1, kind: Contribution, other: ?f32, in
 
 /// The size an item stretches to in its area on `axis`, if it stretches.
 fn stretchedSize(t: *const Tree, a: Area, axis: u1, room: f32) ?f32 {
-    const cs = t.nodes.items[a.id].style;
+    const cs = t.nodes.items(.style)[a.id];
     if (!sizeOf(cs, axis).auto) return null;
     if (a.margin[startSide(axis)] == null or a.margin[endSide(axis)] == null) return null;
     return clamp(@max(room, along(a.pb, axis)), minMax(cs, axis, null));
 }
 
 fn spanSize(tracks: []const GridTrack, start: u32, span: u32, gap: f32) f32 {
+    if (span == 0) return 0;
     var sum: f32 = gap * @as(f32, @floatFromInt(span - 1));
     for (tracks[start..][0..span]) |tr| sum += tr.base;
     return sum;
@@ -1084,7 +1173,7 @@ fn sizeTracks(t: *Tree, tracks: []GridTrack, areas: []const Area, axis: u1, spac
 }
 
 fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
-    const s = t.nodes.items[id].style;
+    const s = t.nodes.items(.style)[id];
     const pb = paddingBorder(s, cb[0]);
     var size: [2]?f32 = undefined;
     for (0..2) |i| size[i] = known[i] orelse styled(s, @intCast(i), cb[i], cb[0]);
@@ -1100,7 +1189,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
     var list: std.ArrayList(Area) = .empty;
     for (t.childrenOf(id)) |child| {
-        const cs = t.nodes.items[child].style;
+        const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
         try list.append(t.scratch.allocator(), .{ .id = child, .margin = margins(cs, inner[0]), .pb = paddingBorder(cs, inner[0]) });
     }
@@ -1116,7 +1205,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     const tracks = [2][]GridTrack{ cols, rows };
     for (0..2) |i| {
         const a: u1 = @intCast(i);
-        const total = spanSize(tracks[i], 0, @intCast(tracks[i].len), gaps[i]) * @as(f32, if (tracks[i].len > 0) 1 else 0);
+        const total = spanSize(tracks[i], 0, @intCast(tracks[i].len), gaps[i]);
         out[i] = size[i] orelse finish(s, a, total, pb, cb);
         // Content distribution of the tracks in the grid's content box.
         const content = out[i] - along(pb, a);
@@ -1130,7 +1219,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
     if (mode == .place) {
         for (areas) |a| {
-            const cs = t.nodes.items[a.id].style;
+            const cs = t.nodes.items(.style)[a.id];
             var room: [2]f32 = undefined;
             var origin: [2]f32 = undefined;
             for (0..2) |i| {
@@ -1186,7 +1275,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             r.x = pb[left] + xy[0];
             r.y = pb[top] + xy[1];
             offsetRelative(&r, cs, .{ out[0] - along(pb, 0), out[1] - along(pb, 1) });
-            t.nodes.items[a.id].rect = r;
+            t.nodes.items(.rect)[a.id] = r;
         }
         t.setContent(id, pb, out);
     }
@@ -1194,25 +1283,36 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 }
 
 /// Places absolute and fixed boxes against their containing block: the padding box of the
-/// nearest positioned ancestor, or the viewport. `origin` is `id`'s border box in viewport space.
-fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Rect, viewport: Rect, is_root: bool) Error!void {
-    const s = t.nodes.items[id].style;
-    const own_cb: Rect = if (s.position != .static or is_root) .{
+/// nearest positioned ancestor (or transformed/backdrop-blurred ancestor, which also traps
+/// `position: fixed`), or the viewport. `origin` is `id`'s border box in viewport space.
+fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Rect, fixed_cb: Rect, is_root: bool) Error!void {
+    if (!is_root and !t.nodes.items(.has_abs)[id]) return;
+    const styles = t.nodes.items(.style);
+    const s = styles[id];
+    const is_fixed_cb = !s.transform.isIdentity() or s.backdrop_blur > 0;
+    const id_rect = t.nodes.items(.rect)[id];
+    const padding_box: Rect = .{
         .x = origin[0] + s.border.left,
         .y = origin[1] + s.border.top,
-        .w = t.nodes.items[id].rect.w - s.border.left - s.border.right - s.gutter[0],
-        .h = t.nodes.items[id].rect.h - s.border.top - s.border.bottom - s.gutter[1],
-    } else cb;
+        .w = @max(0, id_rect.w - s.border.left - s.border.right - s.gutter[0]),
+        .h = @max(0, id_rect.h - s.border.top - s.border.bottom - s.gutter[1]),
+    };
+    const own_cb: Rect = if (s.position != .static or is_fixed_cb or is_root) padding_box else cb;
+    const own_fixed_cb: Rect = if (is_fixed_cb) padding_box else fixed_cb;
     const pb = paddingBorder(s, cb.w);
     for (t.childrenOf(id)) |child| {
-        const cs = t.nodes.items[child].style;
+        const cs = styles[child];
         if (cs.display == .none) continue;
-        if (cs.position == .absolute or cs.position == .fixed) {
-            const box = if (cs.position == .fixed) viewport else own_cb;
+        const is_abs = cs.position == .absolute or cs.position == .fixed;
+        if (!t.nodes.items(.has_abs)[child] and !is_abs) continue;
+        if (is_abs) {
+            const box = if (cs.position == .fixed) own_fixed_cb else own_cb;
             try t.absolute(child, box, staticPosition(t, id, child, origin, pb), origin);
         }
-        const r = t.nodes.items[child].rect;
-        try t.placeAbsolute(child, .{ origin[0] + r.x, origin[1] + r.y }, own_cb, viewport, false);
+        if (t.nodes.items(.count)[child] > 0 and t.nodes.items(.has_abs)[child]) {
+            const r = t.nodes.items(.rect)[child];
+            try t.placeAbsolute(child, .{ origin[0] + r.x, origin[1] + r.y }, own_cb, own_fixed_cb, false);
+        }
     }
 }
 
@@ -1227,11 +1327,11 @@ const Static = struct {
 };
 
 fn staticPosition(t: *const Tree, parent: NodeId, child: NodeId, origin: [2]f32, pb: [4]f32) Static {
-    const s = t.nodes.items[parent].style;
-    const r = t.nodes.items[parent].rect;
+    const s = t.nodes.items(.style)[parent];
+    const r = t.nodes.items(.rect)[parent];
     var out: Static = .{ .at = .{ origin[0] + pb[left], origin[1] + pb[top] }, .room = .{ r.w - along(pb, 0), r.h - along(pb, 1) } };
     if (s.display != .flex and s.display != .inline_flex) return out;
-    const cs = t.nodes.items[child].style;
+    const cs = t.nodes.items(.style)[child];
     const ma: u1 = if (s.flex_direction == .row or s.flex_direction == .row_reverse) 0 else 1;
     const reverse = s.flex_direction == .row_reverse or s.flex_direction == .column_reverse;
     const main: f32 = switch (s.justify_content) {
@@ -1249,7 +1349,7 @@ fn staticPosition(t: *const Tree, parent: NodeId, child: NodeId, origin: [2]f32,
 }
 
 fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f32) Error!void {
-    const s = t.nodes.items[id].style;
+    const s = t.nodes.items(.style)[id];
     const size: [2]f32 = .{ cb.w, cb.h };
     const m = margins(s, cb.w);
     const insets = [4]?f32{ s.inset.top.definite(cb.h), s.inset.right.definite(cb.w), s.inset.bottom.definite(cb.h), s.inset.left.definite(cb.w) };
@@ -1283,7 +1383,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
         else
             static.at[i] + static.@"align"[i] * (static.room[i] - got[i] - marginsAlong(m, a)) + (m[startSide(a)] orelse 0);
     }
-    t.nodes.items[id].rect = .{ .x = pos[0] - parent_origin[0], .y = pos[1] - parent_origin[1], .w = got[0], .h = got[1] };
+    t.nodes.items(.rect)[id] = .{ .x = pos[0] - parent_origin[0], .y = pos[1] - parent_origin[1], .w = got[0], .h = got[1] };
 }
 
 const testing = std.testing;
@@ -1353,8 +1453,10 @@ test "flex shrink weights by base size and stops at min-content" {
     // Into 120 px, b stops at one word (80) and a takes the rest of the shrink.
     var wide: Words = .{ .word = 80, .count = 4 };
     const narrow_s: Computed = .{ .display = .flex, .width = .{ .px = 120 } };
-    t.nodes.items[root].style = &narrow_s;
-    t.nodes.items[b].measure = wide.leaf();
+    t.setStyle(root, &narrow_s);
+    t.nodes.items(.measure)[b] = wide.leaf();
+    t.markDirty(b);
+    t.markDirty(root);
     try t.compute(root, .{ 1000, 500 });
     try testing.expectEqual(@as(f32, 80), t.rect(b).w);
     try testing.expectEqual(@as(f32, 40), t.rect(a).w);
@@ -1618,7 +1720,7 @@ test "baseline alignment in a row" {
     try t.compute(row, .{ 400, 100 });
     try expectRect(&t, a, 0, 0, 100, 40);
     try expectRect(&t, b, 100, 21, 50, 12);
-    try testing.expectEqual(@as(?f32, 30), t.nodes.items[row].baseline);
+    try testing.expectEqual(@as(?f32, 30), t.nodes.items(.baseline)[row]);
 }
 
 const Baseline = struct {
@@ -1637,3 +1739,137 @@ const Baseline = struct {
         return .{ .ctx = b, .f = measure, .baseline = first };
     }
 };
+
+test "empty grid lays out without underflow" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const g = try t.add(&.{ .display = .grid }, null);
+    try t.compute(g, .{ 400, 300 });
+    try expectRect(&t, g, 0, 0, 400, 300);
+}
+
+test "row-locked grid items overflow explicit columns into implicit tracks" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .len = px(40) }, .{ .len = px(40) } },
+        .grid_auto_columns = &.{.{ .len = px(40) }},
+        .width = px(200),
+    }, &.{
+        .{ .height = px(10), .grid_row = .{ .start = 1 } },
+        .{ .height = px(10), .grid_row = .{ .start = 1 } },
+        .{ .height = px(10), .grid_row = .{ .start = 1 } },
+    }, &.{}, &.{
+        .{ 0, 0, 40, 10 },
+        .{ 40, 0, 40, 10 },
+        .{ 80, 0, 40, 10 },
+    });
+}
+
+test "per-node cache rotates across all slots without thrashing slot 0" {
+    const Counter = struct {
+        calls: u32 = 0,
+        fn measure(ctx: *anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32 {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.calls += 1;
+            return .{ known[0] orelse (avail[0].value() orelse 10), known[1] orelse 10 };
+        }
+    };
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    var counter: Counter = .{};
+    const n = try t.add(&.{}, .{ .ctx = &counter, .f = Counter.measure });
+    for (0..10) |i| {
+        const w: f32 = @floatFromInt(100 + i);
+        _ = try t.layout(n, .{ null, null }, .{ null, null }, .{ .{ .definite = w }, .max_content }, .size);
+    }
+    try testing.expectEqual(@as(u32, 10), counter.calls);
+    for (2..10) |i| {
+        const w: f32 = @floatFromInt(100 + i);
+        const got = try t.layout(n, .{ null, null }, .{ null, null }, .{ .{ .definite = w }, .max_content }, .size);
+        try testing.expectEqual(w, got[0]);
+    }
+    try testing.expectEqual(@as(u32, 10), counter.calls);
+}
+
+test "transformed ancestor establishes containing block for absolute and fixed children" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{ .width = px(400), .height = px(300) };
+    const box_s: Computed = .{ .width = px(200), .height = px(100), .transform = .{ .sx = 0.5, .sy = 0.5 } };
+    const abs_s: Computed = .{ .position = .absolute, .inset = .{ .top = px(5), .right = px(10), .bottom = .auto_, .left = .auto_ }, .width = px(20), .height = px(10) };
+    const fix_s: Computed = .{ .position = .fixed, .inset = .{ .top = .auto_, .right = .auto_, .bottom = px(5), .left = px(10) }, .width = px(20), .height = px(10) };
+    const root = try t.add(&root_s, null);
+    const box = try t.add(&box_s, null);
+    const abs = try t.add(&abs_s, null);
+    const fix = try t.add(&fix_s, null);
+    try t.setChildren(root, &.{box});
+    try t.setChildren(box, &.{ abs, fix });
+    try t.compute(root, .{ 400, 300 });
+    try expectRect(&t, abs, 170, 5, 20, 10);
+    try expectRect(&t, fix, 10, 85, 20, 10);
+}
+
+test "dirty subtree invalidation skips clean sibling subtrees on re-compute" {
+    const Counter = struct {
+        calls: u32 = 0,
+        w: f32 = 50,
+        fn measure(ctx: *anyopaque, known: [2]?f32, _: [2]Avail) Error![2]f32 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.calls += 1;
+            return .{ known[0] orelse self.w, known[1] orelse 20 };
+        }
+    };
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    var clean_c: Counter = .{ .w = 40 };
+    var dirty_c: Counter = .{ .w = 60 };
+    const root_s: Computed = .{ .display = .flex, .width = px(300), .height = px(100) };
+    const box_s: Computed = .{ .display = .flex };
+    const leaf_s: Computed = .{};
+    const leaf_grown: Computed = .{ .min_width = px(120) };
+
+    const root = try t.add(&root_s, null);
+    const clean_branch = try t.add(&box_s, null);
+    const dirty_branch = try t.add(&box_s, null);
+    const clean_leaf = try t.add(&leaf_s, .{ .ctx = &clean_c, .f = Counter.measure });
+    const dirty_leaf = try t.add(&leaf_s, .{ .ctx = &dirty_c, .f = Counter.measure });
+    try t.setChildren(clean_branch, &.{clean_leaf});
+    try t.setChildren(dirty_branch, &.{dirty_leaf});
+    try t.setChildren(root, &.{ clean_branch, dirty_branch });
+
+    try t.compute(root, .{ 300, 100 });
+    const calls_after_first = clean_c.calls;
+    try testing.expect(calls_after_first > 0);
+    try expectRect(&t, dirty_leaf, 0, 0, 60, 100);
+
+    t.setStyle(dirty_leaf, &leaf_grown);
+    t.markDirty(dirty_leaf);
+    try t.compute(root, .{ 300, 100 });
+    try testing.expectEqual(calls_after_first, clean_c.calls);
+    try expectRect(&t, dirty_leaf, 0, 0, 120, 100);
+}
+
+test "nested absolute inside absolute still lays out with has_abs pruning" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{ .width = px(400), .height = px(300) };
+    const outer_s: Computed = .{ .position = .absolute, .inset = .{ .top = px(20), .right = .auto_, .bottom = .auto_, .left = px(30) }, .width = px(200), .height = px(100) };
+    const mid_s: Computed = .{ .width = px(100), .height = px(50) };
+    const inner_s: Computed = .{ .position = .absolute, .inset = .{ .top = .auto_, .right = px(5), .bottom = px(5), .left = .auto_ }, .width = px(20), .height = px(10) };
+
+    const root = try t.add(&root_s, null);
+    const outer = try t.add(&outer_s, null);
+    const mid = try t.add(&mid_s, null);
+    const inner = try t.add(&inner_s, null);
+    const plain = try t.add(&mid_s, null);
+    try t.setChildren(mid, &.{inner});
+    try t.setChildren(outer, &.{mid});
+    try t.setChildren(root, &.{ plain, outer });
+
+    try t.compute(root, .{ 400, 300 });
+    try testing.expect(!t.nodes.items(.has_abs)[plain]);
+    try testing.expect(t.nodes.items(.has_abs)[outer]);
+    try expectRect(&t, outer, 30, 20, 200, 100);
+    // Relative to `outer` (whose origin is 30,20) via containing block `outer` (200x100):
+    try expectRect(&t, inner, 175, 85, 20, 10);
+}

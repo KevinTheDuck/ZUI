@@ -1,5 +1,5 @@
-//! Layouts kept while used in the last two frames, keyed by text, style and options, so a
-//! static screen re-renders without shaping.
+//! Bounded, collision-safe LRU cache of shaped paragraph layouts. Entries stay alive while
+//! used in the last two frames (and never exceed `max_entries` beyond active-frame residents).
 
 const std = @import("std");
 const Fonts = @import("Fonts.zig");
@@ -8,23 +8,135 @@ const Color = @import("core").Color;
 
 const Cache = @This();
 
-entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
+pub const default_max_entries: usize = 4096;
+
+entries: std.HashMapUnmanaged(*Entry, void, EntryContext, std.hash_map.default_max_load_percentage) = .empty,
+max_entries: usize = default_max_entries,
+lru_head: ?*Entry = null,
+lru_tail: ?*Entry = null,
 frame: u64 = 0,
 
+const StoredSpan = struct {
+    len: u32,
+    font: ?Fonts.FontId,
+    size: ?f32,
+    line_height: ?Layout.LineHeight,
+    letter_spacing: ?f32,
+    color: ?Color,
+};
+
 const Entry = struct {
-    layout: *Layout,
+    hash: u64,
+    style: Layout.Style,
+    opts: Layout.Options,
+    key_text: []u8,
+    key_spans: []StoredSpan,
+    layout: Layout = .{},
     used: u64,
+    prev: ?*Entry = null,
+    next: ?*Entry = null,
+};
+
+const LookupKey = struct {
+    hash: u64,
+    style: Layout.Style,
+    opts: Layout.Options,
+    spans: []const Layout.Span,
+};
+
+const EntryContext = struct {
+    pub fn hash(_: @This(), k: *Entry) u64 {
+        return k.hash;
+    }
+
+    pub fn eql(_: @This(), a: *Entry, b: *Entry) bool {
+        if (a == b) return true;
+        if (a.hash != b.hash) return false;
+        if (!styleEql(a.style, b.style) or !optsEql(a.opts, b.opts)) return false;
+        if (a.key_spans.len != b.key_spans.len) return false;
+        if (!std.mem.eql(u8, a.key_text, b.key_text)) return false;
+        for (a.key_spans, b.key_spans) |sa, sb| {
+            if (!storedSpanEql(sa, sb)) return false;
+        }
+        return true;
+    }
+};
+
+const LookupContext = struct {
+    pub fn hash(_: @This(), k: LookupKey) u64 {
+        return k.hash;
+    }
+
+    pub fn eql(_: @This(), k: LookupKey, e: *Entry) bool {
+        if (k.hash != e.hash) return false;
+        if (!styleEql(k.style, e.style) or !optsEql(k.opts, e.opts)) return false;
+        if (e.key_spans.len == 0) {
+            if (k.spans.len != 1) return false;
+            const sp = normalizeSpan(k.spans[0]);
+            if (sp.font != null or sp.size != null or sp.line_height != null or sp.letter_spacing != null or sp.color != null) return false;
+            return std.mem.eql(u8, sp.text, e.key_text);
+        }
+        if (k.spans.len != e.key_spans.len) return false;
+        var pos: usize = 0;
+        for (k.spans, e.key_spans) |raw_sp, stored| {
+            const sp = normalizeSpan(raw_sp);
+            if (sp.text.len != stored.len) return false;
+            if (!std.mem.eql(u8, sp.text, e.key_text[pos..][0..stored.len])) return false;
+            pos += stored.len;
+            if (sp.font != stored.font) return false;
+            if (!optF32Eql(sp.size, stored.size)) return false;
+            if (!optLineHeightEql(sp.line_height, stored.line_height)) return false;
+            if (!optF32Eql(sp.letter_spacing, stored.letter_spacing)) return false;
+            if (!optColorEql(sp.color, stored.color)) return false;
+        }
+        return pos == e.key_text.len;
+    }
 };
 
 pub fn deinit(self: *Cache, gpa: std.mem.Allocator) void {
-    var it = self.entries.valueIterator();
-    while (it.next()) |e| destroy(gpa, e.layout);
+    var cur = self.lru_head;
+    while (cur) |e| {
+        const next = e.next;
+        destroyEntry(gpa, e);
+        cur = next;
+    }
     self.entries.deinit(gpa);
+    self.lru_head = null;
+    self.lru_tail = null;
 }
 
-fn destroy(gpa: std.mem.Allocator, layout: *Layout) void {
-    layout.deinit(gpa);
-    gpa.destroy(layout);
+fn destroyEntry(gpa: std.mem.Allocator, entry: *Entry) void {
+    entry.layout.deinit(gpa);
+    if (entry.key_text.len > 0) gpa.free(entry.key_text);
+    if (entry.key_spans.len > 0) gpa.free(entry.key_spans);
+    gpa.destroy(entry);
+}
+
+fn linkFront(self: *Cache, e: *Entry) void {
+    e.prev = null;
+    e.next = self.lru_head;
+    if (self.lru_head) |h| h.prev = e else self.lru_tail = e;
+    self.lru_head = e;
+}
+
+fn unlink(self: *Cache, e: *Entry) void {
+    if (e.prev) |p| p.next = e.next else self.lru_head = e.next;
+    if (e.next) |n| n.prev = e.prev else self.lru_tail = e.prev;
+    e.prev = null;
+    e.next = null;
+}
+
+fn touch(self: *Cache, e: *Entry) void {
+    e.used = self.frame;
+    if (self.lru_head == e) return;
+    self.unlink(e);
+    self.linkFront(e);
+}
+
+fn evictEntry(self: *Cache, gpa: std.mem.Allocator, e: *Entry) void {
+    _ = self.entries.remove(e);
+    self.unlink(e);
+    destroyEntry(gpa, e);
 }
 
 /// The layout of `text`, built on a miss. Valid until the second `endFrame` without using it.
@@ -34,29 +146,179 @@ pub fn get(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, text: []const u8
 
 /// The layout of a paragraph of spans, as `get`.
 pub fn getSpans(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, spans: []const Layout.Span, style: Layout.Style, opts: Layout.Options) !*const Layout {
+    const norm_style = normalizeStyle(style);
+    const norm_opts = normalizeOpts(opts);
+    const key: LookupKey = .{
+        .hash = hashKey(norm_style, norm_opts, spans),
+        .style = norm_style,
+        .opts = norm_opts,
+        .spans = spans,
+    };
+    if (self.entries.getKeyAdapted(key, LookupContext{})) |entry| {
+        self.touch(entry);
+        return &entry.layout;
+    }
+
+    var total_text: usize = 0;
+    var simple_single = spans.len == 1;
+    for (spans) |raw_sp| {
+        total_text += raw_sp.text.len;
+        if (simple_single) {
+            if (raw_sp.font != null or raw_sp.size != null or raw_sp.line_height != null or raw_sp.letter_spacing != null or raw_sp.color != null) {
+                simple_single = false;
+            }
+        }
+    }
+
+    const entry = try gpa.create(Entry);
+    errdefer gpa.destroy(entry);
+    entry.* = .{
+        .hash = key.hash,
+        .style = norm_style,
+        .opts = norm_opts,
+        .key_text = &.{},
+        .key_spans = &.{},
+        .used = self.frame,
+    };
+    errdefer if (entry.key_text.len > 0) gpa.free(entry.key_text);
+    errdefer if (entry.key_spans.len > 0) gpa.free(entry.key_spans);
+
+    if (total_text > 0) {
+        entry.key_text = try gpa.alloc(u8, total_text);
+        var pos: usize = 0;
+        for (spans) |sp| {
+            @memcpy(entry.key_text[pos..][0..sp.text.len], sp.text);
+            pos += sp.text.len;
+        }
+    }
+    if (!simple_single and spans.len > 0) {
+        entry.key_spans = try gpa.alloc(StoredSpan, spans.len);
+        for (spans, entry.key_spans) |raw_sp, *out| {
+            const sp = normalizeSpan(raw_sp);
+            out.* = .{
+                .len = @intCast(sp.text.len),
+                .font = sp.font,
+                .size = sp.size,
+                .line_height = sp.line_height,
+                .letter_spacing = sp.letter_spacing,
+                .color = sp.color,
+            };
+        }
+    }
+
+    errdefer entry.layout.deinit(gpa);
+    try entry.layout.buildSpans(gpa, fonts, spans, norm_style, norm_opts);
+    try self.entries.put(gpa, entry, {});
+    self.linkFront(entry);
+
+    // Respect `max_entries` without invalidating layouts already borrowed by the active frame.
+    while (self.entries.count() > self.max_entries) {
+        const victim = self.lru_tail orelse break;
+        if (victim.used >= self.frame) break;
+        self.evictEntry(gpa, victim);
+    }
+    return &entry.layout;
+}
+
+fn normF32(v: f32) f32 {
+    return if (v == 0) 0 else v;
+}
+
+fn normalizeLineHeight(lh: Layout.LineHeight) Layout.LineHeight {
+    return switch (lh) {
+        .normal => .normal,
+        .px => |v| .{ .px = normF32(v) },
+        .factor => |v| .{ .factor = normF32(v) },
+    };
+}
+
+fn normalizeColor(c: Color) Color {
+    return .{ .r = normF32(c.r), .g = normF32(c.g), .b = normF32(c.b), .a = normF32(c.a) };
+}
+
+fn normalizeStyle(s: Layout.Style) Layout.Style {
+    return .{
+        .font = s.font,
+        .size = normF32(s.size),
+        .line_height = normalizeLineHeight(s.line_height),
+        .letter_spacing = normF32(s.letter_spacing),
+        .white_space = s.white_space,
+    };
+}
+
+fn normalizeOpts(o: Layout.Options) Layout.Options {
+    return .{
+        .width = if (o.width) |w| normF32(w) else null,
+        .max_lines = o.max_lines,
+        .ellipsis = o.ellipsis,
+        .scale = normF32(o.scale),
+    };
+}
+
+fn normalizeSpan(sp: Layout.Span) Layout.Span {
+    return .{
+        .text = sp.text,
+        .font = sp.font,
+        .size = if (sp.size) |s| normF32(s) else null,
+        .line_height = if (sp.line_height) |lh| normalizeLineHeight(lh) else null,
+        .letter_spacing = if (sp.letter_spacing) |ls| normF32(ls) else null,
+        .color = if (sp.color) |c| normalizeColor(c) else null,
+    };
+}
+
+fn optF32Eql(a: ?f32, b: ?f32) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return a.? == b.?;
+}
+
+fn lineHeightEql(a: Layout.LineHeight, b: Layout.LineHeight) bool {
+    if (@backingInt(a) != @backingInt(b)) return false;
+    return switch (a) {
+        .normal => true,
+        .px => |v| v == b.px,
+        .factor => |v| v == b.factor,
+    };
+}
+
+fn optLineHeightEql(a: ?Layout.LineHeight, b: ?Layout.LineHeight) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return lineHeightEql(a.?, b.?);
+}
+
+fn optColorEql(a: ?Color, b: ?Color) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return a.?.r == b.?.r and a.?.g == b.?.g and a.?.b == b.?.b and a.?.a == b.?.a;
+}
+
+fn styleEql(a: Layout.Style, b: Layout.Style) bool {
+    return a.font == b.font and a.size == b.size and a.letter_spacing == b.letter_spacing and
+        a.white_space == b.white_space and lineHeightEql(a.line_height, b.line_height);
+}
+
+fn optsEql(a: Layout.Options, b: Layout.Options) bool {
+    return optF32Eql(a.width, b.width) and a.max_lines == b.max_lines and a.ellipsis == b.ellipsis and a.scale == b.scale;
+}
+
+fn storedSpanEql(a: StoredSpan, b: StoredSpan) bool {
+    return a.len == b.len and a.font == b.font and optF32Eql(a.size, b.size) and
+        optLineHeightEql(a.line_height, b.line_height) and optF32Eql(a.letter_spacing, b.letter_spacing) and
+        optColorEql(a.color, b.color);
+}
+
+fn hashKey(style: Layout.Style, opts: Layout.Options, spans: []const Layout.Span) u64 {
     var h = std.hash.Wyhash.init(0x7e47);
     hashStyle(&h, style.font, style.size, style.line_height, style.letter_spacing);
     h.update(std.mem.asBytes(&[_]f32{ opts.width orelse -1, opts.scale }));
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(style.white_space), opts.max_lines, @intFromBool(opts.ellipsis), @intCast(spans.len) }));
-    for (spans) |sp| {
+    for (spans) |raw_sp| {
+        const sp = normalizeSpan(raw_sp);
         h.update(std.mem.asBytes(&@as(u64, sp.text.len)));
         h.update(sp.text);
         hashStyle(&h, sp.font orelse style.font, sp.size orelse style.size, sp.line_height orelse style.line_height, sp.letter_spacing orelse style.letter_spacing);
         const c = sp.color orelse Color{ .r = -1, .g = -1, .b = -1, .a = -1 };
         h.update(std.mem.asBytes(&[_]f32{ c.r, c.g, c.b, c.a }));
     }
-    const gop = try self.entries.getOrPut(gpa, h.final());
-    if (gop.found_existing) {
-        gop.value_ptr.used = self.frame;
-        return gop.value_ptr.layout;
-    }
-    errdefer self.entries.removeByPtr(gop.key_ptr);
-    const layout = try gpa.create(Layout);
-    layout.* = .{};
-    errdefer destroy(gpa, layout);
-    try layout.buildSpans(gpa, fonts, spans, style, opts);
-    gop.value_ptr.* = .{ .layout = layout, .used = self.frame };
-    return layout;
+    return h.final();
 }
 
 fn hashStyle(h: *std.hash.Wyhash, font: Fonts.FontId, size: f32, line_height: Layout.LineHeight, letter_spacing: f32) void {
@@ -68,14 +330,16 @@ fn hashStyle(h: *std.hash.Wyhash, font: Fonts.FontId, size: f32, line_height: La
     h.update(std.mem.asBytes(&[_]f32{ @floatFromInt(@backingInt(font)), size, lh[0], lh[1], letter_spacing }));
 }
 
-/// Drops layouts not used this frame or the last.
+/// Drops layouts not used this frame or the last, and trims excess entries above `max_entries`.
 pub fn endFrame(self: *Cache, gpa: std.mem.Allocator) void {
-    var it = self.entries.iterator();
-    while (it.next()) |e| {
-        if (e.value_ptr.used + 1 < self.frame) {
-            destroy(gpa, e.value_ptr.layout);
-            self.entries.removeByPtr(e.key_ptr);
-        }
+    while (self.lru_tail) |tail| {
+        if (tail.used + 1 >= self.frame) break;
+        self.evictEntry(gpa, tail);
+    }
+    while (self.entries.count() > self.max_entries) {
+        const tail = self.lru_tail orelse break;
+        if (tail.used >= self.frame) break;
+        self.evictEntry(gpa, tail);
     }
     self.frame += 1;
 }
@@ -94,4 +358,67 @@ test "layouts survive one unused frame and then go" {
     try std.testing.expectEqual(@as(u32, 1), cache.entries.count());
     cache.endFrame(gpa);
     try std.testing.expectEqual(@as(u32, 0), cache.entries.count());
+}
+
+test "different texts, styles, or options never collide and key equality is enforced" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{};
+    defer cache.deinit(gpa);
+
+    const a = try cache.get(gpa, &fonts, "hello world", .{ .font = font, .white_space = .normal }, .{});
+    const b = try cache.get(gpa, &fonts, "hello  world", .{ .font = font, .white_space = .normal }, .{});
+    try std.testing.expect(a != b);
+
+    // Even if two entries shared the exact same 64-bit hash, LookupContext.eql rejects mismatches.
+    const head = cache.lru_head.?;
+    const fake_match: LookupKey = .{
+        .hash = head.hash,
+        .style = head.style,
+        .opts = head.opts,
+        .spans = &.{.{ .text = "different text" }},
+    };
+    try std.testing.expect(!(LookupContext{}).eql(fake_match, head));
+
+    // Span-level overrides produce distinct entries vs concatenated single span.
+    const s1 = try cache.getSpans(gpa, &fonts, &.{ .{ .text = "ab" }, .{ .text = "cd", .color = .white } }, .{ .font = font }, .{});
+    const s2 = try cache.getSpans(gpa, &fonts, &.{ .{ .text = "ab" }, .{ .text = "cd", .color = .black } }, .{ .font = font }, .{});
+    try std.testing.expect(s1 != s2);
+    try std.testing.expectEqual(s1, try cache.getSpans(gpa, &fonts, &.{ .{ .text = "ab" }, .{ .text = "cd", .color = .white } }, .{ .font = font }, .{}));
+}
+
+test "cache enforces max_entries via LRU eviction without evicting active-frame entries" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{ .max_entries = 2 };
+    defer cache.deinit(gpa);
+
+    _ = try cache.get(gpa, &fonts, "one", .{ .font = font }, .{});
+    _ = try cache.get(gpa, &fonts, "two", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+
+    // Touch "one" so "two" becomes the LRU tail, then add "three" -> evicts "two".
+    const one = try cache.get(gpa, &fonts, "one", .{ .font = font }, .{});
+    const three = try cache.get(gpa, &fonts, "three", .{ .font = font }, .{});
+    try std.testing.expect(one != three);
+    try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
+
+    // Adding another entry within the same active frame must not evict "one" or "three" (both used == frame).
+    const four = try cache.get(gpa, &fonts, "four", .{ .font = font }, .{});
+    try std.testing.expectEqual(@as(u32, 3), cache.entries.count());
+    try std.testing.expectEqualStrings("one", one.text.items);
+    try std.testing.expectEqualStrings("four", four.text.items);
+
+    cache.endFrame(gpa);
+    // All 3 remain live immediately after Frame 1 because `Frame` holds their pointers until Frame 2.
+    try std.testing.expectEqual(@as(u32, 3), cache.entries.count());
+
+    // In Frame 2, touching "one" and calling endFrame trims down to `max_entries` (evicting "three").
+    _ = try cache.get(gpa, &fonts, "one", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
 }

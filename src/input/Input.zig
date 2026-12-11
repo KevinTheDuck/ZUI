@@ -31,6 +31,8 @@ active: std.ArrayList(u64) = .empty,
 pressed: ?ev.MouseButton = null,
 focused: Element.Key = .none,
 focus_visible: bool = false,
+/// Incremented whenever hovered, active, focused, or focus_visible changes.
+states_version: u64 = 0,
 pending: [Keymap.max_keys]Keystroke = undefined,
 pending_len: u8 = 0,
 /// What the pending keys do on their own, if the sequence goes no further.
@@ -129,6 +131,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         .mouse_left => {
             self.pointer = null;
             if (self.held != null) _ = self.glideHeld(frame, now_ms);
+            if (self.hovered.items.len > 0) self.states_version +%= 1;
             fx.redraw = self.hovered.items.len > 0;
             self.hovered.clearRetainingCapacity();
         },
@@ -139,6 +142,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 return fx;
             };
             _ = try self.rehover(frame);
+            if (!std.mem.eql(u64, self.active.items, self.hovered.items)) self.states_version +%= 1;
             try self.active.resize(self.gpa, self.hovered.items.len);
             @memcpy(self.active.items, self.hovered.items);
             self.pressed = b.button;
@@ -178,6 +182,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     }
                 }
             }
+            if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
         },
@@ -195,6 +200,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .focus_lost => {
             fx.redraw = self.active.items.len > 0 or self.pending_len > 0;
+            if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
             self.release(frame);
@@ -238,11 +244,13 @@ pub fn pendingKeys(self: *const Input) []const Keystroke {
 }
 
 pub fn focus(self: *Input, name: Element.Key) void {
+    if (self.focused != name) self.states_version +%= 1;
     self.focused = name;
     self.reveal = true;
 }
 
 pub fn blur(self: *Input) void {
+    if (self.focused != .none or self.focus_visible) self.states_version +%= 1;
     self.focused = .none;
     self.focus_visible = false;
 }
@@ -253,7 +261,7 @@ pub fn dispatch(self: *const Input, frame: *const Frame, action: element.Action)
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (el.disabled) continue;
-        for (el.actions) |h| if (h.id == action.id) {
+        for (el.eventsOf().actions) |h| if (h.id == action.id) {
             h.call(action);
             return true;
         };
@@ -281,7 +289,7 @@ fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anyt
         n -= 1;
         const h = frame.hits.items[path[n]];
         if (h.el.disabled) continue;
-        const handler = @field(h.el, field) orelse continue;
+        const handler = @field(h.el.eventsOf(), field) orelse continue;
         if (@TypeOf(e) == *element.MouseEvent) {
             const p = h.local(e.x, e.y);
             e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
@@ -299,7 +307,7 @@ fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: *eleme
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const h = frame.hits.items[i];
         if (h.el.disabled) continue;
-        if (@field(h.el, field)) |handler| {
+        if (@field(h.el.eventsOf(), field)) |handler| {
             const p = h.local(e.x, e.y);
             e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
             handler.call(e);
@@ -320,6 +328,7 @@ fn rehover(self: *Input, frame: *const Frame) Error!bool {
         }
     };
     const changed = !std.mem.eql(u64, self.scratch.items, self.hovered.items);
+    if (changed) self.states_version +%= 1;
     std.mem.swap(std.ArrayList(u64), &self.scratch, &self.hovered);
     return changed;
 }
@@ -342,6 +351,7 @@ fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (el.focus != .none and !el.disabled) {
+            if (self.focused != el.focus or self.focus_visible) self.states_version +%= 1;
             self.focused = el.focus;
             self.focus_visible = false;
             return;
@@ -382,7 +392,7 @@ fn scrollFrom(self: *const Input, frame: *Frame, start: u32, d: [2]f32, kind: el
     var i = start;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
-        if (!Frame.isScroller(&el.computed)) continue;
+        if (!Frame.isScroller(el.computed)) continue;
         const dx = if (userScrolls(el.computed.overflow_x)) d[0] else 0;
         const dy = if (userScrolls(el.computed.overflow_y)) d[1] else 0;
         if (self.scrollBy(frame.scrollOf(el), .{ dx, dy }, kind, now_ms)) return true;
@@ -411,7 +421,7 @@ fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
     var i = frame.hitTest(x, y) orelse return false;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const h = frame.hits.items[i];
-        if (!Frame.isScroller(&h.el.computed)) continue;
+        if (!Frame.isScroller(h.el.computed)) continue;
         if (self.pressScrollbar(barsOf(frame, h.el.gid).?, h.el.gid, x, y, frame.scale, now_ms)) return true;
     }
     return false;
@@ -433,7 +443,7 @@ const Bars = struct {
 };
 
 fn barsOf(frame: *Frame, gid: u64) ?Bars {
-    if (gid == viewport_gid) return .{ .s = &frame.viewport, .b = frame.viewportBounds(), .e = .{}, .sb = Frame.viewport_scrollbar };
+    if (gid == viewport_gid) return .{ .s = &frame.viewport, .b = frame.viewportBounds(), .e = .{}, .sb = frame.viewport_scrollbar };
     for (frame.hits.items) |h| if (h.el.gid == gid)
         return .{ .s = frame.scrollOf(h.el), .b = h.bounds, .e = edges(h.el), .sb = h.el.computed.scrollbar };
     return null;
@@ -597,7 +607,7 @@ fn pageOf(frame: *Frame, start: u32) f32 {
     var i = start;
     while (i < frame.hits.items.len) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
-        if (Frame.isScroller(&el.computed) and frame.scrollOf(el).max[1] > 0) return @max(1, frame.scrollOf(el).client[1] * element.Scroll.page_fraction);
+        if (Frame.isScroller(el.computed) and frame.scrollOf(el).max[1] > 0) return @max(1, frame.scrollOf(el).client[1] * element.Scroll.page_fraction);
     }
     if (frame.viewport.max[1] > 0) return @max(1, frame.viewport.client[1] * element.Scroll.page_fraction);
     return 0;
@@ -612,7 +622,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (el.disabled) continue;
-        if (el.on_key_down) |h| {
+        if (el.eventsOf().on_key_down) |h| {
             h.call(&ke);
             ran = true;
             if (!ke.propagate) return true;
@@ -623,7 +633,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     var n: usize = 0;
     i = target;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
-        if (frame.hits.items[i].el.key_context) |name| if (n < buf.len) {
+        if (frame.hits.items[i].el.eventsOf().key_context) |name| if (n < buf.len) {
             buf[n] = name;
             n += 1;
         };
@@ -702,6 +712,7 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
         }
     }
     if (best orelse first) |el| {
+        if (self.focused != el.focus or !self.focus_visible) self.states_version +%= 1;
         self.focused = el.focus;
         self.focus_visible = true;
         _ = frame.scrollIntoView(if (best != null) best_i else first_i, .center_if_needed, null, 0);
@@ -723,6 +734,19 @@ const testing = std.testing;
 const scene = @import("scene");
 const text = @import("text");
 const ui = element.ui;
+
+const null_test_atlas: scene.Atlas = .{ .ptr = undefined, .vtable = &.{
+    .get = struct {
+        fn f(_: *anyopaque, k: scene.Atlas.Key) ?scene.Atlas.Tile {
+            return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 0, 0 }, .origin = .{ 0, 0 } };
+        }
+    }.f,
+    .insert = struct {
+        fn f(_: *anyopaque, k: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+            return .{ .kind = k.kind, .texture = 0, .uv = @splat(0), .size = .{ 0, 0 }, .origin = .{ 0, 0 } };
+        }
+    }.f,
+} };
 const Scroll = element.Scroll;
 
 const Save = struct {};
@@ -775,14 +799,14 @@ const Harness = struct {
     fn render(h: *Harness, input: *Input) !void {
         _ = h.arena.reset(.retain_capacity);
         var b: ui.Build = .{ .arena = h.arena.allocator() };
-        const a = ui.div(&b, .{ .class = &.{pill}, .focus = .of("a"), .on_click = .of(&h.probe, Probe.click) });
+        const a = ui.div(&b, .{ .class = &.{&pill}, .focus = .of("a"), .on_click = .of(&h.probe, Probe.click) });
         const root = ui.div(&b, .{
             .style = .{ .display = .flex, .padding = .all(.px(10)), .gap = .px(10) },
             .key_context = "App",
             .actions = &.{ .of(Save, &h.probe, Probe.saveApp), .of(Hint, &h.probe, Probe.hint), .of(Top, &h.probe, Probe.top) },
         })
             .child(a)
-            .child(ui.div(&b, .{ .class = &.{pill}, .focus = .of("b"), .key_context = "Panel", .actions = &.{.of(Save, &h.probe, Probe.savePanel)} }))
+            .child(ui.div(&b, .{ .class = &.{&pill}, .focus = .of("b"), .key_context = "Panel", .actions = &.{.of(Save, &h.probe, Probe.savePanel)} }))
             .child(ui.div(&b, .{ .style = .{ .position = .absolute, .inset = .{ .left = .px(60), .top = .zero }, .width = .px(50), .height = .px(60), .pointer_events = false } }));
         try testing.expect(!b.failed);
         const env: Frame.Env = .{
@@ -797,7 +821,7 @@ const Harness = struct {
         };
         try h.frame.layoutTree(root, &env);
         h.sc.clear();
-        try h.frame.paint(root, &env, &h.sc, undefined);
+        try h.frame.paint(root, &env, &h.sc, null_test_atlas);
         h.a = a;
     }
 
@@ -936,7 +960,7 @@ const Scroller = struct {
         };
         try h.frame.layoutTree(root, &env);
         h.sc.clear();
-        try h.frame.paint(root, &env, &h.sc, undefined);
+        try h.frame.paint(root, &env, &h.sc, null_test_atlas);
     }
 
     fn deinit(h: *Scroller) void {
@@ -1109,7 +1133,7 @@ test "a held arrow or track scrolls on after 250 ms, while the pointer stays on 
     h.now_ms = 1500;
     try h.render(&input);
     try testing.expect(v.glide == null);
-    const bar = v.bar(1, h.frame.viewportBounds(), .{}, Frame.viewport_scrollbar).?;
+    const bar = v.bar(1, h.frame.viewportBounds(), .{}, h.frame.viewport_scrollbar).?;
     try testing.expectApproxEqAbs(@as(f32, 250), bar.thumb.y + bar.thumb.h, 1);
     _ = try input.handle(&h.frame, button(false, 392, 250), 1500);
 }
@@ -1265,7 +1289,7 @@ test "window regions: drag around interactive boxes, buttons act on click" {
         .states = input.states(),
     };
     try frame.layoutTree(root, &env);
-    try frame.paint(root, &env, &sc, undefined);
+    try frame.paint(root, &env, &sc, null_test_atlas);
 
     try testing.expectEqual(Element.WindowRegion.drag, frame.windowRegion(10, 10));
     try testing.expectEqual(Element.WindowRegion.drag, frame.windowRegion(300, 10));

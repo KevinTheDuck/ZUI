@@ -98,9 +98,13 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, atlas: 
             },
         }
     }
-    const has_border = c.border_color.a > 0 and (border.top > 0 or border.right > 0 or border.bottom > 0 or border.left > 0);
+    const has_border =
+        (border.top > 0 and c.border_color.top.a > 0) or
+        (border.right > 0 and c.border_color.right.a > 0) or
+        (border.bottom > 0 and c.border_color.bottom.a > 0) or
+        (border.left > 0 and c.border_color.left.a > 0);
     if (has_border) {
-        pending.border_color = c.border_color;
+        pending.border_colors = .{ c.border_color.top, c.border_color.right, c.border_color.bottom, c.border_color.left };
         pending.border_widths = border;
     }
     if (filled or has_border) try sc.addQuad(gpa, b, pending);

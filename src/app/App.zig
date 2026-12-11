@@ -19,7 +19,7 @@ const text = @import("text");
 const style = @import("style");
 const element = @import("element");
 const input = @import("input");
-const bundled_fonts = @import("bundled_fonts");
+const Window = @import("Window.zig");
 const ui = element.ui;
 const Element = element.Element;
 
@@ -30,18 +30,24 @@ graph: reactive.Graph,
 views: core.SlotMap(*ViewNode) = .empty,
 fonts: text.Fonts,
 texts: text.Cache = .{},
-/// For text none of whose `font` families is registered: the bundled Outfit.
+/// Default family when `Style.font` matches no registered or system family.
 default_family: text.Fonts.FamilyId,
 keymap: input.Keymap,
 theme: *const style.Theme,
+/// Counts `setTheme` calls: a theme rewritten in place keeps its pointer.
+theme_version: u64 = 0,
+/// The window currently running handlers, ticks, or rendering.
+active_window: ?*Window = null,
 /// A view changed or the theme did: windows draw a new frame.
 frame_requested: bool = true,
+/// Incremented whenever any view is created, marked dirty, re-rendered, or released.
+views_version: u64 = 0,
 /// The window's size in logical pixels, for views that change with it beyond what `@media`
 /// rules do.
 size: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
 /// Whether the window is maximized, for a title bar that draws its own restore button.
 maximized: reactive.Signal(bool) = .init(false),
-globals: std.AutoArrayHashMapUnmanaged(u64, Owned) = .empty,
+globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
 watchers: core.SlotMap(Owned) = .empty,
 
 /// Something the app made and frees: a store or a watcher.
@@ -52,8 +58,14 @@ const Owned = struct {
 
 pub const Error = error{OutOfMemory} || text.Fonts.Error;
 
+pub const DefaultFont = union(enum) {
+    system,
+    bytes: struct { name: []const u8 = "Default", data: []const u8 },
+};
+
 pub const Options = struct {
     theme: *const style.Theme = &empty_theme,
+    default_font: DefaultFont = .system,
 };
 
 const empty_theme: style.Theme = .{};
@@ -64,12 +76,15 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
     errdefer gpa.destroy(app);
     var fonts = try text.Fonts.init(gpa);
     errdefer fonts.deinit();
-    const outfit = try fonts.addFamily("Outfit", bundled_fonts.outfit);
+    const default_family = switch (opts.default_font) {
+        .system => try fonts.addSystemDefault() orelse return error.FontLoad,
+        .bytes => |b| try fonts.addFamily(b.name, b.data),
+    };
     app.* = .{
         .gpa = gpa,
         .graph = .init(gpa),
         .fonts = fonts,
-        .default_family = outfit,
+        .default_family = default_family,
         .keymap = .init(gpa),
         .theme = opts.theme,
     };
@@ -95,27 +110,49 @@ pub fn destroy(app: *App) void {
 
 pub fn setTheme(app: *App, theme: *const style.Theme) void {
     app.theme = theme;
+    app.theme_version +%= 1;
     app.frame_requested = true;
 }
 
 /// Asks every window for a new frame.
 pub fn requestFrame(app: *App) void {
     app.frame_requested = true;
+    app.views_version +%= 1;
+}
+
+fn typeId(comptime T: type) usize {
+    const Tag = struct {
+        var id: u8 = 0;
+        comptime {
+            _ = T;
+        }
+    };
+    return @intFromPtr(&Tag.id);
+}
+
+fn GlobalError(comptime T: type) type {
+    if (!@hasDecl(T, "init")) return error{OutOfMemory};
+    const RT = @typeInfo(@TypeOf(T.init)).@"fn".return_type.?;
+    return switch (@typeInfo(RT)) {
+        .error_union => |eu| error{OutOfMemory} || eu.error_set,
+        else => error{OutOfMemory},
+    };
 }
 
 /// The app's one `T`, made on first use from `T.init(app)` if it has one (which may fail),
 /// else from its field defaults. It lives as long as the app, and its `Signal` and `Derived`
 /// fields are released with it, after its `deinit(self, app)` if it has one.
-pub fn global(app: *App, comptime T: type) error{OutOfMemory}!*T {
-    const key = comptime std.hash.Wyhash.hash(0, @typeName(T));
+pub fn global(app: *App, comptime T: type) GlobalError(T)!*T {
+    const key = typeId(T);
     if (app.globals.get(key)) |g| return @ptrCast(@alignCast(g.ptr));
+    try app.globals.ensureUnusedCapacity(app.gpa, 1);
     const ptr = try app.gpa.create(T);
     errdefer app.gpa.destroy(ptr);
     ptr.* = if (@hasDecl(T, "init")) switch (@typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?)) {
         .error_union => try T.init(app),
         else => T.init(app),
     } else .{};
-    try app.globals.put(app.gpa, key, .{ .ptr = ptr, .destroy = destroyer(T) });
+    app.globals.putAssumeCapacity(key, .{ .ptr = ptr, .destroy = destroyer(T) });
     return ptr;
 }
 
@@ -208,6 +245,7 @@ pub fn View(comptime T: type) type {
             if (!reactive.same(@TypeOf(props), v.props, props)) {
                 v.props = props;
                 n.dirty = true;
+                cx.app.views_version +%= 1;
             }
             return self.element(cx);
         }
@@ -217,8 +255,95 @@ pub fn View(comptime T: type) type {
             const n = app.views.get(self.id) orelse return;
             n.*.dirty = true;
             app.frame_requested = true;
+            app.views_version +%= 1;
         }
     };
+}
+
+/// What UI event and action handlers receive: access to `app`, reactive `graph`, the
+/// dispatching `window` (when present), and helpers to notify the owning view or change focus.
+pub const EventCx = struct {
+    app: *App,
+    graph: *reactive.Graph,
+    window: ?*Window,
+    view: core.Id,
+
+    pub fn notify(self: *const EventCx) void {
+        if (self.app.views.get(self.view)) |n| {
+            n.*.dirty = true;
+            self.app.frame_requested = true;
+            self.app.views_version +%= 1;
+        }
+    }
+
+    pub fn focus(self: *const EventCx, key: Element.Key) void {
+        if (self.window) |w| {
+            w.input.focus(key);
+            w.dirty = true;
+        }
+    }
+
+    pub fn blur(self: *const EventCx) void {
+        self.focus(.none);
+    }
+
+    pub fn reveal(self: *const EventCx) void {
+        if (self.window) |w| {
+            w.input.reveal = true;
+            w.dirty = true;
+        }
+    }
+
+    pub fn revealFocus(self: *const EventCx, key: Element.Key) void {
+        if (self.window) |w| {
+            w.input.focus(key);
+            w.input.reveal = true;
+            w.dirty = true;
+        }
+    }
+};
+
+const OnKind = enum { click_cx, mouse_cx, mouse_raw, key_cx, key_raw, action_cx, action_raw };
+
+fn OnSpec(comptime f: anytype, comptime Args: type) type {
+    const fn_info = @typeInfo(@TypeOf(f)).@"fn";
+    const pt = fn_info.param_types;
+    const args_len = @typeInfo(Args).@"struct".field_names.len;
+    if (pt.len < 2 + args_len) @compileError("RenderCx.on handler has too few parameters: " ++ @typeName(@TypeOf(f)));
+    const has_cx = pt[1].? == *EventCx;
+    const ev_idx: usize = if (has_cx) 2 else 1;
+    if (has_cx and pt.len == 2 + args_len) {
+        return struct {
+            const kind: OnKind = .click_cx;
+            const Out = element.Handler(element.MouseEvent);
+        };
+    }
+    if (pt.len != ev_idx + 1 + args_len) @compileError("RenderCx.on handler signature mismatch: " ++ @typeName(@TypeOf(f)));
+    const P = pt[ev_idx].?;
+    const pi = switch (@typeInfo(P)) {
+        .pointer => |p| p,
+        else => @compileError("RenderCx.on expected event/action pointer parameter, got " ++ @typeName(P)),
+    };
+    if (!pi.attrs.@"const" and pi.child == element.MouseEvent) {
+        return struct {
+            const kind: OnKind = if (has_cx) .mouse_cx else .mouse_raw;
+            const Out = element.Handler(element.MouseEvent);
+        };
+    }
+    if (!pi.attrs.@"const" and pi.child == element.KeyEvent) {
+        return struct {
+            const kind: OnKind = if (has_cx) .key_cx else .key_raw;
+            const Out = element.Handler(element.KeyEvent);
+        };
+    }
+    if (pi.attrs.@"const" and pi.size == .one) {
+        return struct {
+            const kind: OnKind = if (has_cx) .action_cx else .action_raw;
+            const ActionT = pi.child;
+            const Out = element.ActionHandler;
+        };
+    }
+    @compileError("unsupported RenderCx.on parameter type: " ++ @typeName(P));
 }
 
 /// What `render` gets: the app, its graph (so signals read here are recorded) and the view's
@@ -228,7 +353,129 @@ pub const RenderCx = struct {
     graph: *reactive.Graph,
     build: *ui.Build,
     view: core.Id,
+
+    /// Unified event/action binder (`cx.on(self, onClick, .{arg})`). Supports methods taking
+    /// `(self, *EventCx, ...)` (for clicks, mouse/key events, or `*const ActionT`) as well as
+    /// handlers without `*EventCx`.
+    pub fn on(cx: *RenderCx, ptr: anytype, comptime f: anytype, args: anytype) OnSpec(f, @TypeOf(args)).Out {
+        const Spec = OnSpec(f, @TypeOf(args));
+        const Args = @TypeOf(args);
+        const Bound = struct {
+            ptr: @TypeOf(ptr),
+            app: *App,
+            view: core.Id,
+            args: Args,
+
+            fn callMouse(ctx: *anyopaque, e: *element.MouseEvent) void {
+                const self: *const @This() = @ptrCast(@alignCast(ctx));
+                switch (Spec.kind) {
+                    .click_cx => {
+                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
+                        @call(.auto, f, .{ self.ptr, &evcx } ++ self.args);
+                    },
+                    .mouse_cx => {
+                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
+                        @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args);
+                    },
+                    .mouse_raw => @call(.auto, f, .{ self.ptr, e } ++ self.args),
+                    else => unreachable,
+                }
+            }
+
+            fn callKey(ctx: *anyopaque, e: *element.KeyEvent) void {
+                const self: *const @This() = @ptrCast(@alignCast(ctx));
+                switch (Spec.kind) {
+                    .key_cx => {
+                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
+                        @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args);
+                    },
+                    .key_raw => @call(.auto, f, .{ self.ptr, e } ++ self.args),
+                    else => unreachable,
+                }
+            }
+
+            fn callAction(ctx: *anyopaque, data: *const anyopaque) void {
+                const self: *const @This() = @ptrCast(@alignCast(ctx));
+                const payload: *const Spec.ActionT = @ptrCast(@alignCast(data));
+                switch (Spec.kind) {
+                    .action_cx => {
+                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
+                        @call(.auto, f, .{ self.ptr, &evcx, payload } ++ self.args);
+                    },
+                    .action_raw => @call(.auto, f, .{ self.ptr, payload } ++ self.args),
+                    else => unreachable,
+                }
+            }
+
+            fn ignoreMouse(_: *anyopaque, _: *element.MouseEvent) void {}
+            fn ignoreKey(_: *anyopaque, _: *element.KeyEvent) void {}
+            fn ignoreAction(_: *anyopaque, _: *const anyopaque) void {}
+        };
+
+        const bound = cx.build.arena.create(Bound) catch {
+            cx.build.failed = true;
+            return switch (Spec.kind) {
+                .click_cx, .mouse_cx, .mouse_raw => .{ .ctx = undefined, .f = Bound.ignoreMouse },
+                .key_cx, .key_raw => .{ .ctx = undefined, .f = Bound.ignoreKey },
+                .action_cx, .action_raw => .{ .id = .of(Spec.ActionT), .ctx = undefined, .f = Bound.ignoreAction },
+            };
+        };
+        bound.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
+        return switch (Spec.kind) {
+            .click_cx, .mouse_cx, .mouse_raw => .{ .ctx = bound, .f = Bound.callMouse },
+            .key_cx, .key_raw => .{ .ctx = bound, .f = Bound.callKey },
+            .action_cx, .action_raw => .{ .id = .of(Spec.ActionT), .ctx = bound, .f = Bound.callAction },
+        };
+    }
+
+    /// Keyed child view mounting scoped to this parent view's renders: creates `T` on first
+    /// render, reuses and updates `.props` when reused with the same `(key, T)`, and releases
+    /// children absent from a subsequent render automatically.
+    pub fn mount(cx: *RenderCx, key: Element.Key, comptime T: type, value: T) *Element {
+        const parent = (cx.app.views.get(cx.view) orelse {
+            cx.build.failed = true;
+            return @constCast(ui.none);
+        }).*;
+        const mk: MountedKey = .{ .key = key, .type_id = typeId(T) };
+        if (parent.mounted.getPtr(mk)) |entry| {
+            if (cx.app.views.get(entry.id)) |child_ptr| {
+                entry.gen = parent.mount_gen;
+                const child_node = child_ptr.*;
+                if (@hasField(T, "props")) {
+                    const v: *T = @ptrCast(@alignCast(child_node.ptr));
+                    if (!reactive.same(@FieldType(T, "props"), v.props, value.props)) {
+                        v.props = value.props;
+                        child_node.dirty = true;
+                        cx.app.views_version +%= 1;
+                    }
+                }
+                return ui.viewElement(cx, key, @backingInt(entry.id));
+            }
+            _ = parent.mounted.remove(mk);
+        }
+        const v = cx.app.view(T, value) catch {
+            cx.build.failed = true;
+            return @constCast(ui.none);
+        };
+        parent.mounted.put(cx.app.gpa, mk, .{ .id = v.id, .gen = parent.mount_gen }) catch {
+            cx.app.releaseId(v.id);
+            cx.build.failed = true;
+            return @constCast(ui.none);
+        };
+        return ui.viewElement(cx, key, @backingInt(v.id));
+    }
+
+    pub fn windowSize(cx: *RenderCx) [2]f32 {
+        return if (cx.app.active_window) |w| w.size_signal.get(cx) else cx.app.size.get(cx);
+    }
+
+    pub fn isMaximized(cx: *RenderCx) bool {
+        return if (cx.app.active_window) |w| w.maximized.get(cx) else cx.app.maximized.get(cx);
+    }
 };
+
+const MountedKey = struct { key: Element.Key, type_id: usize };
+const MountedEntry = struct { id: core.Id, gen: u64 };
 
 const ViewNode = struct {
     app: *App,
@@ -239,11 +486,14 @@ const ViewNode = struct {
     arena: std.heap.ArenaAllocator,
     root: ?*Element = null,
     dirty: bool = true,
+    mounted: std.AutoHashMapUnmanaged(MountedKey, MountedEntry) = .empty,
+    mount_gen: u64 = 0,
 
     fn run(ctx: *anyopaque, _: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
         const n: *ViewNode = @ptrCast(@alignCast(ctx));
         n.dirty = true;
         n.app.frame_requested = true;
+        n.app.views_version +%= 1;
     }
 };
 
@@ -278,6 +528,7 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     errdefer app.graph.remove(node.node);
     const id = try app.views.insert(gpa, node);
     app.frame_requested = true;
+    app.views_version +%= 1;
     return .{ .id = id };
 }
 
@@ -289,10 +540,16 @@ pub fn release(app: *App, v: anytype) void {
 
 fn releaseId(app: *App, id: core.Id) void {
     const node = app.views.remove(id) orelse return;
+    var mounted = node.mounted;
+    node.mounted = .empty;
+    var mit = mounted.valueIterator();
+    while (mit.next()) |e| app.releaseId(e.id);
+    mounted.deinit(app.gpa);
     app.graph.remove(node.node);
     node.destroy(app, node.ptr);
     node.arena.deinit();
     app.gpa.destroy(node);
+    app.views_version +%= 1;
 }
 
 /// The frame's hook for view elements.
@@ -310,6 +567,7 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
     if (node.dirty or node.root == null or app.graph.stale(node.node)) {
         _ = node.arena.reset(.retain_capacity);
+        node.mount_gen +%= 1;
         var b: ui.Build = .{ .arena = node.arena.allocator() };
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id };
         const prev = app.graph.begin(node.node);
@@ -319,8 +577,17 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
             node.root = null;
             return error.OutOfMemory;
         }
+        var mit = node.mounted.iterator();
+        while (mit.next()) |kv| {
+            if (kv.value_ptr.gen != node.mount_gen) {
+                const child_id = kv.value_ptr.id;
+                node.mounted.removeByPtr(kv.key_ptr);
+                app.releaseId(child_id);
+            }
+        }
         node.root = root;
         node.dirty = false;
+        app.views_version +%= 1;
     }
     return node.root;
 }
@@ -376,7 +643,7 @@ fn expectDump(h: *Headless, want: []const u8) !void {
 }
 
 test "views render again only when what they read changed" {
-    const app = try App.create(testing.allocator, .{});
+    const app = try App.create(testing.allocator, .{ .default_font = .{ .bytes = .{ .name = "Outfit", .data = @import("bundled_fonts").outfit } } });
     defer app.destroy();
     try app.keymap.bind("ctrl-r", .of(Reset{}), "Counter");
     const counter = try app.view(Counter, .{ .app = app });
@@ -461,6 +728,48 @@ test "a smooth scroll draws frames until it ends" {
     try testing.expect(!h.window.needsFrame());
 }
 
+test "smooth scroll frames skip full layout passes" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const list = try app.view(List, .{});
+    const l = list.get(app).?;
+    var h: Headless = .init(app, list, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    const initial_layouts = h.window.frame.layouts;
+    try testing.expect(initial_layouts > 0);
+
+    try h.wheel(50, 50, 1);
+    try h.advance(100);
+    try testing.expectApproxEqAbs(@as(f32, 60), l.scroll.offset[1], 0.01);
+    try h.advance(100);
+    try testing.expectEqual(@as(f32, 120), l.scroll.offset[1]);
+    try testing.expectEqual(initial_layouts, h.window.frame.layouts);
+}
+
+const Swatch = struct {
+    pub fn render(_: *Swatch, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .width = .px(10), .height = .px(10), .color = .{ .token = @fromBackingInt(@intCast(0)) } } });
+    }
+};
+
+test "a theme rewritten in place restyles views that did not render again" {
+    var colors = [_]core.Color{.hex("#111111")};
+    var theme: style.Theme = .{ .colors = &colors };
+    const app = try App.create(testing.allocator, .{ .theme = &theme });
+    defer app.destroy();
+    const v = try app.view(Swatch, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(core.Color.hex("#111111"), h.window.frame.hits.items[0].el.computed.color);
+
+    colors[0] = .hex("#222222");
+    app.setTheme(&theme);
+    try h.settle();
+    try testing.expectEqual(core.Color.hex("#222222"), h.window.frame.hits.items[0].el.computed.color);
+}
+
 const Prefs = struct {
     theme: reactive.Signal(u8) = .init(0),
     seen: std.ArrayList([2]u8) = .empty,
@@ -504,6 +813,20 @@ test "stores are made once on first use; watchers see each change once" {
     p.theme.set(app, 4);
     try app.graph.flush();
     try testing.expectEqual(@as(usize, 1), p.seen.items.len);
+}
+
+test "watch followed immediately by signal write flushes without hanging" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const p = try app.global(Prefs);
+    const w = try app.watch(&p.theme, p, Prefs.saw);
+    defer app.unwatch(w);
+    p.theme.set(app, 2);
+    try app.graph.flush();
+    try testing.expectEqualSlices([2]u8, &.{.{ 0, 2 }}, p.seen.items);
+    p.theme.set(app, 5);
+    try app.graph.flush();
+    try testing.expectEqualSlices([2]u8, &.{ .{ 0, 2 }, .{ 2, 5 } }, p.seen.items);
 }
 
 const Badge = struct {
@@ -555,4 +878,138 @@ test "a child view renders again only when its props change" {
         \\  div 0 0 30x10
         \\
     );
+}
+
+test "default system font option initializes App without bundled fonts" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    try testing.expect(app.fonts.families.items.len >= 1);
+}
+
+test "EventCx and cx.on bind clicks, bound args, and actions with notify and focus" {
+    const Ping = struct { delta: u32 };
+    const Widget = struct {
+        count: u32 = 0,
+        last_key: u32 = 0,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{
+                .key_context = "Widget",
+                .on_key_down = cx.on(self, onKey, .{}),
+                .actions = &.{cx.on(self, onPing, .{})},
+            })
+                .child(ui.div(cx, .{
+                    .focus = .of("btn"),
+                    .style = .{ .width = .px(50 + @as(f32, @floatFromInt(self.count))), .height = .px(20) },
+                    .on_click = cx.on(self, onClick, .{@as(u32, 3)}),
+                }))
+                .child(ui.div(cx, .{ .focus = .of("other"), .style = .{ .width = .px(20), .height = .px(20) } }));
+        }
+
+        fn onClick(self: *@This(), cx: *EventCx, add_n: u32) void {
+            self.count += add_n;
+            cx.focus(.of("other"));
+            cx.notify();
+        }
+
+        fn onKey(self: *@This(), cx: *EventCx, e: *element.KeyEvent) void {
+            self.last_key = @backingInt(e.code);
+            cx.notify();
+        }
+
+        fn onPing(self: *@This(), cx: *EventCx, a: *const Ping) void {
+            self.count += a.delta;
+            cx.notify();
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    try app.keymap.bind("p", .of(Ping{ .delta = 5 }), "Widget");
+    const v = try app.view(Widget, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+
+    try h.click(10, 10);
+    try testing.expectEqual(@as(u32, 3), v.get(app).?.count);
+    try testing.expectEqual(Element.Key.of("other"), h.window.input.focused);
+
+    try h.press("a");
+    try testing.expectEqual(@backingInt(core.event.KeyCode.char('a')), v.get(app).?.last_key);
+
+    try h.press("p");
+    try testing.expectEqual(@as(u32, 8), v.get(app).?.count);
+}
+
+test "cx.mount reuses keyed child views, updates props, and releases removed views" {
+    const RowProps = struct { label: []const u8 };
+    const ChildRow = struct {
+        props: RowProps,
+        renders: u32 = 0,
+        deinits: *u32,
+
+        pub fn deinit(self: *@This(), _: *App) void {
+            self.deinits.* += 1;
+        }
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            self.renders += 1;
+            return ui.div(cx, .{ .style = .{ .height = .px(20) } }).child(ui.text(cx, .{}, self.props.label));
+        }
+    };
+    const Host = struct {
+        show_b: reactive.Signal(bool) = .init(true),
+        a_text: reactive.Signal([]const u8) = .init("A1"),
+        deinits: *u32,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const box = ui.col(cx, .{});
+            box.add(cx.mount(.of("a"), ChildRow, .{ .props = .{ .label = self.a_text.get(cx) }, .deinits = self.deinits }));
+            if (self.show_b.get(cx)) {
+                box.add(cx.mount(.of("b"), ChildRow, .{ .props = .{ .label = "B1" }, .deinits = self.deinits }));
+            }
+            return box;
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var deinits: u32 = 0;
+    const host = try app.view(Host, .{ .deinits = &deinits });
+    var h: Headless = .init(app, host, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(@as(u32, 3), app.views.len);
+    try testing.expectEqual(@as(u32, 0), deinits);
+
+    // Same props slice content avoids re-rendering child "a" even with new allocation.
+    const a_copy = try testing.allocator.dupe(u8, "A1");
+    defer testing.allocator.free(a_copy);
+    host.get(app).?.a_text.set(app, a_copy);
+    try h.settle();
+    try testing.expectEqual(@as(u32, 3), app.views.len);
+
+    // Updating prop content updates child "a"; hiding "b" releases child "b" cleanly.
+    host.get(app).?.a_text.set(app, "A2");
+    host.get(app).?.show_b.set(app, false);
+    try h.settle();
+    try testing.expectEqual(@as(u32, 2), app.views.len);
+    try testing.expectEqual(@as(u32, 1), deinits);
+}
+
+test "App.global uses collision-free type ids and supports custom init error sets" {
+    const GoodStore = struct {
+        val: u32 = 42,
+    };
+    const FailingStore = struct {
+        pub fn init(_: *App) error{ CustomFailure, OutOfMemory }!@This() {
+            return error.CustomFailure;
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const g = try app.global(GoodStore);
+    try testing.expectEqual(@as(u32, 42), g.val);
+    try testing.expectError(error.CustomFailure, app.global(FailingStore));
 }

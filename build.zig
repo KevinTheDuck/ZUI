@@ -131,6 +131,7 @@ fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTa
     mod.addImport("scene", zui.import_table.get("scene").?);
     mod.addImport("core", zui.import_table.get("core").?);
     const exe = b.addExecutable(.{ .name = "csszig", .root_module = mod });
+    b.installArtifact(exe);
     b.step("csszig", "Build the CSS-to-ZUI compiler").dependOn(&b.addInstallArtifact(exe, .{}).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "csszig", .root_module = mod })).step);
 
@@ -154,6 +155,28 @@ fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTa
     step.dependOn(&b.addInstallFile(styles, "csszig/styles.zig").step);
     step.dependOn(&b.addInstallFile(report, "csszig/report.txt").step);
     return exe;
+}
+
+/// Compiles CSS stylesheets using ZUI's `csszig` tool into a Zig module importing `zui`, along
+/// with the translation report. Downstream `build.zig` files can call `@import("zui").compileCss`.
+pub fn compileCss(
+    b: *std.Build,
+    zui_dep: *std.Build.Dependency,
+    sheets: []const std.Build.LazyPath,
+) struct { module: *std.Build.Module, report: std.Build.LazyPath } {
+    const gen = b.addRunArtifact(zui_dep.artifact("csszig"));
+    gen.addArg("-o");
+    const styles = gen.addOutputFileArg("styles.zig");
+    gen.addArg("--report");
+    const report = gen.addOutputFileArg("report.txt");
+    for (sheets) |s| gen.addFileArg(s);
+    return .{
+        .module = b.createModule(.{
+            .root_source_file = styles,
+            .imports = &.{.{ .name = "zui", .module = zui_dep.module("zui") }},
+        }),
+        .report = report,
+    };
 }
 
 const freetype_sources = [_][]const u8{

@@ -4,10 +4,12 @@ pub const Headless = @import("Headless.zig");
 pub const Inspector = @import("Inspector.zig");
 pub const run = @import("run.zig").run;
 pub const RunOptions = @import("run.zig").Options;
+pub const wake = @import("run.zig").wake;
 
 test {
     _ = App;
     _ = Window;
     _ = Headless;
     _ = Inspector;
+    _ = @import("run.zig");
 }

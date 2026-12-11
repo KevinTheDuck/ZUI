@@ -39,6 +39,7 @@ const Node = struct {
     recompute: ?Recompute = null,
     run: ?Run = null,
     queued: bool = false,
+    visiting: bool = false,
     next: Id = .none,
 };
 
@@ -113,6 +114,7 @@ pub fn end(g: *Graph, prev: Id) error{OutOfMemory}!void {
         return error.OutOfMemory;
     }
     n.state = .clean;
+    if (n.queued) g.unlink(id);
 }
 
 /// Whether observer `id` must run: some value it read changed, after recomputing the derived
@@ -171,6 +173,11 @@ fn mark(g: *Graph, id: Id, state: State) void {
 /// one of them changed.
 fn fresh(g: *Graph, id: Id) void {
     var n = g.nodes.get(id) orelse return;
+    if (n.visiting) return;
+    n.visiting = true;
+    defer if (g.nodes.get(id)) |cur| {
+        cur.visiting = false;
+    };
     if (n.state == .check) {
         var i: usize = 0;
         while (i < n.deps.items.len) : (i += 1) {
@@ -190,12 +197,16 @@ fn fresh(g: *Graph, id: Id) void {
     if (!differs) return;
     const after = g.nodes.get(id) orelse return;
     for (after.subs.items) |sub| {
-        if (g.nodes.get(sub)) |s| s.state = .dirty;
+        if (g.nodes.get(sub)) |s| {
+            if (s.state == .clean and s.kind == .observer) g.enqueue(sub);
+            s.state = .dirty;
+        }
     }
 }
 
 fn enqueue(g: *Graph, id: Id) void {
     const n = g.nodes.get(id).?;
+    if (n.queued) return;
     n.queued = true;
     n.next = .none;
     if (g.nodes.get(g.pending_tail)) |tail| tail.next = id else g.pending_head = id;
@@ -208,6 +219,7 @@ fn pop(g: *Graph) ?Id {
     g.pending_head = n.next;
     if (g.pending_head == .none) g.pending_tail = .none;
     n.queued = false;
+    n.next = .none;
     return id;
 }
 
@@ -222,6 +234,7 @@ fn unlink(g: *Graph, id: Id) void {
         if (g.nodes.get(prev)) |p| p.next = n.next else g.pending_head = n.next;
         if (g.pending_tail == id) g.pending_tail = prev;
         n.queued = false;
+        n.next = .none;
         return;
     }
 }
@@ -233,21 +246,65 @@ fn removeId(list: *std.ArrayList(Id), id: Id) void {
     };
 }
 
-/// The graph of a context: a `*Graph`, or a pointer to anything with a `graph` field holding
-/// a `Graph` or a `*Graph`.
+/// The graph of a context: a `*Graph`, a pointer with `graph: Graph` or `graph: *Graph`,
+/// or a pointer with `app: *App` (such as `*EventCx`).
 fn graphOf(cx: anytype) *Graph {
     if (@TypeOf(cx) == *Graph) return cx;
-    return if (@TypeOf(cx.graph) == *Graph) cx.graph else &cx.graph;
+    const Child = @typeInfo(@TypeOf(cx)).pointer.child;
+    if (@hasField(Child, "graph")) return if (@TypeOf(cx.graph) == *Graph) cx.graph else &cx.graph;
+    if (@hasField(Child, "app")) return &cx.app.graph;
+    @compileError("expected *Graph, context with .graph, or context with .app, got " ++ @typeName(@TypeOf(cx)));
 }
 
-/// Whether a write of `b` over `a` changes nothing: `eql` where the type has it, else plain
-/// equality (slices and pointers by address).
+/// Whether a write of `b` over `a` changes nothing: `eql` where the type has it, content
+/// equality for slices, optionals, arrays, tagged unions, and structs, else plain equality.
 pub fn same(comptime T: type, a: T, b: T) bool {
     switch (@typeInfo(T)) {
-        .@"struct", .@"union", .@"enum" => if (@hasDecl(T, "eql")) return a.eql(b),
-        else => {},
+        .@"struct" => |info| {
+            if (@hasDecl(T, "eql")) return a.eql(b);
+            if (info.layout == .@"packed") return a == b;
+            inline for (info.field_names) |fname| {
+                if (!same(@FieldType(T, fname), @field(a, fname), @field(b, fname))) return false;
+            }
+            return true;
+        },
+        .@"union" => |info| {
+            if (@hasDecl(T, "eql")) return a.eql(b);
+            if (info.tag_type == null) return std.meta.eql(a, b);
+            const tag_a = std.meta.activeTag(a);
+            if (tag_a != std.meta.activeTag(b)) return false;
+            switch (a) {
+                inline else => |va, tag| {
+                    const F = @FieldType(T, @tagName(tag));
+                    return if (F == void) true else same(F, va, @field(b, @tagName(tag)));
+                },
+            }
+        },
+        .@"enum" => {
+            if (@hasDecl(T, "eql")) return a.eql(b);
+            return a == b;
+        },
+        .pointer => |info| {
+            if (info.size != .slice) return a == b;
+            if (a.len != b.len) return false;
+            if (a.ptr == b.ptr) return true;
+            if (info.child == u8) return std.mem.eql(u8, a, b);
+            for (a, b) |x, y| if (!same(info.child, x, y)) return false;
+            return true;
+        },
+        .optional => |info| {
+            if (a) |av| {
+                if (b) |bv| return same(info.child, av, bv);
+                return false;
+            }
+            return b == null;
+        },
+        .array => |info| {
+            for (a, b) |x, y| if (!same(info.child, x, y)) return false;
+            return true;
+        },
+        else => return std.meta.eql(a, b),
     }
-    return std.meta.eql(a, b);
 }
 
 /// A value that tracks its readers. Its node is made by the first tracked read, so a signal is
@@ -282,6 +339,22 @@ pub fn Signal(comptime T: type) type {
             if (same(T, self.value, value)) return;
             self.value = value;
             graphOf(cx).changed(self.node);
+        }
+
+        /// Marks readers dirty even after an in-place mutation where `set` would compare equal.
+        pub fn notify(self: *Self, cx: anytype) void {
+            graphOf(cx).changed(self.node);
+        }
+
+        /// Replaces the value by applying `f` to the current value.
+        pub fn update(self: *Self, cx: anytype, comptime f: fn (T) T) void {
+            self.set(cx, f(self.value));
+        }
+
+        /// Mutates the value in place via `f` and notifies readers.
+        pub fn mutate(self: *Self, cx: anytype, comptime f: fn (*T) void) void {
+            f(&self.value);
+            self.notify(cx);
         }
 
         pub fn deinit(self: *Self, g: *Graph) void {
@@ -483,4 +556,149 @@ test "a failed allocation while reading leaves the reader dirty and is reported"
     failing.fail_index = failing.alloc_index;
     try testing.expectError(error.OutOfMemory, g.flush());
     try testing.expect(g.stale(e));
+}
+
+test "eagerly cleaned observer does not form a queue cycle on subsequent write" {
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    var c: Counter = .{};
+    defer release(&g, &c);
+    var p: Probe = .{ .counter = &c };
+    const obs = try g.observer(&p, struct {
+        fn run(ctx: *anyopaque, graph: *Graph, id: Id) error{OutOfMemory}!void {
+            const pr: *Probe = @ptrCast(@alignCast(ctx));
+            const prev = graph.begin(id);
+            Probe.readCount(pr, graph);
+            try graph.end(prev);
+        }
+    }.run);
+    const prev = g.begin(obs);
+    Probe.readCount(&p, &g);
+    try g.end(prev);
+    try testing.expectEqual(@as(u32, 1), p.runs);
+    c.count.set(&g, 42);
+    try g.flush();
+    try testing.expectEqual(@as(u32, 2), p.runs);
+    try testing.expectEqual(@as(i32, 43), p.seen);
+}
+
+test "cyclic derived values terminate without stack overflow" {
+    const Cycle = struct {
+        const Self = @This();
+        a: Derived(i32) = .of(Self, "a", getA),
+        b: Derived(i32) = .of(Self, "b", getB),
+
+        fn getA(self: *Self, g: *Graph) i32 {
+            return self.b.get(g) + 1;
+        }
+        fn getB(self: *Self, g: *Graph) i32 {
+            return self.a.get(g) + 1;
+        }
+    };
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    var cyc: Cycle = .{};
+    defer release(&g, &cyc);
+    _ = cyc.a.get(&g);
+    try g.flush();
+}
+
+test "same compares slices, optionals, and props structs by content" {
+    const a_buf = try testing.allocator.dupe(u8, "hello");
+    defer testing.allocator.free(a_buf);
+    const b_buf = try testing.allocator.dupe(u8, "hello");
+    defer testing.allocator.free(b_buf);
+    const c_buf = try testing.allocator.dupe(u8, "world");
+    defer testing.allocator.free(c_buf);
+
+    try testing.expect(same([]const u8, a_buf, b_buf));
+    try testing.expect(!same([]const u8, a_buf, c_buf));
+    try testing.expect(same(?[]const u8, a_buf, b_buf));
+    try testing.expect(!same(?[]const u8, a_buf, null));
+
+    const Props = struct {
+        title: []const u8,
+        tags: []const u32,
+        note: ?[]const u8 = null,
+    };
+    const p1: Props = .{ .title = a_buf, .tags = &.{ 1, 2 }, .note = a_buf };
+    const p2: Props = .{ .title = b_buf, .tags = &.{ 1, 2 }, .note = b_buf };
+    const p3: Props = .{ .title = b_buf, .tags = &.{ 1, 3 }, .note = b_buf };
+    try testing.expect(same(Props, p1, p2));
+    try testing.expect(!same(Props, p1, p3));
+}
+
+test "Signal update, mutate, and notify trigger observers cleanly" {
+    const TestState = struct {
+        const Self = @This();
+        items: std.ArrayList(u32) = .empty,
+        count: Signal(u32) = .init(1),
+        hits: u32 = 0,
+
+        fn inc(v: u32) u32 {
+            return v + 10;
+        }
+        fn pushItem(list: *std.ArrayList(u32)) void {
+            list.appendAssumeCapacity(99);
+        }
+        fn read(self: *Self, g: *Graph) void {
+            _ = self.count.get(g);
+            self.hits += 1;
+        }
+    };
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    var s: TestState = .{};
+    defer {
+        s.items.deinit(testing.allocator);
+        release(&g, &s);
+    }
+    try s.items.ensureTotalCapacity(testing.allocator, 1);
+    var items_sig: Signal(std.ArrayList(u32)) = .init(s.items);
+    defer items_sig.deinit(&g);
+
+    const eff = try g.effect(TestState, &s, struct {
+        fn run(st: *TestState, graph: *Graph) void {
+            st.read(graph);
+        }
+    }.run);
+    defer g.remove(eff);
+
+    const app_like = struct { graph: *Graph };
+    var cx: app_like = .{ .graph = &g };
+
+    try g.flush();
+    try testing.expectEqual(@as(u32, 1), s.hits);
+
+    s.count.update(&cx, TestState.inc);
+    try g.flush();
+    try testing.expectEqual(@as(u32, 11), s.count.peek());
+    try testing.expectEqual(@as(u32, 2), s.hits);
+
+    const obs_ctx = struct {
+        sig: *Signal(std.ArrayList(u32)),
+        seen: usize = 0,
+        fn run(ctx: *anyopaque, graph: *Graph, id: Id) error{OutOfMemory}!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const prev = graph.begin(id);
+            self.seen = self.sig.get(graph).items.len;
+            try graph.end(prev);
+        }
+    };
+    var oc: obs_ctx = .{ .sig = &items_sig };
+    const obs = try g.observer(&oc, obs_ctx.run);
+    defer g.remove(obs);
+    try g.flush();
+    try testing.expectEqual(@as(usize, 0), oc.seen);
+
+    items_sig.mutate(&cx, TestState.pushItem);
+    try g.flush();
+    try testing.expectEqual(@as(usize, 1), oc.seen);
+    items_sig.value.deinit(testing.allocator);
+    items_sig.value = .empty;
+    s.items = .empty;
+
+    s.count.notify(&cx);
+    try g.flush();
+    try testing.expectEqual(@as(u32, 3), s.hits);
 }

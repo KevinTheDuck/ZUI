@@ -11,12 +11,34 @@ const Scroll = @import("Scroll.zig");
 
 const Element = @This();
 
+pub const Handlers = struct {
+    /// The name bindings refer to in this subtree: `Studio`, `Editor`.
+    key_context: ?[]const u8 = null,
+    on_click: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_down: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_up: ?events.Handler(events.MouseEvent) = null,
+    /// Pointer moves over the element, and anywhere while a button pressed on it is held.
+    on_mouse_move: ?events.Handler(events.MouseEvent) = null,
+    /// Keys while the element or a descendant has focus, before the keymap sees them.
+    on_key_down: ?events.Handler(events.KeyEvent) = null,
+    /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
+    /// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
+    on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
+    on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
+    actions: []const events.ActionHandler = &.{},
+};
+
+pub const empty_handlers: Handlers = .{};
+pub const default_computed: style_mod.Computed = .{};
+
 kind: Kind = .div,
 key: Key = .none,
-class: []const style_mod.Style = &.{},
+class: []const *const style_mod.Style = &.{},
 style: ?*const style_mod.Style = null,
 selected: bool = false,
 disabled: bool = false,
+/// Set once `Frame` assigns `computed`, so reused view arenas detect stale pointers.
+styled: bool = false,
 /// For a text element.
 text: []const u8 = "",
 /// For an icon element: what it draws, and its size when its style sets none, as an SVG's
@@ -33,20 +55,7 @@ focus: Key = .none,
 scroll: ?*Scroll = null,
 /// What the element is to the window when it draws its own title bar.
 window_region: WindowRegion = .none,
-/// The name bindings refer to in this subtree: `Studio`, `Editor`.
-key_context: ?[]const u8 = null,
-on_click: ?events.Handler(events.MouseEvent) = null,
-on_mouse_down: ?events.Handler(events.MouseEvent) = null,
-on_mouse_up: ?events.Handler(events.MouseEvent) = null,
-/// Pointer moves over the element, and anywhere while a button pressed on it is held.
-on_mouse_move: ?events.Handler(events.MouseEvent) = null,
-/// Keys while the element or a descendant has focus, before the keymap sees them.
-on_key_down: ?events.Handler(events.KeyEvent) = null,
-/// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
-/// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
-on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
-on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
-actions: []const events.ActionHandler = &.{},
+handlers: ?*const Handlers = null,
 
 first: ?*Element = null,
 last: ?*Element = null,
@@ -57,7 +66,7 @@ next: ?*Element = null,
 gid: u64 = 0,
 /// Position in tree order, which is tab order.
 order: u32 = 0,
-computed: style_mod.Computed = .{},
+computed: *const style_mod.Computed = &default_computed,
 node: layout.NodeId = 0,
 /// The border box in window coordinates, before transforms.
 bounds: scene.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
@@ -65,6 +74,10 @@ bounds: scene.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
 lines: ?*const text_mod.Layout = null,
 /// Its entry in the frame's hit list, set when it paints.
 hit: u32 = std.math.maxInt(u32),
+
+pub fn eventsOf(self: *const Element) *const Handlers {
+    return self.handlers orelse &empty_handlers;
+}
 
 pub const Kind = enum {
     /// Nothing: what a failed allocation or `ui.none` gives; appending it does nothing.
@@ -103,10 +116,28 @@ pub const Key = enum(u64) {
     }
 };
 
-/// Appends `c` and returns this element, so trees nest like markup. Appending `ui.none` (or
-/// to it) does nothing.
-pub fn child(self: *Element, c: *const Element) *Element {
-    if (self.kind == .none or c.kind == .none) return self;
+fn asElement(item: anytype) ?*const Element {
+    const T = @TypeOf(item);
+    if (T == @TypeOf(null)) return null;
+    return switch (@typeInfo(T)) {
+        .pointer => item,
+        .optional => |info| if (item) |v| switch (@typeInfo(info.child)) {
+            .pointer => v,
+            .@"struct" => v.el,
+            else => @compileError("unsupported child type: " ++ @typeName(T)),
+        } else null,
+        .@"struct" => item.el,
+        else => @compileError("unsupported child type: " ++ @typeName(T)),
+    };
+}
+
+/// Appends `item` (`*Element`, `?*const Element`, `Box`, `?Box`, or `null`) and returns this
+/// element, so trees nest like markup. Appending `null` or `ui.none` does nothing.
+pub fn child(self: *Element, item: anytype) *Element {
+    if (self.kind == .none) return self;
+    const c = asElement(item) orelse return self;
+    if (c.kind == .none) return self;
+    std.debug.assert(c != self);
     // Elements other than `ui.none` come from the frame arena and are mutable.
     const m: *Element = @constCast(c);
     m.next = null;
@@ -115,8 +146,36 @@ pub fn child(self: *Element, c: *const Element) *Element {
     return self;
 }
 
-pub fn childIf(self: *Element, cond: bool, c: *const Element) *Element {
-    return if (cond) self.child(c) else self;
+/// Appends `item` imperatively without returning `self`, avoiding `_ = parent.child(...)` in loops.
+pub fn add(self: *Element, item: anytype) void {
+    _ = self.child(item);
+}
+
+/// Appends every element in a slice, array, or tuple `list`, skipping `null` and `ui.none`.
+pub fn children(self: *Element, list: anytype) *Element {
+    const T = @TypeOf(list);
+    switch (@typeInfo(T)) {
+        .array => {
+            for (list) |item| _ = self.child(item);
+        },
+        .pointer => |p| switch (p.size) {
+            .slice => {
+                for (list) |item| _ = self.child(item);
+            },
+            .one => switch (@typeInfo(p.child)) {
+                .array => {
+                    for (list.*) |item| _ = self.child(item);
+                },
+                else => @compileError("children() expects a slice, array, or tuple, got " ++ @typeName(T)),
+            },
+            else => @compileError("children() expects a slice, array, or tuple, got " ++ @typeName(T)),
+        },
+        .@"struct" => |s| inline for (s.field_names) |fname| {
+            _ = self.child(@field(list, fname));
+        },
+        else => @compileError("children() expects a slice, array, or tuple, got " ++ @typeName(T)),
+    }
+    return self;
 }
 
 pub fn iterator(self: *const Element) Iterator {
@@ -136,3 +195,7 @@ pub const Iterator = struct {
         return null;
     }
 };
+
+test "Element stays compact with Computed and Handlers stored out of line" {
+    try std.testing.expect(@sizeOf(Element) <= 200);
+}

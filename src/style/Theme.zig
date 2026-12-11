@@ -2,6 +2,7 @@
 //! a theme from parts that switch on their own: a palette per pack and mode, radii per corner
 //! setting, sizes per font-size setting, and the density factor `--d`.
 
+const std = @import("std");
 const core = @import("core");
 const anim = @import("anim");
 const values = @import("values.zig");
@@ -18,6 +19,14 @@ shadows: []const []const values.Shadow = &.{},
 paints: []const []const values.Paint = &.{},
 /// `--d`: the factor `Len.d` lengths scale by.
 density: f32 = 1,
+/// Optional viewport scrollbar styling overriding the built-in default.
+viewport_scrollbar: ?values.Scrollbar = null,
+
+/// Comptime-checked array mapping every enum variant in `Enum` to a value `V` in tag order,
+/// suitable for initializing `colors`, `lengths`, etc. without brittle manual indexing.
+pub fn enumValues(comptime Enum: type, comptime V: type, init: std.enums.EnumFieldStruct(Enum, V, null)) [std.EnumArray(Enum, V).len]V {
+    return std.EnumArray(Enum, V).init(init).values;
+}
 
 /// Token values that replace a theme's, as a root attribute rule (`.app[data-theme='light']`)
 /// replaces custom properties; `tools/csszig` writes them.
@@ -53,4 +62,16 @@ pub fn shadow(self: *const Theme, t: values.ShadowToken) []const values.Shadow {
 
 pub fn paint(self: *const Theme, t: values.PaintToken) []const values.Paint {
     return self.paints[@backingInt(t)];
+}
+
+test "enumValues maps enum tokens safely at comptime" {
+    const MyColors = enum(u16) { bg, panel, accent };
+    const table = Theme.enumValues(MyColors, core.Color, .{
+        .accent = .hex("#4080ff"),
+        .bg = .hex("#101010"),
+        .panel = .hex("#202020"),
+    });
+    const t: Theme = .{ .colors = &table };
+    try std.testing.expect(t.color(.from(MyColors.bg)).eql8(.hex("#101010")));
+    try std.testing.expect(t.color(.from(MyColors.accent)).eql8(.hex("#4080ff")));
 }

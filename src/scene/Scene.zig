@@ -151,9 +151,9 @@ fn snapOut(self: *const Scene, b: p.Bounds) p.Bounds {
 /// `opacity`, as CSS group opacity. `bounds` must cover the content, shadows included.
 pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity: f32) !void {
     try self.ensureRoots(gpa);
-    if (self.reduced_effects or self.layers.items.len >= 1 << (32 - layer_shift - 1)) {
+    if (self.reduced_effects or opacity <= 0 or self.opacity <= 0 or self.layers.items.len >= 1 << (32 - layer_shift - 1)) {
         try self.layer_stack.append(gpa, .{ .layer = null, .opacity = self.opacity });
-        self.opacity *= opacity;
+        self.opacity = if (opacity <= 0 or self.opacity <= 0) 0 else self.opacity * opacity;
         return;
     }
     const t = self.transforms.items[self.currentTransform()];
@@ -167,6 +167,14 @@ pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity
         .clip_base = self.clip_stack.items.len,
     });
     try self.layer_stack.append(gpa, .{ .layer = @intCast(self.layers.items.len - 1), .opacity = self.opacity });
+}
+
+/// Folds `opacity` into primitives drawn until the matching `popLayer` without allocating
+/// an offscreen render target.
+pub fn pushOpacity(self: *Scene, gpa: std.mem.Allocator, opacity: f32) !void {
+    try self.ensureRoots(gpa);
+    try self.layer_stack.append(gpa, .{ .layer = null, .opacity = self.opacity });
+    self.opacity = if (opacity <= 0 or self.opacity <= 0) 0 else self.opacity * opacity;
 }
 
 pub fn popLayer(self: *Scene, gpa: std.mem.Allocator) !void {
@@ -190,6 +198,7 @@ pub fn popLayer(self: *Scene, gpa: std.mem.Allocator) !void {
 /// The frame captured by the renderer's `freezeFrame`, drawn over `bounds` (the window).
 pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) !void {
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0) return;
     const order = try self.place(gpa, bounds) orelse return;
     try self.poly_sprites.append(gpa, .{
         .bounds = bounds,
@@ -207,7 +216,7 @@ pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) !v
 /// after it.
 pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners, sigma: f32) !void {
     try self.ensureRoots(gpa);
-    if (self.reduced_effects) return;
+    if (self.reduced_effects or self.opacity <= 0) return;
     const t = self.transforms.items[self.currentTransform()];
     const layer = self.currentLayer();
     const region = self.snapOut(t.mapBounds(bounds).intersect(self.layers.items[layer].bounds));
@@ -320,6 +329,8 @@ pub const QuadOptions = struct {
     /// and repeats. The padding box when null.
     tile: ?[4]f32 = null,
     border_color: Color = .transparent,
+    /// Per-side border colors `[top, right, bottom, left]`; overrides `border_color` when set.
+    border_colors: ?[4]Color = null,
     border_widths: p.Edges = .{},
     corner_radii: p.Corners = .{},
     opacity: f32 = 1,
@@ -327,11 +338,16 @@ pub const QuadOptions = struct {
 
 pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: QuadOptions) !void {
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0 or opts.opacity <= 0) return;
     const order = try self.place(gpa, bounds) orelse return;
+    const border_colors: [4]p.Rgba = if (opts.border_colors) |bc|
+        .{ .from(bc[0]), .from(bc[1]), .from(bc[2]), .from(bc[3]) }
+    else
+        @splat(.from(opts.border_color));
     var quad: p.Quad = .{
         .bounds = bounds,
         .background = .from(opts.background),
-        .border_color = .from(opts.border_color),
+        .border_colors = border_colors,
         .border_widths = opts.border_widths,
         .corner_radii = opts.corner_radii.fit(bounds.w, bounds.h),
         .transform = self.currentTransform(),
@@ -370,6 +386,7 @@ pub const ShadowOptions = struct {
 
 pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOptions) !void {
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0 or opts.color.a <= 0) return;
     const radii = box.radii.fit(box.bounds.w, box.bounds.h);
     const s = opts.spread;
     var shadow: p.Shadow = undefined;
@@ -411,6 +428,7 @@ pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOpt
 pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) !void {
     std.debug.assert(tile.kind == .mono);
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0) return;
     try self.mono_sprites.append(gpa, .{
         .bounds = bounds,
         .color = .from(color.withAlpha(color.a * self.opacity)),
@@ -476,23 +494,40 @@ pub const Icon = struct {
 /// Draws `icon` scaled to `bounds`.
 pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color) !void {
     try self.ensureRoots(gpa);
-    if (bounds.w <= 0 or bounds.h <= 0) return;
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var ops: std.ArrayList(MaskOp) = .empty;
-    for (icon.parts) |part| {
-        const path = try arena.create(Path);
-        path.* = .{};
-        svg.parse(arena, part.d, path) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidPath => continue,
-        };
-        if (part.fill) try ops.append(arena, .{ .path = path, .style = .{ .fill = .nonzero }, .cut = part.cut });
-        if (part.stroke > 0) try ops.append(arena, .{ .path = path, .style = .{ .stroke = .{ .width = part.stroke, .cap = .round, .join = .round } }, .cut = part.cut });
-    }
+    if (self.opacity <= 0 or bounds.w <= 0 or bounds.h <= 0) return;
     const local = Transform.translate(bounds.x, bounds.y).mul(.scale(bounds.w / icon.view, bounds.h / icon.view));
-    try self.addPathMask(gpa, atlas, ops.items, local, color);
+    const t = Transform.scale(self.scale, self.scale).mul(self.transforms.items[self.currentTransform()]).mul(local);
+    const ix = @floor(t.tx);
+    const iy = @floor(t.ty);
+    var m = t;
+    m.tx = @round((t.tx - ix) * 16) / 16;
+    m.ty = @round((t.ty - iy) * 16) / 16;
+    const key: Atlas.Key = .{ .kind = .mono, .id = iconMaskKey(icon, m) };
+    const tile = atlas.get(key) orelse blk: {
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var ops: std.ArrayList(MaskOp) = .empty;
+        for (icon.parts) |part| {
+            const path = try arena.create(Path);
+            path.* = .{};
+            svg.parse(arena, part.d, path) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidPath => continue,
+            };
+            if (part.fill) try ops.append(arena, .{ .path = path, .style = .{ .fill = .nonzero }, .cut = part.cut });
+            if (part.stroke > 0) try ops.append(arena, .{ .path = path, .style = .{ .stroke = .{ .width = part.stroke, .cap = .round, .join = .round } }, .cut = part.cut });
+        }
+        break :blk try rasterizeMask(gpa, atlas, key, ops.items, m) orelse return;
+    };
+    const s = self.scale;
+    const sprite_bounds: p.Bounds = .{
+        .x = (ix + @as(f32, @floatFromInt(tile.origin[0]))) / s,
+        .y = (iy + @as(f32, @floatFromInt(tile.origin[1]))) / s,
+        .w = @as(f32, @floatFromInt(tile.size[0])) / s,
+        .h = @as(f32, @floatFromInt(tile.size[1])) / s,
+    };
+    try self.addMaskAt(gpa, sprite_bounds, tile, color);
 }
 
 /// A parsed SVG image; see `svg.parseDocument`.
@@ -508,54 +543,174 @@ pub fn addSvg(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Sv
 /// color draw as one mask.
 pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, tile: p.Bounds, area: p.Bounds) !void {
     try self.ensureRoots(gpa);
-    if (tile.w <= 0 or tile.h <= 0 or area.w <= 0 or area.h <= 0) return;
+    if (self.opacity <= 0 or tile.w <= 0 or tile.h <= 0 or area.w <= 0 or area.h <= 0) return;
     if (doc.view[2] <= 0 or doc.view[3] <= 0) return;
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const Group = struct { ops: []const MaskOp, color: Color };
-    var groups: std.ArrayList(Group) = .empty;
-    var ops: std.ArrayList(MaskOp) = .empty;
-    var color: ?Color = null;
-    for (doc.parts) |part| {
-        const path = try arena.create(Path);
-        path.* = .{};
-        svg.parse(arena, part.d, path) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidPath => continue,
-        };
-        const paints = [2]struct { c: ?Color, style: PathStyle }{
-            .{ .c = part.fill, .style = .{ .fill = part.rule } },
-            .{ .c = part.stroke, .style = .{ .stroke = part.style } },
-        };
-        for (paints) |k| {
-            const c = k.c orelse continue;
-            if (c.a <= 0) continue;
-            if (color) |prev| if (!prev.eql8(c)) {
-                try groups.append(arena, .{ .ops = try ops.toOwnedSlice(arena), .color = prev });
-            };
-            try ops.append(arena, .{ .path = path, .style = k.style });
-            color = c;
-        }
-    }
-    if (color) |c| try groups.append(arena, .{ .ops = ops.items, .color = c });
+    const clip = self.currentClip();
+    const layer = self.currentLayer();
+    const cur_t = self.transforms.items[self.currentTransform()];
+    const vis_area = cur_t.mapBounds(area).intersect(self.clip_rects.items[clip]).intersect(self.layers.items[layer].bounds);
+    if (vis_area.isEmpty()) return;
 
     // Fitted and centered in the tile, as preserveAspectRatio's default.
     const k = @min(tile.w / doc.view[2], tile.h / doc.view[3]);
     const fit = Transform.translate((tile.w - doc.view[2] * k) / 2, (tile.h - doc.view[3] * k) / 2)
         .mul(.scale(k, k)).mul(.translate(-doc.view[0], -doc.view[1]));
-    // The first tile at or before the area's top left, then every tile that reaches into it.
     const x0 = tile.x + @floor((area.x - tile.x) / tile.w) * tile.w;
     const y0 = tile.y + @floor((area.y - tile.y) / tile.h) * tile.h;
-    var y = y0;
-    while (y < area.y + area.h) : (y += tile.h) {
-        var x = x0;
-        while (x < area.x + area.w) : (x += tile.w) {
-            const local = Transform.translate(x, y).mul(fit);
-            for (groups.items) |g| try self.addPathMask(gpa, atlas, g.ops, local, g.color);
+    const s = self.scale;
+
+    var parsed_arena: ?std.heap.ArenaAllocator = null;
+    defer if (parsed_arena) |*a| a.deinit();
+    var parsed_paths: ?[]?Path = null;
+    var ops_scratch: std.ArrayList(MaskOp) = .empty;
+
+    var iter: SvgGroupIter = .{ .parts = doc.parts };
+    while (iter.next()) |g| {
+        const order = try self.placeScreen(gpa, vis_area, clip) orelse continue;
+        const sprite_color = p.Rgba.from(g.color.withAlpha(g.color.a * self.opacity));
+        var last_key: ?u64 = null;
+        var last_tile: ?Atlas.Tile = null;
+        var y = y0;
+        while (y < area.y + area.h) : (y += tile.h) {
+            var x = x0;
+            while (x < area.x + area.w) : (x += tile.w) {
+                const local = Transform.translate(x, y).mul(fit);
+                const t = Transform.scale(s, s).mul(cur_t).mul(local);
+                const ix = @floor(t.tx);
+                const iy = @floor(t.ty);
+                var m = t;
+                m.tx = @round((t.tx - ix) * 16) / 16;
+                m.ty = @round((t.ty - iy) * 16) / 16;
+                const key_id = svgGroupMaskKey(g.hash, m);
+                const resolved: ?Atlas.Tile = if (last_key == key_id)
+                    last_tile
+                else blk: {
+                    const key: Atlas.Key = .{ .kind = .mono, .id = key_id };
+                    const hit = atlas.get(key) orelse miss: {
+                        if (parsed_arena == null) parsed_arena = .init(gpa);
+                        const arena = parsed_arena.?.allocator();
+                        if (parsed_paths == null) {
+                            const ps = try arena.alloc(?Path, doc.parts.len);
+                            @memset(ps, null);
+                            parsed_paths = ps;
+                        }
+                        ops_scratch.clearRetainingCapacity();
+                        var step = g.start;
+                        while (step < g.end) : (step += 1) {
+                            if (SvgGroupIter.paintOf(doc.parts, step) == null) continue;
+                            const pi = step / 2;
+                            const is_stroke = (step & 1) == 1;
+                            const part = doc.parts[pi];
+                            if (parsed_paths.?[pi] == null) {
+                                var p_tmp: Path = .{};
+                                if (svg.parse(arena, part.d, &p_tmp)) |_| {
+                                    parsed_paths.?[pi] = p_tmp;
+                                } else |err| switch (err) {
+                                    error.OutOfMemory => return error.OutOfMemory,
+                                    error.InvalidPath => continue,
+                                }
+                            }
+                            const path_ptr = &parsed_paths.?[pi].?;
+                            const st: PathStyle = if (is_stroke) .{ .stroke = part.style } else .{ .fill = part.rule };
+                            try ops_scratch.append(arena, .{ .path = path_ptr, .style = st });
+                        }
+                        break :miss try rasterizeMask(gpa, atlas, key, ops_scratch.items, m);
+                    };
+                    last_key = key_id;
+                    last_tile = hit;
+                    break :blk hit;
+                };
+                const tile_res = resolved orelse continue;
+                const sprite_bounds: p.Bounds = .{
+                    .x = (ix + @as(f32, @floatFromInt(tile_res.origin[0]))) / s,
+                    .y = (iy + @as(f32, @floatFromInt(tile_res.origin[1]))) / s,
+                    .w = @as(f32, @floatFromInt(tile_res.size[0])) / s,
+                    .h = @as(f32, @floatFromInt(tile_res.size[1])) / s,
+                };
+                if (sprite_bounds.intersect(vis_area).isEmpty()) continue;
+                try self.mono_sprites.append(gpa, .{
+                    .bounds = sprite_bounds,
+                    .color = sprite_color,
+                    .uv = tile_res.uv,
+                    .transform = 0,
+                    .clip = clip,
+                    .order = order,
+                    .texture = tile_res.texture,
+                });
+            }
         }
     }
+}
+
+const SvgGroupIter = struct {
+    parts: []const Svg.Part,
+    step: usize = 0,
+
+    const Group = struct { start: usize, end: usize, color: Color, hash: u64 };
+
+    fn paintOf(parts: []const Svg.Part, step: usize) ?Color {
+        const part = parts[step / 2];
+        const col = (if ((step & 1) == 0) part.fill else part.stroke) orelse return null;
+        return if (col.a > 0) col else null;
+    }
+
+    fn next(it: *SvgGroupIter) ?Group {
+        const total = it.parts.len * 2;
+        var color: ?Color = null;
+        var start: usize = it.step;
+        var h = std.hash.Wyhash.init(0x5760_0001);
+        while (it.step < total) : (it.step += 1) {
+            const c = paintOf(it.parts, it.step) orelse continue;
+            if (color) |prev| {
+                if (!prev.eql8(c)) return .{ .start = start, .end = it.step, .color = prev, .hash = h.final() };
+            } else {
+                start = it.step;
+                color = c;
+            }
+            const part = it.parts[it.step / 2];
+            h.update(std.mem.asBytes(&@as(u64, part.d.len)));
+            h.update(part.d);
+            if ((it.step & 1) == 0) {
+                h.update(&.{ 0, @backingInt(part.rule) });
+            } else {
+                h.update(&.{ 1, @backingInt(part.style.cap), @backingInt(part.style.join) });
+                h.update(std.mem.asBytes(&[_]f32{ part.style.width, part.style.miter_limit, part.style.dash_offset }));
+                h.update(std.mem.sliceAsBytes(part.style.dash));
+            }
+        }
+        return if (color) |c| .{ .start = start, .end = it.step, .color = c, .hash = h.final() } else null;
+    }
+};
+
+fn hashMatrix(h: *std.hash.Wyhash, m: Transform) void {
+    h.update(std.mem.asBytes(&[_]f32{
+        if (m.a == 0) 0 else m.a,
+        if (m.b == 0) 0 else m.b,
+        if (m.c == 0) 0 else m.c,
+        if (m.d == 0) 0 else m.d,
+        if (m.tx == 0) 0 else m.tx,
+        if (m.ty == 0) 0 else m.ty,
+    }));
+}
+
+fn iconMaskKey(icon: *const Icon, m: Transform) u64 {
+    var h = std.hash.Wyhash.init(0x1c04_0001);
+    hashMatrix(&h, m);
+    h.update(std.mem.asBytes(&icon.view));
+    for (icon.parts) |part| {
+        h.update(std.mem.asBytes(&@as(u64, part.d.len)));
+        h.update(part.d);
+        h.update(std.mem.asBytes(&[_]u8{ @intFromBool(part.fill), @intFromBool(part.cut) }));
+        h.update(std.mem.asBytes(&part.stroke));
+    }
+    return h.final();
+}
+
+fn svgGroupMaskKey(group_hash: u64, m: Transform) u64 {
+    var h = std.hash.Wyhash.init(0x5760_0002);
+    h.update(std.mem.asBytes(&group_hash));
+    hashMatrix(&h, m);
+    return h.final();
 }
 
 const MaskOp = struct {
@@ -594,6 +749,7 @@ pub fn deviceOrigin(self: *Scene) ?[2]f32 {
 /// A mono tile drawn pixel for pixel with its origin at whole device pixel `at`, as glyphs are.
 pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, color: Color) !void {
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0) return;
     const s = self.scale;
     try self.addMaskAt(gpa, .{
         .x = (at[0] + @as(f32, @floatFromInt(tile.origin[0]))) / s,
@@ -608,6 +764,7 @@ pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Til
 pub fn addColorMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, opacity: f32) !void {
     std.debug.assert(tile.kind == .poly);
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0 or opacity <= 0) return;
     const s = self.scale;
     const bounds: p.Bounds = .{
         .x = (at[0] + @as(f32, @floatFromInt(tile.origin[0]))) / s,
@@ -736,6 +893,7 @@ pub const ImageOptions = struct {
 pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, opts: ImageOptions) !void {
     std.debug.assert(tile.kind == .poly);
     try self.ensureRoots(gpa);
+    if (self.opacity <= 0 or opts.opacity <= 0) return;
     try self.poly_sprites.append(gpa, .{
         .bounds = bounds,
         .corner_radii = opts.corner_radii.fit(bounds.w, bounds.h),
@@ -928,4 +1086,115 @@ test "linear gradient line spans the box at its angle" {
     try std.testing.expectApproxEqAbs(@as(f32, 0), g.geometry[1], 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 40), g.geometry[3], 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 50), g.geometry[0], 1e-4);
+}
+
+test "zero opacity skips layers and primitives" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    const b: p.Bounds = .{ .x = 0, .y = 0, .w = 40, .h = 40 };
+    try scene.pushLayer(gpa, b, 0);
+    try scene.addQuad(gpa, b, .{ .background = .white });
+    try scene.addBackdropBlur(gpa, b, .{}, 8);
+    try scene.popLayer(gpa);
+    try std.testing.expectEqual(@as(usize, 1), scene.layers.items.len);
+    try std.testing.expectEqual(@as(usize, 0), scene.quads.items.len);
+    try std.testing.expectEqual(@as(usize, 0), scene.poly_sprites.items.len);
+    try std.testing.expectEqual(@as(f32, 1), scene.opacity);
+}
+
+test "addIcon and addSvgTiles allocate zero heap bytes on atlas hit and batch repeating tiles" {
+    const gpa = std.testing.allocator;
+    const MemAtlas = struct {
+        map: std.AutoHashMapUnmanaged(u64, Atlas.Tile) = .empty,
+        alloc: std.mem.Allocator,
+
+        fn get(ptr: *anyopaque, k: Atlas.Key) ?Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.map.get(k.id);
+        }
+        fn insert(ptr: *anyopaque, k: Atlas.Key, bm: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const t: Atlas.Tile = .{
+                .kind = k.kind,
+                .texture = 0,
+                .uv = .{ 0, 0, 1, 1 },
+                .size = .{ bm.width, bm.height },
+                .origin = bm.origin,
+            };
+            try self.map.put(self.alloc, k.id, t);
+            return t;
+        }
+    };
+    var mem_atlas: MemAtlas = .{ .alloc = gpa };
+    defer mem_atlas.map.deinit(gpa);
+    const atlas: Atlas = .{ .ptr = &mem_atlas, .vtable = &.{ .get = MemAtlas.get, .insert = MemAtlas.insert } };
+
+    const ic: Icon = .{ .parts = &.{.{ .d = "M4 4h16v16H4z", .fill = true }} };
+    var svg_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer svg_arena.deinit();
+    const doc = try svg.parseDocument(svg_arena.allocator(), "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect x='2' y='2' width='6' height='6' fill='#fff'/></svg>");
+
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    // Warm up atlas and Scene internal capacities on Frame 1.
+    try scene.addIcon(gpa, atlas, &ic, .{ .x = 0, .y = 0, .w = 24, .h = 24 }, .white);
+    try scene.addSvgTiles(gpa, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 80, .h = 40 });
+    try scene.finish(gpa);
+    try std.testing.expectEqual(@as(usize, 9), scene.mono_sprites.items.len);
+    try std.testing.expectEqual(@as(usize, 1), scene.batches.items.len);
+
+    // Frame 2 with failing_allocator proves zero heap allocations occur on atlas hit!
+    scene.clear();
+    try scene.addIcon(std.testing.failing_allocator, atlas, &ic, .{ .x = 0, .y = 0, .w = 24, .h = 24 }, .white);
+    try scene.addSvgTiles(std.testing.failing_allocator, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 80, .h = 40 });
+    try scene.finish(std.testing.failing_allocator);
+    try std.testing.expectEqual(@as(usize, 9), scene.mono_sprites.items.len);
+    try std.testing.expectEqual(@as(usize, 1), scene.batches.items.len);
+}
+
+test "addSvgTiles renders multi-part fill-only SVGs under transforms without double transforming or bogus strokes" {
+    const gpa = std.testing.allocator;
+    const MemAtlas = struct {
+        map: std.AutoHashMapUnmanaged(u64, Atlas.Tile) = .empty,
+        alloc: std.mem.Allocator,
+        max_w: u32 = 0,
+
+        fn get(ptr: *anyopaque, k: Atlas.Key) ?Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.map.get(k.id);
+        }
+        fn insert(ptr: *anyopaque, k: Atlas.Key, bm: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.max_w = @max(self.max_w, bm.width);
+            const t: Atlas.Tile = .{
+                .kind = k.kind,
+                .texture = 0,
+                .uv = .{ 0, 0, 1, 1 },
+                .size = .{ bm.width, bm.height },
+                .origin = bm.origin,
+            };
+            try self.map.put(self.alloc, k.id, t);
+            return t;
+        }
+    };
+    var mem_atlas: MemAtlas = .{ .alloc = gpa };
+    defer mem_atlas.map.deinit(gpa);
+    const atlas: Atlas = .{ .ptr = &mem_atlas, .vtable = &.{ .get = MemAtlas.get, .insert = MemAtlas.insert } };
+
+    var svg_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer svg_arena.deinit();
+    const doc = try svg.parseDocument(svg_arena.allocator(), "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect x='4' y='4' width='4' height='4' fill='#fff'/><rect x='10' y='4' width='4' height='4' fill='#fff'/></svg>");
+
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    try scene.pushTransform(gpa, .translate(100, 50));
+    try scene.addSvgTiles(gpa, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 20, .h = 20 });
+    scene.popTransform();
+
+    try std.testing.expectEqual(@as(usize, 1), scene.mono_sprites.items.len);
+    const sp = scene.mono_sprites.items[0];
+    try std.testing.expectEqual(@as(f32, 104), sp.bounds.x);
+    try std.testing.expectEqual(@as(f32, 54), sp.bounds.y);
+    try std.testing.expectEqual(@as(u32, 10), mem_atlas.max_w);
 }

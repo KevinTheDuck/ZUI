@@ -18,6 +18,7 @@ pub const app = @import("app");
 pub const App = app.App;
 pub const View = app.App.View;
 pub const RenderCx = app.App.RenderCx;
+pub const EventCx = app.App.EventCx;
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;

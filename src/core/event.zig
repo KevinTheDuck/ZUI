@@ -10,6 +10,9 @@ pub const Event = union(enum) {
     resized: WindowId,
     scale_changed: WindowId,
     exposed: WindowId,
+    minimized: WindowId,
+    restored: WindowId,
+    occluded: WindowId,
     mouse_moved: Pointer,
     /// The pointer left the window.
     mouse_left: WindowId,
@@ -17,8 +20,39 @@ pub const Event = union(enum) {
     mouse_up: Button,
     mouse_wheel: Wheel,
     key_down: Key,
+    key_up: Key,
+    /// Committed UTF-8 text from the keyboard or IME; `text` is valid until the next poll/wait.
+    text_input: TextInput,
+    /// Active IME composition string; `text` is valid until the next poll/wait.
+    text_editing: TextEditing,
+    /// A file path dropped onto the window; `path` is valid until the next poll/wait.
+    drop_file: DropFile,
+    /// Woken from another thread via `wake()`.
+    wake,
     /// The window lost keyboard focus: held keys and buttons are let go.
     focus_lost: WindowId,
+};
+
+/// `text` points into the platform event scratch buffer and is valid until the next poll/wait.
+pub const TextInput = struct {
+    window: WindowId,
+    text: []const u8,
+};
+
+/// `text` points into the platform event scratch buffer and is valid until the next poll/wait.
+pub const TextEditing = struct {
+    window: WindowId,
+    text: []const u8,
+    start: i32,
+    length: i32,
+};
+
+/// `path` points into the platform event scratch buffer and is valid until the next poll/wait.
+pub const DropFile = struct {
+    window: WindowId,
+    x: f32,
+    y: f32,
+    path: []const u8,
 };
 
 /// Positions are logical pixels from the window's top-left.

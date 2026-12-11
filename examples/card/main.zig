@@ -100,7 +100,7 @@ const cls = struct {
         .flex_wrap = .wrap,
         .margin = .{ .top = .auto },
         .padding = .{ .top = .px(6) },
-        .border = .{ .width = .{ .top = 1 }, .color = c(tok.line) },
+        .border = .{ .width = .{ .top = 1 }, .color = .all(c(tok.line)) },
     };
     const actions_group: Style = .{ .display = .flex, .align_items = .center, .gap = .px(6), .flex_wrap = .wrap };
     const cover: Style = .{
@@ -132,7 +132,7 @@ const cls = struct {
         .white_space = .nowrap,
         .line_height = .{ .factor = 1.4 },
     };
-    const chip_info: Style = .{ .color = c(tok.info_ink), .border = .{ .color = .mixed(c(tok.info), 35, .transparent) } };
+    const chip_info: Style = .{ .color = c(tok.info_ink), .border = .{ .color = .all(.mixed(c(tok.info), 35, .transparent)) } };
     const btn: Style = .{
         .display = .inline_flex,
         .align_items = .center,
@@ -149,26 +149,26 @@ const cls = struct {
         .line_height = .{ .factor = 1 },
         .cursor = .pointer,
         .white_space = .nowrap,
-        .hover = &.{ .background = &.{.color(c(tok.panel_3))}, .border = .{ .color = c(tok.line_2) } },
+        .hover = &.{ .background = &.{.color(c(tok.panel_3))}, .border = .{ .color = .all(c(tok.line_2)) } },
         .active = &.{ .transform = .scale(0.95) },
         .focus_visible = &.{ .outline = .{ .width = 2, .color = c(tok.accent), .offset = 2 } },
     };
     const btn_primary: Style = .{
         .background = &.{.color(c(tok.accent))},
         .color = c(tok.accent_ink),
-        .border = .{ .color = .transparent },
+        .border = .{ .color = .all(.transparent) },
         .weight = 500,
         .hover = &.{
             .background = &.{.color(c(tok.accent))},
-            .border = .{ .color = .transparent },
+            .border = .{ .color = .all(.transparent) },
             .shadow = .{ .list = &.{.{ .y = 6, .blur = 20, .color = .mixed(c(tok.accent), 22, .transparent) }} },
         },
     };
     const btn_ghost: Style = .{
         .background = &.{.color(.transparent)},
-        .border = .{ .color = .transparent },
+        .border = .{ .color = .all(.transparent) },
         .color = c(tok.fg_2),
-        .hover = &.{ .color = c(tok.fg), .background = &.{.color(c(tok.hover))}, .border = .{ .color = .transparent } },
+        .hover = &.{ .color = c(tok.fg), .background = &.{.color(c(tok.hover))}, .border = .{ .color = .all(.transparent) } },
     };
     const sm: Style = .{ .height = .px(30), .min_height = .px(28), .padding = .xy(.px(10), .zero), .font_size = .em(0.88), .gap = .px(6) };
     const xs: Style = .{ .height = .px(24), .min_height = .px(24), .padding = .xy(.px(8), .zero), .font_size = .em(0.8), .gap = .px(4) };
@@ -190,51 +190,51 @@ fn blob(b: *ui.Build, comptime spec: Blob) *Element {
             .{ .color = .transparent, .at = .pct(70) },
         } } }},
     };
-    return ui.div(b, .{ .class = &.{cls.blob}, .style = s });
+    return ui.div(b, .{ .class = &.{&cls.blob}, .style = s });
 }
 
 const Continue = struct {};
 const Reset = struct {};
 
-fn button(b: *ui.Build, comptime classes: []const Style, label: []const u8, comptime focus: []const u8, on_click: ?zui.element.Handler(zui.element.MouseEvent)) *Element {
-    return ui.div(b, .{ .class = &[_]Style{cls.btn} ++ classes, .focus = .of(focus), .on_click = on_click }).child(ui.text(b, .{}, label));
+fn button(b: *ui.Build, comptime classes: []const *const Style, label: []const u8, comptime focus: []const u8, on_click: ?zui.element.Handler(zui.element.MouseEvent)) *Element {
+    return ui.div(b, .{ .class = &[_]*const Style{&cls.btn} ++ classes, .focus = .of(focus), .on_click = on_click }).child(ui.text(b, .{}, label));
 }
 
 fn card(b: *ui.Build, app: *Card, progress: u32) *Element {
-    const cover = ui.div(b, .{ .class = &.{cls.cover} })
+    const cover = ui.div(b, .{ .class = &.{&cls.cover} })
         .child(blob(b, .{ .size = 210, .inset = .{ .left = .px(-50), .top = .px(0) }, .color = .hex("#6db5ff"), .opacity = 0.78 }))
         .child(blob(b, .{ .size = 190, .inset = .{ .right = .px(-60), .top = .px(70) }, .color = .hex("#ff5de7"), .opacity = 0.65 }))
         .child(blob(b, .{ .size = 130, .inset = .{ .left = .px(40), .bottom = .px(-40) }, .color = .hex("#fefa3d"), .opacity = 0.5 }))
-        .child(ui.div(b, .{ .class = &.{cls.cover_t} })
-        .child(ui.text(b, .{ .class = &.{cls.mono}, .style = .{ .font_size = .px(12), .opacity = 0.78 } }, "Zig"))
+        .child(ui.div(b, .{ .class = &.{&cls.cover_t} })
+        .child(ui.text(b, .{ .class = &.{&cls.mono}, .style = .{ .font_size = .px(12), .opacity = 0.78 } }, "Zig"))
         .child(ui.text(b, .{ .style = .{ .font_size = .px(26), .weight = 500, .letter_spacing = .em(-0.02), .line_height = .{ .factor = 1.12 } } }, "Zig in Depth")));
 
-    const body = ui.div(b, .{ .class = &.{cls.course_body} })
+    const body = ui.div(b, .{ .class = &.{&cls.course_body} })
         .child(ui.div(b, .{})
             .child(ui.text(b, .{ .style = .{ .margin = .{ .bottom = .px(4) }, .font_size = .em(1.3), .weight = 500, .line_height = .{ .factor = 1.25 } } }, "Zig in Depth: Systems Programming"))
-            .child(ui.text(b, .{ .class = &.{cls.muted}, .style = .{ .font_size = .em(0.88), .weight = 300 } }, "B2Course · 12 chapters · v1.2.0")))
-        .child(ui.div(b, .{ .class = &.{cls.chips} })
-            .child(ui.div(b, .{ .class = &.{ cls.chip, cls.chip_info } }).child(ui.text(b, .{}, "Update available"))))
-        .child(ui.text(b, .{ .class = &.{ cls.muted, cls.clamp }, .style = .{ .font_size = .em(0.88), .line_height = .{ .factor = 1.5 } } }, "Learn allocators, comptime, error handling and the build system by writing real programs, from a first CLI to a small HTTP server."))
+            .child(ui.text(b, .{ .class = &.{&cls.muted}, .style = .{ .font_size = .em(0.88), .weight = 300 } }, "B2Course · 12 chapters · v1.2.0")))
+        .child(ui.div(b, .{ .class = &.{&cls.chips} })
+            .child(ui.div(b, .{ .class = &.{ &cls.chip, &cls.chip_info } }).child(ui.text(b, .{}, "Update available"))))
+        .child(ui.text(b, .{ .class = &.{ &cls.muted, &cls.clamp }, .style = .{ .font_size = .em(0.88), .line_height = .{ .factor = 1.5 } } }, "Learn allocators, comptime, error handling and the build system by writing real programs, from a first CLI to a small HTTP server."))
         .child(ui.div(b, .{})
-            .child(ui.div(b, .{ .class = &.{cls.progress_meta} })
-                .child(ui.text(b, .{ .class = &.{cls.muted} }, "5 of 12 chapters · 2h 10m"))
-                .child(ui.textf(b, .{ .class = &.{cls.mono} }, "{d}%", .{progress})))
-            .child(ui.div(b, .{ .class = &.{cls.bar} }).child(ui.div(b, .{ .class = &.{cls.bar_fill}, .style = .{ .width = .pct(@floatFromInt(progress)) } }))))
-        .child(ui.div(b, .{ .class = &.{cls.course_actions} })
-        .child(ui.div(b, .{ .class = &.{cls.actions_group} })
-            .child(button(b, &.{ cls.btn_primary, cls.sm }, "Continue", "continue", .of(app, Card.clickContinue)))
-            .child(button(b, &.{cls.sm}, "Overview", "overview", null)))
-        .child(ui.div(b, .{ .class = &.{cls.actions_group} })
-        .child(button(b, &.{ cls.btn_ghost, cls.xs }, "Update", "update", .of(app, Card.clickReset)))));
+            .child(ui.div(b, .{ .class = &.{&cls.progress_meta} })
+                .child(ui.text(b, .{ .class = &.{&cls.muted} }, "5 of 12 chapters · 2h 10m"))
+                .child(ui.textf(b, .{ .class = &.{&cls.mono} }, "{d}%", .{progress})))
+            .child(ui.div(b, .{ .class = &.{&cls.bar} }).child(ui.div(b, .{ .class = &.{&cls.bar_fill}, .style = .{ .width = .pct(@floatFromInt(progress)) } }))))
+        .child(ui.div(b, .{ .class = &.{&cls.course_actions} })
+        .child(ui.div(b, .{ .class = &.{&cls.actions_group} })
+            .child(button(b, &.{ &cls.btn_primary, &cls.sm }, "Continue", "continue", .of(app, Card.clickContinue)))
+            .child(button(b, &.{&cls.sm}, "Overview", "overview", null)))
+        .child(ui.div(b, .{ .class = &.{&cls.actions_group} })
+        .child(button(b, &.{ &cls.btn_ghost, &cls.xs }, "Update", "update", .of(app, Card.clickReset)))));
 
     return ui.div(b, .{
-        .class = &.{cls.app},
+        .class = &.{&cls.app},
         .key_context = "Card",
         .actions = &.{ .of(Continue, app, Card.advance), .of(Reset, app, Card.reset) },
     })
-        .child(ui.div(b, .{ .class = &.{cls.lib_list} })
-        .child(ui.div(b, .{ .class = &.{ cls.panel, cls.course_card } }).child(cover).child(body)));
+        .child(ui.div(b, .{ .class = &.{&cls.lib_list} })
+        .child(ui.div(b, .{ .class = &.{ &cls.panel, &cls.course_card } }).child(cover).child(body)));
 }
 
 /// The card as a view: its progress is a signal, so the card renders again when it changes.
@@ -289,7 +289,10 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const app = try zui.App.create(gpa, .{ .theme = &dark });
+    const app = try zui.App.create(gpa, .{
+        .theme = &dark,
+        .default_font = .{ .bytes = .{ .name = "Outfit", .data = zui.bundled_fonts.outfit } },
+    });
     defer app.destroy();
     _ = try app.fonts.addFamily("JetBrains Mono", zui.bundled_fonts.jetbrains_mono);
     try app.keymap.bind("c", .of(Continue{}), "Card");

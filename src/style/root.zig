@@ -32,6 +32,8 @@ pub const Justify = values.Justify;
 pub const TextAlign = values.TextAlign;
 pub const TextOverflow = values.TextOverflow;
 pub const TextTransform = values.TextTransform;
+pub const FontStyle = values.FontStyle;
+pub const TextDecoration = values.TextDecoration;
 pub const WhiteSpace = values.WhiteSpace;
 pub const Cursor = values.Cursor;
 pub const Outline = values.Outline;
@@ -46,4 +48,5 @@ test {
     _ = values;
     _ = Style;
     _ = Computed;
+    _ = Theme;
 }

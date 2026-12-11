@@ -13,6 +13,8 @@ const Fontconfig = @This();
 lib: std.DynLib,
 config: *Config,
 fn_: Fns,
+locale_buf: [32]u8 = undefined,
+locale_len: u8 = 0,
 /// All fonts sorted for the text locale and for the emoji script, made on first use.
 sorted: [2]?*FontSet = .{ null, null },
 
@@ -49,7 +51,48 @@ pub fn open() ?Fontconfig {
         lib.close();
         return null;
     };
-    return .{ .lib = lib, .config = config, .fn_ = fns };
+    var self: Fontconfig = .{ .lib = lib, .config = config, .fn_ = fns };
+    self.initLocale();
+    return self;
+}
+
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
+
+fn initLocale(self: *Fontconfig) void {
+    for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |env_name| {
+        if (getenv(env_name)) |raw| {
+            if (parseLocale(std.mem.span(raw), &self.locale_buf)) |tag| {
+                self.locale_len = @intCast(tag.len);
+                return;
+            }
+        }
+    }
+    const fallback = "en-US";
+    @memcpy(self.locale_buf[0..fallback.len], fallback);
+    self.locale_buf[fallback.len] = 0;
+    self.locale_len = fallback.len;
+}
+
+fn textLocale(self: *const Fontconfig) [*:0]const u8 {
+    if (self.locale_len == 0) return "en-US";
+    return @ptrCast(&self.locale_buf);
+}
+
+/// Normalizes a POSIX locale (e.g. `ja_JP.UTF-8@variant`) into a BCP-47 tag (`ja-JP`).
+pub fn parseLocale(raw: []const u8, buf: *[32]u8) ?[:0]const u8 {
+    var s = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.mem.indexOfAny(u8, s, ".@")) |i| s = s[0..i];
+    if (s.len == 0 or s.len >= buf.len) return null;
+    if (std.ascii.eqlIgnoreCase(s, "c") or std.ascii.eqlIgnoreCase(s, "posix")) return null;
+    for (s, 0..) |ch, i| {
+        if (ch == '_') {
+            buf[i] = '-';
+        } else if (std.ascii.isAlphanumeric(ch) or ch == '-') {
+            buf[i] = ch;
+        } else return null;
+    }
+    buf[s.len] = 0;
+    return buf[0..s.len :0];
 }
 
 pub fn close(self: *Fontconfig) void {
@@ -74,16 +117,14 @@ pub fn find(self: *Fontconfig, gpa: std.mem.Allocator, cp: u21, kind: Kind, _: u
     return null;
 }
 
-/// Chromium's locale for text without a `lang`, and its locale for color emoji.
-const locales = [2][*:0]const u8{ "en-US", "und-Zsye" };
-
 fn sortedFor(self: *Fontconfig, emoji: bool) !?*FontSet {
     const slot = &self.sorted[@intFromBool(emoji)];
     if (slot.*) |set| return set;
     const f = &self.fn_;
     const pattern = f.FcPatternCreate() orelse return error.OutOfMemory;
     defer f.FcPatternDestroy(pattern);
-    _ = f.FcPatternAddString(pattern, "lang", locales[@intFromBool(emoji)]);
+    const lang: [*:0]const u8 = if (emoji) "und-Zsye" else self.textLocale();
+    _ = f.FcPatternAddString(pattern, "lang", lang);
     _ = f.FcPatternAddBool(pattern, "scalable", 1);
     _ = f.FcConfigSubstitute(self.config, pattern, match_pattern);
     f.FcDefaultSubstitute(pattern);
@@ -155,3 +196,13 @@ const FontSet = extern struct {
 };
 const match_pattern = 0;
 const result_match = 0;
+
+test "parseLocale normalizes POSIX locales and rejects C/POSIX" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("ja-JP", parseLocale("ja_JP.UTF-8", &buf).?);
+    try std.testing.expectEqualStrings("sr-RS", parseLocale("sr_RS.utf8@latin", &buf).?);
+    try std.testing.expectEqualStrings("fr", parseLocale(" fr ", &buf).?);
+    try std.testing.expectEqual(@as(?[:0]const u8, null), parseLocale("C.UTF-8", &buf));
+    try std.testing.expectEqual(@as(?[:0]const u8, null), parseLocale("POSIX", &buf));
+    try std.testing.expectEqual(@as(?[:0]const u8, null), parseLocale("", &buf));
+}

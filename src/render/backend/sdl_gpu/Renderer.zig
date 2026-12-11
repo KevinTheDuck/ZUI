@@ -24,9 +24,67 @@ buffers: [buffer_count]Storage = @splat(.{}),
 upload: ?*c.SDL_GPUTransferBuffer = null,
 upload_capacity: u32 = 0,
 frame: Target = .{},
+frame_last_used: u64 = 0,
 frozen: Target = .{},
-layer_targets: std.ArrayList(Target) = .empty,
-blur_targets: std.ArrayList([2]Target) = .empty,
+frame_index: u64 = 0,
+pool: TargetPool = .{},
+layer_slots: std.ArrayList(?usize) = .empty,
+blur_slots: std.ArrayList([2]?usize) = .empty,
+
+const target_evict_frames: u64 = 60;
+const max_unused_bytes: u64 = 64 * 1024 * 1024;
+
+const PoolEntry = struct {
+    w: u32 = 0,
+    h: u32 = 0,
+    in_use: bool = false,
+    last_used: u64 = 0,
+    texture: ?*c.SDL_GPUTexture = null,
+};
+
+const TargetPool = struct {
+    entries: std.ArrayList(PoolEntry) = .empty,
+
+    fn beginFrame(self: *TargetPool) void {
+        for (self.entries.items) |*e| e.in_use = false;
+    }
+
+    fn pickSlot(self: *TargetPool, gpa: std.mem.Allocator, w: u32, h: u32, frame: u64) error{OutOfMemory}!struct { idx: usize, reused: bool } {
+        for (self.entries.items, 0..) |*e, i| {
+            if (!e.in_use and e.w == w and e.h == h and e.w > 0) {
+                e.in_use = true;
+                e.last_used = frame;
+                return .{ .idx = i, .reused = true };
+            }
+        }
+        for (self.entries.items, 0..) |*e, i| {
+            if (!e.in_use and e.w == 0) {
+                e.* = .{ .w = w, .h = h, .in_use = true, .last_used = frame, .texture = null };
+                return .{ .idx = i, .reused = false };
+            }
+        }
+        const idx = self.entries.items.len;
+        try self.entries.append(gpa, .{ .w = w, .h = h, .in_use = true, .last_used = frame, .texture = null });
+        return .{ .idx = idx, .reused = false };
+    }
+
+    fn nextVictim(self: *const TargetPool, frame: u64) ?usize {
+        var unused_bytes: u64 = 0;
+        var oldest_idx: ?usize = null;
+        var oldest_frame: u64 = std.math.maxInt(u64);
+        for (self.entries.items, 0..) |e, i| {
+            if (e.in_use or e.w == 0) continue;
+            if (frame -| e.last_used >= target_evict_frames) return i;
+            unused_bytes += @as(u64, e.w) * @as(u64, e.h) * 4;
+            if (e.last_used < oldest_frame) {
+                oldest_frame = e.last_used;
+                oldest_idx = i;
+            }
+        }
+        if (unused_bytes > max_unused_bytes) return oldest_idx;
+        return null;
+    }
+};
 
 pub const Error = error{ GpuDevice, ClaimWindow, Shader, Pipeline, Buffer, Texture, Frame, OutOfMemory };
 
@@ -120,10 +178,12 @@ pub fn deinit(self: *Renderer) void {
     if (self.upload) |u| c.SDL_ReleaseGPUTransferBuffer(self.device, u);
     self.frame.release(self.device);
     self.frozen.release(self.device);
-    for (self.layer_targets.items) |*t| t.release(self.device);
-    for (self.blur_targets.items) |*pair| for (pair) |*t| t.release(self.device);
-    self.layer_targets.deinit(self.gpa);
-    self.blur_targets.deinit(self.gpa);
+    for (self.pool.entries.items) |*e| {
+        if (e.texture) |t| c.SDL_ReleaseGPUTexture(self.device, t);
+    }
+    self.pool.entries.deinit(self.gpa);
+    self.layer_slots.deinit(self.gpa);
+    self.blur_slots.deinit(self.gpa);
     self.atlas_pages.deinit();
     c.SDL_ReleaseGPUSampler(self.device, self.sampler);
     c.SDL_ReleaseGPUSampler(self.device, self.mirror_sampler);
@@ -164,27 +224,42 @@ pub fn atlas(self: *Renderer) scene_mod.Atlas {
     return self.atlas_pages.interface();
 }
 
+fn hasRootBackdrop(scene: *const Scene) bool {
+    for (scene.backdrops.items) |bd| if (bd.layer == 0) return true;
+    return false;
+}
+
 /// Draws a finished scene to the window at `scene.scale` and presents it.
 pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
+    var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
+    errdefer if (pending_cmd) |cb| {
+        _ = c.SDL_CancelGPUCommandBuffer(cb);
+    };
     var target: ?*c.SDL_GPUTexture = null;
     var width: u32 = 0;
     var height: u32 = 0;
-    if (!c.SDL_WaitAndAcquireGPUSwapchainTexture(cmd, self.window, &target, &width, &height)) {
-        _ = c.SDL_CancelGPUCommandBuffer(cmd);
-        return error.Frame;
-    }
+    if (!c.SDL_WaitAndAcquireGPUSwapchainTexture(cmd, self.window, &target, &width, &height)) return error.Frame;
     const swapchain = target orelse {
+        pending_cmd = null;
         _ = c.SDL_SubmitGPUCommandBuffer(cmd);
         return;
     };
-    try self.encode(cmd, scene, .{ width, height }, clear);
-    var blit = std.mem.zeroes(c.SDL_GPUBlitInfo);
-    blit.source = region(self.frame.texture.?, 0, 0, width, height);
-    blit.destination = region(swapchain, 0, 0, width, height);
-    blit.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
-    blit.filter = c.SDL_GPU_FILTER_NEAREST;
-    c.SDL_BlitGPUTexture(cmd, &blit);
+    if (hasRootBackdrop(scene)) {
+        try self.frame.ensure(self.device, self.format, width, height);
+        self.frame_last_used = self.frame_index + 1;
+        try self.encode(cmd, scene, &self.frame, clear);
+        var blit = std.mem.zeroes(c.SDL_GPUBlitInfo);
+        blit.source = region(self.frame.texture.?, 0, 0, width, height);
+        blit.destination = region(swapchain, 0, 0, width, height);
+        blit.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
+        blit.filter = c.SDL_GPU_FILTER_NEAREST;
+        c.SDL_BlitGPUTexture(cmd, &blit);
+    } else {
+        var sw: Target = .{ .texture = swapchain, .w = width, .h = height };
+        try self.encode(cmd, scene, &sw, clear);
+    }
+    pending_cmd = null;
     if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
 }
 
@@ -193,9 +268,14 @@ pub fn freezeFrame(self: *Renderer) Error!void {
     const tex = self.frame.texture orelse return error.Frame;
     try self.frozen.ensure(self.device, self.format, self.frame.w, self.frame.h);
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
+    var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
+    errdefer if (pending_cmd) |cb| {
+        _ = c.SDL_CancelGPUCommandBuffer(cb);
+    };
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
     c.SDL_CopyGPUTextureToTexture(copy, &location(tex, 0, 0), &location(self.frozen.texture.?, 0, 0), self.frame.w, self.frame.h, 1, false);
     c.SDL_EndGPUCopyPass(copy);
+    pending_cmd = null;
     if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
 }
 
@@ -207,7 +287,13 @@ pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, si
     defer c.SDL_ReleaseGPUTransferBuffer(self.device, download);
 
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
-    try self.encode(cmd, scene, size, clear);
+    var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
+    errdefer if (pending_cmd) |cb| {
+        _ = c.SDL_CancelGPUCommandBuffer(cb);
+    };
+    try self.frame.ensure(self.device, self.format, size[0], size[1]);
+    self.frame_last_used = self.frame_index + 1;
+    try self.encode(cmd, scene, &self.frame, clear);
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
     var src = std.mem.zeroes(c.SDL_GPUTextureRegion);
     src.texture = self.frame.texture;
@@ -217,6 +303,7 @@ pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, si
     const dst: c.SDL_GPUTextureTransferInfo = .{ .transfer_buffer = download, .offset = 0, .pixels_per_row = size[0], .rows_per_layer = size[1] };
     c.SDL_DownloadFromGPUTexture(copy, &src, &dst);
     c.SDL_EndGPUCopyPass(copy);
+    pending_cmd = null;
     const fence = c.SDL_SubmitGPUCommandBufferAndAcquireFence(cmd) orelse return error.Frame;
     defer c.SDL_ReleaseGPUFence(self.device, fence);
     if (!c.SDL_WaitForGPUFences(self.device, true, &fence, 1)) return error.Frame;
@@ -247,14 +334,39 @@ fn buffer(self: *const Renderer, which: Buffer) ?*c.SDL_GPUBuffer {
     return self.buffers[@backingInt(which)].buffer;
 }
 
-/// Renders the scene into `self.frame`, layers first.
-fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, size: [2]u32, clear: Color) Error!void {
+fn acquireTarget(self: *Renderer, w: u32, h: u32) Error!usize {
+    const picked = try self.pool.pickSlot(self.gpa, w, h, self.frame_index);
+    const entry = &self.pool.entries.items[picked.idx];
+    if (!picked.reused or entry.texture == null) {
+        entry.texture = createColorTexture(self.device, self.format, w, h) catch |err| {
+            entry.* = .{};
+            return err;
+        };
+    }
+    return picked.idx;
+}
+
+fn evictUnusedTargets(self: *Renderer) void {
+    while (self.pool.nextVictim(self.frame_index)) |i| {
+        if (self.pool.entries.items[i].texture) |t| c.SDL_ReleaseGPUTexture(self.device, t);
+        self.pool.entries.items[i] = .{};
+    }
+    if (self.frame.texture != null and self.frame_index -| self.frame_last_used >= target_evict_frames) {
+        self.frame.release(self.device);
+    }
+}
+
+/// Renders the scene into `root_target`, layers first.
+fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, root_target: *Target, clear: Color) Error!void {
     const scale = scene.scale;
     try self.uploadScene(cmd, scene);
-    try self.frame.ensure(self.device, self.format, size[0], size[1]);
+    self.frame_index += 1;
+    self.pool.beginFrame();
     const layers = scene.layers.items;
-    if (layers.len > self.layer_targets.items.len) try self.layer_targets.appendNTimes(self.gpa, .{}, layers.len - self.layer_targets.items.len);
-    if (scene.backdrops.items.len > self.blur_targets.items.len) try self.blur_targets.appendNTimes(self.gpa, .{ .{}, .{} }, scene.backdrops.items.len - self.blur_targets.items.len);
+    try self.layer_slots.resize(self.gpa, layers.len);
+    @memset(self.layer_slots.items, null);
+    try self.blur_slots.resize(self.gpa, scene.backdrops.items.len);
+    @memset(self.blur_slots.items, .{ null, null });
     // A nested layer always has a higher index than its parent, so this draws children first.
     var l = layers.len;
     while (l > 1) {
@@ -263,11 +375,13 @@ fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, si
         const w: u32 = @intFromFloat(@round(b.w * scale));
         const h: u32 = @intFromFloat(@round(b.h * scale));
         if (w == 0 or h == 0) continue;
-        const target = &self.layer_targets.items[l];
-        try target.ensure(self.device, self.format, w, h);
-        try self.renderLayer(cmd, scene, @intCast(l), target, .{ b.x, b.y }, .transparent, scale);
+        const slot = try self.acquireTarget(w, h);
+        self.layer_slots.items[l] = slot;
+        var tgt: Target = .{ .texture = self.pool.entries.items[slot].texture, .w = w, .h = h };
+        try self.renderLayer(cmd, scene, @intCast(l), &tgt, .{ b.x, b.y }, .transparent, scale);
     }
-    try self.renderLayer(cmd, scene, 0, &self.frame, .{ 0, 0 }, clear, scale);
+    try self.renderLayer(cmd, scene, 0, root_target, .{ 0, 0 }, clear, scale);
+    self.evictUnusedTargets();
     self.atlas_pages.endFrame();
 }
 
@@ -311,12 +425,18 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
 
 fn resolve(self: *const Renderer, id: u32) ?*c.SDL_GPUTexture {
     if (id == ids.frozen) return self.frozen.texture;
-    if (id & ids.layer != 0) return self.layer_targets.items[id & ~ids.layer].texture;
-    if (id & ids.backdrop != 0) return self.blur_targets.items[id & ~ids.backdrop][0].texture;
+    if (id & ids.layer != 0) {
+        const slot = self.layer_slots.items[id & ~ids.layer] orelse return null;
+        return self.pool.entries.items[slot].texture;
+    }
+    if (id & ids.backdrop != 0) {
+        const slot = self.blur_slots.items[id & ~ids.backdrop][0] orelse return null;
+        return self.pool.entries.items[slot].texture;
+    }
     return self.atlas_pages.texture(id);
 }
 
-/// Blurs the backdrop region of `source` into `blur_targets[index][0]`.
+/// Blurs the backdrop region of `source` into `blur_slots[index][0]`.
 fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, index: u32, source: *const Target, origin: [2]f32, scale: f32) Error!void {
     const bd = scene.backdrops.items[index];
     const x0 = edge((bd.region.x - origin[0]) * scale, source.w);
@@ -326,10 +446,12 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
     var w = x1 - x0;
     var h = y1 - y0;
     var sigma = bd.sigma * scale;
-    const pair = &self.blur_targets.items[index];
+    const pair = &self.blur_slots.items[index];
     if (w == 0 or h == 0) {
-        try pair[0].ensure(self.device, self.format, 1, 1);
-        c.SDL_EndGPURenderPass(try beginPass(cmd, pair[0].texture.?, .transparent));
+        const slot0 = try self.acquireTarget(1, 1);
+        pair[0] = slot0;
+        const tex0 = self.pool.entries.items[slot0].texture.?;
+        c.SDL_EndGPURenderPass(try beginPass(cmd, tex0, .transparent));
         return;
     }
     const full = [2]u32{ w, h };
@@ -338,15 +460,21 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
         h = (h + 1) / 2;
         sigma /= 2;
     }
-    for (pair) |*t| try t.ensure(self.device, self.format, w, h);
+    const slot0 = try self.acquireTarget(w, h);
+    const slot1 = try self.acquireTarget(w, h);
+    pair.* = .{ slot0, slot1 };
+    const tex = [2]*c.SDL_GPUTexture{
+        self.pool.entries.items[slot0].texture.?,
+        self.pool.entries.items[slot1].texture.?,
+    };
     if (w == full[0] and h == full[1]) {
         const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
-        c.SDL_CopyGPUTextureToTexture(copy, &location(source.texture.?, x0, y0), &location(pair[0].texture.?, 0, 0), w, h, 1, false);
+        c.SDL_CopyGPUTextureToTexture(copy, &location(source.texture.?, x0, y0), &location(tex[0], 0, 0), w, h, 1, false);
         c.SDL_EndGPUCopyPass(copy);
     } else {
         var blit = std.mem.zeroes(c.SDL_GPUBlitInfo);
         blit.source = region(source.texture.?, x0, y0, full[0], full[1]);
-        blit.destination = region(pair[0].texture.?, 0, 0, w, h);
+        blit.destination = region(tex[0], 0, 0, w, h);
         blit.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
         blit.filter = c.SDL_GPU_FILTER_LINEAR;
         c.SDL_BlitGPUTexture(cmd, &blit);
@@ -354,8 +482,8 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
     if (sigma < 0.3) return;
     const steps = [2][2]f32{ .{ 1 / @as(f32, @floatFromInt(w)), 0 }, .{ 0, 1 / @as(f32, @floatFromInt(h)) } };
     for (steps, 0..) |step, i| {
-        const from = pair[i].texture.?;
-        const to = pair[1 - i].texture.?;
+        const from = tex[i];
+        const to = tex[1 - i];
         var info = std.mem.zeroes(c.SDL_GPUColorTargetInfo);
         info.texture = to;
         info.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
@@ -393,6 +521,18 @@ fn location(texture: *c.SDL_GPUTexture, x: u32, y: u32) c.SDL_GPUTextureLocation
     return l;
 }
 
+fn createColorTexture(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, w: u32, h: u32) Error!*c.SDL_GPUTexture {
+    var info = std.mem.zeroes(c.SDL_GPUTextureCreateInfo);
+    info.type = c.SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = c.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | c.SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = w;
+    info.height = h;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    return c.SDL_CreateGPUTexture(device, &info) orelse error.Texture;
+}
+
 /// A texture the renderer draws into and samples.
 const Target = struct {
     texture: ?*c.SDL_GPUTexture = null,
@@ -402,15 +542,7 @@ const Target = struct {
     fn ensure(self: *Target, device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, w: u32, h: u32) Error!void {
         if (self.texture != null and self.w == w and self.h == h) return;
         self.release(device);
-        var info = std.mem.zeroes(c.SDL_GPUTextureCreateInfo);
-        info.type = c.SDL_GPU_TEXTURETYPE_2D;
-        info.format = format;
-        info.usage = c.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | c.SDL_GPU_TEXTUREUSAGE_SAMPLER;
-        info.width = w;
-        info.height = h;
-        info.layer_count_or_depth = 1;
-        info.num_levels = 1;
-        self.texture = c.SDL_CreateGPUTexture(device, &info) orelse return error.Texture;
+        self.texture = try createColorTexture(device, format, w, h);
         self.w = w;
         self.h = h;
     }
@@ -466,7 +598,11 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
 fn ensureUpload(self: *Renderer, bytes: u32) Error!void {
     if (bytes <= self.upload_capacity) return;
     const capacity = growTo(bytes);
-    if (self.upload) |u| c.SDL_ReleaseGPUTransferBuffer(self.device, u);
+    if (self.upload) |u| {
+        c.SDL_ReleaseGPUTransferBuffer(self.device, u);
+        self.upload = null;
+        self.upload_capacity = 0;
+    }
     const info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = capacity, .props = 0 };
     self.upload = c.SDL_CreateGPUTransferBuffer(self.device, &info) orelse return error.Buffer;
     self.upload_capacity = capacity;
@@ -560,4 +696,85 @@ test "software adapters are recognized by name" {
     try std.testing.expect(isSoftwareName("llvmpipe (LLVM 19.1.7, 256 bits)"));
     try std.testing.expect(isSoftwareName("Microsoft Basic Render Driver"));
     try std.testing.expect(!isSoftwareName("NVIDIA GeForce RTX 3060"));
+}
+
+test "hasRootBackdrop distinguishes layer-0 backdrops from nested-layer backdrops" {
+    const gpa = std.testing.allocator;
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    const b: scene_mod.Bounds = .{ .x = 0, .y = 0, .w = 40, .h = 40 };
+    try sc.pushLayer(gpa, b, 0.5);
+    try sc.addBackdropBlur(gpa, b, .{}, 6);
+    try sc.popLayer(gpa);
+    try std.testing.expect(!hasRootBackdrop(&sc));
+
+    try sc.addBackdropBlur(gpa, b, .{}, 6);
+    try std.testing.expect(hasRootBackdrop(&sc));
+}
+
+test "target pool reuses exact sizes across frames and evicts stale or over-budget targets" {
+    const gpa = std.testing.allocator;
+    var pool: TargetPool = .{};
+    defer pool.entries.deinit(gpa);
+
+    pool.beginFrame();
+    const s0 = try pool.pickSlot(gpa, 100, 100, 1);
+    try std.testing.expect(!s0.reused);
+    const s1 = try pool.pickSlot(gpa, 100, 100, 1);
+    try std.testing.expect(!s1.reused);
+    try std.testing.expect(s0.idx != s1.idx);
+    try std.testing.expectEqual(@as(?usize, null), pool.nextVictim(1));
+
+    // Next frame: an idle slot of the exact size is reused.
+    pool.beginFrame();
+    const r0 = try pool.pickSlot(gpa, 100, 100, 2);
+    try std.testing.expect(r0.reused);
+    try std.testing.expectEqual(s0.idx, r0.idx);
+    try std.testing.expectEqual(@as(?usize, null), pool.nextVictim(2));
+
+    // Slot 1 goes stale after `target_evict_frames`.
+    try std.testing.expectEqual(@as(?usize, s1.idx), pool.nextVictim(1 + target_evict_frames));
+    pool.entries.items[s1.idx] = .{};
+    try std.testing.expectEqual(@as(?usize, null), pool.nextVictim(1 + target_evict_frames));
+
+    // Over-budget unused targets evict the oldest unused slot first.
+    pool.beginFrame();
+    const big1 = try pool.pickSlot(gpa, 4096, 4096, 10);
+    pool.beginFrame();
+    const big2 = try pool.pickSlot(gpa, 4096, 2048, 11);
+    try std.testing.expect(big1.idx != big2.idx);
+    pool.beginFrame();
+    try std.testing.expectEqual(@as(?usize, r0.idx), pool.nextVictim(12));
+    pool.entries.items[r0.idx] = .{};
+    try std.testing.expectEqual(@as(?usize, big1.idx), pool.nextVictim(12));
+}
+
+test "per-side border colors render distinct edge colors" {
+    const gpa = std.testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    var r = initHeadless(gpa) catch return error.SkipZigTest;
+    defer r.deinit();
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    try sc.addQuad(gpa, .{ .x = 0, .y = 0, .w = 40, .h = 40 }, .{
+        .background = .black,
+        .border_colors = .{ .hex("#ff0000"), .hex("#00ff00"), .hex("#0000ff"), .hex("#ffff00") },
+        .border_widths = .all(4),
+    });
+    try sc.finish(gpa);
+    const px = try r.snapshot(gpa, &sc, .{ 40, 40 }, .black);
+    defer gpa.free(px);
+
+    const pixel = struct {
+        fn at(buf: []const u8, x: usize, y: usize) [3]u8 {
+            const off = (y * 40 + x) * 4;
+            return .{ buf[off], buf[off + 1], buf[off + 2] };
+        }
+    }.at;
+    try std.testing.expectEqual([3]u8{ 255, 0, 0 }, pixel(px, 20, 1));
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, pixel(px, 38, 20));
+    try std.testing.expectEqual([3]u8{ 0, 0, 255 }, pixel(px, 20, 38));
+    try std.testing.expectEqual([3]u8{ 255, 255, 0 }, pixel(px, 1, 20));
+    try std.testing.expectEqual([3]u8{ 0, 0, 0 }, pixel(px, 20, 20));
 }

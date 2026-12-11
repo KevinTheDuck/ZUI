@@ -80,25 +80,25 @@ pub const StepNav = struct {
 
         return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(8), .align_items = .center } })
             .child(ui.button(cx, .{
-                .class = &.{ cls.btn, cls.icon_btn },
+                .class = &.{&cls.btn, &cls.icon_btn},
                 .disabled = idx == 0,
                 .label = "Previous step",                         // accessibility label
-                .on_click = cx.bind(self, StepNav.step, .{-1}),
+                .on_click = cx.on(self, StepNav.step, .{-1}),
             }).child(ui.icon(cx, .prev, 16)))
-            .child(ui.div(cx, .{ .class = &.{cls.tab_pill} })
+            .child(ui.div(cx, .{ .class = &.{&cls.tab_pill} })
                 .child(ProgressRing.el(cx, pct))
-                .child(ui.text(cx, .{ .class = &.{cls.tab_title}, .style = .{ .max_width = .px(240), .text_overflow = .ellipsis } },
+                .child(ui.text(cx, .{ .class = &.{&cls.tab_title}, .style = .{ .max_width = .px(240), .text_overflow = .ellipsis } },
                     self.courses.chapter_title_short.get(cx)))
-                .child(ui.textf(cx, .{ .class = &.{ cls.tab_sub, cls.mono } }, "{d}/{d}", .{ if (steps.len > 0) idx + 1 else 0, steps.len })))
+                .child(ui.textf(cx, .{ .class = &.{&cls.tab_sub, &cls.mono} }, "{d}/{d}", .{ if (steps.len > 0) idx + 1 else 0, steps.len })))
             .child(ui.button(cx, .{
-                .class = &.{ cls.btn, cls.icon_btn },
+                .class = &.{&cls.btn, &cls.icon_btn},
                 .disabled = idx + 1 >= steps.len,
                 .label = "Next step",
-                .on_click = cx.bind(self, StepNav.step, .{1}),
+                .on_click = cx.on(self, StepNav.step, .{1}),
             }).child(ui.icon(cx, .next, 16)));
     }
 
-    fn step(self: *StepNav, cx: *zui.EventCx, _: *const zui.Click, delta: i32) void {
+    fn step(self: *StepNav, cx: *zui.EventCx, delta: i32) void {
         self.courses.selectStep(cx, self.courses.current_step_idx.peek() +% delta);
     }
 };
@@ -117,14 +117,14 @@ Notes:
 The side rail items rise in with `transition-delay: calc(var(--i) * 32ms + 90ms)`:
 
 ```zig
-var rail = ui.nav(cx, .{ .class = &.{cls.rail} });
+var rail = ui.nav(cx, .{ .class = &.{&cls.rail} });
 for (self.items, 0..) |item, i| {
     rail.child(ui.button(cx, .{
         .key = .of(item.id),
         .index = i,                       // feeds per-index delays
-        .class = &.{ cls.rail_btn },
+        .class = &.{&cls.rail_btn},
         .selected = item.id == current,
-        .on_click = cx.bind(self, SideRail.navigate, .{item.id}),
+        .on_click = cx.on(self, SideRail.navigate, .{item.id}),
     }).child(ui.icon(cx, item.icon, 18)).child(ui.text(cx, .{}, item.label)));
 }
 ```
@@ -155,7 +155,7 @@ root.child(ui.overlay(cx, .{}).child(
     ui.presence(cx, .{
         .enter = .{ .frames = toast_in, .ms = 320, .ease = .token(.ease) },
         .leave = .{ .frames = toast_out, .ms = 200, .ease = .token(.ease) },
-    }).childIf(toast != null, if (toast) |t| ToastBanner.el(cx, t) else undefined),
+    }).child(if (toast) |t| ToastBanner.el(cx, t) else null),
 ));
 ```
 
@@ -183,9 +183,9 @@ restyling and repainting a webview.
 
 ```zig
 ui.div(cx, .{
-    .class = &.{cls.split_handle},
+    .class = &.{&cls.split_handle},
     .style = .{ .cursor = .col_resize },
-    .on_drag = cx.bind(self, Studio.dragSplit, .{}),
+    .on_drag = cx.on(self, Studio.dragSplit, .{}),
 })
 
 fn dragSplit(self: *Studio, cx: *zui.EventCx, d: *const zui.Drag) void {
@@ -203,7 +203,7 @@ fn dragSplit(self: *Studio, cx: *zui.EventCx, d: *const zui.Drag) void {
 fn pickPack(self: *ThemeStrips, cx: *zui.EventCx, click: *const zui.Click, id: PackId) void {
     if (id == self.settings.theme_pack.peek()) return;
     cx.window.reveal(.{ .circle = .{ .center = click.pos, .ms = 500, .ease = .cubic(0.22, 1, 0.36, 1) } },
-        cx.bind(self.settings, Settings.setThemePack, .{id}));
+        cx.on(self.settings, Settings.setThemePack, .{id}));
 }
 ```
 
@@ -230,7 +230,7 @@ are observable (`cx.window.pendingKeys()`), which is what the which-key HUD rend
 ## Custom title bar
 
 ```zig
-ui.header(cx, .{ .class = &.{cls.topbar}, .window_region = .drag })
+ui.header(cx, .{ .class = &.{&cls.topbar}, .window_region = .drag })
     .child(...)
     .child(WindowControls.el(cx)); // buttons with .window_region = .minimize / .maximize / .close
 ```
@@ -238,8 +238,8 @@ ui.header(cx, .{ .class = &.{cls.topbar}, .window_region = .drag })
 ## Rich content
 
 ```zig
-ui.markdown(cx, .{ .source = step.body, .code_style = theme.code, .on_link = cx.bind(self, Reader.openLink, .{}) })
-ui.selectionArea(cx, .{ .on_change = cx.bind(self, Reader.selectionChanged, .{}) }).child(...)
+ui.markdown(cx, .{ .source = step.body, .code_style = theme.code, .on_link = cx.on(self, Reader.openLink, .{}) })
+ui.selectionArea(cx, .{ .on_change = cx.on(self, Reader.selectionChanged, .{}) }).child(...)
 ui.svg(cx, .{ .data = diagram_svg, .fit = .contain, .zoom = self.zoom.get(cx) })
 zui.editor.CodeEditor.el(cx, .{ .buffer = buf, .language = .cpp, .vim = settings.vim, .diagnostics = diags })
 ```

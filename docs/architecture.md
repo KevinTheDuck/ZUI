@@ -82,15 +82,26 @@ Built so far (`app`):
 - **Caching.** A view that is not dirty keeps its element tree from earlier frames. A view
   element is resolved by the frame to the view's current root and takes no box of its own, so
   parent and child render independently.
+- **Retained layout.** A frame whose views, input states, theme, viewport and scale are all
+  unchanged (a smooth scroll, a repaint) reuses the last layout. When only states changed (a
+  hover), styles are resolved again for the boxes whose states or inherited values changed,
+  and layout runs only if one of those changes a layout input. Anything else rebuilds the
+  tree, reusing the resolved style of each element whose view kept its tree. A theme rewritten
+  in place must go through `app.setTheme`, which bumps the version the frame compares.
 - **Windows.** `Window` is the platform-free frame loop: events go to input, the graph is
   flushed, and changed views render, lay out and paint. `run` drives it with SDL and sleeps
   when idle. `Headless` drives it in tests, with simulated pointer and keys, a stub atlas, and
   `dump` for text snapshots of the laid-out tree.
-- **Handlers.** `Handler.of(ptr, fn)`, or `ui.bind(cx, self, View.select, .{i})` to carry
-  arguments, copied into the view's arena. A view keeps `app` to write signals.
+- **Handlers.** `cx.on(self, View.select, .{i})` binds a method and its arguments, copied into
+  the view's arena. The method takes `(self, *EventCx, args…)`, with the event or action
+  after `*EventCx` when it has one; `EventCx` gives `app`, the window, `notify()` (render this
+  view again), `focus`, `blur` and `reveal`. `Handler.of(ptr, fn)` and `ui.bind` remain for
+  handlers outside views.
 - **Props.** A view with a `props` field is placed with `child.withProps(cx, p)`: when `p`
-  differs from what it has (compared as signal writes compare), it takes them and renders
-  again; otherwise its tree is kept.
+  differs from what it has (compared by content, as `reactive.same` compares), it takes them
+  and renders again; otherwise its tree is kept. `cx.mount(key, T, value)` does the same for
+  child views the parent does not hold: it makes the view on first use, keeps it while the
+  parent's renders place it under that key, and releases it when a render leaves it out.
 - **Stores.** `app.global(T)` is the app's one `T`, made on first use from `T.init(app)` (which
   may fail and may ask for other stores) or from field defaults, and freed with the app,
   newest first.

@@ -4,7 +4,10 @@
 struct Quad {
     float4 bounds;
     float4 background;
-    float4 border_color;
+    float4 border_color_top;
+    float4 border_color_right;
+    float4 border_color_bottom;
+    float4 border_color_left;
     float4 border_widths;
     float4 corner_radii;
     float4 paint_geometry;
@@ -27,7 +30,7 @@ struct VsOut {
     float2 local : TEXCOORD0;
     nointerpolation float4 bounds : TEXCOORD1;
     nointerpolation float4 background : TEXCOORD2;
-    nointerpolation float4 border_color : TEXCOORD3;
+    nointerpolation float4 border_color_top : TEXCOORD3;
     nointerpolation float4 border_widths : TEXCOORD4;
     nointerpolation float4 corner_radii : TEXCOORD5;
     nointerpolation float4 paint_geometry : TEXCOORD6;
@@ -35,6 +38,9 @@ struct VsOut {
     nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, unused
     nointerpolation float4 tile : TEXCOORD10;
     nointerpolation float3 frame : TEXCOORD9;
+    nointerpolation float4 border_color_right : TEXCOORD11;
+    nointerpolation float4 border_color_bottom : TEXCOORD12;
+    nointerpolation float4 border_color_left : TEXCOORD13;
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
@@ -48,7 +54,10 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.local = local;
     o.bounds = q.bounds;
     o.background = premultiply(q.background);
-    o.border_color = premultiply(q.border_color);
+    o.border_color_top = premultiply(q.border_color_top);
+    o.border_color_right = premultiply(q.border_color_right);
+    o.border_color_bottom = premultiply(q.border_color_bottom);
+    o.border_color_left = premultiply(q.border_color_left);
     o.border_widths = q.border_widths;
     o.corner_radii = q.corner_radii;
     o.paint_geometry = q.paint_geometry;
@@ -111,8 +120,18 @@ float4 ps_main(VsOut i) : SV_Target0 {
     if (any(bw > 0.0)) {
         float4 inner_r = max(i.corner_radii - float4(max(bw.w, bw.x), max(bw.x, bw.y), max(bw.y, bw.z), max(bw.z, bw.w)), 0.0);
         float inside = box_coverage(i.local, inner_bounds, inner_r, px);
+        // Select edge color by normalized distance from each border side along corner miters.
+        float r_top = bw.x > 0.0 ? (i.local.y - i.bounds.y) / bw.x : 1e9;
+        float r_right = bw.y > 0.0 ? (i.bounds.x + i.bounds.z - i.local.x) / bw.y : 1e9;
+        float r_bottom = bw.z > 0.0 ? (i.bounds.y + i.bounds.w - i.local.y) / bw.z : 1e9;
+        float r_left = bw.w > 0.0 ? (i.local.x - i.bounds.x) / bw.w : 1e9;
+        float best = r_top;
+        float4 bc = i.border_color_top;
+        if (r_right < best) { best = r_right; bc = i.border_color_right; }
+        if (r_bottom < best) { best = r_bottom; bc = i.border_color_bottom; }
+        if (r_left < best) { bc = i.border_color_left; }
         // CSS paints the background under the border (background-clip: border-box).
-        float4 border = i.border_color + fill * (1.0 - i.border_color.a);
+        float4 border = bc + fill * (1.0 - bc.a);
         color = lerp(border, fill, inside);
     }
 

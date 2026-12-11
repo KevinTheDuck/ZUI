@@ -128,7 +128,8 @@ pub const Stop = extern struct {
 pub const Quad = extern struct {
     bounds: Bounds,
     background: Rgba,
-    border_color: Rgba,
+    /// Top, right, bottom, left.
+    border_colors: [4]Rgba,
     border_widths: Edges,
     corner_radii: Corners,
     /// Linear: start and end points. Radial: center and radii. Relative to the padding box.
@@ -198,7 +199,7 @@ pub const Clip = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Quad) == 144);
+    std.debug.assert(@sizeOf(Quad) == 192);
     std.debug.assert(@sizeOf(Shadow) == 112);
     std.debug.assert(@sizeOf(Clip) == 64);
     std.debug.assert(@sizeOf(Stop) == 32);

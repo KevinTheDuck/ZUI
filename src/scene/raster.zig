@@ -48,6 +48,7 @@ fn edge(acc: []f32, stride: u32, h: u32, from: [2]f32, to: [2]f32) void {
     const dxdy = (p1[0] - p0[0]) / (p1[1] - p0[1]);
     var x = p0[0];
     if (p0[1] < 0) x -= p0[1] * dxdy;
+    const fw: f32 = @floatFromInt(stride - 2);
     const fh: f32 = @floatFromInt(h);
     const y_start: u32 = @intFromFloat(std.math.clamp(@floor(p0[1]), 0, fh));
     const y_end: u32 = @intFromFloat(std.math.clamp(@ceil(p1[1]), 0, fh));
@@ -58,14 +59,16 @@ fn edge(acc: []f32, stride: u32, h: u32, from: [2]f32, to: [2]f32) void {
         const dy = @min(fy + 1, p1[1]) - @max(fy, p0[1]);
         const x_next = x + dxdy * dy;
         const d = dy * dir;
-        const x0 = @min(x, x_next);
-        const x1 = @max(x, x_next);
+        const cx0 = std.math.clamp(x, 0, fw);
+        const cx1 = std.math.clamp(x_next, 0, fw);
+        const x0 = @min(cx0, cx1);
+        const x1 = @max(cx0, cx1);
         const x0_floor = @floor(x0);
         const x0i: usize = @intFromFloat(x0_floor);
         const x1_ceil = @ceil(x1);
         const x1i: usize = @intFromFloat(x1_ceil);
         if (x1i <= x0i + 1) {
-            const xm = 0.5 * (x + x_next) - x0_floor;
+            const xm = 0.5 * (cx0 + cx1) - x0_floor;
             row[x0i] += d - d * xm;
             row[x0i + 1] += d * xm;
         } else {
@@ -112,4 +115,15 @@ test "even-odd leaves the overlap of two squares empty" {
     const mask = try coverage(gpa, &lines, .evenodd, .{ 0, 0 }, 3, 1);
     defer gpa.free(mask);
     try std.testing.expectEqualSlices(u8, &.{ 255, 0, 255 }, mask);
+}
+
+test "steep edges extending far outside y bounds clamp cleanly without panic" {
+    const gpa = std.testing.allocator;
+    var lines: Path.Polylines = .{};
+    defer lines.deinit(gpa);
+    try lines.points.appendSlice(gpa, &.{ .{ 0.0001, -1000.3 }, .{ 4.0, -1000.3 }, .{ 3.9999, 1000.7 }, .{ 0.0, 1000.7 } });
+    try lines.finish(gpa, 0, true);
+    const mask = try coverage(gpa, &lines, .nonzero, .{ 0, 0 }, 4, 4);
+    defer gpa.free(mask);
+    for (mask) |px| try std.testing.expect(px >= 254);
 }

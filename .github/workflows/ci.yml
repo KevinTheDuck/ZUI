@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdbus-1-dev libudev-dev libgl-dev libvulkan-dev libfontconfig1
+
+      - name: Check Zig formatting
+        if: runner.os == 'Linux'
+        run: zig fmt --check src tools examples build.zig
+
+      - name: Run unit tests
+        run: zig build test --summary all
+
+      - name: Build examples
+        run: zig build hello card sprites effects text shell
+
+      - name: Verify headless shell dump
+        if: runner.os != 'Windows'
+        run: ./zig-out/bin/shell --dump
+
+      - name: Verify headless shell dump (Windows)
+        if: runner.os == 'Windows'
+        run: .\zig-out\bin\shell.exe --dump

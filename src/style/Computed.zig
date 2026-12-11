@@ -65,7 +65,7 @@ background: []const Fill = &.{},
 /// Per layer, repeating; auto sizes are the padding box's.
 background_size: []const [2]Length = &.{},
 background_position: []const [2]Length = &.{},
-border_color: Color = .transparent,
+border_color: Sides(Color) = .all(.transparent),
 /// Top-left, top-right, bottom-right, bottom-left; percentages of the box.
 radius: [4]Length = @splat(.zero),
 shadows: []const Shadow = &.{},
@@ -84,12 +84,14 @@ transition_delay: ?v.Transition.Delay = null,
 font: []const []const u8 = &.{},
 font_size: f32 = 16,
 weight: u16 = 400,
+font_style: v.FontStyle = .normal,
 color: Color = .black,
 line_height: text.Layout.LineHeight = .normal,
 letter_spacing: f32 = 0,
 text_align: v.TextAlign = .start,
 white_space: v.WhiteSpace = .normal,
 text_transform: v.TextTransform = .none,
+text_decoration: v.TextDecoration = .none,
 cursor: v.Cursor = .default,
 pointer_events: bool = true,
 user_select: bool = true,
@@ -180,6 +182,8 @@ pub const Context = struct {
     arena: std.mem.Allocator,
     /// The window's logical size, for `vw` and `vh`.
     viewport: [2]f32,
+    /// Root element's computed font size in px, for `rem` units.
+    root_font_size: f32 = 16,
 };
 
 pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{OutOfMemory}!Computed {
@@ -188,12 +192,14 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.font = p.font;
         c.font_size = p.font_size;
         c.weight = p.weight;
+        c.font_style = p.font_style;
         c.color = p.color;
         c.line_height = p.line_height;
         c.letter_spacing = p.letter_spacing;
         c.text_align = p.text_align;
         c.white_space = p.white_space;
         c.text_transform = p.text_transform;
+        c.text_decoration = p.text_decoration;
         c.cursor = p.cursor;
         c.pointer_events = p.pointer_events;
         c.user_select = p.user_select;
@@ -207,6 +213,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .stack => |stack| stack,
     };
     if (s.weight) |w| c.weight = w;
+    set(&c.font_style, s.font_style);
     // `currentColor` in `color` is the inherited color.
     if (s.color) |col| c.color = resolveColor(col, c.color, cx.theme);
     if (s.line_height) |lh| c.line_height = switch (lh) {
@@ -218,6 +225,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.text_align, s.text_align);
     set(&c.white_space, s.white_space);
     set(&c.text_transform, s.text_transform);
+    set(&c.text_decoration, s.text_decoration);
     set(&c.cursor, s.cursor);
     set(&c.pointer_events, s.pointer_events);
     set(&c.user_select, s.user_select);
@@ -260,18 +268,14 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
 
     if (s.overflow_x orelse s.overflow) |o| c.overflow_x = o;
     if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;
-    if (s.scrollbar) |sb| c.scrollbar = .{
-        .size = sb.size,
-        .track = resolveColor(sb.track, c.color, cx.theme),
-        .thumb = resolveColor(sb.thumb, c.color, cx.theme),
-        .thumb_inset = sb.thumb_inset,
-        .thumb_radius = sb.thumb_radius,
-    };
+    if (s.scrollbar) |sb| c.scrollbar = resolveScrollbar(sb, c.color, cx.theme);
 
     if (s.background) |layers| c.background = try fillList(layers, c.color, em, cx);
     if (s.background_size) |l| c.background_size = try lengthPairs(l, em, cx);
     if (s.background_position) |l| c.background_position = try lengthPairs(l, em, cx);
-    if (s.border.color) |col| c.border_color = resolveColor(col, c.color, cx.theme);
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (@field(s.border.color, side)) |col| @field(c.border_color, side) = resolveColor(col, c.color, cx.theme);
+    }
     inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }, 0..) |corner, i| {
         if (@field(s.radius, corner)) |l| c.radius[i] = length(l, em, cx);
     }
@@ -304,11 +308,27 @@ pub fn length(l: v.Len, em: f32, cx: Context) Length {
     return switch (l) {
         .auto => .auto_,
         .calc => |c| .{
-            .px = c.px + c.d * cx.theme.density + c.em * em + c.vw * cx.viewport[0] / 100 +
-                c.vh * cx.viewport[1] / 100 + if (c.token) |t| cx.theme.length(t) else 0,
+            .px = c.px + c.d * cx.theme.density + c.em * em + c.rem * cx.root_font_size +
+                c.vw * cx.viewport[0] / 100 + c.vh * cx.viewport[1] / 100 +
+                if (c.token) |t| cx.theme.length(t) else 0,
             .pct = c.pct,
             .rel = c.rel or c.pct != 0,
         },
+    };
+}
+
+/// Resolves a style `Scrollbar` into concrete colors and geometry.
+pub fn resolveScrollbar(sb: v.Scrollbar, current: Color, theme: *const Theme) Scrollbar {
+    return .{
+        .size = sb.size,
+        .track = resolveColor(sb.track, current, theme),
+        .thumb = resolveColor(sb.thumb, current, theme),
+        .thumb_inset = sb.thumb_inset,
+        .thumb_radius = sb.thumb_radius,
+        .buttons = sb.buttons,
+        .arrow = resolveColor(sb.arrow, current, theme),
+        .thumb_pressed = if (sb.thumb_pressed) |tp| resolveColor(tp, current, theme) else null,
+        .arrow_pressed = if (sb.arrow_pressed) |ap| resolveColor(ap, current, theme) else null,
     };
 }
 
@@ -425,6 +445,197 @@ fn tracks(list: []const v.Track, em: f32, cx: Context) error{OutOfMemory}![]cons
     return out;
 }
 
+fn lengthEql(a: Length, b: Length) bool {
+    return a.px == b.px and a.pct == b.pct and a.auto == b.auto and a.rel == b.rel;
+}
+
+fn sidesLenEql(a: Sides(Length), b: Sides(Length)) bool {
+    return lengthEql(a.top, b.top) and lengthEql(a.right, b.right) and lengthEql(a.bottom, b.bottom) and lengthEql(a.left, b.left);
+}
+
+fn sidesF32Eql(a: Sides(f32), b: Sides(f32)) bool {
+    return a.top == b.top and a.right == b.right and a.bottom == b.bottom and a.left == b.left;
+}
+
+fn sizingEql(a: Sizing, b: Sizing) bool {
+    if (@backingInt(a) != @backingInt(b)) return false;
+    return switch (a) {
+        .len => |l| lengthEql(l, b.len),
+        .fr => |f| f == b.fr,
+        .auto, .min_content, .max_content => true,
+    };
+}
+
+fn trackEql(a: Track, b: Track) bool {
+    if (@backingInt(a) != @backingInt(b)) return false;
+    return switch (a) {
+        .len => |l| lengthEql(l, b.len),
+        .fr => |f| f == b.fr,
+        .auto, .min_content, .max_content => true,
+        .minmax => |m| sizingEql(m.min, b.minmax.min) and sizingEql(m.max, b.minmax.max),
+    };
+}
+
+fn tracksEql(a: []const Track, b: []const Track) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!trackEql(x, y)) return false;
+    return true;
+}
+
+fn fontStackEql(a: []const []const u8, b: []const []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+    return true;
+}
+
+fn lineHeightEql(a: text.Layout.LineHeight, b: text.Layout.LineHeight) bool {
+    if (@backingInt(a) != @backingInt(b)) return false;
+    return switch (a) {
+        .normal => true,
+        .px => |x| x == b.px,
+        .factor => |x| x == b.factor,
+    };
+}
+
+fn colorEql(a: Color, b: Color) bool {
+    return a.r == b.r and a.g == b.g and a.b == b.b and a.a == b.a;
+}
+
+fn optColorEql(a: ?Color, b: ?Color) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return colorEql(a.?, b.?);
+}
+
+fn scrollbarEql(a: Scrollbar, b: Scrollbar) bool {
+    return a.size == b.size and colorEql(a.track, b.track) and colorEql(a.thumb, b.thumb) and
+        a.thumb_inset == b.thumb_inset and a.thumb_radius == b.thumb_radius and a.buttons == b.buttons and
+        colorEql(a.arrow, b.arrow) and optColorEql(a.thumb_pressed, b.thumb_pressed) and
+        optColorEql(a.arrow_pressed, b.arrow_pressed);
+}
+
+fn normF32(v_in: f32) f32 {
+    return if (v_in == 0) 0 else v_in;
+}
+
+fn hashColor(h: *std.hash.Wyhash, c: Color) void {
+    h.update(std.mem.asBytes(&[_]f32{ normF32(c.r), normF32(c.g), normF32(c.b), normF32(c.a) }));
+}
+
+fn hashOptColor(h: *std.hash.Wyhash, c: ?Color) void {
+    h.update(&.{@intFromBool(c != null)});
+    if (c) |col| hashColor(h, col);
+}
+
+/// Whether two computed styles produce the exact same layout (and containing-block behavior).
+pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
+    return a.display == b.display and
+        a.position == b.position and
+        sidesLenEql(a.inset, b.inset) and
+        lengthEql(a.width, b.width) and
+        lengthEql(a.height, b.height) and
+        lengthEql(a.min_width, b.min_width) and
+        lengthEql(a.min_height, b.min_height) and
+        lengthEql(a.max_width, b.max_width) and
+        lengthEql(a.max_height, b.max_height) and
+        sidesLenEql(a.padding, b.padding) and
+        sidesLenEql(a.margin, b.margin) and
+        sidesF32Eql(a.border, b.border) and
+        a.flex_direction == b.flex_direction and
+        a.flex_wrap == b.flex_wrap and
+        a.flex_grow == b.flex_grow and
+        a.flex_shrink == b.flex_shrink and
+        lengthEql(a.flex_basis, b.flex_basis) and
+        a.order == b.order and
+        a.align_items == b.align_items and
+        a.align_self == b.align_self and
+        a.align_content == b.align_content and
+        a.justify_content == b.justify_content and
+        a.justify_items == b.justify_items and
+        a.justify_self == b.justify_self and
+        lengthEql(a.row_gap, b.row_gap) and
+        lengthEql(a.column_gap, b.column_gap) and
+        tracksEql(a.grid_template_columns, b.grid_template_columns) and
+        tracksEql(a.grid_template_rows, b.grid_template_rows) and
+        std.meta.eql(a.grid_column, b.grid_column) and
+        std.meta.eql(a.grid_row, b.grid_row) and
+        a.grid_auto_flow == b.grid_auto_flow and
+        tracksEql(a.grid_auto_columns, b.grid_auto_columns) and
+        tracksEql(a.grid_auto_rows, b.grid_auto_rows) and
+        a.overflow_x == b.overflow_x and
+        a.overflow_y == b.overflow_y and
+        a.gutter[0] == b.gutter[0] and
+        a.gutter[1] == b.gutter[1] and
+        a.scrollbar.size == b.scrollbar.size and
+        a.transform.isIdentity() == b.transform.isIdentity() and
+        (a.backdrop_blur > 0) == (b.backdrop_blur > 0) and
+        fontStackEql(a.font, b.font) and
+        a.font_size == b.font_size and
+        a.weight == b.weight and
+        a.font_style == b.font_style and
+        lineHeightEql(a.line_height, b.line_height) and
+        a.letter_spacing == b.letter_spacing and
+        a.white_space == b.white_space and
+        a.text_transform == b.text_transform and
+        a.text_overflow == b.text_overflow and
+        a.line_clamp == b.line_clamp;
+}
+
+/// Whether all CSS-inherited properties match.
+pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
+    return fontStackEql(a.font, b.font) and
+        a.font_size == b.font_size and
+        a.weight == b.weight and
+        a.font_style == b.font_style and
+        colorEql(a.color, b.color) and
+        lineHeightEql(a.line_height, b.line_height) and
+        a.letter_spacing == b.letter_spacing and
+        a.text_align == b.text_align and
+        a.white_space == b.white_space and
+        a.text_transform == b.text_transform and
+        a.text_decoration == b.text_decoration and
+        a.cursor == b.cursor and
+        a.pointer_events == b.pointer_events and
+        a.user_select == b.user_select and
+        scrollbarEql(a.scrollbar, b.scrollbar);
+}
+
+/// Hash of all CSS-inherited properties for invalidating cached descendant styles.
+pub fn inheritedHash(c: *const Computed) u64 {
+    var h = std.hash.Wyhash.init(0x1a4e_9001);
+    h.update(std.mem.asBytes(&@as(u64, c.font.len)));
+    for (c.font) |f| {
+        h.update(std.mem.asBytes(&@as(u64, f.len)));
+        h.update(f);
+    }
+    const lh_tag: u8 = @backingInt(c.line_height);
+    const lh_val: f32 = switch (c.line_height) {
+        .normal => 0,
+        .px => |x| normF32(x),
+        .factor => |x| normF32(x),
+    };
+    h.update(std.mem.asBytes(&[_]f32{ normF32(c.font_size), lh_val, normF32(c.letter_spacing) }));
+    h.update(std.mem.asBytes(&[_]u16{c.weight}));
+    h.update(&.{
+        lh_tag,
+        @backingInt(c.font_style),
+        @backingInt(c.text_align),
+        @backingInt(c.white_space),
+        @backingInt(c.text_transform),
+        @bitCast(c.text_decoration),
+        @backingInt(c.cursor),
+        @intFromBool(c.pointer_events),
+        @intFromBool(c.user_select),
+    });
+    hashColor(&h, c.color);
+    h.update(std.mem.asBytes(&[_]f32{ normF32(c.scrollbar.size), normF32(c.scrollbar.thumb_inset), normF32(c.scrollbar.thumb_radius), normF32(c.scrollbar.buttons) }));
+    hashColor(&h, c.scrollbar.track);
+    hashColor(&h, c.scrollbar.thumb);
+    hashColor(&h, c.scrollbar.arrow);
+    hashOptColor(&h, c.scrollbar.thumb_pressed);
+    hashOptColor(&h, c.scrollbar.arrow_pressed);
+    return h.final();
+}
+
 const testing = std.testing;
 
 const Tok = struct {
@@ -496,4 +707,93 @@ test "color-mix mixes premultiplied, and percentages under 100% scale alpha" {
     try testing.expectApproxEqAbs(want, m.r, 1e-5);
     try testing.expect(c.background[2].solid.eql8(.hex("#1b1b1b")));
     try testing.expect(c.shadows[0].color.eql8(.hex("#1b1b1b")));
+}
+
+test "layoutEqual ignores visual-only changes and detects layout or CB changes" {
+    const a: Computed = .{ .width = .{ .px = 100 }, .background = &.{.{ .solid = .black }}, .opacity = 1 };
+    var b = a;
+    b.background = &.{.{ .solid = .white }};
+    b.color = .white;
+    b.opacity = 0.5;
+    b.border_color = .all(.white);
+    b.cursor = .pointer;
+    try testing.expect(layoutEqual(&a, &b));
+
+    b.width = .{ .px = 120 };
+    try testing.expect(!layoutEqual(&a, &b));
+    b = a;
+    b.transform = .{ .sx = 0.5, .sy = 0.5 };
+    try testing.expect(!layoutEqual(&a, &b));
+    b = a;
+    b.backdrop_blur = 8;
+    try testing.expect(!layoutEqual(&a, &b));
+    b = a;
+    b.font_size = 20;
+    try testing.expect(!layoutEqual(&a, &b));
+}
+
+test "inheritedHash and inheritedEqual track all inherited fields" {
+    const a: Computed = .{};
+    var b = a;
+    try testing.expect(inheritedEqual(&a, &b));
+    try testing.expectEqual(inheritedHash(&a), inheritedHash(&b));
+
+    b.color = .white;
+    try testing.expect(!inheritedEqual(&a, &b));
+    try testing.expect(inheritedHash(&a) != inheritedHash(&b));
+
+    b = a;
+    b.scrollbar.arrow_pressed = .white;
+    try testing.expect(!inheritedEqual(&a, &b));
+    try testing.expect(inheritedHash(&a) != inheritedHash(&b));
+}
+
+test "rem lengths, font_style, text_decoration, and resolveScrollbar resolve cleanly" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const cx: Context = .{ .theme = &test_theme, .arena = arena.allocator(), .viewport = .{ 1000, 800 }, .root_font_size = 20 };
+    const parent = try compute(&.{
+        .font_size = .em(1.5),
+        .font_style = .italic,
+        .text_decoration = .underline,
+        .scrollbar = .{
+            .size = 12,
+            .track = .current,
+            .thumb = .{ .token = Tok.accent },
+            .buttons = 14,
+            .arrow = .{ .token = Tok.panel },
+            .thumb_pressed = .hex("#333333"),
+            .arrow_pressed = .hex("#555555"),
+        },
+        .color = .{ .token = Tok.panel },
+    }, null, cx);
+    try testing.expectEqual(@as(f32, 24), parent.font_size);
+    const child = try compute(&.{
+        .width = .rem(2),
+        .padding = .all(.em(1)),
+    }, &parent, cx);
+    try testing.expectEqual(@as(f32, 40), child.width.px);
+    try testing.expectEqual(@as(f32, 24), child.padding.left.px);
+    try testing.expectEqual(v.FontStyle.italic, child.font_style);
+    try testing.expect(child.text_decoration.under);
+    try testing.expectEqual(@as(f32, 14), child.scrollbar.buttons);
+    try testing.expect(child.scrollbar.track.eql8(.hex("#1b1b1b")));
+    try testing.expect(child.scrollbar.thumb.eql8(.white));
+    try testing.expect(child.scrollbar.arrow_pressed.?.eql8(.hex("#555555")));
+}
+
+test "per-side border colors resolve independently and merge per side" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const cx: Context = .{ .theme = &test_theme, .arena = arena.allocator(), .viewport = .{ 1000, 800 } };
+    const base: Style = .{ .border = .all(2, .hex("#112233")) };
+    const override: Style = .{ .border = .{ .width = .{ .left = 4 }, .color = .{ .left = .hex("#ff0000"), .bottom = .current } } };
+    const merged = Style.cascade(&.{&base}, &override, .{}, .{ 1000, 800 });
+    const c = try compute(&.{ .color = .hex("#00ff00"), .border = merged.border }, null, cx);
+    try testing.expectEqual(@as(f32, 2), c.border.top);
+    try testing.expectEqual(@as(f32, 4), c.border.left);
+    try testing.expect(c.border_color.top.eql8(.hex("#112233")));
+    try testing.expect(c.border_color.right.eql8(.hex("#112233")));
+    try testing.expect(c.border_color.bottom.eql8(.hex("#00ff00")));
+    try testing.expect(c.border_color.left.eql8(.hex("#ff0000")));
 }

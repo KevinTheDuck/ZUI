@@ -12,6 +12,7 @@ const Fonts = @import("Fonts.zig");
 const breaks = @import("breaks.zig");
 const gamma = @import("gamma.zig");
 const emoji = @import("emoji.zig");
+const unicode_data = @import("unicode_data.zig");
 
 const Layout = @This();
 
@@ -435,11 +436,16 @@ fn addLine(self: *Layout, gpa: std.mem.Allocator, start: u32, end: u32, total: f
 /// prefix that leaves room for it.
 fn addEllipsis(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, line: *Line, limit: f32, clamped: bool) !void {
     const root = self.runs.items[0];
+    var found: Fonts.Found = .{};
+    const ellipsis_font = if (fonts.has(root.font, 0x2026))
+        root.font
+    else
+        try fonts.fallback(root.font, 0x2026, &found) orelse root.font;
     var shaped: std.ArrayList(Fonts.Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(root.font, "\u{2026}", &shaped);
+    try fonts.shape(ellipsis_font, "\u{2026}", &shaped);
     if (shaped.items.len == 0) return;
-    const k = root.px / fonts.get(root.font).upem;
+    const k = root.px / fonts.get(ellipsis_font).upem;
     const g = shaped.items[0];
     const ew = g.advance * k / self.scale + root.letter_spacing;
     const glyphs = self.glyphs.items;
@@ -460,7 +466,7 @@ fn addEllipsis(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, line: *Line
     line.glyph_end = self.glyphAt(end);
     line.text_end = end;
     self.glyphs.shrinkRetainingCapacity(line.glyph_end);
-    try self.glyphs.append(gpa, .{ .id = g.id, .font = root.font, .cluster = std.math.maxInt(u32), .run = 0, .x = x, .advance = ew, .offset = .{ 0, 0 } });
+    try self.glyphs.append(gpa, .{ .id = g.id, .font = ellipsis_font, .cluster = std.math.maxInt(u32), .run = 0, .x = x, .advance = ew, .offset = .{ 0, 0 } });
     line.glyph_end += 1;
     line.width = x + ew - (if (line.glyph_start < self.glyphs.items.len) self.glyphs.items[line.glyph_start].x else 0);
 }
@@ -499,6 +505,7 @@ fn verticalMetrics(self: *Layout, fonts: *Fonts) void {
 
 /// The byte offset in `text` closest to the point, for carets and selection.
 pub fn indexAt(self: *const Layout, x: f32, y: f32) u32 {
+    if (self.lines.items.len == 0) return 0;
     var row: usize = 0;
     while (row + 1 < self.lines.items.len and y >= self.lines.items[row + 1].top) row += 1;
     const line = self.lines.items[row];
@@ -511,6 +518,7 @@ pub fn indexAt(self: *const Layout, x: f32, y: f32) u32 {
 
 /// The caret position before byte `index`: x and the line's top.
 pub fn caret(self: *const Layout, index: u32) [2]f32 {
+    if (self.lines.items.len == 0) return .{ 0, 0 };
     var row: usize = 0;
     while (row + 1 < self.lines.items.len and self.lines.items[row + 1].text_start <= index) row += 1;
     const line = self.lines.items[row];
@@ -565,28 +573,60 @@ pub fn wordAt(self: *const Layout, index: u32) [2]u32 {
     const text = self.text.items;
     if (text.len == 0) return .{ 0, 0 };
     var i = @min(index, @as(u32, @intCast(text.len - 1)));
-    // At the end of a word, select that word rather than what follows.
-    if (index > 0 and (index == text.len or (wordClass(text[index]) != .word and wordClass(text[index - 1]) == .word))) i = index - 1;
     while (i > 0 and text[i] & 0xC0 == 0x80) i -= 1;
-    const class = wordClass(text[i]);
-    if (class == .punct) {
-        var e = i + 1;
-        while (e < text.len and text[e] & 0xC0 == 0x80) e += 1;
-        return .{ i, e };
+    // At the end of a word, select that word rather than what follows.
+    if (index >= text.len) {
+        i = prevStart(text, @intCast(text.len));
+    } else if (i > 0 and wordClassCp(codepointAt(text, i).cp) != .word) {
+        const prev = prevStart(text, i);
+        if (wordClassCp(codepointAt(text, prev).cp) == .word) i = prev;
     }
+    const cur = codepointAt(text, i);
+    const class = wordClassCp(cur.cp);
+    if (class == .punct) return .{ i, cur.next };
     var a = i;
-    while (a > 0 and wordClass(text[a - 1]) == class) a -= 1;
-    var b = i;
-    while (b < text.len and wordClass(text[b]) == class) b += 1;
+    while (a > 0) {
+        const prev = prevStart(text, a);
+        if (wordClassCp(codepointAt(text, prev).cp) != class) break;
+        a = prev;
+    }
+    var b = cur.next;
+    while (b < text.len) {
+        const next_cp = codepointAt(text, b);
+        if (wordClassCp(next_cp.cp) != class) break;
+        b = next_cp.next;
+    }
     return .{ a, b };
 }
 
 const WordClass = enum { word, space, punct };
 
-fn wordClass(ch: u8) WordClass {
-    if (ch >= 0x80 or std.ascii.isAlphanumeric(ch) or ch == '_') return .word;
-    if (isSpace(ch)) return .space;
-    return .punct;
+fn codepointAt(text: []const u8, pos: u32) struct { cp: u21, next: u32 } {
+    const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[pos]) catch 1, @as(u32, @intCast(text.len - pos)));
+    const cp = std.unicode.utf8Decode(text[pos..][0..n]) catch 0xFFFD;
+    return .{ .cp = cp, .next = pos + n };
+}
+
+fn prevStart(text: []const u8, pos: u32) u32 {
+    var p = pos - 1;
+    while (p > 0 and text[p] & 0xC0 == 0x80) p -= 1;
+    return p;
+}
+
+fn wordClassCp(cp: u21) WordClass {
+    switch (cp) {
+        ' ', '\t', '\n', '\r', 0x00A0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000 => return .space,
+        else => {},
+    }
+    if (cp < 0x80) {
+        const ch: u8 = @intCast(cp);
+        return if (std.ascii.isAlphanumeric(ch) or ch == '_') .word else .punct;
+    }
+    if (unicode_data.in(&unicode_data.emoji, cp) or unicode_data.in(&unicode_data.extended_pictographic, cp)) return .punct;
+    return switch (unicode_data.lineBreak(cp)) {
+        .op, .cl, .cp, .ex, .qu, .b2, .in, .is, .sy, .po, .pr, .hy, .ba, .bb => .punct,
+        else => .word,
+    };
 }
 
 /// Adds the glyphs to `scene` with the layout's top-left at `origin`, in each span's color or `color`.
@@ -818,4 +858,51 @@ test "emoji go to the color emoji font and draw in color" {
     try testing.expectEqual(@as(u32, 11), g[4].cluster);
     try testing.expectEqual(font, g[4].font);
     try testing.expect(fonts.get(g[5].font).color);
+}
+
+test "empty layout indexAt and caret do not panic" {
+    const layout: Layout = .{};
+    try testing.expectEqual(@as(u32, 0), layout.indexAt(10, 10));
+    try testing.expectEqual([2]f32{ 0, 0 }, layout.caret(0));
+}
+
+test "ellipsis falls back when primary font lacks U+2026" {
+    var fonts = try Fonts.init(testing.allocator);
+    defer fonts.deinit();
+    fonts.use_system = false;
+    const bundled = @import("bundled_fonts");
+    const colr = try fonts.addFamily("COLRv1", bundled.colrv1_test);
+    const outfit = try fonts.addFamily("Outfit", bundled.outfit);
+    try fonts.setFallbacks(colr, &.{.{ .family = outfit }});
+    const colr_font = try fonts.font(colr, 400);
+    const outfit_font = try fonts.font(outfit, 400);
+    try testing.expect(!fonts.has(colr_font, 0x2026));
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "0123456789", .{ .font = colr_font, .size = 20 }, .{ .width = 40, .max_lines = 1, .ellipsis = true });
+    const last = layout.glyphs.items[layout.glyphs.items.len - 1];
+    try testing.expectEqual(outfit_font, last.font);
+    try testing.expect(last.id != 0);
+}
+
+test "wordAt splits Unicode punctuation and non-ASCII spaces cleanly" {
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.text.appendSlice(testing.allocator, "\u{201C}hello\u{201D} alpha\u{2014}beta \u{300C}\u{65E5}\u{672C}\u{8A9E}\u{300D} a\u{00A0}\u{00A0}b");
+    const s = layout.text.items;
+    const hello = layout.wordAt(4);
+    try testing.expectEqualStrings("hello", s[hello[0]..hello[1]]);
+    const lquote = layout.wordAt(0);
+    try testing.expectEqualStrings("\u{201C}", s[lquote[0]..lquote[1]]);
+    const alpha_pos: u32 = @intCast(std.mem.indexOf(u8, s, "alpha").?);
+    const alpha = layout.wordAt(alpha_pos + 5);
+    try testing.expectEqualStrings("alpha", s[alpha[0]..alpha[1]]);
+    const cjk_pos: u32 = @intCast(std.mem.indexOf(u8, s, "\u{65E5}").?);
+    const cjk = layout.wordAt(cjk_pos);
+    try testing.expectEqualStrings("\u{65E5}\u{672C}\u{8A9E}", s[cjk[0]..cjk[1]]);
+    const nbsp_pos: u32 = @intCast(std.mem.indexOf(u8, s, "\u{00A0}\u{00A0}").?);
+    const before_nbsp = layout.wordAt(nbsp_pos);
+    try testing.expectEqualStrings("a", s[before_nbsp[0]..before_nbsp[1]]);
+    const nbsp = layout.wordAt(nbsp_pos + 2);
+    try testing.expectEqualStrings("\u{00A0}\u{00A0}", s[nbsp[0]..nbsp[1]]);
 }
