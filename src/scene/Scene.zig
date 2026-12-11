@@ -588,13 +588,15 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
         while (y < area.y + area.h) : (y += tile.h) {
             var x = x0;
             while (x < area.x + area.w) : (x += tile.w) {
+                // A tile wholly out of sight, with room for strokes, needs no mask.
+                const reach = cur_t.mapBounds(.{ .x = x - 2, .y = y - 2, .w = tile.w + 4, .h = tile.h + 4 });
+                if (reach.intersect(vis_area).isEmpty()) continue;
                 const local = Transform.translate(x, y).mul(fit);
                 const t = Transform.scale(s, s).mul(cur_t).mul(local);
-                const ix = @floor(t.tx);
-                const iy = @floor(t.ty);
-                var m = t;
-                m.tx = @round((t.tx - ix) * 16) / 16;
-                m.ty = @round((t.ty - iy) * 16) / 16;
+                const fit_tile = tileMask(t);
+                const ix = fit_tile.at[0];
+                const iy = fit_tile.at[1];
+                const m = fit_tile.m;
                 const key_id = svgGroupMaskKey(g.hash, m);
                 const resolved: ?Atlas.Tile = if (last_key == key_id)
                     last_tile
@@ -635,11 +637,16 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
                     break :blk hit;
                 };
                 const tile_res = resolved orelse continue;
+                // Drawn where the exact transform puts the mask, stretched by what rounding
+                // the scale left out.
+                const stretch = fit_tile.stretch;
+                const ox: f32 = @floatFromInt(tile_res.origin[0]);
+                const oy: f32 = @floatFromInt(tile_res.origin[1]);
                 const sprite_bounds: p.Bounds = .{
-                    .x = (ix + @as(f32, @floatFromInt(tile_res.origin[0]))) / s,
-                    .y = (iy + @as(f32, @floatFromInt(tile_res.origin[1]))) / s,
-                    .w = @as(f32, @floatFromInt(tile_res.size[0])) / s,
-                    .h = @as(f32, @floatFromInt(tile_res.size[1])) / s,
+                    .x = (ix + m.tx + (ox - m.tx) * stretch[0]) / s,
+                    .y = (iy + m.ty + (oy - m.ty) * stretch[1]) / s,
+                    .w = @as(f32, @floatFromInt(tile_res.size[0])) * stretch[0] / s,
+                    .h = @as(f32, @floatFromInt(tile_res.size[1])) * stretch[1] / s,
                 };
                 if (sprite_bounds.intersect(vis_area).isEmpty()) continue;
                 try self.mono_sprites.append(gpa, .{
@@ -654,6 +661,48 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
             }
         }
     }
+}
+
+const TileMask = struct {
+    /// The transform the mask is rasterized at, its translation within a device pixel.
+    m: Transform,
+    /// The whole device pixel it is drawn from, and how much wider and taller than the mask.
+    at: [2]f32,
+    stretch: [2]f32 = .{ 1, 1 },
+};
+
+/// How a repeating tile under device transform `t` is rasterized. Unrotated, its scale rounds to
+/// a 32nd and its position to a quarter pixel, so tiles that drift or scale reuse a few masks
+/// instead of rasterizing new ones each frame; the sprite takes up the difference. Rotated, the
+/// mask is exact, to a 16th of a pixel.
+fn tileMask(t: Transform) TileMask {
+    if (t.b != 0 or t.c != 0) {
+        const ix = @floor(t.tx);
+        const iy = @floor(t.ty);
+        var m = t;
+        m.tx = @round((t.tx - ix) * 16) / 16;
+        m.ty = @round((t.ty - iy) * 16) / 16;
+        return .{ .m = m, .at = .{ ix, iy } };
+    }
+    const round = struct {
+        fn scale(v: f32) f32 {
+            const q = @round(v * 32) / 32;
+            return if (q == 0) v else q;
+        }
+        fn phase(v: f32) [2]f32 {
+            const q = @round((v - @floor(v)) * 4) / 4;
+            return if (q == 1) .{ @floor(v) + 1, 0 } else .{ @floor(v), q };
+        }
+    };
+    const a = round.scale(t.a);
+    const d = round.scale(t.d);
+    const px = round.phase(t.tx);
+    const py = round.phase(t.ty);
+    return .{
+        .m = .{ .a = a, .d = d, .tx = px[1], .ty = py[1] },
+        .at = .{ px[0], py[0] },
+        .stretch = .{ t.a / a, t.d / d },
+    };
 }
 
 const SvgGroupIter = struct {
@@ -757,6 +806,23 @@ fn addPathMask(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const 
 }
 
 /// Where local (0, 0) lands in device pixels, when the current transform is a translation.
+/// What can still show of what is drawn next, in window coordinates: the current clip within
+/// the current layer. Anything outside it is culled, so callers may skip it before the work.
+pub fn visibleArea(self: *Scene) p.Bounds {
+    if (self.clip_rects.items.len == 0) return .everything;
+    return self.clip_rects.items[self.currentClip()].intersect(self.layers.items[self.currentLayer()].bounds);
+}
+
+/// `visibleArea` in the current transform's local coordinates: the box around what of it the
+/// transform reaches. Null when the transform flattens everything.
+pub fn visibleLocal(self: *Scene) ?p.Bounds {
+    const area = self.visibleArea();
+    if (self.transforms.items.len == 0) return area;
+    if (area.w >= p.Bounds.everything.w) return area;
+    const inv = self.transforms.items[self.currentTransform()].invert() orelse return null;
+    return inv.mapBounds(area);
+}
+
 pub fn deviceOrigin(self: *Scene) ?[2]f32 {
     if (self.transforms.items.len == 0) return .{ 0, 0 };
     const t = self.transforms.items[self.currentTransform()];
@@ -1215,4 +1281,59 @@ test "addSvgTiles renders multi-part fill-only SVGs under transforms without dou
     try std.testing.expectEqual(@as(f32, 104), sp.bounds.x);
     try std.testing.expectEqual(@as(f32, 54), sp.bounds.y);
     try std.testing.expectEqual(@as(u32, 10), mem_atlas.max_w);
+}
+
+test "tiles that drift or scale reuse a few masks, drawn where the exact transform puts them" {
+    const gpa = std.testing.allocator;
+    const MemAtlas = struct {
+        map: std.AutoHashMapUnmanaged(u64, Atlas.Tile) = .empty,
+        alloc: std.mem.Allocator,
+        inserts: u32 = 0,
+
+        fn get(ptr: *anyopaque, k: Atlas.Key) ?Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.map.get(k.id);
+        }
+        fn insert(ptr: *anyopaque, k: Atlas.Key, bm: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.inserts += 1;
+            const t: Atlas.Tile = .{ .kind = k.kind, .texture = 0, .uv = .{ 0, 0, 1, 1 }, .size = .{ bm.width, bm.height }, .origin = bm.origin };
+            try self.map.put(self.alloc, k.id, t);
+            return t;
+        }
+    };
+    var mem_atlas: MemAtlas = .{ .alloc = gpa };
+    defer mem_atlas.map.deinit(gpa);
+    const atlas: Atlas = .{ .ptr = &mem_atlas, .vtable = &.{ .get = MemAtlas.get, .insert = MemAtlas.insert } };
+    var svg_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer svg_arena.deinit();
+    const doc = try svg.parseDocument(svg_arena.allocator(), "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect x='2' y='2' width='6' height='6' fill='#fff'/></svg>");
+
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    // A drift over 60 frames, by a 60th of a pixel each.
+    for (0..60) |i| {
+        scene.clear();
+        try scene.pushTransform(gpa, .translate(0, @as(f32, @floatFromInt(i)) / 60));
+        try scene.addSvgTiles(gpa, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 20, .h = 20 });
+        scene.popTransform();
+    }
+    try std.testing.expect(mem_atlas.inserts <= 5);
+    // The last frame's rectangle sits at y = 2 + 59/60, within a quarter pixel's rounding.
+    try std.testing.expectApproxEqAbs(@as(f32, 2 + 59.0 / 60.0), scene.mono_sprites.items[0].bounds.y, 0.13);
+
+    // An entrance from 92% tall to full rasterizes a few scales, and draws each at its own.
+    const before = mem_atlas.inserts;
+    for (0..30) |i| {
+        const sy = 0.92 + 0.08 * @as(f32, @floatFromInt(i)) / 29;
+        scene.clear();
+        try scene.pushTransform(gpa, .scale(1, sy));
+        try scene.addSvgTiles(gpa, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 20, .h = 20 });
+        scene.popTransform();
+        const b = scene.mono_sprites.items[0].bounds;
+        // It covers the scaled square, with no more than a pixel of edge either side.
+        try std.testing.expect(b.y <= 2 * sy + 0.01 and b.y + b.h >= 8 * sy - 0.01);
+        try std.testing.expect(b.h <= 6 * sy + 2.01);
+    }
+    try std.testing.expect(mem_atlas.inserts - before <= 8);
 }

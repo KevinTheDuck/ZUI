@@ -636,14 +636,33 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
 
 /// As `draw`, with each line moved by `align` (0 left, 0.5 center, 1 right) of the room it
 /// leaves in `width`, as `text-align` does.
+const Memo = struct {
+    font: Fonts.FontId = undefined,
+    id: u32 = 0,
+    sub: u8 = 0,
+    lum: u8 = 0,
+    px: f32 = 0,
+    set: bool = false,
+    tile: ?Atlas.Tile = null,
+};
+
 pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32) !void {
     const s = self.scale;
     const device = scene.deviceOrigin();
+    // The visible area in layout coordinates: lines and glyphs outside it are skipped before
+    // their atlas lookups, which long clipped lines would spend most on.
+    const vis = scene.visibleLocal() orelse return;
     var current: u32 = std.math.maxInt(u32);
     var run: Run = undefined;
     var fill = color;
     var lum: u8 = 0;
+    var em: f32 = 0;
+    // Recent lookups, as text repeats few glyphs many times; spaces stay null here too.
+    var memo: [64]Memo = @splat(.{});
     for (self.lines.items) |line| {
+        // A line's glyphs may reach past its box by about its height.
+        const top = origin[1] + line.top;
+        if (top + 2 * line.height < vis.y or top - line.height > vis.y + vis.h) continue;
         const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (g.run != current) {
@@ -651,19 +670,34 @@ pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.m
                 run = self.runs.items[g.run];
                 fill = run.color orelse color;
                 lum = gamma.level(fill);
+                em = run.px / s;
             }
             const lx = origin[0] + dx + g.x + g.offset[0];
             const ly = origin[1] + line.baseline + g.offset[1];
+            // Glyphs overhang their advance by less than an em.
+            if (lx + g.advance + em < vis.x or lx - em > vis.x + vis.w) continue;
             if (device) |d| {
                 const x = d[0] + lx * s;
                 const y = @round(d[1] + ly * s);
                 const q = @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps;
                 const ix = @floor(q);
                 const sub: u8 = @intFromFloat((q - ix) * Fonts.subpixel_steps);
-                const tile = try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum) orelse continue;
+                const slot = &memo[(g.id *% 7 +% sub *% 3 +% @backingInt(g.font)) & 63];
+                const want: Memo = .{ .font = g.font, .id = g.id, .sub = sub, .px = run.px, .lum = lum, .set = true };
+                if (!(slot.set and slot.font == want.font and slot.id == want.id and slot.sub == want.sub and slot.px == want.px and slot.lum == want.lum)) {
+                    slot.* = want;
+                    slot.tile = try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum);
+                }
+                const tile = slot.tile orelse continue;
                 if (tile.kind == .poly) try scene.addColorMask(gpa, .{ ix, y }, tile, fill.a) else try scene.addMask(gpa, .{ ix, y }, tile, fill);
             } else {
-                const tile = try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum) orelse continue;
+                const slot = &memo[(g.id *% 7 +% @backingInt(g.font)) & 63];
+                const want: Memo = .{ .font = g.font, .id = g.id, .sub = 0, .px = run.px, .lum = lum, .set = true };
+                if (!(slot.set and slot.font == want.font and slot.id == want.id and slot.sub == 0 and slot.px == want.px and slot.lum == want.lum)) {
+                    slot.* = want;
+                    slot.tile = try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum);
+                }
+                const tile = slot.tile orelse continue;
                 const bounds: scene_mod.Bounds = .{
                     .x = lx + @as(f32, @floatFromInt(tile.origin[0])) / s,
                     .y = ly + @as(f32, @floatFromInt(tile.origin[1])) / s,
@@ -905,4 +939,45 @@ test "wordAt splits Unicode punctuation and non-ASCII spaces cleanly" {
     try testing.expectEqualStrings("a", s[before_nbsp[0]..before_nbsp[1]]);
     const nbsp = layout.wordAt(nbsp_pos + 2);
     try testing.expectEqualStrings("\u{00A0}\u{00A0}", s[nbsp[0]..nbsp[1]]);
+}
+
+test "a long line clipped to a window looks up only the glyphs that can show" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    const text = comptime blk: {
+        var t: []const u8 = "";
+        for (0..20) |_| t = t ++ "0123456789";
+        break :blk t;
+    };
+    try layout.build(testing.allocator, &fonts, text, .{ .font = font, .size = 16 }, .{});
+    const Counting = struct {
+        gets: u32 = 0,
+        fn atlas(self: *@This()) Atlas {
+            return .{ .ptr = self, .vtable = &.{ .get = get, .insert = insert } };
+        }
+        fn get(ptr: *anyopaque, key: Atlas.Key) ?Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.gets += 1;
+            return .{ .kind = key.kind, .texture = 0, .uv = .{ 0, 0, 0, 0 }, .size = .{ 8, 12 }, .origin = .{ 0, -12 } };
+        }
+        fn insert(_: *anyopaque, key: Atlas.Key, _: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            return .{ .kind = key.kind, .texture = 0, .uv = .{ 0, 0, 0, 0 }, .size = .{ 8, 12 }, .origin = .{ 0, -12 } };
+        }
+    };
+    var counting: Counting = .{};
+    var scene: Scene = .{};
+    defer scene.deinit(testing.allocator);
+    try scene.pushClip(testing.allocator, .{ .x = 100, .y = 0, .w = 40, .h = 30 }, .{});
+    try layout.draw(&fonts, &scene, testing.allocator, counting.atlas(), .{ 0, 0 }, .hex("#000000"));
+    scene.popClip();
+    // Every glyph that reaches into the window is still drawn.
+    var reaching: u32 = 0;
+    for (layout.glyphs.items) |g| {
+        if (g.x + g.advance > 100 and g.x < 140) reaching += 1;
+    }
+    try testing.expect(scene.mono_sprites.items.len >= reaching);
+    try testing.expect(counting.gets < 20);
+    try testing.expect(layout.glyphs.items.len == 200);
 }

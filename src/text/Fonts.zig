@@ -19,6 +19,9 @@ families: std.ArrayList(Family) = .empty,
 fonts: std.ArrayList(Font) = .empty,
 buffer: *c.hb_buffer_t,
 gamma_tables: [gamma.levels]?[256]u8 = @splat(null),
+/// Glyphs with no pixels, such as spaces, by atlas key: the atlas keeps nothing for them, and
+/// without this each would load and render again every frame it is drawn.
+blank: std.AutoHashMapUnmanaged(u64, void) = .empty,
 /// Families tried in order for characters neither a family's fallbacks nor the system have.
 last_resort: std.ArrayList(FamilyId) = .empty,
 /// System families found by name and weight; null when not installed.
@@ -142,6 +145,7 @@ pub fn deinit(self: *Fonts) void {
     }
     if (self.lookup) |*l| l.close();
     if (self.painter) |p| c.hb_raster_paint_destroy(p);
+    self.blank.deinit(self.gpa);
     self.system_found.deinit(self.gpa);
     self.system_named.deinit(self.gpa);
     self.last_resort.deinit(self.gpa);
@@ -572,6 +576,7 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, lum }));
     const key: Atlas.Key = .{ .kind = .mono, .id = h.final() };
     if (atlas.get(key)) |tile| return tile;
+    if (self.blank.contains(key.id)) return null;
 
     const f = &self.fonts.items[@backingInt(id)];
     // Glyphs of a COLRv1 font without paint, such as its digits, are drawn as text.
@@ -587,6 +592,10 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     if (c.FT_Load_Glyph(f.ft, gid, flags) != 0) return null;
     const slot = f.ft.*.glyph;
     if (slot.*.format != c.FT_GLYPH_FORMAT_OUTLINE) return null;
+    if (slot.*.outline.n_points == 0) {
+        try self.blank.put(self.gpa, key.id, {});
+        return null;
+    }
     if (f.embolden) {
         // FreeType grows the hinted outline right and up by the stroke; moving it back by half
         // grows it evenly on every side, as Skia's stroke-and-fill does.
@@ -601,7 +610,10 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     if (sub != 0) c.FT_Outline_Translate(&slot.*.outline, @as(c.FT_Pos, sub) * (64 / subpixel_steps), 0);
     if (c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL) != 0) return null;
     const bm = slot.*.bitmap;
-    if (bm.width == 0 or bm.rows == 0) return null;
+    if (bm.width == 0 or bm.rows == 0) {
+        try self.blank.put(self.gpa, key.id, {});
+        return null;
+    }
     const pixels = try self.gpa.alloc(u8, bm.width * bm.rows);
     defer self.gpa.free(pixels);
     if (self.gamma_tables[lum] == null) self.gamma_tables[lum] = gamma.table(lum);
@@ -1104,4 +1116,21 @@ test "loadMatch handles owned font memory bytes and deduplicates by path and ind
     defer shaped.deinit(gpa);
     try fonts.shape(font_id, "A", &shaped);
     try std.testing.expectEqual(@as(usize, 1), shaped.items.len);
+}
+
+test "glyphs with no pixels are remembered, not loaded again" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const f = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var shaped: std.ArrayList(Shaped) = .empty;
+    defer shaped.deinit(gpa);
+    try fonts.shape(f, " a", &shaped);
+    var mem: TestAtlas = .{ .gpa = gpa };
+    defer if (mem.last) |l| gpa.free(l);
+    for (0..3) |_| try std.testing.expectEqual(@as(?Atlas.Tile, null), try fonts.glyph(mem.atlas(), f, shaped.items[0].id, 16, 0, 0));
+    try std.testing.expectEqual(@as(u32, 1), fonts.blank.count());
+    // Glyphs with pixels go to the atlas as before.
+    try std.testing.expect(try fonts.glyph(mem.atlas(), f, shaped.items[1].id, 16, 0, 0) != null);
+    try std.testing.expectEqual(@as(u32, 1), fonts.blank.count());
 }
