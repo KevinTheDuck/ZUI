@@ -32,6 +32,11 @@ scrollers: std.ArrayList(Scroller) = .empty,
 /// Persistent computed styles & TextMeasures across retained frames until theme/viewport changes or cap eviction.
 style_arena: std.heap.ArenaAllocator,
 cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
+/// Computed styles by what they are computed from (see `computeShared`), so boxes rendered
+/// again or alike share one; they live in `style_arena` and go with it.
+shared_styles: std.AutoHashMapUnmanaged(u64, *style.Computed) = .empty,
+/// Each class's deep hash, for this pass: within one, a class's memory holds the same class.
+class_hashes: std.AutoHashMapUnmanaged(*const style.Style, u64) = .empty,
 /// Heap-stable pointer to the active `Env`, cleared after `layoutTree`.
 env_box: ?*?*const Env = null,
 layouts: u32 = 0,
@@ -186,6 +191,8 @@ pub fn deinit(self: *Frame) void {
     self.scrollers.deinit(self.gpa);
     self.adopted.deinit(self.gpa);
     self.cached_styles.deinit(self.gpa);
+    self.shared_styles.deinit(self.gpa);
+    self.class_hashes.deinit(self.gpa);
     self.transitions.deinit(self.gpa);
     self.animations.deinit(self.gpa);
     self.presence.deinit(self.gpa);
@@ -250,36 +257,26 @@ fn syncRetained(
     const states = statesOf(el, env);
     var child_inh_hash = slot.own_inh_hash;
     if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
-        const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
         const rfs: f32 = if (parent == null) 16 else self.root_font_size;
-        var new_comp = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
-            .theme = env.theme,
-            .arena = self.style_arena.allocator(),
-            .viewport = env.viewport,
-            .root_font_size = rfs,
-        });
-        self.style_allocs += 1;
-        if (el.kind == .icon) {
-            if (new_comp.width.auto) new_comp.width = .{ .px = el.icon_size };
-            if (new_comp.height.auto) new_comp.height = .{ .px = el.icon_size };
-        }
+        const new_comp = try self.computeShared(el, parent, states, env, rfs, parent_inh_hash);
         if ((new_comp.display == .none) != (slot.computed.display == .none)) return .rebuild;
-        if (isScroller(&new_comp) != isScroller(slot.computed)) return .rebuild;
+        if (isScroller(new_comp) != isScroller(slot.computed)) return .rebuild;
         if (parent == null) {
             if (new_comp.font_size != self.root_font_size) return .rebuild;
             const prev_sb_size = self.viewport_scrollbar.size;
-            self.viewport_scrollbar = resolveViewportScrollbar(env.theme, &new_comp);
+            self.viewport_scrollbar = resolveViewportScrollbar(env.theme, new_comp);
             if (self.viewport_scrollbar.size != prev_sb_size) {
                 self.tree.markDirty(slot.node);
                 layout_dirty.* = true;
             }
         }
-        new_comp.gutter = slot.computed.gutter;
-        if (!slot.computed.layoutEqual(&new_comp)) {
+        // A scroll container's style is its own: its gutter changes with its bars.
+        if (isScroller(new_comp)) new_comp.gutter = slot.computed.gutter;
+        if (!slot.computed.layoutEqual(new_comp)) {
             self.tree.markDirty(slot.node);
             layout_dirty.* = true;
         }
-        slot.computed.* = new_comp;
+        slot.computed = new_comp;
         slot.states = states;
         slot.parent_inh_hash = parent_inh_hash;
         slot.own_inh_hash = new_comp.inheritedHash();
@@ -361,6 +358,43 @@ fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, index:
     return true;
 }
 
+/// The computed style of `el`, shared with every box whose style comes from the same: its
+/// classes and own style (by value, as they are made again each render), states, inherited
+/// values and root font size. A scroll container gets its own, as its gutter is set in it.
+fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, states: style.Style.States, env: *const Env, rfs: f32, parent_inh_hash: u64) Error!*style.Computed {
+    var h: style.deep_hash.Hasher = .init(parent_inh_hash);
+    style.deep_hash.deep(&h, states);
+    style.deep_hash.deep(&h, rfs);
+    h.word(@as(u64, @intFromBool(parent == null)) | @as(u64, @intFromBool(el.kind == .icon)) << 1);
+    if (el.kind == .icon) style.deep_hash.deep(&h, el.icon_size);
+    h.word(el.class.len);
+    for (el.class) |cl| {
+        const got = try self.class_hashes.getOrPut(self.gpa, cl);
+        if (!got.found_existing) got.value_ptr.* = style.deep_hash.of(cl.*);
+        h.word(got.value_ptr.*);
+    }
+    style.deep_hash.deep(&h, el.style);
+    const key = h.final();
+    if (self.shared_styles.get(key)) |c| return c;
+
+    const style_alloc = self.style_arena.allocator();
+    const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+    const comp = try style_alloc.create(style.Computed);
+    comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+        .theme = env.theme,
+        .arena = style_alloc,
+        .viewport = env.viewport,
+        .root_font_size = rfs,
+    });
+    self.style_allocs += 1;
+    if (el.kind == .icon) {
+        if (comp.width.auto) comp.width = .{ .px = el.icon_size };
+        if (comp.height.auto) comp.height = .{ .px = el.icon_size };
+    }
+    if (!isScroller(comp)) try self.shared_styles.put(self.gpa, key, comp);
+    return comp;
+}
+
 fn beginMotion(self: *Frame) void {
     self.transitions.begin();
     self.animations.begin();
@@ -433,6 +467,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.visit_gen +%= 1;
     const was_valid = self.tree_valid;
     self.tree_valid = false;
+    self.class_hashes.clearRetainingCapacity();
     self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
 
     const same_viewport = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1];
@@ -461,6 +496,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             self.style_resets +%= 1;
             self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
             self.cached_styles.clearRetainingCapacity();
+            self.shared_styles.clearRetainingCapacity();
             self.style_allocs = 0;
         }
         self.scrollers.clearRetainingCapacity();
@@ -703,19 +739,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
             own_inh_hash = slot.own_inh_hash;
             measure = slot.measure;
         } else {
-            const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
-            comp = try style_alloc.create(style.Computed);
-            comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
-                .theme = env.theme,
-                .arena = style_alloc,
-                .viewport = env.viewport,
-                .root_font_size = rfs,
-            });
-            self.style_allocs += 1;
-            if (el.kind == .icon) {
-                if (comp.width.auto) comp.width = .{ .px = el.icon_size };
-                if (comp.height.auto) comp.height = .{ .px = el.icon_size };
-            }
+            comp = try self.computeShared(el, parent, states, env, rfs, parent_inh_hash);
             own_inh_hash = comp.inheritedHash();
             measure = slot.measure;
             slot.computed = comp;
@@ -726,19 +750,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
             slot.root_font_size = rfs;
         }
     } else {
-        const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
-        comp = try style_alloc.create(style.Computed);
-        comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
-            .theme = env.theme,
-            .arena = style_alloc,
-            .viewport = env.viewport,
-            .root_font_size = rfs,
-        });
-        self.style_allocs += 1;
-        if (el.kind == .icon) {
-            if (comp.width.auto) comp.width = .{ .px = el.icon_size };
-            if (comp.height.auto) comp.height = .{ .px = el.icon_size };
-        }
+        comp = try self.computeShared(el, parent, states, env, rfs, parent_inh_hash);
         own_inh_hash = comp.inheritedHash();
         if (el.kind == .text) {
             const m = try style_alloc.create(TextMeasure);
@@ -756,19 +768,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
             .measure = measure,
         });
     } else {
-        const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
-        comp = try style_alloc.create(style.Computed);
-        comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
-            .theme = env.theme,
-            .arena = style_alloc,
-            .viewport = env.viewport,
-            .root_font_size = rfs,
-        });
-        self.style_allocs += 1;
-        if (el.kind == .icon) {
-            if (comp.width.auto) comp.width = .{ .px = el.icon_size };
-            if (comp.height.auto) comp.height = .{ .px = el.icon_size };
-        }
+        comp = try self.computeShared(el, parent, states, env, rfs, parent_inh_hash);
         own_inh_hash = comp.inheritedHash();
         if (el.kind == .text) {
             const m = try style_alloc.create(TextMeasure);
@@ -2167,4 +2167,54 @@ test "SVG text draws as its glyphs' outlines, made once per image" {
     const c: style.Computed = .{ .background = &.{.{ .svg = &doc }} };
     const shown = try frame.svgTextIn(&c, &env);
     try testing.expectEqual(out, shown.background[0].svg);
+}
+
+test "boxes styled alike share one computed style; scroll containers keep their own" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 400, 300 },
+    };
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const chip: style.Style = .{ .padding = .all(.px(4)) };
+    // Own styles made separately, with the same values behind different pointers.
+    var stops_a = [_]style.Paint{.color(.hex("#102030"))};
+    var stops_b = [_]style.Paint{.color(.hex("#102030"))};
+    var stops_c = [_]style.Paint{.color(.hex("#102031"))};
+    const a = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = &stops_a, .height = .px(10) } });
+    const same = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = &stops_b, .height = .px(10) } });
+    const other = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = &stops_c, .height = .px(10) } });
+    const s1 = ui.div(&b, .{ .style = .{ .overflow = .auto, .height = .px(20) } });
+    const s2 = ui.div(&b, .{ .style = .{ .overflow = .auto, .height = .px(20) } });
+    const root = ui.div(&b, .{}).child(a).child(same).child(other).child(s1).child(s2);
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(root, &env);
+    try testing.expectEqual(a.computed, same.computed);
+    try testing.expect(a.computed != other.computed);
+    try testing.expect(other.computed.background[0].solid.eql8(.hex("#102031")));
+    try testing.expect(s1.computed != s2.computed);
+    // Restyled on a new render, alike boxes take the styles already made.
+    const allocs = frame.style_allocs;
+    var b2: ui.Build = .{ .arena = arena.allocator() };
+    const again = ui.div(&b2, .{ .class = &.{&chip}, .style = .{ .background = &stops_b, .height = .px(10) } });
+    const root2 = ui.div(&b2, .{}).child(again);
+    try frame.layoutTree(root2, &env);
+    try testing.expectEqual(a.computed, again.computed);
+    // The root's style is the old root's too: nothing new is computed.
+    try testing.expectEqual(allocs, frame.style_allocs);
 }

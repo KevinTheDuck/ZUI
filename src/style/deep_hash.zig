@@ -1,0 +1,107 @@
+//! A hash of a value and everything it points to, for caching what is computed from styles
+//! rebuilt each render: a style made again with the same values hashes the same wherever it
+//! lives, and one that differs anywhere it reaches hashes differently. Values mix in a word at
+//! a time, as styles are mostly empty fields and a hash call per field would cost more than
+//! computing the style.
+
+const std = @import("std");
+
+pub const Hasher = struct {
+    h: u64,
+
+    pub fn init(seed: u64) Hasher {
+        return .{ .h = seed ^ 0x2d35_8dcc_aa6c_78a5 };
+    }
+
+    /// Mixes in one word, as wyhash's multiply-fold does.
+    pub fn word(self: *Hasher, x: u64) void {
+        const r = @as(u128, self.h ^ x) *% @as(u128, 0x8bb8_4b93_962e_acc9 ^ x);
+        self.h = @as(u64, @truncate(r)) ^ @as(u64, @truncate(r >> 64));
+    }
+
+    pub fn bytes(self: *Hasher, b: []const u8) void {
+        self.word(std.hash.Wyhash.hash(self.h, b));
+    }
+
+    pub fn final(self: Hasher) u64 {
+        var m = self;
+        m.word(0x4b33_a62e_d433_d4a3);
+        return m.h;
+    }
+};
+
+/// Mixes `v` into `h`, following pointers and slices. Floats hash by value, so `-0` is `0`.
+pub fn deep(h: *Hasher, v: anytype) void {
+    const T = @TypeOf(v);
+    switch (@typeInfo(T)) {
+        .void, .null => {},
+        .bool => h.word(@intFromBool(v)),
+        .int => |i| if (i.bits > 64)
+            h.bytes(std.mem.asBytes(&v))
+        else if (i.signedness == .signed)
+            h.word(@bitCast(@as(i64, v)))
+        else
+            h.word(@as(u64, v)),
+        .@"enum" => h.word(@as(u64, @bitCast(@as(i64, @intCast(@intFromEnum(v)))))),
+        .float => {
+            const x: f64 = if (v == 0) 0 else v;
+            h.word(@bitCast(x));
+        },
+        .optional => if (v) |x| {
+            h.word(1);
+            deep(h, x);
+        } else h.word(0),
+        .array => for (v) |x| deep(h, x),
+        .vector => |info| for (0..info.len) |i| deep(h, v[i]),
+        .pointer => |p| switch (p.size) {
+            .one => switch (@typeInfo(p.child)) {
+                .@"fn", .@"opaque" => h.word(@intFromPtr(v)),
+                else => deep(h, v.*),
+            },
+            .slice => {
+                h.word(v.len);
+                if (p.child == u8) h.bytes(v) else for (v) |x| deep(h, x);
+            },
+            .many, .c => h.word(@intFromPtr(v)),
+        },
+        .@"struct" => |s| if (s.layout == .@"packed")
+            deep(h, @as(s.backing_integer.?, @bitCast(v)))
+        else inline for (s.field_names) |name| deep(h, @field(v, name)),
+        .@"union" => |u| {
+            if (u.tag_type == null) @compileError("untagged union " ++ @typeName(T));
+            deep(h, std.meta.activeTag(v));
+            switch (v) {
+                inline else => |x| deep(h, x),
+            }
+        },
+        else => @compileError("cannot hash " ++ @typeName(T)),
+    }
+}
+
+/// The deep hash of `v` alone.
+pub fn of(v: anytype) u64 {
+    var h: Hasher = .init(0);
+    deep(&h, v);
+    return h.final();
+}
+
+test "values that look alike hash alike wherever they live; any difference shows" {
+    const Style = @import("Style.zig");
+    const a: Style = .{ .opacity = 0.5, .hover = &.{ .opacity = 1 }, .background = &.{.color(.hex("#123456"))} };
+    // The same values, built at run time elsewhere.
+    var hover: Style = .{ .opacity = 1 };
+    var paints = [_]@import("values.zig").Paint{.color(.hex("#123456"))};
+    const b: Style = .{ .opacity = 0.5, .hover = &hover, .background = &paints };
+    try std.testing.expectEqual(of(a), of(b));
+    // A difference behind a pointer shows.
+    hover.opacity = 0.9;
+    try std.testing.expect(of(a) != of(b));
+    hover.opacity = 1;
+    paints[0] = .color(.hex("#123457"));
+    try std.testing.expect(of(a) != of(b));
+    // Negative zero is zero; null is not zero; order matters.
+    try std.testing.expectEqual(of(@as(f32, 0)), of(@as(f32, -0.0)));
+    try std.testing.expect(of(@as(?f32, null)) != of(@as(?f32, 0)));
+    try std.testing.expect(of([2]u8{ 1, 2 }) != of([2]u8{ 2, 1 }));
+    try std.testing.expect(of(@as([]const u8, "ab")) != of(@as([]const u8, "ba")));
+}
