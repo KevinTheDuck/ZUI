@@ -7,12 +7,14 @@ scene of SDF primitives) with Vue's ergonomics (reactive signals that track thei
 styles with transitions, enter/leave animations) on top of SDL3, for Linux (Wayland and X11),
 Windows and macOS.
 
-Its first user is [B2Course](https://github.com/KevinTheDuck/B2Course), whose 0.4 release moves
-from a Tauri webview to a fully native app. ZUI's scope is what that app needs to render with
-1:1 visual parity and smoother motion than the web version; it is a general library, not a
-B2Course component.
+ZUI is a general-purpose library, meant to build any desktop app, with a feature set on par with
+GPUI and other modern UI libraries. Its first user is
+[B2Course](https://github.com/KevinTheDuck/B2Course), whose 0.4 release moves from a Tauri
+webview to a fully native app. Rendering that app with 1:1 visual parity against Chromium is
+ZUI's first test, not its scope: every feature is built complete, including the parts B2Course
+does not use.
 
-> **Status: M3 in progress.** The documents below are the plan. The renderer draws
+> **Status: M3 done; M4 next.** The documents below are the plan. The renderer draws
 > rounded, bordered, gradient-filled quads, outer and inset shadows, atlas sprites, vector paths,
 > layers with group opacity and backdrop blur, clipped and transformed, through SDL_GPU, with a
 > reduced-effects mode on software GPUs. Text is shaped with HarfBuzz, rasterized with FreeType

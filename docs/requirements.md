@@ -1,7 +1,11 @@
 # Requirements: what B2Course's UI needs
 
-ZUI is a general library, but its first job is to render B2Course 0.4 at 1:1 parity with the
-Vue 3 frontend of 0.3.6, faster. This file is the inventory that "parity" is measured against.
+ZUI is a general-purpose library for any app, and its features are built complete, on par with
+GPUI and modern UI libraries, whether or not B2Course uses them. This file is the floor, not
+the ceiling: what B2Course 0.4 needs to render at 1:1 parity with the Vue 3 frontend of 0.3.6,
+faster, which is the inventory that "parity" is measured against. A row met only as far as
+B2Course uses it is not done (for example, the grid supports what CSS grid does, not just
+B2Course's 32 uses).
 It was taken from `frontend/src` (about 19,000 lines: 45 Vue components, 5 stylesheets of
 4,300 lines) and `packages/plugin-sdk`.
 

@@ -4,6 +4,10 @@ Milestones are ordered so the riskiest assumptions are tested first and B2Course
 porting screens as soon as the core exists (after M3). Each milestone has an exit check that a
 person can run.
 
+B2Course's screens are each milestone's test, not its limit. ZUI is general-purpose: a
+milestone's features are built complete, on par with GPUI and modern UI libraries, including
+the variants and platforms B2Course does not use.
+
 ## M0 · Toolchain spike
 
 Prove the dependency stack builds with Zig 0.17.1 for all release targets before writing the
