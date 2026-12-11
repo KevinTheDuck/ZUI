@@ -6,6 +6,7 @@
 //!   order for the attributes given, then computes tokens defined from others (`max()`, `calc()`);
 //! - each class, or compound of classes, becomes a `Style` in `cls`, its `:hover`,
 //!   `:focus-visible`, `:active` and `:disabled` rules folded in as variants;
+//! - each `@keyframes` becomes a `Keyframe` array in `kf`, which `animation` points into;
 //! - everything else lands in the report, with where and why.
 
 const std = @import("std");
@@ -31,6 +32,10 @@ classes: std.StringArrayHashMapUnmanaged(Class) = .empty,
 rooted: std.StringArrayHashMapUnmanaged(std.ArrayList(Rooted)) = .empty,
 report: std.ArrayList(Entry) = .empty,
 files: std.ArrayList([]const u8) = .empty,
+/// `@keyframes` names and their Zig names, known before any rule is translated.
+keyframe_names: std.StringHashMapUnmanaged([]const u8) = .empty,
+/// Frames per `@keyframes`, by name; a later block of the same name replaces one before.
+keyframes: std.StringArrayHashMapUnmanaged([]const Frame) = .empty,
 translated: u32 = 0,
 next_rooted: u32 = 0,
 
@@ -42,6 +47,8 @@ pub const Entry = struct {
 };
 
 const Derived = struct { name: []const u8, value: Value };
+
+const Frame = struct { at: f32, ease: ?[]const u8 = null, fields: Fields };
 
 const Attr = struct { name: []const u8, value: []const u8 };
 
@@ -82,7 +89,7 @@ fn note(g: *Gen, file: []const u8, line: u32, what: []const u8, reason: []const 
 }
 
 fn ctx(g: *Gen) Ctx {
-    return .{ .arena = g.arena, .tokens = &g.tokens };
+    return .{ .arena = g.arena, .tokens = &g.tokens, .keyframes = &g.keyframe_names };
 }
 
 // Tokens.
@@ -90,6 +97,9 @@ fn ctx(g: *Gen) Ctx {
 /// Registers the custom properties of all sheets, before any rule is translated, so a rule
 /// may use a token defined later.
 pub fn collectTokens(g: *Gen, sheets: []const css.Sheet) error{OutOfMemory}!void {
+    for (sheets) |sheet| for (sheet.keyframes) |k| {
+        try g.keyframe_names.put(g.arena, k.name, try zigName(g.arena, k.name));
+    };
     for (sheets) |sheet| for (sheet.rules) |rule| {
         if (rule.at != null) continue;
         for (rule.decls) |d| {
@@ -196,6 +206,7 @@ fn isFormula(v: Value) bool {
 pub fn addSheet(g: *Gen, sheet: css.Sheet) error{OutOfMemory}!void {
     try g.files.append(g.arena, sheet.file);
     for (sheet.skipped) |s| try g.note(sheet.file, s.line, s.prelude, "at-rule not translated");
+    for (sheet.keyframes) |k| try g.addKeyframes(sheet.file, k);
     for (sheet.rules) |rule| {
         var media: ?[]const u8 = null;
         if (rule.at) |at| {
@@ -206,6 +217,55 @@ pub fn addSheet(g: *Gen, sheet: css.Sheet) error{OutOfMemory}!void {
         }
         for (rule.selectors) |sel| try g.addRule(sheet.file, rule, sel, media);
     }
+}
+
+fn addKeyframes(g: *Gen, file: []const u8, k: css.Keyframes) error{OutOfMemory}!void {
+    var frames: std.ArrayList(Frame) = .empty;
+    for (k.frames) |rule| for (rule.selectors) |sel| {
+        const what = try std.fmt.allocPrint(g.arena, "@keyframes {s} {s}", .{ k.name, sel });
+        const at = offset(sel) orelse {
+            try g.note(file, rule.line, what, "keyframe offset");
+            continue;
+        };
+        var f: Frame = .{ .at = at, .fields = .empty };
+        for (rule.decls) |d| {
+            var cx = g.ctx();
+            if (std.mem.eql(u8, d.name, "animation-timing-function")) {
+                f.ease = keyframeEase(&cx, d.value);
+                if (f.ease == null) try g.note(file, d.line, what, "animation-timing-function") else g.translated += 1;
+                continue;
+            }
+            var sets: std.ArrayList(Assign) = .empty;
+            property(&cx, &sets, d.name, d.value) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unsupported => {
+                    try g.note(file, d.line, try std.fmt.allocPrint(g.arena, "{s} {{ {s}: {s} }}", .{ what, d.name, d.value }), cx.reason);
+                    continue;
+                },
+            };
+            for (sets.items) |a| try f.fields.put(g.arena, a.path, a.value);
+            g.translated += 1;
+        }
+        try frames.append(g.arena, f);
+    };
+    try g.keyframes.put(g.arena, k.name, frames.items);
+}
+
+fn keyframeEase(cx: *Ctx, text: []const u8) ?[]const u8 {
+    const v = values.parse(cx.arena, text) catch return null;
+    const n = one(cx, v) catch return null;
+    return values.easeRef(cx, n) catch null;
+}
+
+/// A keyframe selector as an offset from 0 to 1: `from`, `to` or a percentage.
+fn offset(sel: []const u8) ?f32 {
+    const s = std.mem.trim(u8, sel, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(s, "from")) return 0;
+    if (std.ascii.eqlIgnoreCase(s, "to")) return 1;
+    if (s.len < 2 or s[s.len - 1] != '%') return null;
+    const pct = std.fmt.parseFloat(f32, s[0 .. s.len - 1]) catch return null;
+    if (pct < 0 or pct > 100) return null;
+    return pct / 100;
 }
 
 const Selector = union(enum) {
@@ -691,6 +751,13 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         return set(cx, out, "backdrop_blur", try values.num(cx, try values.px(cx, n.func.args[0][0])));
     }
     if (is(name, "transition")) return set(cx, out, "transition", try transition(cx, v));
+    if (is(name, "animation")) return set(cx, out, "animation", try animation(cx, v));
+    if (is(name, "animation-delay")) {
+        const t = try values.lin(cx, try one(cx, v));
+        if (t.number) |x| if (x != 0) return cx.fail("animation-delay", .{});
+        try set(cx, out, "animation_delay.ms", try values.num(cx, t.ms));
+        return set(cx, out, "animation_delay.per_index_ms", try values.num(cx, t.per_index_ms));
+    }
     if (is(name, "transition-delay")) {
         const t = try values.lin(cx, try one(cx, v));
         if (t.number) |x| if (x != 0) return cx.fail("transition-delay", .{});
@@ -956,6 +1023,66 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
     return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", out.items)});
 }
 
+/// The `animation` shorthand: per comma group a keyframes name, a duration and a delay, an
+/// easing, an iteration count, a direction and a fill mode, in any order.
+fn animation(cx: *Ctx, v: Value) values.Error![]const u8 {
+    if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and std.mem.eql(u8, v[0][0].ident, "none")) return "&.{}";
+    const directions = [_][]const u8{ "normal", "reverse", "alternate", "alternate-reverse" };
+    const fills = [_][]const u8{ "none", "forwards", "backwards", "both" };
+    var out: std.ArrayList([]const u8) = .empty;
+    for (v) |g| {
+        var name: ?[]const u8 = null;
+        var times: [2]?values.Lin = .{ null, null };
+        var ease: ?[]const u8 = null;
+        var iterations: ?[]const u8 = null;
+        var direction: ?[]const u8 = null;
+        var fill: ?[]const u8 = null;
+        for (g) |n| {
+            if (values.isEasing(n) or cx.token(n, .ease) != null) {
+                ease = try values.easeRef(cx, n);
+            } else if (n == .ident) {
+                const id = n.ident;
+                if (std.mem.eql(u8, id, "infinite")) {
+                    iterations = "st.Animation.infinite";
+                } else if (std.mem.eql(u8, id, "running")) {} else if (std.mem.eql(u8, id, "paused")) {
+                    return cx.fail("paused animation", .{});
+                } else if (direction == null and inList(&directions, id)) {
+                    direction = id;
+                } else if (fill == null and inList(&fills, id)) {
+                    fill = id;
+                } else if (name == null) {
+                    name = id;
+                } else return cx.fail("animation keyword {s}", .{id});
+            } else if (n == .num and n.num.unit.len == 0) {
+                iterations = try values.num(cx, n.num.v);
+            } else {
+                const t = try values.lin(cx, n);
+                if (times[0] == null) times[0] = t else times[1] = t;
+            }
+        }
+        const kf = name orelse return cx.fail("animation without a name", .{});
+        const zig = (if (cx.keyframes) |k| k.get(kf) else null) orelse return cx.fail("no @keyframes {s}", .{kf});
+        const dur = times[0] orelse return cx.fail("animation without a duration", .{});
+        const delay = times[1] orelse values.Lin{};
+        var s: std.ArrayList(u8) = .empty;
+        try s.print(cx.arena, ".{{ .keyframes = &kf.{s}, .ms = {s}", .{ zig, try values.num(cx, dur.ms) });
+        if (delay.ms != 0) try s.print(cx.arena, ", .delay_ms = {s}", .{try values.num(cx, delay.ms)});
+        if (delay.per_index_ms != 0) try s.print(cx.arena, ", .delay_per_index_ms = {s}", .{try values.num(cx, delay.per_index_ms)});
+        if (ease) |e| try s.print(cx.arena, ", .ease = {s}", .{e});
+        if (iterations) |i| try s.print(cx.arena, ", .iterations = {s}", .{i});
+        if (direction) |d| if (!std.mem.eql(u8, d, "normal")) try s.print(cx.arena, ", .direction = .{s}", .{try under2(cx, d)});
+        if (fill) |f| if (!std.mem.eql(u8, f, "none")) try s.print(cx.arena, ", .fill = .{s}", .{f});
+        try s.print(cx.arena, " }}", .{});
+        try out.append(cx.arena, s.items);
+    }
+    return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", out.items)});
+}
+
+fn inList(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+    return false;
+}
+
 /// A CSS name as a Zig identifier: hyphens and dots become underscores, and a name Zig would
 /// not take (a keyword, a leading digit) is quoted.
 pub fn zigName(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
@@ -1029,6 +1156,21 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
     try w.writeAll("};\n\n");
 
     try g.writeCompose(w);
+
+    try w.writeAll("/// The `@keyframes`, by name.\npub const kf = struct {\n");
+    var ki = g.keyframes.iterator();
+    while (ki.next()) |e| {
+        try w.print("    pub const {s} = [_]zui.Keyframe{{\n", .{g.keyframe_names.get(e.key_ptr.*).?});
+        for (e.value_ptr.*) |f| {
+            try w.print("        .{{ .at = {d}, .style = .{{\n", .{f.at});
+            try writeFields(g.arena, w, f.fields, 3);
+            try w.writeAll("        } ");
+            if (f.ease) |x| try w.print(", .ease = {s} ", .{x});
+            try w.writeAll("},\n");
+        }
+        try w.writeAll("    };\n");
+    }
+    try w.writeAll("};\n\n");
 
     // Classes.
     try w.writeAll("/// One style per class or compound of classes (`.btn.sm` is `btn_sm`).\npub const cls = struct {\n");
@@ -1312,4 +1454,41 @@ test "per-side border colors and border-color shorthand translate cleanly" {
     try std.testing.expectEqualStrings(".of(.hex(\"#444\"))", top.get("border.color.top").?);
     try std.testing.expectEqual(@as(?[]const u8, null), top.get("border.color.left"));
     try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+}
+
+test "keyframes and the animation shorthand translate, names known across sheets" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var g: Gen = try .init(a, "app");
+    const uses = try css.parse(a, "a.css",
+        \\.enter { animation: rise 0.42s ease-out both; }
+        \\.spin { animation: spin-it 700ms linear infinite; }
+        \\.strip { animation: rise 0.3s 2 alternate-reverse backwards; animation-delay: calc(var(--i) * 32ms); }
+        \\.still { animation: none; }
+    );
+    const defs = try css.parse(a, "k.css",
+        \\@keyframes rise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
+        \\@keyframes spin-it { 0%, 50% { opacity: 1; animation-timing-function: ease-in } to { transform: rotate(360deg) } }
+    );
+    try g.collectTokens(&.{ uses, defs });
+    try g.addSheet(uses);
+    try g.addSheet(defs);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    const enter = g.classes.get("enter").?.states.get(.base);
+    try std.testing.expectEqualStrings("&.{ .{ .keyframes = &kf.rise, .ms = 420, .ease = .{ .easing = .ease_out }, .fill = .both } }", enter.get("animation").?);
+    try std.testing.expectEqualStrings("&.{ .{ .keyframes = &kf.spin_it, .ms = 700, .ease = .{ .easing = .linear }, .iterations = st.Animation.infinite } }", g.classes.get("spin").?.states.get(.base).get("animation").?);
+    const strip = g.classes.get("strip").?.states.get(.base);
+    try std.testing.expectEqualStrings("&.{ .{ .keyframes = &kf.rise, .ms = 300, .iterations = 2, .direction = .alternate_reverse, .fill = .backwards } }", strip.get("animation").?);
+    try std.testing.expectEqualStrings("32", strip.get("animation_delay.per_index_ms").?);
+    try std.testing.expectEqualStrings("&.{}", g.classes.get("still").?.states.get(.base).get("animation").?);
+
+    const spin = g.keyframes.get("spin-it").?;
+    try std.testing.expectEqual(@as(usize, 3), spin.len);
+    try std.testing.expectEqual(@as(f32, 0.5), spin[1].at);
+    try std.testing.expect(spin[0].ease != null);
+
+    var buf: std.Io.Writer.Allocating = .init(a);
+    try g.write(&buf.writer);
+    try std.testing.expect(std.mem.indexOf(u8, buf.written(), "pub const rise = [_]zui.Keyframe{") != null);
 }

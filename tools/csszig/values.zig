@@ -37,6 +37,8 @@ pub const Token = struct {
 pub const Ctx = struct {
     arena: std.mem.Allocator,
     tokens: *const std.StringHashMapUnmanaged(Token),
+    /// `@keyframes` names and their Zig names, for `animation`.
+    keyframes: ?*const std.StringHashMapUnmanaged([]const u8) = null,
     reason: []const u8 = "",
 
     pub fn fail(cx: *Ctx, comptime fmt: []const u8, args: anytype) Error {

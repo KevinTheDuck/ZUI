@@ -1,6 +1,7 @@
 //! A stylesheet as rules: selectors and declarations, with comments dropped, line numbers kept
 //! and the enclosing `@media` (or other conditional at-rule) noted. Values stay text for
-//! `values.zig`; blocks of other at-rules (`@keyframes`, `@font-face`) are skipped and listed.
+//! `values.zig`. `@keyframes` blocks are kept by name, their frames as rules whose selectors
+//! are offsets; blocks of other at-rules (`@font-face`) are skipped and listed.
 
 const std = @import("std");
 
@@ -19,6 +20,13 @@ pub const Rule = struct {
     at: ?[]const u8 = null,
 };
 
+/// `@keyframes name { from { … } 50% { … } }`: one rule per frame, its selectors the offsets.
+pub const Keyframes = struct {
+    name: []const u8,
+    frames: []const Rule,
+    line: u32,
+};
+
 pub const Skipped = struct {
     prelude: []const u8,
     line: u32,
@@ -28,6 +36,7 @@ pub const Sheet = struct {
     file: []const u8,
     rules: []const Rule,
     skipped: []const Skipped,
+    keyframes: []const Keyframes = &.{},
 };
 
 pub fn parse(arena: std.mem.Allocator, file: []const u8, source: []const u8) error{OutOfMemory}!Sheet {
@@ -35,7 +44,12 @@ pub fn parse(arena: std.mem.Allocator, file: []const u8, source: []const u8) err
     blankComments(src);
     var p: Parser = .{ .arena = arena, .src = src };
     try p.block(null);
-    return .{ .file = file, .rules = try p.rules.toOwnedSlice(arena), .skipped = try p.skipped.toOwnedSlice(arena) };
+    return .{
+        .file = file,
+        .rules = try p.rules.toOwnedSlice(arena),
+        .skipped = try p.skipped.toOwnedSlice(arena),
+        .keyframes = try p.keyframes.toOwnedSlice(arena),
+    };
 }
 
 /// Replaces comments with spaces, keeping newlines so lines still count.
@@ -70,6 +84,7 @@ const Parser = struct {
     pos: usize = 0,
     rules: std.ArrayList(Rule) = .empty,
     skipped: std.ArrayList(Skipped) = .empty,
+    keyframes: std.ArrayList(Keyframes) = .empty,
 
     fn lineAt(p: *const Parser, pos: usize) u32 {
         return @intCast(std.mem.count(u8, p.src[0..pos], "\n") + 1);
@@ -127,6 +142,12 @@ const Parser = struct {
             if (prelude.len > 0 and prelude[0] == '@') {
                 if (std.mem.startsWith(u8, prelude, "@media") or std.mem.startsWith(u8, prelude, "@supports") or std.mem.startsWith(u8, prelude, "@container")) {
                     try p.block(prelude);
+                } else if (keyframesName(prelude)) |name| {
+                    const first = p.rules.items.len;
+                    try p.block(null);
+                    const frames = try p.arena.dupe(Rule, p.rules.items[first..]);
+                    p.rules.shrinkRetainingCapacity(first);
+                    try p.keyframes.append(p.arena, .{ .name = name, .frames = frames, .line = line });
                 } else {
                     try p.skipped.append(p.arena, .{ .prelude = prelude, .line = line });
                     p.skipBlock();
@@ -215,6 +236,14 @@ pub fn splitTop(arena: std.mem.Allocator, s: []const u8, sep: u8) error{OutOfMem
     return out.toOwnedSlice(arena);
 }
 
+fn keyframesName(prelude: []const u8) ?[]const u8 {
+    for ([_][]const u8{ "@keyframes", "@-webkit-keyframes" }) |at| {
+        if (std.mem.startsWith(u8, prelude, at) and prelude.len > at.len and std.ascii.isWhitespace(prelude[at.len]))
+            return std.mem.trim(u8, prelude[at.len..], " \t\r\n\"'");
+    }
+    return null;
+}
+
 test "rules, at-rules, comments and lines" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -225,6 +254,7 @@ test "rules, at-rules, comments and lines" {
         \\  .c { gap: 1px }
         \\}
         \\@keyframes spin { to { transform: rotate(360deg) } }
+        \\@font-face { font-family: X }
         \\.d { font-family: 'A, B', sans-serif; }
     );
     try std.testing.expectEqual(3, sheet.rules.len);
@@ -237,7 +267,11 @@ test "rules, at-rules, comments and lines" {
     try std.testing.expectEqual(4, sheet.rules[1].line);
     try std.testing.expectEqualStrings("'A, B', sans-serif", sheet.rules[2].decls[0].value);
     try std.testing.expectEqual(1, sheet.skipped.len);
-    try std.testing.expectEqualStrings("@keyframes spin", sheet.skipped[0].prelude);
+    try std.testing.expectEqualStrings("@font-face", sheet.skipped[0].prelude);
+    try std.testing.expectEqual(1, sheet.keyframes.len);
+    try std.testing.expectEqualStrings("spin", sheet.keyframes[0].name);
+    try std.testing.expectEqualStrings("to", sheet.keyframes[0].frames[0].selectors[0]);
+    try std.testing.expectEqualStrings("rotate(360deg)", sheet.keyframes[0].frames[0].decls[0].value);
 }
 
 test "escaped quotes inside strings do not split declarations or selectors" {
