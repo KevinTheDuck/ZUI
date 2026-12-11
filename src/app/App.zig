@@ -1056,6 +1056,45 @@ test "an out_in parent shows its new child once the old one has left" {
     try testing.expectEqual(Element.Key.of(@as(u8, 1)), pages.first.?.key);
 }
 
+const Spinner = struct {
+    top: f32,
+
+    const turn = [_]style.Style.Keyframe{.{ .at = 1, .style = .{ .transform = .rotate(360) } }};
+    const spin: style.Style = .{
+        .width = .px(20),
+        .height = .px(20),
+        .animation = &.{.{ .keyframes = &turn, .ms = 700, .ease = .{ .easing = .linear }, .iterations = style.Style.Animation.infinite }},
+    };
+
+    pub fn render(self: *Spinner, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .height = .px(100), .overflow_y = .hidden } })
+            .child(ui.div(cx, .{ .style = .{ .height = .px(self.top) } }))
+            .child(ui.div(cx, .{ .class = &.{&spin} }));
+    }
+};
+
+test "motion out of sight asks for no frames, and moves on with time when it shows" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const shows = try app.view(Spinner, .{ .top = 10 });
+    var h: Headless = .init(app, shows, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expect(h.window.needsFrame());
+
+    const app2 = try App.create(testing.allocator, .{});
+    defer app2.destroy();
+    const hidden = try app2.view(Spinner, .{ .top = 300 });
+    var h2: Headless = .init(app2, hidden, .{ 100, 100 });
+    defer h2.deinit();
+    try h2.settle();
+    try testing.expect(!h2.window.needsFrame());
+    try h2.advance(175);
+    app2.requestFrame();
+    try h2.settle();
+    try testing.expectEqual(@as(f32, 90), h2.window.frame.moving.items[0].computed.transform.deg);
+}
+
 const Prefs = struct {
     theme: reactive.Signal(u8) = .init(0),
     seen: std.ArrayList([2]u8) = .empty,

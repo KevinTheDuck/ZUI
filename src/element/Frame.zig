@@ -36,8 +36,13 @@ cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
 env_box: ?*?*const Env = null,
 layouts: u32 = 0,
 visit_gen: u32 = 0,
-/// A smooth scroll is under way: draw another frame.
+/// A smooth scroll, a transition or an animation is under way where it shows: draw another
+/// frame.
 animating: bool = false,
+/// The boxes whose transitions or animations run, which keep frames coming only while one
+/// of them shows; and whether one moves a layout value, which may move boxes that show.
+moving: std.ArrayList(*const Element) = .empty,
+moving_layout: bool = false,
 /// Device pixels per logical pixel at the last layout.
 scale: f32 = 1,
 /// The document's scroll: the viewport scrolls when the root is larger than the window, as a
@@ -164,6 +169,7 @@ pub fn deinit(self: *Frame) void {
     self.transitions.deinit(self.gpa);
     self.animations.deinit(self.gpa);
     self.presence.deinit(self.gpa);
+    self.moving.deinit(self.gpa);
     self.style_arena.deinit();
     if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
@@ -247,7 +253,7 @@ fn syncRetained(
         slot.root_font_size = rfs;
         child_inh_hash = slot.own_inh_hash;
     }
-    const shown = try self.motion(gid, slot.computed, index, env, if (parent == null) 16 else self.root_font_size);
+    const shown = try self.motion(el, gid, slot.computed, index, env, if (parent == null) 16 else self.root_font_size);
     el.computed = shown.computed;
     el.node = slot.node;
     self.tree.setStyle(slot.node, shown.computed);
@@ -295,11 +301,31 @@ fn pruneMotion(self: *Frame) void {
 
 /// What box `gid` shows: its target style with its running transitions, then its
 /// animations, laid over it.
-fn motion(self: *Frame, gid: u64, target: *style.Computed, index: u32, env: *const Env, rfs: f32) Error!Transitions.Shown {
+fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Computed, index: u32, env: *const Env, rfs: f32) Error!Transitions.Shown {
+    const before = self.transitions.running + self.animations.running;
     const t = try self.transitions.show(self.gpa, env.arena, gid, target, index, env.theme, env.now_ms, self.visit_gen, env.reduced_motion);
     const cx: style.Computed.Context = .{ .theme = env.theme, .arena = env.arena, .viewport = env.viewport, .root_font_size = rfs };
     const a = try self.animations.show(self.gpa, gid, t.computed, index, cx, env.now_ms, self.visit_gen, env.reduced_motion);
+    if (self.transitions.running + self.animations.running > before) {
+        try self.moving.append(self.gpa, el);
+        if (t.relayout or a.relayout) self.moving_layout = true;
+    }
     return .{ .computed = a.computed, .relayout = t.relayout or a.relayout };
+}
+
+/// Whether a box in motion shows after this paint: painted, and within the window and its
+/// ancestors' clips, with room around it for what its transform moves.
+fn motionShows(self: *const Frame, viewport: [2]f32) bool {
+    for (self.moving.items) |el| {
+        if (el.hit >= self.hits.items.len or self.hits.items[el.hit].el != el) continue;
+        const b = el.bounds;
+        const pad = @max(b.w, b.h) * 0.5 + 16;
+        var r: scene.Bounds = .{ .x = b.x - pad, .y = b.y - pad, .w = b.w + 2 * pad, .h = b.h + 2 * pad };
+        r = intersect(r, .{ .x = 0, .y = 0, .w = viewport[0], .h = viewport[1] });
+        if (self.hits.items[el.hit].clip) |cl| r = intersect(r, cl);
+        if (r.w > 0 and r.h > 0) return true;
+    }
+    return false;
 }
 
 fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
@@ -329,6 +355,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.hits.clearRetainingCapacity();
     self.next_order = 0;
     self.animating = false;
+    self.moving.clearRetainingCapacity();
+    self.moving_layout = false;
     self.scale = env.scale;
     self.visit_gen +%= 1;
     const was_valid = self.tree_valid;
@@ -372,7 +400,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         try self.runLayoutPasses(root);
     }
 
-    if (self.transitions.running > 0 or self.animations.running > 0 or self.presence.leaving > 0) self.animating = true;
+    if (self.moving_layout or self.presence.leaving > 0) self.animating = true;
     {
         const v = &self.viewport;
         const r = self.tree.rect(root.node);
@@ -688,7 +716,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     }
 
     const target = comp;
-    comp = (try self.motion(gid, target, index, env, rfs)).computed;
+    comp = (try self.motion(el, gid, target, index, env, rfs)).computed;
     if (comp != target) own_inh_hash = comp.inheritedHash();
     el.computed = comp;
     el.styled = true;
@@ -729,7 +757,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     const kids = if (self.in_leaver) list.items else try self.presence.arrange(self.gpa, env.arena, el, list.items, .{
         .ctx = self,
         .hold = holdView,
-        .busy = moving,
+        .busy = stillMoving,
     }, env.now_ms, self.visit_gen);
     if (kids.ptr != list.items.ptr or kids.len != list.items.len) {
         const shown = try env.arena.alloc(*Element, kids.len);
@@ -762,7 +790,7 @@ fn holdView(ctx: *anyopaque, view: u64) ?Presence.Hold {
     return hold(v.ctx, view);
 }
 
-fn moving(ctx: *anyopaque, gid: u64, since_ms: i64) bool {
+fn stillMoving(ctx: *anyopaque, gid: u64, since_ms: i64) bool {
     const self: *Frame = @ptrCast(@alignCast(ctx));
     const now = self.env_box.?.*.?.now_ms;
     return self.animations.busy(gid, now, since_ms) or self.transitions.busy(gid, now);
@@ -893,6 +921,8 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     try self.paintElement(root, env, sc, atlas, .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] }, true);
     for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
     try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, self.viewportBounds(), .{}, env.scale);
+    // Motion out of sight waits: time moves it all the same once it shows again.
+    if (!self.animating and self.motionShows(env.viewport)) self.animating = true;
 }
 
 /// A box its stacking context paints out of tree order: positioned, or a context itself.
