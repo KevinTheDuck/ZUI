@@ -41,6 +41,10 @@ theme_version: u64 = 0,
 reduced_motion: bool = false,
 /// Asked for by `reveal`, for the next frame a window draws.
 pending_reveal: ?Reveal = null,
+/// Callbacks waiting for their time, from `after`; `now_ms` is the latest time a window ticked.
+timers: std.ArrayList(Timer) = .empty,
+next_timer: u64 = 1,
+now_ms: i64 = 0,
 /// The window currently running handlers, ticks, or rendering.
 active_window: ?*Window = null,
 /// A view changed or the theme did: windows draw a new frame.
@@ -103,6 +107,7 @@ pub fn destroy(app: *App) void {
     var ws = app.watchers.iterator();
     while (ws.next()) |id| app.unwatch(.{ .id = id });
     app.watchers.deinit(app.gpa);
+    app.timers.deinit(app.gpa);
     // Stores last, newest first, as later ones may use earlier ones.
     while (app.globals.pop()) |kv| kv.value.destroy(app, kv.value.ptr);
     app.globals.deinit(app.gpa);
@@ -117,6 +122,65 @@ pub fn setTheme(app: *App, theme: *const style.Theme) void {
     app.theme = theme;
     app.theme_version +%= 1;
     app.frame_requested = true;
+}
+
+const Timer = struct {
+    id: TimerId,
+    at_ms: i64,
+    ctx: *anyopaque,
+    f: *const fn (ctx: *anyopaque) void,
+};
+
+/// A callback `after` scheduled, to `cancel` it.
+pub const TimerId = enum(u64) { _ };
+
+/// Calls `f(ctx)` on the UI thread once `ms` have passed, then draws a frame: a toast that
+/// dismisses itself, a debounce, a step of a demo. Call `after` again from `f` to repeat.
+/// `ctx` must live until then (usually a view).
+pub fn after(app: *App, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
+    const Ctx = @TypeOf(ctx);
+    const id: TimerId = @fromBackingInt(@intCast(app.next_timer));
+    app.next_timer += 1;
+    try app.timers.append(app.gpa, .{
+        .id = id,
+        .at_ms = app.now_ms + @max(ms, 0),
+        .ctx = @ptrCast(@constCast(ctx)),
+        .f = struct {
+            fn call(p: *anyopaque) void {
+                f(@as(Ctx, @ptrCast(@alignCast(p))));
+            }
+        }.call,
+    });
+    return id;
+}
+
+/// Drops a callback `after` scheduled, if it has not run.
+pub fn cancel(app: *App, id: TimerId) void {
+    for (app.timers.items, 0..) |t, i| if (t.id == id) {
+        _ = app.timers.orderedRemove(i);
+        return;
+    };
+}
+
+/// When the next callback is due, for an event loop that sleeps until then.
+pub fn nextTimer(app: *const App) ?i64 {
+    var at: ?i64 = null;
+    for (app.timers.items) |t| at = if (at) |a| @min(a, t.at_ms) else t.at_ms;
+    return at;
+}
+
+/// Runs the callbacks due at `now_ms`, in the order they fall due.
+pub fn runTimers(app: *App, now_ms: i64) void {
+    app.now_ms = @max(app.now_ms, now_ms);
+    while (true) {
+        var due: ?usize = null;
+        for (app.timers.items, 0..) |t, i| if (t.at_ms <= app.now_ms and (due == null or t.at_ms < app.timers.items[due.?].at_ms)) {
+            due = i;
+        };
+        const t = app.timers.orderedRemove(due orelse return);
+        t.f(t.ctx);
+        app.frame_requested = true;
+    }
 }
 
 /// How `reveal` shows a change.
@@ -1159,6 +1223,45 @@ test "dash offsets animate in keyframes and transitions, and draw dashed strokes
     try h.advance(400);
     try testing.expectEqual(@as(f32, 50), hits.items[2].el.computed.stroke_dashoffset);
     try testing.expect(!h.window.needsFrame());
+}
+
+const Ticker = struct {
+    count: reactive.Signal(u32) = .init(0),
+    app: *App,
+
+    fn step(self: *Ticker) void {
+        self.count.set(self.app, self.count.peek() + 1);
+        if (self.count.peek() < 3) _ = self.app.after(100, self, step) catch {};
+    }
+
+    pub fn render(self: *Ticker, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .width = .px(10 * @as(f32, @floatFromInt(self.count.get(cx)))), .height = .px(10) } });
+    }
+};
+
+test "timers run on time, repeat from their callback, and cancel" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Ticker, .{ .app = app });
+    const t = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    _ = try app.after(50, t, Ticker.step);
+    const dropped = try app.after(60, t, Ticker.step);
+    app.cancel(dropped);
+    try testing.expectEqual(@as(?i64, 50), app.nextTimer());
+    try h.advance(40);
+    try testing.expectEqual(@as(u32, 0), t.count.peek());
+    try h.advance(10);
+    try testing.expectEqual(@as(u32, 1), t.count.peek());
+    try testing.expectEqual(@as(f32, 10), h.window.frame.hits.items[0].el.bounds.w);
+    try h.advance(100);
+    try h.advance(100);
+    try testing.expectEqual(@as(u32, 3), t.count.peek());
+    try h.advance(500);
+    try testing.expectEqual(@as(u32, 3), t.count.peek());
+    try testing.expectEqual(@as(?i64, null), app.nextTimer());
 }
 
 const Prefs = struct {

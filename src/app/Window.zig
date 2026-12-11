@@ -168,6 +168,7 @@ pub fn tick(self: *Window, now_ms: i64) Error!void {
     self.app.active_window = self;
     defer self.app.active_window = prev_window;
     self.now_ms = now_ms;
+    self.app.runTimers(now_ms);
     if (self.input.tick(&self.frame, now_ms).redraw) self.dirty = true;
     try self.app.graph.flush();
 }

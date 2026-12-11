@@ -91,7 +91,8 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     window.setMaximized(pw.isMaximized());
 
     while (true) {
-        var next = if (window.needsFrame()) p.pollEvent() else if (window.input.deadline()) |d|
+        const deadline = earliest(window.input.deadline(), app.nextTimer());
+        var next = if (window.needsFrame()) p.pollEvent() else if (deadline) |d|
             p.waitEventTimeout(@intCast(std.math.clamp(d - p.now(), 0, 1000)))
         else
             p.waitEvent();
@@ -132,6 +133,11 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             p.setCursor(fx.cursor);
         }
     }
+}
+
+fn earliest(a: ?i64, b: ?i64) ?i64 {
+    if (a) |x| return if (b) |y| @min(x, y) else x;
+    return b;
 }
 
 fn logicalSize(pw: platform.Window) [2]f32 {
