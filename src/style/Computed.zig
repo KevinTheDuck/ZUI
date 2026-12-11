@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const core = @import("core");
+const scene = @import("scene");
 const text = @import("text");
 const v = @import("values.zig");
 const Style = @import("Style.zig");
@@ -111,6 +112,7 @@ pub const Fill = union(enum) {
     solid: Color,
     linear: struct { deg: f32, stops: []const ColorStop, repeating: bool },
     radial: struct { circle: bool, size: ?[2]Length, at: [2]Length, stops: []const ColorStop, repeating: bool },
+    svg: *const scene.Svg,
 };
 
 pub const Shadow = struct { x: f32, y: f32, blur: f32, spread: f32, color: Color, inset: bool };
@@ -329,6 +331,7 @@ fn fill(p: v.Paint, current: Color, em: f32, cx: Context) error{OutOfMemory}!Fil
             .stops = try stops(g.stops, current, em, cx),
             .repeating = g.repeating,
         } },
+        .svg => |doc| .{ .svg = doc },
         // Tokens are expanded by `fillList`; a token inside a token's paints is not.
         .token => .{ .solid = .transparent },
     };

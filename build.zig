@@ -17,7 +17,7 @@ const features = [_]Feature{
     .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
     .{ .name = "render", .deps = &.{ "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
-    .{ .name = "style", .deps = &.{ "core", "anim", "text" } },
+    .{ .name = "style", .deps = &.{ "core", "anim", "scene", "text" } },
     .{ .name = "layout", .deps = &.{ "core", "style", "text" } },
     .{ .name = "element", .deps = &.{ "core", "scene", "text", "style", "layout" }, .fonts = true },
     .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
@@ -112,6 +112,9 @@ fn addStyledExample(
 /// those files and compiles them against ZUI.
 fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) *std.Build.Step.Compile {
     const mod = b.createModule(.{ .root_source_file = b.path("tools/csszig/main.zig"), .target = target, .optimize = optimize });
+    // To parse SVG data URLs as ZUI does.
+    mod.addImport("scene", zui.import_table.get("scene").?);
+    mod.addImport("core", zui.import_table.get("core").?);
     const exe = b.addExecutable(.{ .name = "csszig", .root_module = mod });
     b.step("csszig", "Build the CSS-to-ZUI compiler").dependOn(&b.addInstallArtifact(exe, .{}).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "csszig", .root_module = mod })).step);

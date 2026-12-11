@@ -1,9 +1,12 @@
 //! CSS values parsed into nodes and written out as Zig expressions for ZUI's style values:
 //! lengths with `calc()` (including `var(--d)` density and `var(--i)` stagger), colors with
-//! `color-mix()`, gradients, shadows, easings, times, transforms and font stacks. A value that
-//! has no ZUI form fails with `error.Unsupported` and a reason in `Ctx.reason`.
+//! `color-mix()`, gradients, SVG data URLs, shadows, easings, times, transforms and font
+//! stacks. A value that has no ZUI form fails with `error.Unsupported` and a reason in
+//! `Ctx.reason`.
 
 const std = @import("std");
+const svg = @import("scene").svg;
+const Color = @import("core").Color;
 const css = @import("css.zig");
 
 pub const Node = union(enum) {
@@ -449,9 +452,77 @@ pub fn paint(cx: *Ctx, layer: []const Node) Error![]const u8 {
         const base = if (repeating) name["repeating-".len..] else name;
         if (eql(base, "linear-gradient")) return linear(cx, n.func.args, repeating);
         if (eql(base, "radial-gradient")) return radial(cx, n.func.args, repeating);
+        if (eql(name, "url")) return url(cx, n.func.args);
     }
     if (isColorish(cx, n)) return cx.print(".color({s})", .{try colorRef(cx, n)});
     return cx.fail("background layer", .{});
+}
+
+/// An SVG data URL, parsed here into the document ZUI draws.
+fn url(cx: *Ctx, args: Value) Error![]const u8 {
+    if (args.len != 1 or args[0].len != 1 or args[0][0] != .string) return cx.fail("url() without a quoted URL", .{});
+    const u = args[0][0].string;
+    const prefix = "data:image/svg+xml";
+    if (!std.mem.startsWith(u8, u, prefix)) return cx.fail("url() image other than an SVG data URL", .{});
+    const comma = std.mem.indexOfScalar(u8, u, ',') orelse return cx.fail("data URL without data", .{});
+    const meta = u[prefix.len..comma];
+    const data = u[comma + 1 ..];
+    const text = if (std.mem.indexOf(u8, meta, ";base64") != null) blk: {
+        const d = std.base64.standard.Decoder;
+        const out = try cx.arena.alloc(u8, d.calcSizeForSlice(data) catch return cx.fail("data URL base64", .{}));
+        d.decode(out, data) catch return cx.fail("data URL base64", .{});
+        break :blk out;
+    } else try percentDecode(cx.arena, data);
+    const doc = svg.parseDocument(cx.arena, text) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidSvg => cx.fail("SVG data URL that does not parse", .{}),
+        error.UnsupportedSvg => cx.fail("SVG data URL with transforms, styles or other unsupported features", .{}),
+    };
+    var parts: std.ArrayList([]const u8) = .empty;
+    for (doc.parts) |part| {
+        var fields: std.ArrayList([]const u8) = .empty;
+        try fields.append(cx.arena, try cx.print(".d = \"{f}\"", .{std.zig.fmtString(part.d)}));
+        if (part.fill) |c| try fields.append(cx.arena, try cx.print(".fill = {s}", .{try color8(cx, c)}));
+        if (part.rule == .evenodd) try fields.append(cx.arena, ".rule = .evenodd");
+        if (part.stroke) |c| {
+            try fields.append(cx.arena, try cx.print(".stroke = {s}", .{try color8(cx, c)}));
+            const st = part.style;
+            try fields.append(cx.arena, try cx.print(".style = .{{ .width = {d}, .cap = .{t}, .join = .{t}, .miter_limit = {d} }}", .{ st.width, st.cap, st.join, st.miter_limit }));
+        }
+        try parts.append(cx.arena, try cx.print(".{{ {s} }}", .{try std.mem.join(cx.arena, ", ", fields.items)}));
+    }
+    return cx.print(".{{ .svg = &zui.Svg{{ .size = .{{ {d}, {d} }}, .view = .{{ {d}, {d}, {d}, {d} }}, .parts = &.{{ {s} }} }} }}", .{
+        doc.size[0],                                    doc.size[1], doc.view[0], doc.view[1], doc.view[2], doc.view[3],
+        try std.mem.join(cx.arena, ", ", parts.items),
+    });
+}
+
+fn color8(cx: *Ctx, c: Color) Error![]const u8 {
+    const b = struct {
+        fn f(v: f32) u8 {
+            return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
+        }
+    }.f;
+    return cx.print("zui.Color.rgba8({d}, {d}, {d}, {d})", .{ b(c.r), b(c.g), b(c.b), c.a });
+}
+
+fn percentDecode(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
+    const out = try arena.alloc(u8, s.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        if (s[i] == '%' and i + 2 < s.len) {
+            if (std.fmt.parseInt(u8, s[i + 1 .. i + 3], 16)) |v| {
+                out[n] = v;
+                n += 1;
+                i += 2;
+                continue;
+            } else |_| {}
+        }
+        out[n] = s[i];
+        n += 1;
+    }
+    return out[0..n];
 }
 
 fn stops(cx: *Ctx, groups: []const []const Node) Error![]const u8 {
@@ -718,4 +789,7 @@ test "colors, paints and shadows" {
     );
     try testing.expectEqualStrings("&.{ \"Outfit\", \"system-ui\", \"Segoe UI\" }", try fontStack(&cx, try parse(a, "'Outfit', system-ui, 'Segoe UI'")));
     try testing.expectError(error.Unsupported, paint(&cx, (try parse(a, "url(x)"))[0]));
+    try testing.expectEqualStrings(
+        \\.{ .svg = &zui.Svg{ .size = .{ 8, 4 }, .view = .{ 0, 0, 8, 4 }, .parts = &.{ .{ .d = "M1 2h1v1h-1z", .fill = zui.Color.rgba8(255, 0, 0, 0.5) }, .{ .d = "M0 2 Q4 0 8 2", .stroke = zui.Color.rgba8(0, 0, 0, 1), .style = .{ .width = 1, .cap = .butt, .join = .miter, .miter_limit = 4 } } } } }
+    , try paint(&cx, (try parse(a, "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Crect x='1' y='2' width='1' height='1' fill='%23f00' fill-opacity='.5'/%3E%3Cpath d='M0 2 Q4 0 8 2' fill='none' stroke='%23000'/%3E%3C/svg%3E\")"))[0]));
 }

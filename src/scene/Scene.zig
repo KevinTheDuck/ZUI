@@ -495,6 +495,69 @@ pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const 
     try self.addPathMask(gpa, atlas, ops.items, local, color);
 }
 
+/// A parsed SVG image; see `svg.parseDocument`.
+pub const Svg = svg.Document;
+
+/// Draws `doc` fitted into `bounds`.
+pub fn addSvg(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, bounds: p.Bounds) !void {
+    try self.addSvgTiles(gpa, atlas, doc, bounds, bounds);
+}
+
+/// Draws `doc` fitted into `tile`, repeated across and down by the tile's size to cover
+/// `area`, as a repeating background image. Shapes painted one after another in the same
+/// color draw as one mask.
+pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, tile: p.Bounds, area: p.Bounds) !void {
+    try self.ensureRoots(gpa);
+    if (tile.w <= 0 or tile.h <= 0 or area.w <= 0 or area.h <= 0) return;
+    if (doc.view[2] <= 0 or doc.view[3] <= 0) return;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const Group = struct { ops: []const MaskOp, color: Color };
+    var groups: std.ArrayList(Group) = .empty;
+    var ops: std.ArrayList(MaskOp) = .empty;
+    var color: ?Color = null;
+    for (doc.parts) |part| {
+        const path = try arena.create(Path);
+        path.* = .{};
+        svg.parse(arena, part.d, path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidPath => continue,
+        };
+        const paints = [2]struct { c: ?Color, style: PathStyle }{
+            .{ .c = part.fill, .style = .{ .fill = part.rule } },
+            .{ .c = part.stroke, .style = .{ .stroke = part.style } },
+        };
+        for (paints) |k| {
+            const c = k.c orelse continue;
+            if (c.a <= 0) continue;
+            if (color) |prev| if (!prev.eql8(c)) {
+                try groups.append(arena, .{ .ops = try ops.toOwnedSlice(arena), .color = prev });
+            };
+            try ops.append(arena, .{ .path = path, .style = k.style });
+            color = c;
+        }
+    }
+    if (color) |c| try groups.append(arena, .{ .ops = ops.items, .color = c });
+
+    // Fitted and centered in the tile, as preserveAspectRatio's default.
+    const k = @min(tile.w / doc.view[2], tile.h / doc.view[3]);
+    const fit = Transform.translate((tile.w - doc.view[2] * k) / 2, (tile.h - doc.view[3] * k) / 2)
+        .mul(.scale(k, k)).mul(.translate(-doc.view[0], -doc.view[1]));
+    // The first tile at or before the area's top left, then every tile that reaches into it.
+    const x0 = tile.x + @floor((area.x - tile.x) / tile.w) * tile.w;
+    const y0 = tile.y + @floor((area.y - tile.y) / tile.h) * tile.h;
+    var y = y0;
+    while (y < area.y + area.h) : (y += tile.h) {
+        var x = x0;
+        while (x < area.x + area.w) : (x += tile.w) {
+            const local = Transform.translate(x, y).mul(fit);
+            for (groups.items) |g| try self.addPathMask(gpa, atlas, g.ops, local, g.color);
+        }
+    }
+}
+
 const MaskOp = struct {
     path: *const Path,
     style: PathStyle,

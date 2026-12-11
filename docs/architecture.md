@@ -148,7 +148,7 @@ pub const Style = struct {
     padding: ?Edges(Len) = null, margin: ?Edges(Len) = null, gap: ?Gap = null,
     position: ?Position = null, inset: ?Edges(Len) = null, z: ?i16 = null,
     overflow: ?Overflow = null,
-    background: ?[]const Paint = null, // layered: solid, linear, radial, repeating, image
+    background: ?[]const Paint = null, // layered: solid, linear, radial, repeating, SVG image
     border: ?Border = null, radius: ?Corners(Len) = null,
     shadow: ?[]const Shadow = null,    // several, outer or inset
     opacity: ?f32 = null, transform: ?Transform = null, backdrop_blur: ?Len = null,
@@ -205,12 +205,15 @@ pub const Style = struct {
 - `@media` width and height conditions on plain class rules become the class's `media`.
 - A report of every rule or declaration it did not translate, with file and line: other
   descendant and sibling selectors, pseudo-elements, other pseudo-classes, other `@media`,
-  `@keyframes` and `animation` (until M4), `url()` images, `min()` and unsupported
-  properties.
+  `@keyframes` and `animation` (until M4), `url()` images other than SVG data URLs, `min()`
+  and unsupported properties.
+
+An SVG data URL is parsed at generation time by ZUI's own SVG parser, so the generated styles
+hold a ready `zui.Svg` and nothing is parsed at runtime.
 
 Values cover lengths with `calc()` of px, density, em, %, viewport units and tokens, colors
-with `color-mix()` and `currentColor`, layered linear and radial gradients with
-`background-size` and `background-position` per layer, shadows, transforms, transitions with
+with `color-mix()` and `currentColor`, layered linear and radial gradients and SVG data URLs
+with `background-size` and `background-position` per layer, shadows, transforms, transitions with
 per-index delays, and the flex, grid and text properties. Rules it reports are rewritten by
 hand during the port. `zig build check-css -Dcss=a.css,b.css` generates from those files and
 compiles the result against ZUI; an example built with `addStyledExample` generates its
@@ -258,7 +261,7 @@ tree; animated layout properties will invalidate just their subtree.
 | --- | --- | --- |
 | `Quad` | rounded-box SDF | per-corner radii, per-side border width and color, background paint (solid, linear, radial, repeating; up to 8 stops in a storage buffer) tiled by its layer's size and position, opacity, transform, clip |
 | `Shadow` | analytic Gaussian of a rounded box (Evan Wallace's approach, as GPUI) | outer and inset; spread; several per element, drawn under or over the quad |
-| `MonoSprite` | atlas sample × color | glyphs, icons (SVG path data with fills, strokes and cut-out parts, rasterized like `Path`) |
+| `MonoSprite` | atlas sample × color | glyphs, icons (SVG path data with fills, strokes and cut-out parts, rasterized like `Path`), SVG images (a document's shapes, each run of one color as one mask, fitted to a box or tiled over an area) |
 | `PolySprite` | atlas sample | images, color emoji, rasterized SVG |
 | `Path` | mono sprite | vector fills (nonzero, even-odd) and strokes with caps, joins and dashes; flattened and stroked on the CPU, rasterized to an exact-area coverage mask and cached in the atlas by (path, style, transform, sixteenth-pixel offset) |
 | `Backdrop` | separable Gaussian | copies the region behind the element (downsampled past σ = 8 device px), blurs it with mirrored edges as Chromium does, and draws it under the element as a rounded poly sprite |

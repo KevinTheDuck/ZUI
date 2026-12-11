@@ -27,6 +27,7 @@ pub const Derived = reactive.Derived;
 pub const Style = style.Style;
 pub const Theme = style.Theme;
 pub const Icon = scene.Icon;
+pub const Svg = scene.Svg;
 
 test {
     _ = core;

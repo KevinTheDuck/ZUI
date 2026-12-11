@@ -157,10 +157,11 @@ densities and radii switching live.
   generated out of `tokens.css`, `layout.css`, `primitives.css`, `views.css`, `agent.css` and
   the theme pack menu, with SVG icons, tiled gradient layers, baseline alignment and the
   static position of absolute boxes. All 9 packs, both modes, densities, radii and the closed
-  rail switch live from keys and clicks, and match Chromium within 0.1% of pixels, except the
-  three packs with SVG grain textures (up to 0.55%), which need `url()` images.
-- Next: `url()` SVG images, scroll and window regions, inspector and Tracy zones; stores,
-  `watch` and props for views.
+  rail switch live from keys and clicks, and match Chromium within 0.1% of pixels; the three
+  packs with grain textures draw them as tiled SVG images (`url()` data URLs, which csszig
+  parses into `zui.Svg`).
+- Next: scroll and window regions, inspector and Tracy zones; stores, `watch` and props for
+  views.
 
 ## M4 · Animation
 

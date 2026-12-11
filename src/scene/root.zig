@@ -7,6 +7,7 @@ pub const Path = @import("Path.zig");
 pub const stroke = @import("stroke.zig");
 pub const svg = @import("svg.zig");
 pub const Icon = Scene.Icon;
+pub const Svg = Scene.Svg;
 pub const Bounds = primitives.Bounds;
 pub const Rgba = primitives.Rgba;
 pub const Edges = primitives.Edges;

@@ -41,7 +41,7 @@ pub fn radii(c: *const Computed, w: f32, h: f32) scene.Corners {
     };
 }
 
-pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *const Computed, b: scene.Bounds, scale: f32) error{OutOfMemory}!void {
+pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, atlas: scene.Atlas, c: *const Computed, b: scene.Bounds, scale: f32) error{OutOfMemory}!void {
     const border = borderWidths(c, scale);
     const corners = radii(c, b.w, b.h);
     const shape: Scene.Box = .{ .bounds = b, .radii = corners, .border = border };
@@ -68,8 +68,25 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *con
                 pending.background = color;
                 filled = true;
             },
+            .svg => |doc| {
+                // Drawn between the layers below and above it.
+                if (filled) {
+                    try sc.addQuad(gpa, b, pending);
+                    pending = .{ .corner_radii = corners };
+                    filled = false;
+                }
+                const t = layerTile(c, i, pw, ph, doc.size);
+                const tile: scene.Bounds = .{ .x = b.x + border.left + t[0], .y = b.y + border.top + t[1], .w = t[2], .h = t[3] };
+                try sc.pushClip(gpa, b, corners);
+                defer sc.popClip();
+                // An image the atlas cannot take is left out, as text glyphs are.
+                sc.addSvgTiles(gpa, atlas, doc, tile, b) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {},
+                };
+            },
             else => |f| {
-                const tile = layerTile(c, i, pw, ph);
+                const tile = layerTile(c, i, pw, ph, null);
                 const g = try gradient(arena, f, tile[2], tile[3]) orelse continue;
                 if (pending.gradient != null) {
                     try sc.addQuad(gpa, b, pending);
@@ -96,15 +113,20 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, c: *con
     }
 }
 
-/// Layer `i`'s tile in a `pw` × `ph` padding box: `.{ x, y, w, h }`. A position percentage
-/// places the tile's own point at the box's, as CSS does.
-fn layerTile(c: *const Computed, i: usize, pw: f32, ph: f32) [4]f32 {
-    var w = pw;
-    var h = ph;
+/// Layer `i`'s tile in a `pw` × `ph` padding box: `.{ x, y, w, h }`. An `auto` size is the
+/// image's own, or the box for a gradient; with one side given, an image keeps its aspect.
+/// A position percentage places the tile's own point at the box's, as CSS does.
+fn layerTile(c: *const Computed, i: usize, pw: f32, ph: f32, intrinsic: ?[2]f32) [4]f32 {
+    var w = if (intrinsic) |s| s[0] else pw;
+    var h = if (intrinsic) |s| s[1] else ph;
     if (c.background_size.len > 0) {
         const s = c.background_size[i % c.background_size.len];
         if (!s[0].auto) w = s[0].of(pw);
         if (!s[1].auto) h = s[1].of(ph);
+        if (intrinsic) |n| if (n[0] > 0 and n[1] > 0) {
+            if (s[0].auto and !s[1].auto) w = h * n[0] / n[1];
+            if (s[1].auto and !s[0].auto) h = w * n[1] / n[0];
+        };
     }
     var x: f32 = 0;
     var y: f32 = 0;
@@ -147,7 +169,7 @@ fn shadow(s: Computed.Shadow) Scene.ShadowOptions {
 /// A gradient layer in a `w` × `h` padding box.
 fn gradient(arena: std.mem.Allocator, f: Computed.Fill, w: f32, h: f32) error{OutOfMemory}!?Scene.Gradient {
     switch (f) {
-        .solid => return null,
+        .solid, .svg => return null,
         .linear => |g| {
             const a = std.math.degreesToRadians(g.deg);
             const length = @abs(w * @sin(a)) + @abs(h * @cos(a));

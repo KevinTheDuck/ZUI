@@ -264,7 +264,7 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     if (layered) try sc.pushLayer(gpa, .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] }, c.opacity);
 
     if (c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
-    try paint_box.box(sc, gpa, env.arena, c, b, env.scale);
+    try paint_box.box(sc, gpa, env.arena, atlas, c, b, env.scale);
 
     if (el.kind == .text and el.text.len > 0) {
         const pl = c.padding.left.of(0) + c.border.left;

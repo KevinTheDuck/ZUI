@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const core = @import("core");
+const scene = @import("scene");
 const anim = @import("anim");
 const text = @import("text");
 const Color = core.Color;
@@ -136,6 +137,9 @@ pub const Paint = union(enum) {
     solid: ColorRef,
     linear: Linear,
     radial: Radial,
+    /// An SVG image, tiled from the padding box's corner at its intrinsic size unless
+    /// `background-size` says otherwise.
+    svg: *const scene.Svg,
     token: PaintToken,
 
     pub const Linear = struct {
