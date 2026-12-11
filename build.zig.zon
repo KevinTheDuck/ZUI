@@ -10,7 +10,7 @@
         },
         .freetype = .{
             .url = "https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz",
-            .hash = "N-V-__8AAJo-LAGJydppnGIX-PLHYMMpTN8uaRe2LFAjCewA",
+            .hash = "N-V-__8AAJo-LAHFNfa0p0oMQqmwlBEAZMOeo03azXgrKLTT",
         },
         .harfbuzz = .{
             .url = "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",

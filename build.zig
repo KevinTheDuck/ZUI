@@ -191,7 +191,7 @@ const freetype_sources = [_][]const u8{
 
 /// FreeType and HarfBuzz built from source, as one translated-C module.
 fn addFontLibraries(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    const ft = b.dependency("freetype", .{}).path("freetype-2.14.3");
+    const ft = b.dependency("freetype", .{}).path("");
     const hb = b.dependency("harfbuzz", .{}).path("src");
     const config = b.path("src/text/c");
     const lib_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
