@@ -31,6 +31,8 @@ focus: Key = .none,
 /// For a scroll container: a position the view keeps, to scroll from code. Without one the
 /// frame keeps it.
 scroll: ?*Scroll = null,
+/// What the element is to the window when it draws its own title bar.
+window_region: WindowRegion = .none,
 /// The name bindings refer to in this subtree: `Studio`, `Editor`.
 key_context: ?[]const u8 = null,
 on_click: ?events.Handler(events.MouseEvent) = null,
@@ -69,6 +71,12 @@ pub const Kind = enum {
     /// if it changed, and it takes no box of its own.
     view,
 };
+
+/// Parts of a title bar the app draws itself. A drag region moves the window from anywhere
+/// in it, its descendants included, except over interactive boxes (with click or mouse
+/// handlers, a focus name, or a button region). The buttons minimize, maximize or restore,
+/// and close the window when clicked.
+pub const WindowRegion = enum { none, drag, minimize, maximize, close };
 
 /// A stable identity among siblings, for list items whose position changes.
 pub const Key = enum(u64) {

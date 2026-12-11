@@ -501,8 +501,17 @@ clipped to the padding box beside the gutters, and the bars paint over it: the t
 the thumb inset from its part and rounded, as `::-webkit-scrollbar` styles it. `scrollbar`
 is an inherited style, so a rule on the app's root reaches every container.
 
-Smooth wheel animation, touchpad momentum, scrolling focus into view, window regions and a
-capture phase come later.
+Window regions: an element's `.window_region` is `drag`, `minimize`, `maximize` or `close`.
+`app.run` with `.decorated = false` opens a window without the system's title bar and
+answers SDL's hit test from the last painted frame: the edges resize the window (unless it
+is maximized or fullscreen), and a point whose innermost region is `drag` moves it, so the
+system does the move with its own snapping. Interactive boxes inside a drag region (with
+click or mouse handlers, or a focus name) stay clickable. A click on a button region is
+returned as `Effects.window` and done by the run loop, and `App.maximized` is a signal the
+title bar reads to draw maximize or restore.
+
+Smooth wheel animation, touchpad momentum, scrolling focus into view and a capture phase
+come later.
 
 ## 10. Platform layer
 

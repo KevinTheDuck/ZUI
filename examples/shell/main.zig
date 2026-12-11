@@ -7,6 +7,7 @@
 //! renders other settings; `--dump` prints the laid-out tree.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 const styles = @import("styles");
 
@@ -94,6 +95,7 @@ const icons = struct {
     const search = line(&.{ circle(11, 11, 7), "M20 20l-3.5-3.5" });
     const win_min = line(&.{"M6 12h12"});
     const win_max = line(&.{rect(6, 6, 12, 12, 2)});
+    const win_restore = line(&.{ rect(5, 9, 10, 10, 2), "M9 5h8a2 2 0 0 1 2 2v8" });
     const close = line(&.{"M6 6l12 12M18 6L6 18"});
     const upload = line(&.{"M12 20V9M7 14l5-5 5 5M5 4h14"});
     const plus = line(&.{"M12 5v14M5 12h14"});
@@ -174,6 +176,9 @@ const Shell = struct {
     /// Copies of the empty-state box after the first, to give the page something to scroll.
     fill: u32 = 0,
     content_scroll: zui.element.Scroll = .{},
+    /// Draws minimize, maximize and close: the window has no system title bar.
+    controls: bool = true,
+    maximized: bool = false,
 
     /// Applies `attrs`: the theme the view draws with and the rooted styles.
     fn apply(self: *Shell) void {
@@ -221,6 +226,7 @@ const Shell = struct {
 
     pub fn render(self: *Shell, cx: *zui.RenderCx) *Element {
         const b = cx.build;
+        self.maximized = self.app.maximized.get(cx);
         return ui.div(b, .{ .class = &.{cls.app}, .key_context = "Shell", .actions = &.{
             .of(ToggleTheme, self, toggleTheme),
             .of(NextPack, self, nextPack),
@@ -302,7 +308,7 @@ const Shell = struct {
 
         return ui.div(b, .{ .class = &.{cls.topbar_shell}, .style = self.rooted.topbar_shell })
             .child(ui.div(b, .{ .class = &.{cls.topbar_inner}, .style = self.rooted.topbar_inner })
-            .child(ui.div(b, .{ .class = &.{cls.topbar}, .style = bar })
+            .child(ui.div(b, .{ .class = &.{cls.topbar}, .style = bar, .window_region = .drag })
             .child(ui.div(b, .{ .class = &.{cls.tb_left} })
                 .child(show)
                 .child(ui.div(b, .{ .class = &.{cls.crumbs} })
@@ -325,10 +331,15 @@ const Shell = struct {
                 .child(pill)
                 .child(ui.text(b, .{ .class = &.{cls.tp_name} }, pack.name))
                 .child(ui.icon(b, .{}, &icons.chevron, 11))))
-            .child(ui.div(b, .{ .class = &.{cls.win_ctrls} })
-            .child(ui.div(b, .{ .class = &.{cls.win_btn}, .focus = .of("min") }).child(ui.icon(b, .{}, &icons.win_min, 16)))
-            .child(ui.div(b, .{ .class = &.{cls.win_btn}, .focus = .of("max") }).child(ui.icon(b, .{}, &icons.win_max, 16)))
-            .child(ui.div(b, .{ .class = &.{ cls.win_btn, cls.win_btn_close }, .focus = .of("close") }).child(ui.icon(b, .{}, &icons.close, 16)))))));
+            .childIf(self.controls, self.windowControls(b)))));
+    }
+
+    /// Only where the window has no system title bar, as in B2Course's desktop app.
+    fn windowControls(self: *Shell, b: *Build) *Element {
+        return ui.div(b, .{ .class = &.{cls.win_ctrls} })
+            .child(ui.div(b, .{ .class = &.{cls.win_btn}, .focus = .of("min"), .window_region = .minimize }).child(ui.icon(b, .{}, &icons.win_min, 16)))
+            .child(ui.div(b, .{ .class = &.{cls.win_btn}, .focus = .of("max"), .window_region = .maximize }).child(ui.icon(b, .{}, if (self.maximized) &icons.win_restore else &icons.win_max, 16)))
+            .child(ui.div(b, .{ .class = &.{ cls.win_btn, cls.win_btn_close }, .focus = .of("close"), .window_region = .close }).child(ui.icon(b, .{}, &icons.close, 16)));
     }
 
     fn library(self: *Shell, b: *Build) *Element {
@@ -424,6 +435,30 @@ fn drive(window: *zui.app.Window, atlas: zui.scene.Atlas, keys: []const u8, clic
     }
 }
 
+/// B2Course's rule for the system title bar: kept on macOS and tiling window managers, where
+/// the app's own would be in the way, and replaced elsewhere; `B2COURSE_NATIVE_DECORATIONS`
+/// overrides it.
+fn nativeDecorations(env: *const std.process.Environ.Map) bool {
+    if (env.get("B2COURSE_NATIVE_DECORATIONS")) |v| {
+        const t = std.mem.trim(u8, v, " ");
+        for ([_][]const u8{ "1", "true", "yes" }) |y| if (std.ascii.eqlIgnoreCase(t, y)) return true;
+        for ([_][]const u8{ "0", "false", "no" }) |n| if (std.ascii.eqlIgnoreCase(t, n)) return false;
+    }
+    if (builtin.os.tag == .macos) return true;
+    if (builtin.os.tag != .linux) return false;
+    for ([_][]const u8{ "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK", "I3SOCK" }) |k| {
+        if (env.get(k)) |v| if (v.len > 0) return true;
+    }
+    const tiling = [_][]const u8{ "hyprland", "sway", "i3", "niri", "river", "bspwm", "dwm", "awesome", "qtile", "xmonad" };
+    for ([_][]const u8{ "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP" }) |k| {
+        var it = std.mem.splitScalar(u8, env.get(k) orelse continue, ':');
+        while (it.next()) |part| for (tiling) |wm| {
+            if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " "), wm)) return true;
+        };
+    }
+    return false;
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -501,5 +536,7 @@ pub fn main(init: std.process.Init) !void {
         try w.interface.flush();
         return;
     }
-    try zui.app.run(app, shell_view, .{ .title = "B2Course", .size = size, .background = bg });
+    const decorated = nativeDecorations(init.environ_map);
+    shell.controls = !decorated;
+    try zui.app.run(app, shell_view, .{ .title = "B2Course", .size = size, .background = bg, .decorated = decorated });
 }

@@ -31,6 +31,8 @@ keymap: input.Keymap,
 theme: *const style.Theme,
 /// A view changed or the theme did: windows draw a new frame.
 frame_requested: bool = true,
+/// Whether the window is maximized, for a title bar that draws its own restore button.
+maximized: reactive.Signal(bool) = .init(false),
 
 pub const Error = error{OutOfMemory} || text.Fonts.Error;
 

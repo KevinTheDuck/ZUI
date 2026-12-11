@@ -27,6 +27,7 @@ pub const Options = struct {
     focus: Element.Key = .none,
     /// A position the view keeps for this scroll container, to scroll from code.
     scroll: ?*Scroll = null,
+    window_region: Element.WindowRegion = .none,
     key_context: ?[]const u8 = null,
     on_click: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
@@ -73,6 +74,7 @@ fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
         .disabled = opts.disabled,
         .focus = opts.focus,
         .scroll = opts.scroll,
+        .window_region = opts.window_region,
         .key_context = opts.key_context,
         .on_click = opts.on_click,
         .on_mouse_down = opts.on_mouse_down,

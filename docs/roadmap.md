@@ -165,8 +165,12 @@ densities and radii switching live.
   keys, thumb drags and track presses; the bars are styled from B2Course's
   `::-webkit-scrollbar` rules. The shell's Library scrolled to any offset matches Chromium
   within 0.06%.
-- Next: window regions, inspector and Tracy zones; smooth scrolling and focus into view;
-  stores, `watch` and props for views.
+  Window regions: undecorated windows move from the app's drag regions and resize from
+  their edges through SDL's hit test, and title bar buttons minimize, maximize and close.
+  The shell follows B2Course's rule for when to draw its own title bar.
+- Next: the shell's narrow layout (the rail as a drawer below B2Course's breakpoint),
+  inspector and Tracy zones; smooth scrolling and focus into view; stores, `watch` and props
+  for views.
 
 ## M4 · Animation
 

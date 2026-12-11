@@ -50,9 +50,13 @@ pub const Error = error{OutOfMemory};
 pub const Effects = struct {
     /// States changed or a handler ran: build and paint a new frame.
     redraw: bool = false,
+    /// A window button was clicked: what the platform window should do.
+    window: ?WindowAction = null,
     /// The pointer's shape over what it is on, or over what it pressed.
     cursor: ev.Cursor = .default,
 };
+
+pub const WindowAction = enum { minimize, toggle_maximize, close };
 
 pub fn init(gpa: std.mem.Allocator, keymap: *const Keymap) Input {
     return .{ .gpa = gpa, .keymap = keymap };
@@ -137,6 +141,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
                             var click = mouseEvent(b);
                             _ = bubble(frame, i, "on_click", &click);
+                            fx.window = windowButton(frame, i);
                             break;
                         }
                     }
@@ -283,6 +288,23 @@ fn focusTarget(self: *const Input, frame: *const Frame) ?u32 {
         for (frame.hits.items, 0..) |h, i| if (h.el.focus == self.focused) return @intCast(i);
     }
     return 0;
+}
+
+/// The window button the clicked box is or is in.
+fn windowButton(frame: *const Frame, start: u32) ?WindowAction {
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (el.disabled) continue;
+        switch (el.window_region) {
+            .minimize => return .minimize,
+            .maximize => return .toggle_maximize,
+            .close => return .close,
+            .drag => return null,
+            .none => {},
+        }
+    }
+    return null;
 }
 
 /// Scrolls the innermost container from `start` up that the user can scroll and that moves
@@ -763,4 +785,61 @@ test "scrolling by wheel, keys, thumb and track" {
     _ = try input.handle(&h.frame, button(true, 195, 90), 0);
     _ = try input.handle(&h.frame, button(false, 195, 90), 0);
     try testing.expectEqual(@as(f32, 237.5), h.offset());
+}
+
+test "window regions: drag around interactive boxes, buttons act on click" {
+    const gpa = testing.allocator;
+    var keymap: Keymap = .init(gpa);
+    defer keymap.deinit();
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    var sc: scene.Scene = .{};
+    defer sc.deinit(gpa);
+    var probe: Probe = .{};
+
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const box: style.Style = .{ .width = .px(40), .height = .px(30) };
+    const bar = ui.div(&b, .{ .style = .{ .display = .flex, .height = .px(30) }, .window_region = .drag })
+        .child(ui.div(&b, .{ .style = box }))
+        .child(ui.div(&b, .{ .style = box, .on_click = .of(&probe, Probe.click) }))
+        .child(ui.div(&b, .{ .style = box, .window_region = .maximize }).child(ui.div(&b, .{ .style = .{ .width = .px(10), .height = .px(10) } })))
+        .child(ui.div(&b, .{ .style = box, .window_region = .close }));
+    const root = ui.div(&b, .{}).child(bar);
+    try testing.expect(!b.failed);
+    const env: Frame.Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 400, 300 },
+        .states = input.states(),
+    };
+    try frame.layoutTree(root, &env);
+    try frame.paint(root, &env, &sc, undefined);
+
+    try testing.expectEqual(Element.WindowRegion.drag, frame.windowRegion(10, 10));
+    try testing.expectEqual(Element.WindowRegion.drag, frame.windowRegion(300, 10));
+    try testing.expectEqual(Element.WindowRegion.none, frame.windowRegion(50, 10));
+    try testing.expectEqual(Element.WindowRegion.maximize, frame.windowRegion(85, 5));
+    try testing.expectEqual(Element.WindowRegion.none, frame.windowRegion(10, 100));
+
+    // A click on a button, or on what is inside it, asks the window to act.
+    _ = try input.handle(&frame, button(true, 85, 5), 0);
+    try testing.expectEqual(WindowAction.toggle_maximize, (try input.handle(&frame, button(false, 85, 5), 0)).window.?);
+    _ = try input.handle(&frame, button(true, 130, 20), 0);
+    try testing.expectEqual(WindowAction.close, (try input.handle(&frame, button(false, 130, 20), 0)).window.?);
+    _ = try input.handle(&frame, button(true, 50, 20), 0);
+    try testing.expectEqual(null, (try input.handle(&frame, button(false, 50, 20), 0)).window);
+    try testing.expectEqual(1, probe.clicks);
 }

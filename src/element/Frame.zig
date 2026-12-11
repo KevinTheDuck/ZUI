@@ -324,6 +324,19 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     try self.paintElement(root, env, sc, atlas, .{});
 }
 
+/// What the window is at a point of its last frame: the region of the innermost box with one,
+/// unless an interactive box comes first.
+pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
+    var i = self.hitTest(x, y) orelse return .none;
+    while (i != no_parent) : (i = self.hits.items[i].parent) {
+        const el = self.hits.items[i].el;
+        if (el.window_region != .none) return el.window_region;
+        const interactive = el.on_click != null or el.on_mouse_down != null or el.on_mouse_up != null or el.focus != .none;
+        if (interactive) return .none;
+    }
+    return .none;
+}
+
 /// The index of the topmost box under the point that takes pointer events.
 pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
     var i = self.hits.items.len;
