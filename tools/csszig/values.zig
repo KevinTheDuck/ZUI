@@ -713,7 +713,7 @@ pub fn transform(cx: *Ctx, nodes: []const Node) Error![]const u8 {
         if (n != .func) return cx.fail("transform", .{});
         const f = n.func;
         const a = f.args;
-        if (eql(f.name, "translate") or eql(f.name, "translateX") or eql(f.name, "translateY")) {
+        if (eql(f.name, "translate") or eql(f.name, "translateX") or eql(f.name, "translateY") or eql(f.name, "translate3d")) {
             if (order > 0) return cx.fail("translate after scale or rotate", .{});
             if (eql(f.name, "translateY")) {
                 y = try len(cx, a[0][0]);
@@ -721,7 +721,8 @@ pub fn transform(cx: *Ctx, nodes: []const Node) Error![]const u8 {
                 x = try len(cx, a[0][0]);
                 if (a.len > 1) y = try len(cx, a[1][0]);
             }
-        } else if (eql(f.name, "translateZ") or eql(f.name, "translate3d")) {
+            // translate3d's z moves nothing in a flat scene.
+        } else if (eql(f.name, "translateZ")) {
             // A compositing hint.
         } else if (eql(f.name, "scale") or eql(f.name, "scaleX") or eql(f.name, "scaleY")) {
             if (order > 1) return cx.fail("scale after rotate", .{});

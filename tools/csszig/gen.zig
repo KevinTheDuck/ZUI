@@ -1562,3 +1562,17 @@ test "flex-grow and flex transition" {
     const both = g.classes.get("both").?.states.get(.base);
     try std.testing.expectEqualStrings("&.{ .{ .props = .{ .flex_grow = true, .flex_shrink = true }, .ms = 300 } }", both.get("transition").?);
 }
+
+test "translate3d moves by its x and y; translateZ is only a hint" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "t.css",
+        \\.name { transform: translate3d(-50%, 0, 0) scale(0.62) rotate(180deg) }
+        \\.hint { transform: translateZ(0) }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    try std.testing.expectEqualStrings(".{ .x = .pct(-50), .y = .zero, .sx = 0.62, .sy = 0.62, .deg = 180 }", g.classes.get("name").?.states.get(.base).get("transform").?);
+    try std.testing.expectEqualStrings(".{ .x = .zero, .y = .zero, .sx = 1, .sy = 1, .deg = 0 }", g.classes.get("hint").?.states.get(.base).get("transform").?);
+}
