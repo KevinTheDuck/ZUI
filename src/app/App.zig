@@ -770,6 +770,54 @@ test "a theme rewritten in place restyles views that did not render again" {
     try testing.expectEqual(core.Color.hex("#222222"), h.window.frame.hits.items[0].el.computed.color);
 }
 
+const Grow = struct {
+    const box: style.Style = .{
+        .width = .px(100),
+        .height = .px(20),
+        .background = &.{.color(.hex("#000000"))},
+        .transition = &.{.{ .props = .{ .width = true, .background = true }, .ms = 100, .ease = .{ .easing = .linear } }},
+        .hover = &.{ .width = .px(200), .background = &.{.color(.hex("#ffffff"))} },
+    };
+
+    pub fn render(_: *Grow, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .display = .flex } })
+            .child(ui.div(cx, .{ .class = &.{&box} }))
+            .child(ui.div(cx, .{ .style = .{ .width = .px(10), .height = .px(10) } }));
+    }
+};
+
+test "hovering runs transitions of paint and layout values over time" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Grow, .{});
+    var h: Headless = .init(app, v, .{ 300, 100 });
+    defer h.deinit();
+    try h.settle();
+    const hits = &h.window.frame.hits;
+
+    try h.move(50, 10);
+    try testing.expectEqual(@as(f32, 100), hits.items[1].bounds.w);
+    try testing.expect(h.window.needsFrame());
+
+    try h.advance(50);
+    try testing.expectEqual(@as(f32, 150), hits.items[1].bounds.w);
+    try testing.expectEqual(@as(f32, 150), hits.items[2].bounds.x);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), hits.items[1].el.computed.background[0].solid.r, 1e-6);
+
+    try h.advance(60);
+    try testing.expectEqual(@as(f32, 200), hits.items[1].bounds.w);
+    try testing.expectEqual(@as(f32, 1), hits.items[1].el.computed.background[0].solid.r);
+    try testing.expect(!h.window.needsFrame());
+
+    // Leaving a quarter of the way back takes a quarter of the time.
+    try h.move(250, 90);
+    try h.advance(25);
+    try testing.expectEqual(@as(f32, 175), hits.items[1].bounds.w);
+    try h.move(50, 10);
+    try h.advance(25);
+    try testing.expectEqual(@as(f32, 200), hits.items[1].bounds.w);
+}
+
 const Prefs = struct {
     theme: reactive.Signal(u8) = .init(0),
     seen: std.ArrayList([2]u8) = .empty,

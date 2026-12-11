@@ -2,6 +2,7 @@ const values = @import("values.zig");
 
 pub const Style = @import("Style.zig");
 pub const Computed = @import("Computed.zig");
+pub const Animated = @import("Animated.zig");
 pub const Theme = @import("Theme.zig");
 pub const Len = values.Len;
 pub const Length = values.Length;
@@ -45,6 +46,7 @@ pub const ShadowToken = values.ShadowToken;
 pub const PaintToken = values.PaintToken;
 
 test {
+    _ = @import("Animated.zig");
     _ = values;
     _ = Style;
     _ = Computed;

@@ -1,0 +1,252 @@
+//! CSS transitions, per element id: the target values its transitions cover and the ones
+//! running. A changed target starts a transition from the value shown now, following
+//! css-transitions-1 "Starting of transitions", reversal shortening included.
+
+const std = @import("std");
+const anim = @import("anim");
+const style = @import("style");
+const Animated = style.Animated;
+const Prop = Animated.Prop;
+const Computed = style.Computed;
+
+const Transitions = @This();
+
+const Entry = struct {
+    /// The target: the after-change values.
+    to: Animated,
+    /// The values each running transition started from.
+    from: Animated,
+    /// The reversing-adjusted start values.
+    rev: Animated,
+    timing: [Animated.count]anim.Timing = undefined,
+    factor: [Animated.count]f32 = @splat(1),
+    running: std.EnumSet(Prop) = .empty,
+    seen: u32,
+};
+
+entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
+/// Elements with a transition running after the last `show`s.
+running: u32 = 0,
+
+pub fn deinit(self: *Transitions, gpa: std.mem.Allocator) void {
+    self.entries.deinit(gpa);
+}
+
+pub const Shown = struct {
+    computed: *Computed,
+    /// A layout value is moving, or stopped moving this frame.
+    relayout: bool = false,
+};
+
+/// What element `gid` shows at `now_ms` for its target style: `target` itself, or a copy
+/// from `arena` with its running transitions' values. `index` is the element's place among
+/// its siblings, for per-index delays.
+pub fn show(
+    self: *Transitions,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    gid: u64,
+    target: *Computed,
+    index: u32,
+    theme: *const style.Theme,
+    now_ms: i64,
+    gen: u32,
+) error{OutOfMemory}!Shown {
+    if (target.transitions.len == 0) {
+        if (self.entries.fetchRemove(gid)) |kv| return .{ .computed = target, .relayout = layoutRunning(kv.value.running) };
+        return .{ .computed = target };
+    }
+    const after = Animated.of(target);
+    const got = try self.entries.getOrPut(gpa, gid);
+    const e = got.value_ptr;
+    if (!got.found_existing) {
+        // No before-change style: the first style an element has does not transition.
+        e.* = .{ .to = after, .from = after, .rev = after, .seen = gen };
+        return .{ .computed = target };
+    }
+    e.seen = gen;
+    const was_layout = layoutRunning(e.running);
+
+    var now = e.to;
+    for (std.enums.values(Prop)) |p| if (e.running.contains(p)) currentInto(e, p, now_ms, &now);
+
+    for (std.enums.values(Prop)) |p| {
+        const i = @backingInt(p);
+        const timing = timingOf(target, p, index, theme, now_ms);
+        if (Animated.eql(p, &e.to, &after)) {
+            if (e.running.contains(p) and timing == null) e.running.remove(p);
+            continue;
+        }
+        const movable = timing != null and Animated.interpolable(p, &now, &after) and !Animated.eql(p, &now, &after);
+        if (!movable) {
+            e.running.remove(p);
+            Animated.copyProp(p, &e.to, &after);
+            continue;
+        }
+        var t = timing.?;
+        if (e.running.contains(p) and Animated.eql(p, &e.rev, &after)) {
+            // Going back to where it came from: as long as it took to get here.
+            const f = std.math.clamp(@abs(e.timing[i].at(now_ms) * e.factor[i] + 1 - e.factor[i]), 0, 1);
+            if (t.delay_ms < 0) t.delay_ms *= f;
+            t.ms *= f;
+            e.factor[i] = f;
+            Animated.copyProp(p, &e.rev, &e.to);
+        } else {
+            e.factor[i] = 1;
+            Animated.copyProp(p, &e.rev, &now);
+        }
+        Animated.copyProp(p, &e.from, &now);
+        Animated.copyProp(p, &e.to, &after);
+        e.timing[i] = t;
+        e.running.insert(p);
+    }
+
+    for (std.enums.values(Prop)) |p| if (e.running.contains(p) and e.timing[@backingInt(p)].done(now_ms)) e.running.remove(p);
+    const relayout = was_layout or layoutRunning(e.running);
+    if (e.running.count() == 0) return .{ .computed = target, .relayout = relayout };
+
+    self.running += 1;
+    const shown = try arena.create(Computed);
+    shown.* = target.*;
+    var cur = e.to;
+    var it = e.running.iterator();
+    while (it.next()) |p| {
+        currentInto(e, p, now_ms, &cur);
+        try Animated.apply(p, &cur, shown, arena);
+    }
+    return .{ .computed = shown, .relayout = relayout };
+}
+
+/// Starts a new pass over the elements; `show` counts the running ones again.
+pub fn begin(self: *Transitions) void {
+    self.running = 0;
+}
+
+/// Forgets elements not shown since `gen`: removed, or under `display: none`, which cancels
+/// their transitions.
+pub fn prune(self: *Transitions, gen: u32) void {
+    var it = self.entries.iterator();
+    while (it.next()) |kv| if (kv.value_ptr.seen != gen) self.entries.removeByPtr(kv.key_ptr);
+}
+
+fn currentInto(e: *const Entry, p: Prop, now_ms: i64, out: *Animated) void {
+    const t = e.timing[@backingInt(p)];
+    if (!t.started(now_ms)) return Animated.copyProp(p, out, &e.from);
+    Animated.mix(p, out, &e.from, &e.to, t.at(now_ms));
+}
+
+fn layoutRunning(set: std.EnumSet(Prop)) bool {
+    var it = set.iterator();
+    while (it.next()) |p| if (Animated.affectsLayout(p)) return true;
+    return false;
+}
+
+/// The timing of the last transition that covers `p`, as CSS takes the last match; null
+/// when none does or its combined duration is not positive.
+fn timingOf(c: *const Computed, p: Prop, index: u32, theme: *const style.Theme, now_ms: i64) ?anim.Timing {
+    var found: ?style.Transition = null;
+    for (c.transitions) |t| if (Animated.covers(t.props, p)) {
+        found = t;
+    };
+    const t = found orelse return null;
+    const delay = if (c.transition_delay) |d| d else style.Transition.Delay{ .ms = t.delay_ms, .per_index_ms = t.delay_per_index_ms };
+    const delay_ms = delay.ms + delay.per_index_ms * @as(f32, @floatFromInt(index));
+    if (@max(t.ms, 0) + delay_ms <= 0) return null;
+    return .{
+        .start_ms = now_ms,
+        .delay_ms = delay_ms,
+        .ms = t.ms,
+        .ease = switch (t.ease) {
+            .easing => |x| x,
+            .token => |tok| theme.easing(tok),
+        },
+    };
+}
+
+const testing = std.testing;
+
+fn styled(width: f32, ms: f32) Computed {
+    var c: Computed = .{ .width = .{ .px = width }, .opacity = 1 };
+    c.transitions = if (ms > 0) &.{.{ .props = .{ .width = true, .opacity = true }, .ms = 100, .ease = .{ .easing = .linear } }} else &.{};
+    return c;
+}
+
+test "a changed target moves from the shown value; the first style does not move" {
+    var tr: Transitions = .{};
+    defer tr.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const theme: style.Theme = .{};
+
+    var s0 = styled(100, 100);
+    try testing.expectEqual(&s0, (try tr.show(testing.allocator, a, 1, &s0, 0, &theme, 0, 1)).computed);
+
+    var s1 = styled(200, 100);
+    var shown = try tr.show(testing.allocator, a, 1, &s1, 0, &theme, 1000, 2);
+    try testing.expectEqual(@as(f32, 100), shown.computed.width.px);
+    try testing.expect(shown.relayout);
+    shown = try tr.show(testing.allocator, a, 1, &s1, 0, &theme, 1050, 3);
+    try testing.expectEqual(@as(f32, 150), shown.computed.width.px);
+    try testing.expectEqual(@as(u32, 2), tr.running);
+
+    // Retargeted halfway: from 150 toward 300.
+    var s2 = styled(300, 100);
+    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1050, 4);
+    try testing.expectEqual(@as(f32, 150), shown.computed.width.px);
+    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1100, 5);
+    try testing.expectEqual(@as(f32, 225), shown.computed.width.px);
+    shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1150, 6);
+    try testing.expectEqual(&s2, shown.computed);
+    try testing.expect(shown.relayout);
+
+    // Not covered any more: it jumps.
+    var s3 = styled(50, 0);
+    try testing.expectEqual(&s3, (try tr.show(testing.allocator, a, 1, &s3, 0, &theme, 1200, 7)).computed);
+}
+
+test "going back mid-way takes as long as it took to get there, as Chromium does" {
+    var tr: Transitions = .{};
+    defer tr.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const theme: style.Theme = .{};
+
+    var out = styled(0, 100);
+    var over = styled(100, 100);
+    _ = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 0, 1);
+    _ = try tr.show(testing.allocator, a, 1, &over, 0, &theme, 0, 2);
+    // A quarter of the way, the pointer leaves: back to 0 in 25ms, not 100ms.
+    var shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 25, 3);
+    try testing.expectEqual(@as(f32, 25), shown.computed.width.px);
+    shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 35, 4);
+    try testing.expectApproxEqAbs(@as(f32, 15), shown.computed.width.px, 1e-4);
+    shown = try tr.show(testing.allocator, a, 1, &out, 0, &theme, 50, 5);
+    try testing.expectEqual(&out, shown.computed);
+}
+
+test "per-index delays stagger siblings, and pruning forgets elements not shown" {
+    var tr: Transitions = .{};
+    defer tr.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const theme: style.Theme = .{};
+
+    var from: Computed = .{ .opacity = 0 };
+    var to: Computed = .{ .opacity = 1 };
+    const t: []const style.Transition = &.{.{ .props = .{ .opacity = true }, .ms = 100, .delay_ms = 10, .delay_per_index_ms = 20, .ease = .{ .easing = .linear } }};
+    from.transitions = t;
+    to.transitions = t;
+    for (0..3) |i| _ = try tr.show(testing.allocator, a, i, &from, @intCast(i), &theme, 0, 1);
+    var at: [3]f32 = undefined;
+    for (0..3) |i| _ = try tr.show(testing.allocator, a, i, &to, @intCast(i), &theme, 0, 2);
+    for (0..3) |i| at[i] = (try tr.show(testing.allocator, a, i, &to, @intCast(i), &theme, 60, 3)).computed.opacity;
+    try testing.expectEqualSlices(f32, &.{ 0.5, 0.3, 0.1 }, &at);
+
+    tr.begin();
+    _ = try tr.show(testing.allocator, a, 0, &to, 0, &theme, 60, 4);
+    tr.prune(4);
+    try testing.expectEqual(@as(u32, 1), tr.entries.count());
+}

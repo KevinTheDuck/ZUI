@@ -12,6 +12,7 @@ const layout = @import("layout");
 const Element = @import("Element.zig");
 const paint_box = @import("paint.zig");
 const Scroll = @import("Scroll.zig");
+const Transitions = @import("Transitions.zig");
 const Scene = scene.Scene;
 
 const Frame = @This();
@@ -54,6 +55,7 @@ last_scale: f32 = 0,
 last_states_version: ?u64 = null,
 last_views_version: ?u64 = null,
 tree_valid: bool = false,
+transitions: Transitions = .{},
 style_allocs: usize = 0,
 node_count: usize = 0,
 
@@ -145,6 +147,7 @@ pub fn deinit(self: *Frame) void {
     self.scrollers.deinit(self.gpa);
     self.adopted.deinit(self.gpa);
     self.cached_styles.deinit(self.gpa);
+    self.transitions.deinit(self.gpa);
     self.style_arena.deinit();
     if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
@@ -228,8 +231,21 @@ fn syncRetained(
         slot.root_font_size = rfs;
         child_inh_hash = slot.own_inh_hash;
     }
-    el.computed = slot.computed;
+    const shown = try self.transitions.show(self.gpa, env.arena, gid, slot.computed, index, env.theme, env.now_ms, self.visit_gen);
+    el.computed = shown.computed;
     el.node = slot.node;
+    self.tree.setStyle(slot.node, shown.computed);
+    if (shown.relayout) {
+        self.tree.markDirty(slot.node);
+        layout_dirty.* = true;
+    }
+    if (shown.computed != slot.computed) child_inh_hash = shown.computed.inheritedHash();
+    if (isScroller(shown.computed)) {
+        setGutter(shown.computed, self.scrollOf(el));
+        for (self.scrollers.items) |*sc| if (sc.el == el) {
+            sc.computed = shown.computed;
+        };
+    }
     if (el.computed.display == .none) {
         el.lines = null;
         return .ok;
@@ -288,12 +304,14 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     const same_versions = env.states_version != null and env.states_version == self.last_states_version and env.views_version != null and env.views_version == self.last_views_version;
 
     var did_layout = false;
-    if (can_retain and same_versions) {
+    if (can_retain and same_versions and self.transitions.running == 0) {
         try self.touchScrollers();
         did_layout = true;
     } else if (can_retain) {
         var layout_dirty = false;
+        self.transitions.begin();
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
+            self.transitions.prune(self.visit_gen);
             try self.touchScrollers();
             if (layout_dirty) try self.runLayoutPasses(root);
             did_layout = true;
@@ -307,11 +325,14 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         }
         self.scrollers.clearRetainingCapacity();
         self.tree.reset();
+        self.transitions.begin();
         _ = try self.styleTree(root, null, 0, env, .none, 0);
+        self.transitions.prune(self.visit_gen);
         self.viewport_size = env.viewport;
         try self.runLayoutPasses(root);
     }
 
+    if (self.transitions.running > 0) self.animating = true;
     {
         const v = &self.viewport;
         const r = self.tree.rect(root.node);
@@ -633,6 +654,9 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
         self.viewport_scrollbar = resolveViewportScrollbar(env.theme, comp);
     }
 
+    const target = comp;
+    comp = (try self.transitions.show(self.gpa, env.arena, gid, target, index, env.theme, env.now_ms, self.visit_gen)).computed;
+    if (comp != target) own_inh_hash = comp.inheritedHash();
     el.computed = comp;
     el.styled = true;
     el.lines = null;
