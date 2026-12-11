@@ -147,7 +147,7 @@ pub fn get(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, text: []const u8
 /// The layout of a paragraph of spans, as `get`.
 pub fn getSpans(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, spans: []const Layout.Span, style: Layout.Style, opts: Layout.Options) !*const Layout {
     const norm_style = normalizeStyle(style);
-    const norm_opts = normalizeOpts(opts);
+    const norm_opts = normalizeOpts(opts, style);
     const key: LookupKey = .{
         .hash = hashKey(norm_style, norm_opts, spans),
         .style = norm_style,
@@ -246,9 +246,12 @@ fn normalizeStyle(s: Layout.Style) Layout.Style {
     };
 }
 
-fn normalizeOpts(o: Layout.Options) Layout.Options {
+/// Text that neither wraps nor ends in an ellipsis lays out the same at any width: a box that
+/// grows or shrinks around it, as in a layout transition, keeps its layout.
+fn normalizeOpts(o: Layout.Options, style: Layout.Style) Layout.Options {
+    const wraps = style.white_space == .normal or style.white_space == .pre_wrap;
     return .{
-        .width = if (o.width) |w| normF32(w) else null,
+        .width = if (o.width) |w| (if (wraps or o.ellipsis) normF32(w) else null) else null,
         .max_lines = o.max_lines,
         .ellipsis = o.ellipsis,
         .scale = normF32(o.scale),
@@ -421,4 +424,23 @@ test "cache enforces max_entries via LRU eviction without evicting active-frame 
     _ = try cache.get(gpa, &fonts, "one", .{ .font = font }, .{});
     cache.endFrame(gpa);
     try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
+}
+
+test "text that cannot wrap keeps one layout at any width; wrapping text does not" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{};
+    defer cache.deinit(gpa);
+    const nowrap: Layout.Style = .{ .font = font, .white_space = .nowrap };
+    const a = try cache.get(gpa, &fonts, "one two three", nowrap, .{ .width = 40 });
+    try std.testing.expectEqual(a, try cache.get(gpa, &fonts, "one two three", nowrap, .{ .width = 90 }));
+    try std.testing.expectEqual(@as(usize, 1), a.lines.items.len);
+    // An ellipsis depends on the width.
+    const cut = try cache.get(gpa, &fonts, "one two three", nowrap, .{ .width = 40, .ellipsis = true });
+    try std.testing.expect(cut != try cache.get(gpa, &fonts, "one two three", nowrap, .{ .width = 90, .ellipsis = true }));
+    const wrap: Layout.Style = .{ .font = font };
+    const w = try cache.get(gpa, &fonts, "one two three", wrap, .{ .width = 40 });
+    try std.testing.expect(w != try cache.get(gpa, &fonts, "one two three", wrap, .{ .width = 90 }));
 }
