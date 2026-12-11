@@ -499,9 +499,10 @@ takes platform events against the frame last painted:
   pointer for the wheel and from the focused box, or else the pointer, for keys. A press on a
   thumb drags it, and a press elsewhere on the track pages toward the pointer.
 - Smooth scrolling, ported from Chromium's `ScrollOffsetAnimationCurve`: wheel, key and
-  track scrolls ease (cubic-bezier 0.42, 0, 0.58, 1) toward a target that further deltas add
-  to. A wheel scroll takes 200 ms for a notch, down to 100 ms from 480 px; a key or page
-  150 ms. A new delta mid-scroll starts a curve whose first control point keeps the current
+  scrollbar scrolls ease (cubic-bezier 0.42, 0, 0.58, 1) toward a target that further deltas
+  add to. A wheel scroll takes 200 ms for a notch, down to 100 ms from 480 px, and an arrow
+  or track press is timed the same by its size (measured in Chromium), a track's page being
+  seven eighths of the box floored to device pixels; a key or page key 150 ms. A new delta mid-scroll starts a curve whose first control point keeps the current
   speed, bounded by how long that speed takes to arrive. Thumb drags jump, and
   `Input.smooth_scroll = false` makes everything jump.
 
@@ -537,6 +538,13 @@ triangles placed and stepped as `NativeThemeFluent` draws them in device pixels.
 lie over the window's edge and take no hits for the page. The wheel and keys fall back to
 the viewport when no container under the pointer or focus can move, a press on its arrows
 steps a line, and its thumb and track drag and page like any other.
+
+A held arrow or track goes on as Chromium's compositor does it: after 250 ms the offset
+glides (`Scroll.glide`) at its step 20 times a second (800 px/s for an arrow), toward the
+end for an arrow and until the thumb's edge reaches the pointer for the track, pausing
+while the pointer is off the pressed part. A pressed thumb or arrow paints in the bar's
+pressed color (`#636363` for Chromium's, whose arrow also shrinks to 7 px); its bars have
+no hover state, and B2Course's styled bars have neither.
 
 Touchpad momentum, scrolling focus into view and a capture phase come later.
 

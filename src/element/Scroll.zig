@@ -20,6 +20,27 @@ client: [2]f32 = .{ 0, 0 },
 bars: [2]bool = .{ false, false },
 /// A smooth scroll under way; layout moves `offset` along it.
 motion: ?Motion = null,
+/// A held arrow or track scrolling at a steady speed; layout moves `offset` along it.
+glide: ?Glide = null,
+/// The part of a bar held down, which paints pressed.
+pressed: ?Pressed = null,
+
+pub const Part = enum { back, forward, back_track, forward_track, thumb };
+pub const Pressed = struct { axis: u1, part: Part };
+
+/// From `from` at `start_ms`, toward `to` along `axis` at `speed` pixels a second.
+pub const Glide = struct {
+    axis: u1,
+    from: f32,
+    to: f32,
+    speed: f32,
+    start_ms: i64,
+
+    fn at(g: Glide, now_ms: i64) f32 {
+        const gone = g.speed * @as(f32, @floatFromInt(@max(0, now_ms - g.start_ms))) / 1000;
+        return if (g.to >= g.from) @min(g.to, g.from + gone) else @max(g.to, g.from - gone);
+    }
+};
 
 /// How a smooth scroll is timed, as Chromium times it: a wheel scroll takes 200 ms for a
 /// notch, down to 100 ms for 480 px or more, and a key or scrollbar page 150 ms.
@@ -66,6 +87,7 @@ pub const wheel_step = 120;
 /// Scrolls to an offset within the content at once, ending a smooth scroll.
 pub fn to(self: *Scroll, x: f32, y: f32) void {
     self.motion = null;
+    self.glide = null;
     self.offset = .{ x, y };
     self.clamp();
 }
@@ -121,6 +143,12 @@ pub fn animateTo(self: *Scroll, dest: [2]f32, kind: Kind, now_ms: i64) void {
 
 /// Moves `offset` along a smooth scroll to `now_ms`; whether it is still under way.
 pub fn step(self: *Scroll, now_ms: i64) bool {
+    if (self.glide) |g| {
+        self.offset[g.axis] = g.at(now_ms);
+        if (self.offset[g.axis] != g.to) return true;
+        self.glide = null;
+        return false;
+    }
     const m = self.motion orelse return false;
     if (now_ms >= m.start_ms + @as(i64, @intFromFloat(@ceil(m.duration_ms)))) {
         self.offset = m.to;
@@ -161,6 +189,19 @@ pub fn clamp(self: *Scroll) void {
     if (self.motion) |*mo| for (&mo.to, self.max) |*o, m| {
         o.* = std.math.clamp(o.*, 0, @max(0, m));
     };
+    if (self.glide) |*g| g.to = std.math.clamp(g.to, 0, @max(0, self.max[g.axis]));
+}
+
+/// Moves toward `to` along `axis` at `speed` pixels a second from now, ending a smooth
+/// scroll; one already headed there keeps going.
+pub fn glideTo(self: *Scroll, axis: u1, to_: f32, speed: f32, now_ms: i64) void {
+    const end = std.math.clamp(to_, 0, @max(0, self.max[axis]));
+    const from = if (self.glide) |g| blk: {
+        if (g.axis == axis and g.to == end) return;
+        break :blk if (g.axis == axis) g.at(now_ms) else self.offset[axis];
+    } else self.offset[axis];
+    self.motion = null;
+    self.glide = .{ .axis = axis, .from = from, .to = end, .speed = speed, .start_ms = now_ms };
 }
 
 /// One bar's gutter and thumb in window coordinates.
@@ -224,6 +265,16 @@ test "the thumb's length is the visible share and its place the offset's" {
     // 100 of 400 visible: a 25 px thumb halfway along 75 px of travel.
     try std.testing.expectEqual(scene.Bounds{ .x = 190, .y = 38, .w = 10, .h = 25 }, got.thumb);
     try std.testing.expectEqual(@as(?Bar, null), s.bar(0, .{ .x = 0, .y = 0, .w = 200, .h = 100 }, .{}, sb));
+}
+
+test "a glide moves at its speed and stops where it is headed" {
+    var s: Scroll = .{ .max = .{ 0, 1000 }, .offset = .{ 0, 40 } };
+    s.glideTo(1, 2000, 800, 250);
+    try std.testing.expect(s.step(500));
+    try std.testing.expectEqual(@as(f32, 240), s.offset[1]);
+    try std.testing.expect(!s.step(2000));
+    try std.testing.expectEqual(@as(f32, 1000), s.offset[1]);
+    try std.testing.expect(s.glide == null);
 }
 
 test "a wheel notch eases over 200 ms; more notches add to the target and keep the speed" {

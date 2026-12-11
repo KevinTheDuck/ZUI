@@ -29,6 +29,8 @@ scrollers: std.ArrayList(*Element) = .empty,
 layouts: u32 = 0,
 /// A smooth scroll is under way: draw another frame.
 animating: bool = false,
+/// Device pixels per logical pixel at the last layout.
+scale: f32 = 1,
 /// The document's scroll: the viewport scrolls when the root is larger than the window, as a
 /// page does past `html` and `body`, with Chromium's own scrollbars.
 viewport: Scroll = .{},
@@ -118,6 +120,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.scrollers.clearRetainingCapacity();
     self.next_order = 0;
     self.animating = false;
+    self.scale = env.scale;
     self.layouts +%= 1;
     self.tree.reset();
     _ = try self.styleTree(root, null, 0, env);
@@ -614,8 +617,13 @@ fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, gpa: st
     for ([_]u1{ 1, 0 }) |axis| {
         const bar = s.bar(axis, b, border, sb) orelse continue;
         if (sb.track.a > 0) try sc.addQuad(gpa, bar.track, .{ .background = sb.track });
-        if (sb.buttons > 0) for (bar.buttons, 0..) |button, end| try paintArrow(sc, gpa, button, axis, end == 1, sb.arrow, scale);
-        if (sb.thumb.a <= 0) continue;
+        const held: ?Scroll.Part = if (s.pressed) |p| (if (p.axis == axis) p.part else null) else null;
+        if (sb.buttons > 0) for (bar.buttons, 0..) |button, end| {
+            const pressed = held == @as(Scroll.Part, if (end == 1) .forward else .back);
+            try paintArrow(sc, gpa, button, axis, end == 1, if (pressed) sb.arrow_pressed orelse sb.arrow else sb.arrow, pressed, scale);
+        };
+        const thumb = if (held == .thumb) sb.thumb_pressed orelse sb.thumb else sb.thumb;
+        if (thumb.a <= 0) continue;
         const k = sb.thumb_inset;
         // With buttons the thumb meets them; without, it is inset all round.
         const along: f32 = if (sb.buttons > 0) 0 else k;
@@ -625,7 +633,7 @@ fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, gpa: st
             .{ .x = bar.thumb.x + along, .y = bar.thumb.y + k, .w = bar.thumb.w - 2 * along, .h = bar.thumb.h - 2 * k };
         if (t.w <= 0 or t.h <= 0) continue;
         const r = @max(0, sb.thumb_radius - k);
-        try sc.addQuad(gpa, t, .{ .background = sb.thumb, .corner_radii = (scene.Corners{ .top_left = r, .top_right = r, .bottom_right = r, .bottom_left = r }).fit(t.w, t.h) });
+        try sc.addQuad(gpa, t, .{ .background = thumb, .corner_radii = (scene.Corners{ .top_left = r, .top_right = r, .bottom_right = r, .bottom_left = r }).fit(t.w, t.h) });
     }
     // Where both bars meet, the corner takes the track's color.
     if (sb.buttons > 0 and s.bars[0] and s.bars[1] and sb.track.a > 0) {
@@ -636,8 +644,8 @@ fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, gpa: st
 /// An arrow button's triangle as Chromium draws it (`NativeThemeFluent::GetArrowRect` and
 /// `NativeThemeBase::PathForArrow`), in device pixels: a square 9 px across at 1x, kept the
 /// parity of the bar so it lands on whole pixels, moved a pixel away from the thumb, and a
-/// triangle in it filled where pixel centers fall inside, unsmoothed.
-fn paintArrow(sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1, end: bool, color: @FieldType(style.Computed.Scrollbar, "arrow"), scale: f32) !void {
+/// triangle in it filled where pixel centers fall inside, unsmoothed. Pressed, it is 7 px.
+fn paintArrow(sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1, end: bool, color: @FieldType(style.Computed.Scrollbar, "arrow"), pressed: bool, scale: f32) !void {
     if (color.a <= 0) return;
     const bx = @round(button.x * scale);
     const by = @round(button.y * scale);
@@ -646,7 +654,7 @@ fn paintArrow(sc: *Scene, gpa: std.mem.Allocator, button: scene.Bounds, axis: u1
     const short = @min(bw, bh);
     const long = @max(bw, bh);
     const k = long / 18;
-    var side = @ceil(9 * k);
+    var side = @ceil(@as(f32, if (pressed) 7 else 9) * k);
     side += @mod(short - side, 2);
     var x = @floor(bx + (bw - side) / 2);
     var y = @floor(by + (bh - side) / 2);

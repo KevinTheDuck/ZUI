@@ -1,11 +1,12 @@
 // Screenshots a page through Chromium's DevTools protocol, for pages scrolled before capture,
-// which headless --screenshot misplaces. Usage: node shot.mjs <url> <w,h> <scale> <out.png>
+// which headless --screenshot misplaces, and with the mouse moved or pressed first.
+// Usage: node shot.mjs <url> <w,h> <scale> <out.png> ["move:x,y down:x,y up:x,y wait:ms"]
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const [url, size, scale, out] = process.argv.slice(2);
+const [url, size, scale, out, mouse = ''] = process.argv.slice(2);
 const [width, height] = size.split(',').map(Number);
 const profile = mkdtempSync(join(tmpdir(), 'shot-'));
 const browser = spawn('chromium', [
@@ -49,6 +50,18 @@ try {
   }
   await send('Runtime.evaluate', {
     expression: 'document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))',
+    awaitPromise: true,
+  });
+  const types = { move: 'mouseMoved', down: 'mousePressed', up: 'mouseReleased' };
+  for (const step of mouse.split(' ').filter(Boolean)) {
+    const [kind, at] = step.split(':');
+    if (kind === 'wait') { await sleep(+at); continue; }
+    const [x, y] = at.split(',').map(Number);
+    const pressed = kind === 'move' ? 'none' : 'left';
+    await send('Input.dispatchMouseEvent', { type: types[kind], x, y, button: pressed, buttons: kind === 'down' ? 1 : 0, clickCount: kind === 'move' ? 0 : 1 });
+  }
+  await send('Runtime.evaluate', {
+    expression: 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))',
     awaitPromise: true,
   });
   const shot = await send('Page.captureScreenshot', { format: 'png' });

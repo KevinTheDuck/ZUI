@@ -175,7 +175,9 @@ densities and radii switching live.
   Smooth scrolling: wheel, key and track scrolls ease along Chromium's curves and keep their
   speed when more input comes, drawing frames until they end.
   The viewport scrolls: B2Course's narrow page grows past the window and scrolls with
-  Chromium's default bars, by wheel, keys, arrows, thumb and track.
+  Chromium's default bars, by wheel, keys, arrows, thumb and track. Held arrows and tracks
+  scroll on, and pressed parts paint pressed, both measured in Chromium (`MOUSE=` in
+  parity.sh drives the mouse in both).
   `SET=fill=12,page=300 SIZE=719,804 examples/parity.sh shell` matches Chromium within 0.14%
   at any page offset (the reference is captured through DevTools, `examples/shot.mjs`, as
   headless `--screenshot` misplaces a scrolled document).

@@ -464,6 +464,40 @@ fn drive(window: *zui.app.Window, atlas: zui.scene.Atlas, keys: []const u8, clic
     }
 }
 
+/// Moves and presses the mouse as `steps` say ("move:x,y down:x,y up:x,y wait:ms", as
+/// examples/shot.mjs takes them), drawing a frame every 16 ms of a wait.
+fn driveMouse(window: *zui.app.Window, atlas: zui.scene.Atlas, steps: []const u8) !void {
+    var now: i64 = 0;
+    var it = std.mem.tokenizeScalar(u8, steps, ' ');
+    while (it.next()) |step| {
+        const colon = std.mem.indexOfScalar(u8, step, ':') orelse return error.InvalidMouse;
+        const kind = step[0..colon];
+        if (std.mem.eql(u8, kind, "wait")) {
+            const end = now + try std.fmt.parseInt(i64, step[colon + 1 ..], 10);
+            while (now < end) {
+                now = @min(end, now + 16);
+                try window.tick(now);
+                _ = try window.draw(atlas);
+            }
+            continue;
+        }
+        var parts = std.mem.splitScalar(u8, step[colon + 1 ..], ',');
+        const x = try std.fmt.parseFloat(f32, parts.first());
+        const y = try std.fmt.parseFloat(f32, parts.next() orelse return error.InvalidMouse);
+        const b: zui.core.event.Button = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = 1, .mods = .{} };
+        const e: zui.core.event.Event = if (std.mem.eql(u8, kind, "move"))
+            .{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }
+        else if (std.mem.eql(u8, kind, "down"))
+            .{ .mouse_down = b }
+        else if (std.mem.eql(u8, kind, "up"))
+            .{ .mouse_up = b }
+        else
+            return error.InvalidMouse;
+        _ = try window.handle(e, now);
+        _ = try window.draw(atlas);
+    }
+}
+
 /// B2Course's rule for the system title bar: kept on macOS and tiling window managers, where
 /// the app's own would be in the way, and replaced elsewhere; `B2COURSE_NATIVE_DECORATIONS`
 /// overrides it.
@@ -497,6 +531,7 @@ pub fn main(init: std.process.Init) !void {
     var dump = false;
     var keys: []const u8 = "";
     var clicks: []const u8 = "";
+    var mouse: []const u8 = "";
     var size = default_size;
     for (args) |a| if (std.mem.eql(u8, a, "--dump")) {
         dump = true;
@@ -522,6 +557,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--click")) {
             i += 1;
             clicks = args[i];
+        } else if (std.mem.eql(u8, args[i], "--mouse")) {
+            i += 1;
+            mouse = args[i];
         }
     }
 
@@ -559,6 +597,7 @@ pub fn main(init: std.process.Init) !void {
         window.frame.viewport.offset[1] = shell.page_scroll;
         _ = try window.draw(renderer.atlas());
         try drive(&window, renderer.atlas(), keys, clicks);
+        try driveMouse(&window, renderer.atlas(), mouse);
         if (window.needsFrame()) _ = try window.draw(renderer.atlas());
         const px = [2]u32{ @intFromFloat(@as(f32, @floatFromInt(size[0])) * scale), @intFromFloat(@as(f32, @floatFromInt(size[1])) * scale) };
         const pixels = try renderer.snapshot(gpa, &window.scene, px, bg);

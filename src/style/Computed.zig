@@ -123,6 +123,9 @@ pub const Scrollbar = struct {
     /// Arrow buttons at both ends, this long; then the thumb is inset only across the bar.
     buttons: f32 = 0,
     arrow: Color = .transparent,
+    /// The thumb and arrow colors while pressed, when they change.
+    thumb_pressed: ?Color = null,
+    arrow_pressed: ?Color = null,
 
     /// Chromium's own scrollbar on Linux, in a light color scheme: what the viewport shows
     /// when the page styles none.
@@ -134,6 +137,8 @@ pub const Scrollbar = struct {
         .thumb_radius = 7.5,
         .buttons = 18,
         .arrow = .rgba8(0x8B, 0x8B, 0x8B, 1),
+        .thumb_pressed = .rgba8(0x63, 0x63, 0x63, 1),
+        .arrow_pressed = .rgba8(0x63, 0x63, 0x63, 1),
     };
 };
 

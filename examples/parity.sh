@@ -3,6 +3,7 @@
 # compares them. Needs chromium, node and ImageMagick. Usage: examples/parity.sh <example> [out-dir]
 # SET=theme=light,pack=moss-light passes settings to both: the page's hash and the example's --set.
 # SIZE=719,804 renders both at another size than the page's zui-size.
+# MOUSE="move:x,y down:x,y wait:ms" moves and presses the mouse in both before the capture.
 set -euo pipefail
 export LC_ALL=C
 
@@ -10,7 +11,7 @@ name="$1"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 here="$root/examples/$name"
 set_opts="${SET:-}"
-out="${2:-$root/zig-out/parity/$name${set_opts:+-${set_opts//[=,]/-}}${SIZE:+-${SIZE/,/x}}}"
+out="${2:-$root/zig-out/parity/$name${set_opts:+-${set_opts//[=,]/-}}${SIZE:+-${SIZE/,/x}}${MOUSE:+-${MOUSE//[ :,]/-}}}"
 zig="${ZIG:-zig}"
 fuzz="2%"
 mkdir -p "$out"
@@ -25,7 +26,8 @@ for scale in 1 2; do
   chromium --headless --disable-gpu --virtual-time-budget=3000 --force-device-scale-factor=$scale \
     --dump-dom "$page" 2>/dev/null | grep -o '<pre id="rects"[^>]*>[^<]*' | sed 's/.*>//' > "$out/rects-$scale.json" || true
   if [ -s "$out/rects-$scale.json" ]; then args+=(--rects "$out/rects-$scale.json"); fi
-  node "$root/examples/shot.mjs" "$page" "$size" $scale "$out/chromium-$scale.png"
+  if [ -n "${MOUSE:-}" ]; then args+=(--mouse "$MOUSE"); fi
+  node "$root/examples/shot.mjs" "$page" "$size" $scale "$out/chromium-$scale.png" "${MOUSE:-}"
   "$root/zig-out/bin/$name" --out "$out/zui-$scale.png" --scale $scale "${args[@]}"
 
   total=$(magick identify -format "%[fx:w*h]" "$out/chromium-$scale.png")
