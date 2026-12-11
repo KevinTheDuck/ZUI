@@ -97,6 +97,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .keymap = .init(gpa),
         .theme = opts.theme,
     };
+    app.fonts.openSystemSoon();
     return app;
 }
 

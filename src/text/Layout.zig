@@ -277,7 +277,9 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
     var i = start;
     var current: ?Fonts.FontId = null;
     while (i < end) {
-        if (emoji.sequenceEnd(text[0..end], i)) |seq_end| {
+        // An emoji sequence needs a character beyond ASCII: a keycap's U+20E3, at least.
+        const plain = text[i] < 0x80 and (i + 1 >= end or text[i + 1] < 0x80);
+        if (!plain) if (emoji.sequenceEnd(text[0..end], i)) |seq_end| {
             const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
             const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
             if (try fonts.emojiFont(primary, cp)) |f| {
@@ -288,7 +290,7 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
                 i = @intCast(seq_end);
                 continue;
             }
-        }
+        };
         const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
         const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
         const f = if (current != null and joinsPrevious(cp))
@@ -892,6 +894,13 @@ test "emoji go to the color emoji font and draw in color" {
     try testing.expectEqual(@as(u32, 11), g[4].cluster);
     try testing.expectEqual(font, g[4].font);
     try testing.expect(fonts.get(g[5].font).color);
+
+    // A keycap is an emoji though it starts in ASCII; the digits beside it are not.
+    try layout.build(testing.allocator, &fonts, "12\u{FE0F}\u{20E3}3", .{ .font = font, .size = 20 }, .{});
+    const k = layout.glyphs.items;
+    try testing.expectEqual(font, k[0].font);
+    try testing.expect(fonts.get(k[1].font).color);
+    try testing.expectEqual(font, k[k.len - 1].font);
 }
 
 test "empty layout indexAt and caret do not panic" {

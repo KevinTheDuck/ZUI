@@ -30,6 +30,10 @@ system_named: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
 use_system: bool = true,
 lookup: ?system.Lookup = null,
 lookup_tried: bool = false,
+/// Opening `lookup` from `openSystemSoon`, joined when first needed.
+opening: ?std.Thread = null,
+/// The generic families that thread matched and probed, until asked for.
+prepared: [prepare_names.len * prepare_weights.len]?Prepared = @splat(null),
 /// The system family found per character, `system.Kind` and weight, or null when none has it.
 system_found: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
 /// Tried first for emoji, before the system's color emoji font.
@@ -109,6 +113,8 @@ pub const Font = struct {
     embolden: bool = false,
     /// Synthetic oblique: outlines are sheared horizontally for faces without italic/slant axes.
     oblique: bool = false,
+    /// Which ASCII characters it has, bit `cp` for `cp`, so most text asks no further.
+    ascii: u128 = 0,
 };
 
 /// One shaped glyph in font units.
@@ -143,6 +149,11 @@ pub fn deinit(self: *Fonts) void {
         if (f.path) |p| self.gpa.free(p);
         freeFallbacks(self.gpa, f.fallbacks);
     }
+    if (self.opening) |t| t.join();
+    for (&self.prepared) |*slot| if (slot.*) |p| {
+        p.probe.deinit();
+        p.match.deinit(self.gpa);
+    };
     if (self.lookup) |*l| l.close();
     if (self.painter) |p| c.hb_raster_paint_destroy(p);
     self.blank.deinit(self.gpa);
@@ -179,39 +190,74 @@ pub fn addFamilyFile(self: *Fonts, name: []const u8, path: [:0]const u8, index: 
 }
 
 fn addBlob(self: *Fonts, name: []const u8, blob: *c.hb_blob_t, index: u32, path: ?[]const u8, owned_data: ?[]u8) Error!FamilyId {
-    errdefer c.hb_blob_destroy(blob);
-    const face = c.hb_face_create(blob, index) orelse return error.OutOfMemory;
-    errdefer c.hb_face_destroy(face);
-    if (c.hb_face_get_glyph_count(face) == 0) return error.FontLoad;
+    const probe = try Probe.of(blob, index);
+    errdefer probe.deinit();
+    return self.addProbe(name, probe, index, path, owned_data);
+}
+
+/// What registering a face needs from HarfBuzz, worked out apart from `Fonts`, so on any thread.
+const Probe = struct {
+    blob: *c.hb_blob_t,
+    face: *c.hb_face_t,
+    weight: u16,
+    wght: ?[2]f32,
+    is_italic: bool,
+    ital: ?[2]f32,
+    slnt: ?[2]f32,
+
+    /// Takes `blob`, which it destroys on failure.
+    fn of(blob: *c.hb_blob_t, index: u32) error{ OutOfMemory, FontLoad }!Probe {
+        errdefer c.hb_blob_destroy(blob);
+        const face = c.hb_face_create(blob, index) orelse return error.OutOfMemory;
+        errdefer c.hb_face_destroy(face);
+        if (c.hb_face_get_glyph_count(face) == 0) return error.FontLoad;
+        const hb = c.hb_font_create(face) orelse return error.OutOfMemory;
+        defer c.hb_font_destroy(hb);
+        var axis: c.hb_ot_var_axis_info_t = undefined;
+        const variable = c.hb_ot_var_find_axis_info(face, tag("wght"), &axis) != 0;
+        var ital_axis: c.hb_ot_var_axis_info_t = undefined;
+        const has_ital = c.hb_ot_var_find_axis_info(face, tag("ital"), &ital_axis) != 0;
+        var slnt_axis: c.hb_ot_var_axis_info_t = undefined;
+        const has_slnt = c.hb_ot_var_find_axis_info(face, tag("slnt"), &slnt_axis) != 0;
+        return .{
+            .blob = blob,
+            .face = face,
+            .weight = @intFromFloat(std.math.clamp(c.hb_style_get_value(hb, c.HB_STYLE_TAG_WEIGHT), 1, 1000)),
+            .wght = if (variable) .{ axis.min_value, axis.max_value } else null,
+            .is_italic = c.hb_style_get_value(hb, c.HB_STYLE_TAG_ITALIC) >= 0.5 or
+                c.hb_style_get_value(hb, c.HB_STYLE_TAG_SLANT_ANGLE) != 0,
+            .ital = if (has_ital) .{ ital_axis.min_value, ital_axis.max_value } else null,
+            .slnt = if (has_slnt) .{ slnt_axis.min_value, slnt_axis.max_value } else null,
+        };
+    }
+
+    fn deinit(p: Probe) void {
+        c.hb_face_destroy(p.face);
+        c.hb_blob_destroy(p.blob);
+    }
+};
+
+/// Registers the face `p` probed; it is the family's from then on, and left alone on failure.
+fn addProbe(self: *Fonts, name: []const u8, p: Probe, index: u32, path: ?[]const u8, owned_data: ?[]u8) Error!FamilyId {
     var len: c_uint = 0;
-    const ptr = c.hb_blob_get_data(blob, &len);
+    const ptr = c.hb_blob_get_data(p.blob, &len);
     const owned_name = try self.gpa.dupe(u8, name);
     errdefer self.gpa.free(owned_name);
-    const owned_path = if (path) |p| try self.gpa.dupe(u8, p) else null;
-    errdefer if (owned_path) |p| self.gpa.free(p);
-    const probe = c.hb_font_create(face) orelse return error.OutOfMemory;
-    defer c.hb_font_destroy(probe);
-    var axis: c.hb_ot_var_axis_info_t = undefined;
-    const variable = c.hb_ot_var_find_axis_info(face, tag("wght"), &axis) != 0;
-    var ital_axis: c.hb_ot_var_axis_info_t = undefined;
-    const has_ital = c.hb_ot_var_find_axis_info(face, tag("ital"), &ital_axis) != 0;
-    var slnt_axis: c.hb_ot_var_axis_info_t = undefined;
-    const has_slnt = c.hb_ot_var_find_axis_info(face, tag("slnt"), &slnt_axis) != 0;
-    const is_italic = c.hb_style_get_value(probe, c.HB_STYLE_TAG_ITALIC) >= 0.5 or
-        c.hb_style_get_value(probe, c.HB_STYLE_TAG_SLANT_ANGLE) != 0;
+    const owned_path = if (path) |q| try self.gpa.dupe(u8, q) else null;
+    errdefer if (owned_path) |q| self.gpa.free(q);
     try self.families.append(self.gpa, .{
         .name = owned_name,
         .data = @as([*]const u8, @ptrCast(ptr))[0..len],
         .index = index,
         .path = owned_path,
         .owned_data = owned_data,
-        .blob = blob,
-        .face = face,
-        .weight = @intFromFloat(std.math.clamp(c.hb_style_get_value(probe, c.HB_STYLE_TAG_WEIGHT), 1, 1000)),
-        .wght = if (variable) .{ axis.min_value, axis.max_value } else null,
-        .is_italic = is_italic,
-        .ital = if (has_ital) .{ ital_axis.min_value, ital_axis.max_value } else null,
-        .slnt = if (has_slnt) .{ slnt_axis.min_value, slnt_axis.max_value } else null,
+        .blob = p.blob,
+        .face = p.face,
+        .weight = p.weight,
+        .wght = p.wght,
+        .is_italic = p.is_italic,
+        .ital = p.ital,
+        .slnt = p.slnt,
     });
     return @fromBackingInt(@intCast(self.families.items.len - 1));
 }
@@ -251,8 +297,10 @@ fn freeFallbacks(gpa: std.mem.Allocator, list: []Fallback) void {
 
 /// Whether the font maps `cp` to a glyph.
 pub fn has(self: *const Fonts, id: FontId, cp: u21) bool {
+    const f = self.get(id);
+    if (cp < 128) return f.ascii >> @intCast(cp) & 1 != 0;
     var gid: c.hb_codepoint_t = 0;
-    return c.hb_font_get_nominal_glyph(self.get(id).hb, cp, &gid) != 0;
+    return c.hb_font_get_nominal_glyph(f.hb, cp, &gid) != 0;
 }
 
 /// The system fonts found for one run of text, in order. Blink asks the system only for the first
@@ -330,8 +378,86 @@ pub fn emojiFont(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
     return if (self.has(f, cp)) f else null;
 }
 
+/// Starts opening the system's font lookup on a thread, as setting it up (fontconfig loads its
+/// configuration and font list) takes longer than a frame: the first text to need a system font
+/// then finds it ready. `self` must not move until then.
+pub fn openSystemSoon(self: *Fonts) void {
+    if (!self.use_system or self.lookup_tried or self.opening != null) return;
+    self.lookup_tried = true;
+    self.opening = std.Thread.spawn(.{}, openInto, .{ self.gpa, &self.lookup, &self.prepared }) catch blk: {
+        self.lookup_tried = false;
+        break :blk null;
+    };
+}
+
+/// The generic families prepared ahead, at the weights text is mostly set in: matching one
+/// and reading its face takes the system several milliseconds the first time.
+const prepare_names = [_][]const u8{ "sans-serif", "serif", "monospace", "system-ui" };
+const prepare_weights = [_]u16{ 400, 700 };
+
+const Prepared = struct {
+    match: system.Match,
+    probe: Probe,
+    index: u32,
+};
+
+fn openInto(gpa: std.mem.Allocator, out: *?system.Lookup, prepared: *[prepare_names.len * prepare_weights.len]?Prepared) void {
+    out.* = system.Lookup.open();
+    const lookup = if (out.*) |*l| l else return;
+    for (prepare_names, 0..) |name, i| for (prepare_weights, 0..) |w, j| {
+        const m = (lookup.family(gpa, name, w) catch null) orelse continue;
+        // A face the system names but does not number is found on the main thread, which has
+        // FreeType.
+        if (m.postscript != null) {
+            m.deinit(gpa);
+            continue;
+        }
+        const blob = if (m.data) |d|
+            c.hb_blob_create(d.ptr, @intCast(d.len), c.HB_MEMORY_MODE_READONLY, null, null)
+        else
+            c.hb_blob_create_from_file_or_fail(m.path);
+        const probe = Probe.of(blob orelse {
+            m.deinit(gpa);
+            continue;
+        }, m.index) catch {
+            m.deinit(gpa);
+            continue;
+        };
+        prepared[i * prepare_weights.len + j] = .{ .match = m, .probe = probe, .index = m.index };
+    };
+}
+
+/// The family `name` at `weight` the startup thread prepared, registered now.
+fn takePrepared(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyId {
+    const i = for (prepare_names, 0..) |n, k| {
+        if (std.ascii.eqlIgnoreCase(n, name)) break k;
+    } else return null;
+    const j = std.mem.indexOfScalar(u16, &prepare_weights, weight) orelse return null;
+    const slot = &self.prepared[i * prepare_weights.len + j];
+    var p = slot.* orelse return null;
+    slot.* = null;
+    defer p.match.deinit(self.gpa);
+    for (self.families.items, 0..) |f, k| {
+        if (f.index == p.index and f.path != null and std.mem.eql(u8, f.path.?, p.match.path)) {
+            p.probe.deinit();
+            return @fromBackingInt(@intCast(k));
+        }
+    }
+    const owned = p.match.data;
+    const fam = self.addProbe(p.match.family, p.probe, p.index, p.match.path, owned) catch |err| {
+        p.probe.deinit();
+        return err;
+    };
+    p.match.data = null;
+    return fam;
+}
+
 fn systemLookup(self: *Fonts) ?*system.Lookup {
     if (!self.use_system) return null;
+    if (self.opening) |t| {
+        t.join();
+        self.opening = null;
+    }
     if (!self.lookup_tried) {
         self.lookup_tried = true;
         self.lookup = system.Lookup.open();
@@ -354,7 +480,7 @@ fn namedSystemFamily(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyI
     const key = h.final();
     if (self.system_named.get(key)) |found| return found;
     const lookup = self.systemLookup() orelse return null;
-    const found = try self.loadMatch(try lookup.family(self.gpa, name, weight));
+    const found = try self.takePrepared(name, weight) orelse try self.loadMatch(try lookup.family(self.gpa, name, weight));
     try self.system_named.put(self.gpa, key, found);
     return found;
 }
@@ -489,6 +615,11 @@ fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant, synthetic_bo
     _ = c.hb_font_get_h_extents(hb, &extents);
     var space_gid: c.hb_codepoint_t = 0;
     _ = c.hb_font_get_nominal_glyph(hb, ' ', &space_gid);
+    var ascii: u128 = 0;
+    for (0..128) |cp| {
+        var gid: c.hb_codepoint_t = 0;
+        if (c.hb_font_get_nominal_glyph(hb, @intCast(cp), &gid) != 0) ascii |= @as(u128, 1) << @intCast(cp);
+    }
 
     try self.fonts.append(self.gpa, .{
         .family = fam,
@@ -505,6 +636,7 @@ fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant, synthetic_bo
         // FreeType leaves color bitmaps as they are.
         .embolden = synthetic_bold and ft.*.face_flags & c.FT_FACE_FLAG_COLOR == 0,
         .oblique = synthetic_oblique and ft.*.face_flags & c.FT_FACE_FLAG_COLOR == 0,
+        .ascii = ascii,
     });
     return @fromBackingInt(@intCast(self.fonts.items.len - 1));
 }
@@ -1116,6 +1248,25 @@ test "loadMatch handles owned font memory bytes and deduplicates by path and ind
     defer shaped.deinit(gpa);
     try fonts.shape(font_id, "A", &shaped);
     try std.testing.expectEqual(@as(usize, 1), shaped.items.len);
+}
+
+test "a system lookup opened early finds what one opened when needed does" {
+    var early = try Fonts.init(std.testing.allocator);
+    defer early.deinit();
+    early.openSystemSoon();
+    var late = try Fonts.init(std.testing.allocator);
+    defer late.deinit();
+    const a = try early.addFamily("Outfit", @import("bundled_fonts").outfit);
+    const b = try late.addFamily("Outfit", @import("bundled_fonts").outfit);
+    const fa = try early.resolveFamily(&.{"monospace"}, 400, a);
+    const fb = try late.resolveFamily(&.{"monospace"}, 400, b);
+    try std.testing.expectEqual(fa == a, fb == b);
+    try std.testing.expectEqualStrings(early.families.items[@backingInt(fa)].name, late.families.items[@backingInt(fb)].name);
+    // It came from what the thread prepared, without a lookup on this one.
+    if (fa != a) try std.testing.expectEqual(@as(?Prepared, null), early.prepared[2 * prepare_weights.len]);
+    // A second call starts nothing.
+    early.openSystemSoon();
+    try std.testing.expectEqual(@as(?std.Thread, null), early.opening);
 }
 
 test "glyphs with no pixels are remembered, not loaded again" {
