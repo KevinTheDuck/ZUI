@@ -19,6 +19,7 @@ const Ctx = extern struct { id: u32, active: i32 };
 extern fn ___tracy_emit_zone_begin(srcloc: *const SourceLocation, active: i32) Ctx;
 extern fn ___tracy_emit_zone_end(ctx: Ctx) void;
 extern fn ___tracy_emit_frame_mark(name: ?[*:0]const u8) void;
+extern fn ___tracy_emit_logString(severity: i8, color: i32, callstack: i32, size: usize, txt: [*]const u8) void;
 
 pub const Zone = struct {
     ctx: if (enabled) Ctx else void,
@@ -41,9 +42,18 @@ pub fn frame() void {
     if (enabled) ___tracy_emit_frame_mark(null);
 }
 
+/// `TracyMessageSeverityInfo`.
+const info: i8 = 2;
+
+/// Marks a moment in Tracy's timeline with `text`, such as what an app just did.
+pub fn message(text: []const u8) void {
+    if (enabled) ___tracy_emit_logString(info, 0, 0, text.len, text.ptr);
+}
+
 test "zones cost nothing without Tracy" {
     const z = zone(@src(), "test");
     z.end();
     frame();
+    message("test");
     if (!enabled) try std.testing.expectEqual(@as(usize, 0), @sizeOf(Zone));
 }
