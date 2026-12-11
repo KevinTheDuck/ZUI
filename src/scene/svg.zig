@@ -147,7 +147,30 @@ pub const Document = struct {
         rule: Path.FillRule = .nonzero,
         stroke: ?Color = null,
         style: stroke.Style = .{},
+        /// Text, which draws once its glyphs' outlines are made its `d`: the scene has no fonts,
+        /// so whoever paints the image with fonts at hand does that (the element tree does).
+        text: ?Text = null,
     };
+
+    /// A `<text>` element: one line set at `x`, `y` on its baseline.
+    pub const Text = struct {
+        x: f32 = 0,
+        y: f32 = 0,
+        content: []const u8,
+        /// A CSS font family list.
+        family: []const u8 = "sans-serif",
+        size: f32 = 16,
+        weight: u16 = 400,
+        anchor: Anchor = .start,
+
+        pub const Anchor = enum { start, middle, end };
+    };
+
+    /// Whether it has text to make into outlines before it draws.
+    pub fn hasText(doc: *const Document) bool {
+        for (doc.parts) |part| if (part.text != null) return true;
+        return false;
+    }
 };
 
 pub const DocumentError = error{ OutOfMemory, InvalidSvg, UnsupportedSvg };
@@ -164,9 +187,9 @@ const Paint = struct {
 };
 
 /// Parses an SVG document of `svg`, `g` and the basic shapes (`path`, `rect`, `circle`,
-/// `ellipse`, `line`, `polyline`, `polygon`) with presentation attributes. Group `opacity`
-/// multiplies into each shape, which is exact while the shapes do not overlap. Transforms,
-/// `style` attributes, gradients, text and references are unsupported. Strings in the result
+/// `ellipse`, `line`, `polyline`, `polygon`) and `text` with presentation attributes. Group
+/// `opacity` multiplies into each shape, which is exact while the shapes do not overlap.
+/// Transforms, `style` attributes, gradients, `tspan`s and references are unsupported. Strings in the result
 /// are allocated with `arena`.
 pub fn parseDocument(arena: std.mem.Allocator, text: []const u8) DocumentError!Document {
     var doc: Document = .{ .size = .{ 300, 150 }, .view = .{ 0, 0, 300, 150 }, .parts = &.{} };
@@ -224,6 +247,22 @@ pub fn parseDocument(arena: std.mem.Allocator, text: []const u8) DocumentError!D
                 .stroke = if (paint.style.width > 0) line else null,
                 .style = paint.style,
             });
+        } else if (std.mem.eql(u8, name, "text")) {
+            const raw = if (closed) "" else blk: {
+                const lt2 = std.mem.indexOfScalarPos(u8, text, i, '<') orelse return error.InvalidSvg;
+                if (!std.mem.startsWith(u8, text[lt2..], "</text")) return error.UnsupportedSvg;
+                break :blk text[i..lt2];
+            };
+            const fill = if (paint.fill) |c| c.withAlpha(c.a * paint.fill_opacity * paint.opacity) else null;
+            try parts.append(arena, .{ .d = "", .fill = fill, .rule = .nonzero, .text = .{
+                .x = try number(attrs.items, "x"),
+                .y = try number(attrs.items, "y"),
+                .content = try textContent(arena, raw),
+                .family = attr(attrs.items, "font-family") orelse "sans-serif",
+                .size = if (attr(attrs.items, "font-size")) |v| try length(v) else 16,
+                .weight = if (attr(attrs.items, "font-weight")) |v| try weight(v) else 400,
+                .anchor = if (attr(attrs.items, "text-anchor")) |v| std.meta.stringToEnum(Document.Text.Anchor, v) orelse return error.InvalidSvg else .start,
+            } });
         } else if (std.mem.eql(u8, name, "title") or std.mem.eql(u8, name, "desc")) {
             // Not drawn.
         } else return error.UnsupportedSvg;
@@ -271,6 +310,43 @@ fn length(v: []const u8) DocumentError!f32 {
     const n = if (std.mem.endsWith(u8, t, "px")) t[0 .. t.len - 2] else t;
     if (n.len > 0 and n[n.len - 1] == '%') return error.UnsupportedSvg;
     return std.fmt.parseFloat(f32, n) catch error.InvalidSvg;
+}
+
+fn weight(v: []const u8) DocumentError!u16 {
+    const t = std.mem.trim(u8, v, " ");
+    if (std.mem.eql(u8, t, "normal")) return 400;
+    if (std.mem.eql(u8, t, "bold")) return 700;
+    return std.fmt.parseInt(u16, t, 10) catch error.UnsupportedSvg;
+}
+
+/// Character data as SVG lays it out by default: entities decoded, newlines dropped, tabs as
+/// spaces, runs of spaces as one, and none at either end.
+fn textContent(arena: std.mem.Allocator, raw: []const u8) DocumentError![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var k: usize = 0;
+    while (k < raw.len) {
+        var ch = raw[k];
+        k += 1;
+        if (ch == '&') {
+            const semi = std.mem.indexOfScalarPos(u8, raw, k, ';') orelse return error.InvalidSvg;
+            const name = raw[k..semi];
+            k = semi + 1;
+            const cp: u21 = if (std.mem.eql(u8, name, "amp")) '&' else if (std.mem.eql(u8, name, "lt")) '<' else if (std.mem.eql(u8, name, "gt")) '>' else if (std.mem.eql(u8, name, "quot")) '"' else if (std.mem.eql(u8, name, "apos")) '\'' else if (name.len > 1 and name[0] == '#')
+                (if (name[1] == 'x') std.fmt.parseInt(u21, name[2..], 16) else std.fmt.parseInt(u21, name[1..], 10)) catch return error.InvalidSvg
+            else
+                return error.UnsupportedSvg;
+            var buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &buf) catch return error.InvalidSvg;
+            try out.appendSlice(arena, buf[0..n]);
+            continue;
+        }
+        if (ch == '\n' or ch == '\r') continue;
+        if (ch == '\t') ch = ' ';
+        if (ch == ' ' and (out.items.len == 0 or out.items[out.items.len - 1] == ' ')) continue;
+        try out.append(arena, ch);
+    }
+    if (out.items.len > 0 and out.items[out.items.len - 1] == ' ') out.items.len -= 1;
+    return out.items;
 }
 
 fn number(attrs: []const Attr, name: []const u8) DocumentError!f32 {
@@ -474,4 +550,29 @@ test "documents: groups pass paint down, shapes become path data" {
         try parse(arena.allocator(), part.d, &path);
     }
     try std.testing.expectError(error.UnsupportedSvg, parseDocument(arena.allocator(), "<svg><g transform='scale(2)'/></svg>"));
+}
+
+test "documents: text keeps its place, font and fill for whoever has fonts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const doc = try parseDocument(arena.allocator(),
+        \\<svg xmlns='http://www.w3.org/2000/svg' width='66' height='36'>
+        \\<text x='2' y='10' font-family='monospace' font-size='9' fill='#fff' fill-opacity='0.5'>3 7  1
+        \\ &amp; &#x41;</text><text x='33' y='22' text-anchor='middle' font-weight='bold'/>
+        \\</svg>
+    );
+    try std.testing.expect(doc.hasText());
+    try std.testing.expectEqual(@as(usize, 2), doc.parts.len);
+    const t = doc.parts[0].text.?;
+    try std.testing.expectEqualStrings("3 7 1 & A", t.content);
+    try std.testing.expectEqual(@as(f32, 2), t.x);
+    try std.testing.expectEqual(@as(f32, 10), t.y);
+    try std.testing.expectEqualStrings("monospace", t.family);
+    try std.testing.expectEqual(@as(f32, 9), t.size);
+    try std.testing.expect(doc.parts[0].fill.?.eql8(Color.white.withAlpha(0.5)));
+    const u = doc.parts[1].text.?;
+    try std.testing.expectEqual(Document.Text.Anchor.middle, u.anchor);
+    try std.testing.expectEqual(@as(u16, 700), u.weight);
+    try std.testing.expectEqualStrings("", u.content);
+    try std.testing.expectError(error.UnsupportedSvg, parseDocument(arena.allocator(), "<svg><text>a<tspan>b</tspan></text></svg>"));
 }

@@ -693,7 +693,82 @@ pub fn shape(self: *Fonts, id: FontId, text: []const u8, out: *std.ArrayList(Sha
     }
 }
 
+const load_no_scale = 1 << 0;
+const load_no_hinting = 1 << 1;
 const load_no_bitmap = 1 << 3;
+
+/// Appends the outline of glyph `gid` of font `id` as SVG path data, `px` pixels per em, with
+/// its origin at `at` and y down, as SVG text draws it: unhinted, as geometry. Nothing for a
+/// glyph without an outline.
+pub fn outlinePath(self: *Fonts, gpa: std.mem.Allocator, id: FontId, gid: u32, px: f32, at: [2]f32, out: *std.ArrayList(u8)) Error!void {
+    const f = self.get(id);
+    if (c.FT_Load_Glyph(f.ft, gid, load_no_scale | load_no_hinting | load_no_bitmap) != 0) return;
+    const slot = f.ft.*.glyph;
+    if (slot.*.format != c.FT_GLYPH_FORMAT_OUTLINE) return;
+    var pen: Pen = .{ .gpa = gpa, .out = out, .k = px / f.upem, .at = at };
+    const funcs: c.FT_Outline_Funcs = .{
+        .move_to = Pen.moveTo,
+        .line_to = Pen.lineTo,
+        .conic_to = Pen.conicTo,
+        .cubic_to = Pen.cubicTo,
+        .shift = 0,
+        .delta = 0,
+    };
+    _ = c.FT_Outline_Decompose(&slot.*.outline, &funcs, &pen);
+    if (pen.failed) return error.OutOfMemory;
+    if (pen.open) try out.append(gpa, 'Z');
+}
+
+/// Writes FreeType's outline commands as path data.
+const Pen = struct {
+    gpa: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    k: f32,
+    at: [2]f32,
+    open: bool = false,
+    failed: bool = false,
+
+    fn write(pen: *Pen, cmd: u8, pts: []const [*c]const c.FT_Vector) c_int {
+        var w: std.Io.Writer.Allocating = .fromArrayList(pen.gpa, pen.out);
+        defer pen.out.* = w.toArrayList();
+        w.writer.writeByte(cmd) catch {
+            pen.failed = true;
+            return 1;
+        };
+        for (pts, 0..) |v, i| {
+            const x = pen.at[0] + @as(f32, @floatFromInt(v.*.x)) * pen.k;
+            const y = pen.at[1] - @as(f32, @floatFromInt(v.*.y)) * pen.k;
+            w.writer.print("{s}{d:.3} {d:.3}", .{ if (i > 0) " " else "", x, y }) catch {
+                pen.failed = true;
+                return 1;
+            };
+        }
+        return 0;
+    }
+
+    fn of(user: ?*anyopaque) *Pen {
+        return @ptrCast(@alignCast(user.?));
+    }
+
+    fn moveTo(to: [*c]const c.FT_Vector, user: ?*anyopaque) callconv(.c) c_int {
+        const pen = of(user);
+        if (pen.open and pen.write('Z', &.{}) != 0) return 1;
+        pen.open = true;
+        return pen.write('M', &.{to});
+    }
+
+    fn lineTo(to: [*c]const c.FT_Vector, user: ?*anyopaque) callconv(.c) c_int {
+        return of(user).write('L', &.{to});
+    }
+
+    fn conicTo(ctrl: [*c]const c.FT_Vector, to: [*c]const c.FT_Vector, user: ?*anyopaque) callconv(.c) c_int {
+        return of(user).write('Q', &.{ ctrl, to });
+    }
+
+    fn cubicTo(c1: [*c]const c.FT_Vector, c2: [*c]const c.FT_Vector, to: [*c]const c.FT_Vector, user: ?*anyopaque) callconv(.c) c_int {
+        return of(user).write('C', &.{ c1, c2, to });
+    }
+};
 const load_target_light = 1 << 16;
 
 /// Subpixel positions per pixel for unhinted glyphs.
@@ -1267,6 +1342,37 @@ test "a system lookup opened early finds what one opened when needed does" {
     // A second call starts nothing.
     early.openSystemSoon();
     try std.testing.expectEqual(@as(?std.Thread, null), early.opening);
+}
+
+test "a glyph's outline as path data, scaled, placed and y down" {
+    var fonts = try Fonts.init(std.testing.allocator);
+    defer fonts.deinit();
+    const outfit = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var gid: c.hb_codepoint_t = 0;
+    try std.testing.expect(c.hb_font_get_nominal_glyph(fonts.get(outfit).hb, 'l', &gid) != 0);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+    try fonts.outlinePath(std.testing.allocator, outfit, gid, 20, .{ 100, 50 }, &out);
+    try std.testing.expect(std.mem.startsWith(u8, out.items, "M"));
+    try std.testing.expect(std.mem.endsWith(u8, out.items, "Z"));
+    // An `l` stands on the baseline and reaches up most of an em, a little right of the origin.
+    var path: @import("scene").Path = .{};
+    defer path.deinit(std.testing.allocator);
+    try @import("scene").svg.parse(std.testing.allocator, out.items, &path);
+    var lo: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
+    var hi: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
+    for (path.points.items) |pt| for (0..2) |i| {
+        lo[i] = @min(lo[i], pt[i]);
+        hi[i] = @max(hi[i], pt[i]);
+    };
+    try std.testing.expect(lo[0] > 100 and lo[0] < 105);
+    try std.testing.expect(@abs(hi[1] - 50) < 0.5);
+    try std.testing.expect(hi[1] - lo[1] > 12 and hi[1] - lo[1] < 20);
+    // A space has none.
+    try std.testing.expect(c.hb_font_get_nominal_glyph(fonts.get(outfit).hb, ' ', &gid) != 0);
+    out.clearRetainingCapacity();
+    try fonts.outlinePath(std.testing.allocator, outfit, gid, 20, .{ 0, 0 }, &out);
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
 }
 
 test "glyphs with no pixels are remembered, not loaded again" {

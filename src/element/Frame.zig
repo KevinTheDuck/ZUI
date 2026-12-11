@@ -75,8 +75,17 @@ node_count: usize = 0,
 full_nodes: usize = 0,
 /// Counts the style arena's resets, after which a style's memory may hold another style.
 style_resets: u32 = 0,
+/// SVG images with their text made into outlines, by image.
+svg_text: std.AutoHashMapUnmanaged(*const scene.Svg, SvgText) = .empty,
 
 const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
+const SvgText = struct {
+    doc: *const scene.Svg,
+    arena: std.heap.ArenaAllocator,
+    /// Of the image's text parts, so an image made again where one was is not taken for it.
+    hash: u64,
+};
+
 const Scroller = struct {
     el: *Element,
     computed: *style.Computed,
@@ -181,6 +190,8 @@ pub fn deinit(self: *Frame) void {
     self.animations.deinit(self.gpa);
     self.presence.deinit(self.gpa);
     self.moving.deinit(self.gpa);
+    self.dropSvgText();
+    self.svg_text.deinit(self.gpa);
     self.style_arena.deinit();
     if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
@@ -917,6 +928,96 @@ const TextMeasure = struct {
     }
 };
 
+/// `c`, or a copy whose SVG backgrounds have their text as outlines, which the scene draws.
+fn svgTextIn(self: *Frame, c: *const style.Computed, env: *const Env) error{OutOfMemory}!*const style.Computed {
+    const has = for (c.background) |f| {
+        if (f == .svg and f.svg.hasText()) break true;
+    } else false;
+    if (!has) return c;
+    const out = try env.arena.create(style.Computed);
+    out.* = c.*;
+    const bg = try env.arena.dupe(style.Computed.Fill, c.background);
+    for (bg) |*f| if (f.* == .svg and f.svg.hasText()) {
+        f.* = .{ .svg = try self.svgWithText(f.svg, env) };
+    };
+    out.background = bg;
+    return out;
+}
+
+/// `doc` with each text part's glyphs as its path data, made once.
+fn svgWithText(self: *Frame, doc: *const scene.Svg, env: *const Env) error{OutOfMemory}!*const scene.Svg {
+    var h = std.hash.Wyhash.init(0);
+    for (doc.parts) |part| if (part.text) |t| {
+        h.update(std.mem.asBytes(&[_]f32{ t.x, t.y, t.size, @floatFromInt(t.weight), @floatFromInt(@intFromEnum(t.anchor)) }));
+        h.update(t.content);
+        h.update(t.family);
+    };
+    const hash = h.final();
+    if (self.svg_text.getPtr(doc)) |e| {
+        if (e.hash == hash) return e.doc;
+        e.arena.deinit();
+        _ = self.svg_text.remove(doc);
+    }
+    // Images made at run time come and go: past a few hundred, start over.
+    if (self.svg_text.count() >= 256) self.dropSvgText();
+
+    var arena: std.heap.ArenaAllocator = .init(self.gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const parts = try a.dupe(scene.Svg.Part, doc.parts);
+    var set: text.Layout = .{};
+    defer set.deinit(self.gpa);
+    for (parts) |*part| {
+        const t = part.text orelse continue;
+        part.text = null;
+        var d: std.ArrayList(u8) = .empty;
+        textOutlines(env, t, &set, a, &d) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Text that cannot be set draws nothing, as a glyph that cannot is left out.
+            else => d.clearRetainingCapacity(),
+        };
+        part.d = d.items;
+    }
+    const out = try a.create(scene.Svg);
+    out.* = doc.*;
+    out.parts = parts;
+    try self.svg_text.put(self.gpa, doc, .{ .doc = out, .arena = arena, .hash = hash });
+    return out;
+}
+
+/// The outlines of SVG text `t`'s glyphs, set on its baseline from its anchor.
+fn textOutlines(env: *const Env, t: scene.Svg.Text, set: *text.Layout, a: std.mem.Allocator, d: *std.ArrayList(u8)) !void {
+    var names: [8][]const u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, t.family, ',');
+    while (it.next()) |raw| {
+        const name = std.mem.trim(u8, raw, " \t'\"");
+        if (name.len > 0 and n < names.len) {
+            names[n] = name;
+            n += 1;
+        }
+    }
+    const fam = try env.fonts.resolveFamily(names[0..n], t.weight, env.default_family);
+    const font = try env.fonts.fontStyled(fam, t.weight, .normal);
+    try set.build(env.gpa, env.fonts, t.content, .{ .font = font, .size = t.size }, .{});
+    if (set.lines.items.len == 0) return;
+    const line = set.lines.items[0];
+    const shift: f32 = switch (t.anchor) {
+        .start => 0,
+        .middle => line.width / 2,
+        .end => line.width,
+    };
+    for (set.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
+        try env.fonts.outlinePath(a, g.font, g.id, t.size, .{ t.x - shift + g.x + g.offset[0], t.y + g.offset[1] }, d);
+    }
+}
+
+fn dropSvgText(self: *Frame) void {
+    var it = self.svg_text.valueIterator();
+    while (it.next()) |e| e.arena.deinit();
+    self.svg_text.clearRetainingCapacity();
+}
+
 /// Blink sizes text in LayoutUnits of 1/64 px, rounding widths up.
 fn layoutUnit(v: f32) f32 {
     return @ceil(v * 64) / 64;
@@ -1233,7 +1334,7 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     }
 
     if (c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
-    try paint_box.box(sc, gpa, env.arena, atlas, c, b, env.scale);
+    try paint_box.box(sc, gpa, env.arena, atlas, try self.svgTextIn(c, env), b, env.scale);
 
     if (el.kind == .text and el.text.len > 0) {
         const pl = c.padding.left.of(at.cb_width) + c.border.left;
@@ -2017,4 +2118,53 @@ test "rem units, text_transform, font_style, text_decoration, and theme viewport
     try testing.expectEqual(txt.lines.?.lines.items.len * 2 + 2, sc.quads.items.len);
     // 11 glyphs (mock atlas returns non-null tiles for all glyphs) + 2 scrollbar arrow sprites.
     try testing.expectEqual(@as(usize, 13), sc.mono_sprites.items.len);
+}
+
+test "SVG text draws as its glyphs' outlines, made once per image" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 400, 300 },
+    };
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    const doc = try scene.svg.parseDocument(arena.allocator(),
+        \\<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>
+        \\<rect width='4' height='4'/><text x='40' y='30' font-family="'Outfit', sans-serif" font-size='20' text-anchor='middle'>ll</text>
+        \\</svg>
+    );
+    const out = try frame.svgWithText(&doc, &env);
+    try testing.expect(!out.hasText());
+    try testing.expectEqual(@as(usize, 2), out.parts.len);
+    try testing.expectEqualStrings(doc.parts[0].d, out.parts[0].d);
+    // Two `l`s stand on the baseline at 30, centered on 40.
+    var path: scene.Path = .{};
+    defer path.deinit(gpa);
+    try scene.svg.parse(gpa, out.parts[1].d, &path);
+    var lo: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
+    var hi: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
+    for (path.points.items) |pt| for (0..2) |i| {
+        lo[i] = @min(lo[i], pt[i]);
+        hi[i] = @max(hi[i], pt[i]);
+    };
+    try testing.expect(@abs(hi[1] - 30) < 0.5);
+    try testing.expect(lo[0] > 30 and hi[0] < 50 and @abs((lo[0] + hi[0]) / 2 - 40) < 2);
+    try testing.expectEqual(out, try frame.svgWithText(&doc, &env));
+    // A box with the image as its background paints the outlines.
+    const c: style.Computed = .{ .background = &.{.{ .svg = &doc }} };
+    const shown = try frame.svgTextIn(&c, &env);
+    try testing.expectEqual(out, shown.background[0].svg);
 }
