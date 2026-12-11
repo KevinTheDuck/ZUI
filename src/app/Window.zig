@@ -187,6 +187,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .states_version = self.input.states_version,
         .views = app.viewResolver(),
         .views_version = app.views_version,
+        .root_view = @backingInt(self.root),
     };
     const layouts = self.frame.layouts;
     {

@@ -118,6 +118,14 @@ pub fn show(
     return .{ .computed = shown, .relayout = relayout };
 }
 
+/// Whether element `gid` has a transition that still changes at `now_ms`.
+pub fn busy(self: *const Transitions, gid: u64, now_ms: i64) bool {
+    const e = self.entries.getPtr(gid) orelse return false;
+    var it = e.running.iterator();
+    while (it.next()) |p| if (!e.timing[@backingInt(p)].done(now_ms)) return true;
+    return false;
+}
+
 /// Starts a new pass over the elements; `show` counts the running ones again.
 pub fn begin(self: *Transitions) void {
     self.running = 0;

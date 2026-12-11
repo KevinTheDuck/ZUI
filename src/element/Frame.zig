@@ -14,6 +14,7 @@ const paint_box = @import("paint.zig");
 const Scroll = @import("Scroll.zig");
 const Transitions = @import("Transitions.zig");
 const Animations = @import("Animations.zig");
+const Presence = @import("Presence.zig");
 const Scene = scene.Scene;
 
 const Frame = @This();
@@ -58,6 +59,10 @@ last_views_version: ?u64 = null,
 tree_valid: bool = false,
 transitions: Transitions = .{},
 animations: Animations = .{},
+presence: Presence = .{},
+/// The view whose memory the boxes being styled live in, and whether they are leaving.
+view_now: u64 = 0,
+in_leaver: bool = false,
 style_allocs: usize = 0,
 node_count: usize = 0,
 
@@ -127,6 +132,8 @@ pub const Env = struct {
     states_version: ?u64 = null,
     views: ?Views = null,
     views_version: ?u64 = null,
+    /// The view the root comes from, whose memory leaving boxes may hold.
+    root_view: u64 = 0,
 };
 
 /// Resolves view elements to their views' roots, rendering the views that changed; null for
@@ -134,6 +141,8 @@ pub const Env = struct {
 pub const Views = struct {
     ctx: *anyopaque,
     f: *const fn (ctx: *anyopaque, id: u64) Error!?*Element,
+    /// Keeps the memory of a view's current tree past its next render, for boxes that leave.
+    hold: ?*const fn (ctx: *anyopaque, id: u64) ?Presence.Hold = null,
 };
 
 /// The interaction states (hover, active, focus) of an element, by its global id and focus.
@@ -154,6 +163,7 @@ pub fn deinit(self: *Frame) void {
     self.cached_styles.deinit(self.gpa);
     self.transitions.deinit(self.gpa);
     self.animations.deinit(self.gpa);
+    self.presence.deinit(self.gpa);
     self.style_arena.deinit();
     if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
@@ -195,7 +205,7 @@ fn syncRetained(
     if (!el.styled) return .rebuild;
     const slot = self.cached_styles.getPtr(el) orelse return .rebuild;
     const key = if (key_override != .none) key_override else el.key;
-    const gid = mix(if (parent) |p| p.gid else 0, if (key != .none) @backingInt(key) else @as(u64, index) << 1);
+    const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
     if (slot.gid != gid) return .rebuild;
     el.gid = gid;
     const states = statesOf(el, env);
@@ -329,10 +339,11 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     const same_versions = env.states_version != null and env.states_version == self.last_states_version and env.views_version != null and env.views_version == self.last_views_version;
 
     var did_layout = false;
-    if (can_retain and same_versions and self.transitions.running == 0 and self.animations.running == 0) {
+    const leaving = self.presence.leaving > 0;
+    if (can_retain and same_versions and self.transitions.running == 0 and self.animations.running == 0 and !leaving) {
         try self.touchScrollers();
         did_layout = true;
-    } else if (can_retain) {
+    } else if (can_retain and !leaving) {
         var layout_dirty = false;
         self.beginMotion();
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
@@ -351,13 +362,17 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.scrollers.clearRetainingCapacity();
         self.tree.reset();
         self.beginMotion();
+        self.presence.begin();
+        self.view_now = env.root_view;
+        self.in_leaver = false;
         _ = try self.styleTree(root, null, 0, env, .none, 0);
         self.pruneMotion();
+        self.presence.prune(self.gpa, self.visit_gen);
         self.viewport_size = env.viewport;
         try self.runLayoutPasses(root);
     }
 
-    if (self.transitions.running > 0 or self.animations.running > 0) self.animating = true;
+    if (self.transitions.running > 0 or self.animations.running > 0 or self.presence.leaving > 0) self.animating = true;
     {
         const v = &self.viewport;
         const r = self.tree.rect(root.node);
@@ -563,16 +578,9 @@ fn setGutter(c: *style.Computed, s: *const Scroll) void {
     c.gutter = .{ if (s.bars[1]) size else 0, if (s.bars[0]) size else 0 };
 }
 
-fn mix(a: u64, b: u64) u64 {
-    var h = std.hash.Wyhash.init(a);
-    h.update(std.mem.asBytes(&b));
-    return h.final();
-}
-
 fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env, key_override: Element.Key, parent_inh_hash: u64) Error!layout.NodeId {
     const key = if (key_override != .none) key_override else el.key;
-    // Positional ids are tagged apart from keys, so a key never equals an index.
-    const gid = mix(if (parent) |p| p.gid else 0, if (key != .none) @backingInt(key) else @as(u64, index) << 1);
+    const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
     el.gid = gid;
     el.order = self.next_order;
     self.next_order += 1;
@@ -685,6 +693,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     el.computed = comp;
     el.styled = true;
     el.lines = null;
+    el.shown = null;
     if (comp.display == .none) {
         el.node = try self.tree.add(comp, null);
         if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
@@ -702,29 +711,61 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     el.node = try self.tree.add(comp, measure);
     if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
 
-    var n: usize = 0;
+    // The children, views resolved (none inside a leaving box, whose views may be gone).
+    var list: std.ArrayList(Presence.Child) = .empty;
     var raw = el.first;
-    while (raw) |c| : (raw = c.next) {
-        if (c.kind == .view) {
-            c.resolved = if (env.views) |v| try v.f(v.ctx, c.view) else null;
-            if (c.resolved != null) n += 1;
-        } else n += 1;
-    }
-    const ids = try env.arena.alloc(layout.NodeId, n);
-    raw = el.first;
     var i: u32 = 0;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
+            c.resolved = if (self.in_leaver) null else if (env.views) |v| try v.f(v.ctx, c.view) else null;
             const r = c.resolved orelse continue;
-            ids[i] = try self.styleTree(r, el, i, env, c.key, own_inh_hash);
-            i += 1;
+            const k = if (c.key != .none) c.key else r.key;
+            try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = c.view, .gid = Element.idOf(gid, k, i) });
         } else {
-            ids[i] = try self.styleTree(c, el, i, env, .none, own_inh_hash);
-            i += 1;
+            try list.append(env.arena, .{ .el = c, .index = i, .view = self.view_now, .gid = Element.idOf(gid, c.key, i) });
         }
+        i += 1;
+    }
+    const kids = if (self.in_leaver) list.items else try self.presence.arrange(self.gpa, env.arena, el, list.items, .{
+        .ctx = self,
+        .hold = holdView,
+        .busy = moving,
+    }, env.now_ms, self.visit_gen);
+    if (kids.ptr != list.items.ptr or kids.len != list.items.len) {
+        const shown = try env.arena.alloc(*Element, kids.len);
+        for (kids, shown) |k, *s| s.* = k.el;
+        const list_of = try env.arena.create([]const *Element);
+        list_of.* = shown;
+        el.shown = list_of;
+    }
+    const ids = try env.arena.alloc(layout.NodeId, kids.len);
+    for (kids, ids) |k, *id| {
+        const view_was = self.view_now;
+        const leaver_was = self.in_leaver;
+        defer {
+            self.view_now = view_was;
+            self.in_leaver = leaver_was;
+        }
+        self.view_now = k.view;
+        if (k.leaving) self.in_leaver = true;
+        id.* = try self.styleTree(k.el, el, k.index, env, k.key, own_inh_hash);
     }
     try self.tree.setChildren(el.node, ids);
     return el.node;
+}
+
+fn holdView(ctx: *anyopaque, view: u64) ?Presence.Hold {
+    const self: *Frame = @ptrCast(@alignCast(ctx));
+    const env = self.env_box.?.*.?;
+    const v = env.views orelse return null;
+    const hold = v.hold orelse return null;
+    return hold(v.ctx, view);
+}
+
+fn moving(ctx: *anyopaque, gid: u64, since_ms: i64) bool {
+    const self: *Frame = @ptrCast(@alignCast(ctx));
+    const now = self.env_box.?.*.?.now_ms;
+    return self.animations.busy(gid, now, since_ms) or self.transitions.busy(gid, now);
 }
 
 /// Makes bounds absolute. A scroll container moves its content by its offset, snapped to

@@ -55,14 +55,22 @@ focus: Key = .none,
 scroll: ?*Scroll = null,
 /// What the element is to the window when it draws its own title bar.
 window_region: WindowRegion = .none,
+/// Laid over the element when its parent's next tree drops it, which keeps showing it until
+/// the animations and transitions this style starts end: `.leave = &cls.fade_out`.
+leave: ?*const style_mod.Style = null,
+/// How the element's children enter while others leave.
+presence: Presence = .sync,
 handlers: ?*const Handlers = null,
 
 first: ?*Element = null,
 last: ?*Element = null,
 next: ?*Element = null,
+/// The children as the frame shows them, when that is not the list above: leaving ones
+/// kept in their places, or entering ones held back. Set by each full styling pass.
+shown: ?*const []const *Element = null,
 
 /// The path of keys from the root, positional where unkeyed: what per-element state across
-/// frames is keyed by.
+/// frames is keyed by. See `idOf`.
 gid: u64 = 0,
 /// Position in tree order, which is tab order.
 order: u32 = 0,
@@ -74,6 +82,15 @@ bounds: scene.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
 lines: ?*const text_mod.Layout = null,
 /// Its entry in the frame's hit list, set when it paints.
 hit: u32 = std.math.maxInt(u32),
+
+/// The id of the child of `parent` with `key`, or at `index` when it has none. Positional ids
+/// are tagged apart from keys, so a key never equals an index.
+pub fn idOf(parent: u64, key: Key, index: u32) u64 {
+    var h = std.hash.Wyhash.init(parent);
+    const b: u64 = if (key != .none) @backingInt(key) else @as(u64, index) << 1;
+    h.update(std.mem.asBytes(&b));
+    return h.final();
+}
 
 pub fn eventsOf(self: *const Element) *const Handlers {
     return self.handlers orelse &empty_handlers;
@@ -89,6 +106,13 @@ pub const Kind = enum {
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,
+};
+
+pub const Presence = enum {
+    /// Entering children show at once, beside the leaving ones.
+    sync,
+    /// Entering children wait until no child is leaving, as Vue's `mode="out-in"`.
+    out_in,
 };
 
 /// Parts of a title bar the app draws itself. A drag region moves the window from anywhere
@@ -179,14 +203,20 @@ pub fn children(self: *Element, list: anytype) *Element {
 }
 
 pub fn iterator(self: *const Element) Iterator {
-    return .{ .at = self.first };
+    return .{ .at = self.first, .shown = if (self.shown) |s| s.* else null };
 }
 
 /// The children, with view elements replaced by the roots they resolved to.
 pub const Iterator = struct {
     at: ?*Element,
+    shown: ?[]const *Element = null,
 
     pub fn next(it: *Iterator) ?*Element {
+        if (it.shown) |s| {
+            if (s.len == 0) return null;
+            it.shown = s[1..];
+            return s[0];
+        }
         while (it.at) |e| {
             it.at = e.next;
             if (e.kind != .view) return e;

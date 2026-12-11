@@ -29,6 +29,11 @@ pub const Options = struct {
     /// A position the view keeps for this scroll container, to scroll from code.
     scroll: ?*Scroll = null,
     window_region: Element.WindowRegion = .none,
+    /// Laid over the element when it is dropped from the tree, which shows it until the
+    /// animations and transitions this style starts end. Give it a `key`.
+    leave: ?*const style.Style = null,
+    /// How the children enter while others leave: `.out_in` waits for them.
+    presence: Element.Presence = .sync,
     key_context: ?[]const u8 = null,
     on_click: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
@@ -157,6 +162,8 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         .focus = opts.focus,
         .scroll = opts.scroll,
         .window_region = opts.window_region,
+        .leave = opts.leave,
+        .presence = opts.presence,
         .handlers = handlers,
     };
     return e;

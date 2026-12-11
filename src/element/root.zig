@@ -1,6 +1,7 @@
 pub const Element = @import("Element.zig");
 pub const Frame = @import("Frame.zig");
 pub const Scroll = @import("Scroll.zig");
+pub const Presence = @import("Presence.zig");
 pub const WindowRegion = Element.WindowRegion;
 pub const ui = @import("ui.zig");
 pub const paint = @import("paint.zig");
@@ -15,6 +16,7 @@ pub const ActionHandler = events.ActionHandler;
 test {
     _ = @import("Animations.zig");
     _ = @import("Transitions.zig");
+    _ = @import("Presence.zig");
     _ = Element;
     _ = Frame;
     _ = Scroll;

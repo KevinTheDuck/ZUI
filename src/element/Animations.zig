@@ -17,6 +17,8 @@ const Started = struct {
     /// An animation is the same one while its keyframes are, as CSS matches by name.
     keyframes: [*]const Keyframe,
     start_ms: i64,
+    /// When its delay and active phase are over; infinite for endless iterations.
+    end_ms: f64 = 0,
 };
 
 const Entry = struct {
@@ -82,6 +84,7 @@ pub fn show(
             next[i].start_ms = s.start_ms;
         };
     }
+    for (list[0..n], next[0..n]) |a, *s| s.end_ms = @as(f64, @floatFromInt(s.start_ms)) + activeEnd(a, base.animation_delay, index, reduced);
     e.started = next;
     e.n = @intCast(n);
 
@@ -103,6 +106,22 @@ pub fn show(
     if (playing) self.running += 1;
     defer e.layout = relayout;
     return .{ .computed = shown orelse base, .relayout = relayout or e.layout };
+}
+
+/// Whether box `gid` has an animation started at `since_ms` or later that still changes at
+/// `now_ms`.
+pub fn busy(self: *const Animations, gid: u64, now_ms: i64, since_ms: i64) bool {
+    const e = self.entries.getPtr(gid) orelse return false;
+    for (e.started[0..e.n]) |s| if (s.start_ms >= since_ms and s.end_ms > @as(f64, @floatFromInt(now_ms))) return true;
+    return false;
+}
+
+/// From the start to the end of the active phase.
+fn activeEnd(a: Animation, delay: ?Animation.Delay, index: u32, reduced: bool) f64 {
+    if (reduced) return 0;
+    const d = delay orelse Animation.Delay{ .ms = a.delay_ms, .per_index_ms = a.delay_per_index_ms };
+    const active: f64 = if (a.ms <= 0) 0 else @as(f64, a.ms) * @max(a.iterations, 0);
+    return d.ms + d.per_index_ms * @as(f64, @floatFromInt(index)) + active;
 }
 
 const Progress = struct {

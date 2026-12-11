@@ -486,13 +486,37 @@ pub const RenderCx = struct {
 const MountedKey = struct { key: Element.Key, type_id: usize };
 const MountedEntry = struct { id: core.Id, gen: u64 };
 
+/// Where a view's tree lives. A render reuses it, unless leaving boxes hold it: then it
+/// retires, freed once the last of them lets go.
+const Memory = struct {
+    arena: std.heap.ArenaAllocator,
+    holds: u32 = 0,
+    retired: bool = false,
+
+    fn create(gpa: std.mem.Allocator) error{OutOfMemory}!*Memory {
+        const m = try gpa.create(Memory);
+        m.* = .{ .arena = .init(gpa) };
+        return m;
+    }
+
+    /// Frees it now, or once nothing holds it.
+    fn retire(m: *Memory, gpa: std.mem.Allocator) void {
+        if (m.holds > 0) {
+            m.retired = true;
+            return;
+        }
+        m.arena.deinit();
+        gpa.destroy(m);
+    }
+};
+
 const ViewNode = struct {
     app: *App,
     ptr: *anyopaque,
     render: *const fn (ptr: *anyopaque, cx: *RenderCx) *Element,
     destroy: *const fn (app: *App, ptr: *anyopaque) void,
     node: core.Id = .none,
-    arena: std.heap.ArenaAllocator,
+    memory: *Memory,
     root: ?*Element = null,
     dirty: bool = true,
     mounted: std.AutoHashMapUnmanaged(MountedKey, MountedEntry) = .empty,
@@ -515,10 +539,12 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     ptr.* = value;
     const node = try gpa.create(ViewNode);
     errdefer gpa.destroy(node);
+    const memory = try Memory.create(gpa);
+    errdefer memory.retire(gpa);
     node.* = .{
         .app = app,
         .ptr = ptr,
-        .arena = .init(gpa),
+        .memory = memory,
         .render = struct {
             fn f(p: *anyopaque, cx: *RenderCx) *Element {
                 return T.render(@ptrCast(@alignCast(p)), cx);
@@ -556,14 +582,28 @@ fn releaseId(app: *App, id: core.Id) void {
     mounted.deinit(app.gpa);
     app.graph.remove(node.node);
     node.destroy(app, node.ptr);
-    node.arena.deinit();
+    node.memory.retire(app.gpa);
     app.gpa.destroy(node);
     app.views_version +%= 1;
 }
 
 /// The frame's hook for view elements.
 pub fn viewResolver(app: *App) element.Frame.Views {
-    return .{ .ctx = app, .f = resolve };
+    return .{ .ctx = app, .f = resolve, .hold = hold };
+}
+
+fn hold(ctx: *anyopaque, id: u64) ?element.Presence.Hold {
+    const app: *App = @ptrCast(@alignCast(ctx));
+    const node = (app.views.get(@fromBackingInt(id)) orelse return null).*;
+    node.memory.holds += 1;
+    return .{ .ptr = node.memory, .ctx = app, .drop = drop };
+}
+
+fn drop(ctx: *anyopaque, ptr: *anyopaque) void {
+    const app: *App = @ptrCast(@alignCast(ctx));
+    const m: *Memory = @ptrCast(@alignCast(ptr));
+    m.holds -= 1;
+    if (m.holds == 0 and m.retired) m.retire(app.gpa);
 }
 
 fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
@@ -575,9 +615,13 @@ fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
 pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
     if (node.dirty or node.root == null or app.graph.stale(node.node)) {
-        _ = node.arena.reset(.retain_capacity);
+        if (node.memory.holds > 0) {
+            const fresh = try Memory.create(app.gpa);
+            node.memory.retire(app.gpa);
+            node.memory = fresh;
+        } else _ = node.memory.arena.reset(.retain_capacity);
         node.mount_gen +%= 1;
-        var b: ui.Build = .{ .arena = node.arena.allocator() };
+        var b: ui.Build = .{ .arena = node.memory.arena.allocator() };
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id };
         const prev = app.graph.begin(node.node);
         const root = node.render(node.ptr, &cx);
@@ -869,6 +913,147 @@ test "keyframe animations play from a box's first frame, and reduced motion skip
     try h2.settle();
     try testing.expectEqual(@as(f32, 1), h2.window.frame.hits.items[1].el.computed.opacity);
     try testing.expect(!h2.window.needsFrame());
+}
+
+const Toasts = struct {
+    /// Which of three toasts show, one bit each.
+    shown: reactive.Signal(u8) = .init(0b111),
+    /// A page shown in a parent that swaps pages out, then in.
+    page: reactive.Signal(u8) = .init(0),
+
+    const fade = [_]style.Style.Keyframe{
+        .{ .at = 0, .style = .{ .opacity = 1 } },
+        .{ .at = 1, .style = .{ .opacity = 0 } },
+    };
+    const leave: style.Style = .{ .animation = &.{.{ .keyframes = &fade, .ms = 100, .ease = .{ .easing = .linear }, .fill = .both }} };
+    const toast: style.Style = .{ .width = .px(50), .height = .px(20) };
+
+    pub fn render(self: *Toasts, cx: *RenderCx) *Element {
+        const list = ui.col(cx, .{ .key = .of("list") });
+        const bits = self.shown.get(cx);
+        for (0..3) |i| if (bits & (@as(u8, 1) << @intCast(i)) != 0) {
+            list.add(ui.div(cx, .{ .key = .of(i), .class = &.{&toast}, .leave = &leave, .focus = .of(i) }));
+        };
+        const pages = ui.div(cx, .{ .key = .of("pages"), .presence = .out_in });
+        pages.add(ui.div(cx, .{ .key = .of(self.page.get(cx)), .class = &.{&toast}, .leave = &leave }));
+        return ui.div(cx, .{}).child(list).child(pages);
+    }
+};
+
+fn boxesUnder(h: *Headless, key: []const u8) []const *Element {
+    const root = h.window.frame.hits.items[0].el;
+    var it = root.iterator();
+    while (it.next()) |c| if (c.key == Element.Key.of(key)) {
+        return if (c.shown) |s| s.* else &.{};
+    };
+    return &.{};
+}
+
+fn childCount(h: *Headless, key: []const u8) usize {
+    const root = h.window.frame.hits.items[0].el;
+    var it = root.iterator();
+    while (it.next()) |c| if (c.key == Element.Key.of(key)) {
+        var n: usize = 0;
+        var ci = c.iterator();
+        while (ci.next()) |_| n += 1;
+        return n;
+    };
+    return 0;
+}
+
+test "a dropped box with a leave style stays until its animation ends, and takes no input" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Toasts, .{});
+    const t = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 100, 200 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(@as(usize, 3), childCount(&h, "list"));
+
+    t.shown.set(app, 0b101);
+    try h.settle();
+    const kept = boxesUnder(&h, "list");
+    try testing.expectEqual(@as(usize, 3), kept.len);
+    try testing.expectEqual(@as(f32, 20), kept[1].bounds.y);
+    try testing.expect(!kept[1].computed.pointer_events);
+    try testing.expectEqual(Element.Key.none, kept[1].focus);
+    try testing.expect(kept[0].computed.pointer_events);
+    try testing.expect(h.window.needsFrame());
+
+    try h.advance(50);
+    try testing.expectEqual(@as(f32, 0.5), boxesUnder(&h, "list")[1].computed.opacity);
+    try h.advance(60);
+    try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
+    try testing.expectEqual(@as(usize, 0), boxesUnder(&h, "list").len);
+    try testing.expect(!h.window.needsFrame());
+
+    // Back while leaving: the leave stops, and the box is shown once.
+    t.shown.set(app, 0b100);
+    try h.settle();
+    try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
+    t.shown.set(app, 0b101);
+    try h.settle();
+    try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
+    try testing.expectEqual(@as(usize, 0), boxesUnder(&h, "list").len);
+    try h.advance(200);
+    try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
+}
+
+const Modal = struct {
+    open: reactive.Signal(bool) = .init(true),
+
+    const slow: style.Style = .{ .animation = &.{.{ .keyframes = &Toasts.fade, .ms = 200, .ease = .{ .easing = .linear }, .fill = .both }} };
+
+    pub fn render(self: *Modal, cx: *RenderCx) *Element {
+        const root = ui.div(cx, .{});
+        if (self.open.get(cx)) root.add(ui.div(cx, .{ .key = .of("scrim"), .class = &.{&Toasts.toast}, .leave = &Toasts.leave })
+            .child(ui.div(cx, .{ .class = &.{&Toasts.toast}, .leave = &slow })));
+        return root;
+    }
+};
+
+test "a leaving box's descendants play their own leave styles, and it waits for them" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Modal, .{});
+    var h: Headless = .init(app, v, .{ 100, 200 });
+    defer h.deinit();
+    try h.settle();
+    v.get(app).?.open.set(app, false);
+    try h.settle();
+    try h.advance(150);
+    const root = h.window.frame.hits.items[0].el;
+    const scrim = root.shown.?.*[0];
+    try testing.expectEqual(@as(f32, 0), scrim.computed.opacity);
+    try testing.expectEqual(@as(f32, 0.25), scrim.first.?.computed.opacity);
+    try h.advance(60);
+    try testing.expectEqual(@as(?*const []const *Element, null), h.window.frame.hits.items[0].el.shown);
+    try testing.expectEqual(@as(usize, 1), h.window.frame.hits.items.len);
+}
+
+test "an out_in parent shows its new child once the old one has left" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Toasts, .{});
+    const t = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 100, 200 });
+    defer h.deinit();
+    try h.settle();
+    t.page.set(app, 1);
+    try h.settle();
+    const during = boxesUnder(&h, "pages");
+    try testing.expectEqual(@as(usize, 1), during.len);
+    try testing.expectEqual(Element.Key.of(@as(u8, 0)), during[0].key);
+    try h.advance(110);
+    try testing.expectEqual(@as(usize, 1), childCount(&h, "pages"));
+    try testing.expectEqual(@as(usize, 0), boxesUnder(&h, "pages").len);
+    const pages = blk: {
+        var it = h.window.frame.hits.items[0].el.iterator();
+        _ = it.next();
+        break :blk it.next().?;
+    };
+    try testing.expectEqual(Element.Key.of(@as(u8, 1)), pages.first.?.key);
 }
 
 const Prefs = struct {
