@@ -498,6 +498,12 @@ takes platform events against the frame last painted:
   the box, Home and End) go to the innermost container that can move that way, from the
   pointer for the wheel and from the focused box, or else the pointer, for keys. A press on a
   thumb drags it, and a press elsewhere on the track pages toward the pointer.
+- Smooth scrolling, ported from Chromium's `ScrollOffsetAnimationCurve`: wheel, key and
+  track scrolls ease (cubic-bezier 0.42, 0, 0.58, 1) toward a target that further deltas add
+  to. A wheel scroll takes 200 ms for a notch, down to 100 ms from 480 px; a key or page
+  150 ms. A new delta mid-scroll starts a curve whose first control point keeps the current
+  speed, bounded by how long that speed takes to arrive. Thumb drags jump, and
+  `Input.smooth_scroll = false` makes everything jump.
 
 Scroll state lives in the frame per container, by global id, or in a `Scroll` the view owns
 and passes as `.scroll = &self.list` to scroll from code. Placing the tree moves a
@@ -517,8 +523,14 @@ returned as `Effects.window` and done by the run loop, and `App.maximized` is a 
 title bar reads to draw maximize or restore, and `App.size` one for views that change
 with the window beyond what `@media` rules do (B2Course turns its rail into a drawer).
 
-Smooth wheel animation, touchpad momentum, scrolling focus into view and a capture phase
-come later.
+A `Scroll`'s `motion` is the curve under way. Layout moves the offset along it to the frame's
+time (`Env.now_ms`, the latest time the window's events and ticks brought), and
+`Frame.animating` keeps the window drawing until it ends; frames are paced by the
+swapchain's vsync. A window the pointer enters reports where, so the box under a pointer
+that has not moved yet takes key scrolls.
+
+Touchpad momentum, scrolling the viewport itself (B2Course's narrow layout scrolls the
+document), scrolling focus into view and a capture phase come later.
 
 ## 10. Platform layer
 

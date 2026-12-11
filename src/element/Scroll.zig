@@ -1,8 +1,9 @@
 //! A scroll container's position. The frame keeps one for each container across frames; a
-//! view that wants to scroll from code passes its own with `.scroll = &self.list` and changes
-//! `offset` (then asks for a frame). Layout fills in the rest.
+//! view that wants to scroll from code passes its own with `.scroll = &self.list` and calls
+//! `to` or `animateTo` (then asks for a frame). Layout fills in the rest.
 
 const std = @import("std");
+const anim = @import("anim");
 const scene = @import("scene");
 const style = @import("style");
 
@@ -17,6 +18,44 @@ client: [2]f32 = .{ 0, 0 },
 /// Which bars showed at the last layout, horizontal and vertical. The next layout keeps
 /// room for them, and lays out again if that turns out wrong.
 bars: [2]bool = .{ false, false },
+/// A smooth scroll under way; layout moves `offset` along it.
+motion: ?Motion = null,
+
+/// How a smooth scroll is timed, as Chromium times it: a wheel scroll takes 200 ms for a
+/// notch, down to 100 ms for 480 px or more, and a key or scrollbar page 150 ms.
+pub const Kind = enum { wheel, keyboard };
+
+/// One segment of a smooth scroll: from where it was when it started or last changed course
+/// to the target, along an ease-in-out whose start keeps the speed it had.
+pub const Motion = struct {
+    kind: Kind,
+    from: [2]f32,
+    to: [2]f32,
+    start_ms: i64,
+    duration_ms: f64,
+    curve: anim.CubicBezier,
+
+    pub fn at(m: Motion, now_ms: i64) [2]f32 {
+        const p = m.progress(now_ms);
+        const y = m.curve.solve(p);
+        return .{ m.from[0] + (m.to[0] - m.from[0]) * y, m.from[1] + (m.to[1] - m.from[1]) * y };
+    }
+
+    fn progress(m: Motion, now_ms: i64) f32 {
+        if (m.duration_ms <= 0) return 1;
+        return @floatCast(std.math.clamp(@as(f64, @floatFromInt(now_ms - m.start_ms)) / m.duration_ms, 0, 1));
+    }
+
+    /// Pixels per millisecond along the larger axis.
+    fn velocity(m: Motion, now_ms: i64) f64 {
+        if (m.duration_ms <= 0) return 0;
+        return m.curve.slope(m.progress(now_ms)) * major(.{ m.to[0] - m.from[0], m.to[1] - m.from[1] }) / m.duration_ms;
+    }
+};
+
+const ease_in_out = [4]f32{ 0.42, 0, 0.58, 1 };
+/// Chromium's `kEpsilon`: pixels, and seconds for durations.
+const epsilon = 0.01;
 
 /// Chromium's steps: 40 px for an arrow key, seven eighths of the box for a page, 120 px for
 /// a wheel notch.
@@ -24,10 +63,90 @@ pub const line_step = 40;
 pub const page_fraction = 0.875;
 pub const wheel_step = 120;
 
-/// Scrolls to an offset within the content.
+/// Scrolls to an offset within the content at once, ending a smooth scroll.
 pub fn to(self: *Scroll, x: f32, y: f32) void {
+    self.motion = null;
     self.offset = .{ x, y };
     self.clamp();
+}
+
+/// Where the content is headed: the end of a smooth scroll, or where it is.
+pub fn target(self: *const Scroll) [2]f32 {
+    return if (self.motion) |m| m.to else self.offset;
+}
+
+/// Scrolls smoothly by a delta from where it is headed, so deltas that come during a scroll
+/// add up; whether the target moved.
+pub fn animateBy(self: *Scroll, d: [2]f32, kind: Kind, now_ms: i64) bool {
+    const from = self.target();
+    var dest: [2]f32 = undefined;
+    for (&dest, from, d, self.max) |*o, f, dd, m| o.* = std.math.clamp(f + dd, 0, @max(0, m));
+    if (dest[0] == from[0] and dest[1] == from[1]) return false;
+    self.animateTo(dest, kind, now_ms);
+    return true;
+}
+
+/// Scrolls smoothly to an offset, keeping the speed of a smooth scroll under way, as
+/// Chromium's `ScrollOffsetAnimationCurve::UpdateTarget` does.
+pub fn animateTo(self: *Scroll, dest: [2]f32, kind: Kind, now_ms: i64) void {
+    const m = self.motion orelse {
+        const d = sub(dest, self.offset);
+        if (@abs(major(d)) < epsilon) return self.to(dest[0], dest[1]);
+        self.motion = .{ .kind = kind, .from = self.offset, .to = dest, .start_ms = now_ms, .duration_ms = duration(kind, d), .curve = .init(ease_in_out[0], ease_in_out[1], ease_in_out[2], ease_in_out[3]) };
+        return;
+    };
+    if (@abs(major(sub(m.to, dest))) < epsilon) {
+        self.motion.?.to = dest;
+        return;
+    }
+    const here = m.at(now_ms);
+    const d = sub(dest, here);
+    if (@abs(major(d)) < epsilon) return self.to(dest[0], dest[1]);
+    const v = m.velocity(now_ms);
+    // About how long the present speed takes to get there, allowing for the ease out.
+    const bound = if (@abs(v) * 1000 < epsilon) std.math.inf(f64) else major(d) / v * 2.5;
+    const ms = @min(duration(kind, d), if (bound < 0) std.math.inf(f64) else bound);
+    if (ms / 1000 < epsilon) return self.to(dest[0], dest[1]);
+    const slope = std.math.clamp(v * ms / major(d), -1000, 1000);
+    self.offset = here;
+    self.motion = .{
+        .kind = kind,
+        .from = here,
+        .to = dest,
+        .start_ms = now_ms,
+        .duration_ms = ms,
+        .curve = .init(ease_in_out[0], @floatCast(ease_in_out[0] * slope), ease_in_out[2], ease_in_out[3]),
+    };
+}
+
+/// Moves `offset` along a smooth scroll to `now_ms`; whether it is still under way.
+pub fn step(self: *Scroll, now_ms: i64) bool {
+    const m = self.motion orelse return false;
+    if (now_ms >= m.start_ms + @as(i64, @intFromFloat(@ceil(m.duration_ms)))) {
+        self.offset = m.to;
+        self.motion = null;
+        return false;
+    }
+    self.offset = m.at(now_ms);
+    return true;
+}
+
+/// Chromium's segment durations, in sixtieths of a second.
+fn duration(kind: Kind, d: [2]f32) f64 {
+    const frames: f64 = switch (kind) {
+        .keyboard => 9,
+        .wheel => std.math.clamp(14 - @abs(major(d)) / 60, 6, 12),
+    };
+    return frames / 60 * 1000;
+}
+
+/// The larger component, with its sign.
+fn major(d: [2]f32) f32 {
+    return if (@abs(d[0]) > @abs(d[1])) d[0] else d[1];
+}
+
+fn sub(a: [2]f32, b: [2]f32) [2]f32 {
+    return .{ a[0] - b[0], a[1] - b[1] };
 }
 
 /// Scrolls by a delta; whether the offset moved.
@@ -39,6 +158,9 @@ pub fn by(self: *Scroll, dx: f32, dy: f32) bool {
 
 pub fn clamp(self: *Scroll) void {
     for (&self.offset, self.max) |*o, m| o.* = std.math.clamp(o.*, 0, @max(0, m));
+    if (self.motion) |*mo| for (&mo.to, self.max) |*o, m| {
+        o.* = std.math.clamp(o.*, 0, @max(0, m));
+    };
 }
 
 /// One bar's gutter and thumb in window coordinates.
@@ -89,4 +211,29 @@ test "the thumb's length is the visible share and its place the offset's" {
     // 100 of 400 visible: a 25 px thumb halfway along 75 px of travel.
     try std.testing.expectEqual(scene.Bounds{ .x = 190, .y = 38, .w = 10, .h = 25 }, got.thumb);
     try std.testing.expectEqual(@as(?Bar, null), s.bar(0, .{ .x = 0, .y = 0, .w = 200, .h = 100 }, .{}, sb));
+}
+
+test "a wheel notch eases over 200 ms; more notches add to the target and keep the speed" {
+    var s: Scroll = .{ .max = .{ 0, 1000 } };
+    try std.testing.expect(s.animateBy(.{ 0, 120 }, .wheel, 0));
+    try std.testing.expectEqual(@as(f64, 200), s.motion.?.duration_ms);
+    try std.testing.expect(s.step(100));
+    try std.testing.expectApproxEqAbs(@as(f32, 60), s.offset[1], 0.01);
+    // A second notch halfway: the target is 240, and the curve starts at the speed it had.
+    const v = s.motion.?.velocity(100);
+    try std.testing.expect(s.animateBy(.{ 0, 120 }, .wheel, 100));
+    try std.testing.expectEqual([2]f32{ 0, 240 }, s.target());
+    try std.testing.expectApproxEqAbs(v, s.motion.?.velocity(100), 1e-4);
+    try std.testing.expect(!s.step(100 + @as(i64, @intFromFloat(@ceil(s.motion.?.duration_ms)))));
+    try std.testing.expectEqual([2]f32{ 0, 240 }, s.offset);
+    // Past the end there is nothing to animate; a key scroll takes 150 ms.
+    s.offset[1] = 1000;
+    try std.testing.expect(!s.animateBy(.{ 0, 120 }, .wheel, 400));
+    try std.testing.expect(s.animateBy(.{ 0, -40 }, .keyboard, 400));
+    try std.testing.expectEqual(@as(f64, 150), s.motion.?.duration_ms);
+    s.to(0, 0);
+    try std.testing.expect(s.motion == null);
+    // Long wheel deltas are quicker: 100 ms from 480 px.
+    _ = s.animateBy(.{ 0, 600 }, .wheel, 0);
+    try std.testing.expectEqual(@as(f64, 100), s.motion.?.duration_ms);
 }

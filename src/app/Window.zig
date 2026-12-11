@@ -21,6 +21,8 @@ scene: scene_mod.Scene = .{},
 /// Computed styles and layout scratch, kept until the next frame for input to read.
 arena: std.heap.ArenaAllocator,
 /// Logical pixels.
+/// The latest time events or ticks brought, which the next frame is drawn at.
+now_ms: i64 = 0,
 size: [2]f32,
 /// Device pixels per logical pixel.
 scale: f32,
@@ -50,7 +52,7 @@ pub fn deinit(self: *Window) void {
 
 /// Whether something changed since the last frame.
 pub fn needsFrame(self: *const Window) bool {
-    return self.dirty or self.app.frame_requested;
+    return self.dirty or self.app.frame_requested or self.frame.animating;
 }
 
 pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
@@ -63,6 +65,7 @@ pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
 
 /// Handles one event; the result's cursor is for the platform to show.
 pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.Input.Effects {
+    self.now_ms = now_ms;
     const fx = try self.input.handle(&self.frame, e, now_ms);
     try self.app.graph.flush();
     if (fx.redraw) self.dirty = true;
@@ -71,6 +74,7 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
 
 /// Runs what a timed-out key sequence does; `input.deadline()` says when it is due.
 pub fn tick(self: *Window, now_ms: i64) Error!void {
+    self.now_ms = now_ms;
     if (self.input.tick(&self.frame, now_ms).redraw) self.dirty = true;
     try self.app.graph.flush();
 }
@@ -98,6 +102,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .default_family = app.default_family,
         .viewport = self.size,
         .scale = self.scale,
+        .now_ms = self.now_ms,
         .states = self.input.states(),
         .views = app.viewResolver(),
     };

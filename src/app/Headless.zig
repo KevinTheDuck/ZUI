@@ -46,6 +46,13 @@ pub fn click(self: *Headless, x: f32, y: f32) Error!void {
     try self.settle();
 }
 
+/// Turns the wheel at a point by `notches` (positive scrolls down); `advance` lets the smooth
+/// scroll run.
+pub fn wheel(self: *Headless, x: f32, y: f32, notches: f32) Error!void {
+    _ = try self.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = x, .y = y, .dx = 0, .dy = notches * 120, .mods = .{} } }, self.now_ms);
+    try self.settle();
+}
+
 /// Presses keystrokes separated by spaces: "tab", "ctrl-s", "g g".
 pub fn press(self: *Headless, keys: []const u8) Error!void {
     var it = std.mem.tokenizeScalar(u8, keys, ' ');
@@ -56,7 +63,7 @@ pub fn press(self: *Headless, keys: []const u8) Error!void {
     }
 }
 
-/// Lets time pass, for key sequences that time out.
+/// Lets time pass, for key sequences that time out and smooth scrolls.
 pub fn advance(self: *Headless, ms: i64) Error!void {
     self.now_ms += ms;
     try self.window.tick(self.now_ms);

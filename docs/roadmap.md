@@ -172,8 +172,10 @@ densities and radii switching live.
   against an auto height, and the shell's rail becomes B2Course's drawer below 900 px.
   `SIZE=719,804 examples/parity.sh shell` matches Chromium within 0.04% with the drawer
   closed or open (`SET=drawer=open`).
-- Next: inspector and Tracy zones; smooth scrolling and focus into view; stores, `watch` and
-  props for views.
+  Smooth scrolling: wheel, key and track scrolls ease along Chromium's curves and keep their
+  speed when more input comes, drawing frames until they end.
+- Next: the viewport as a scroll container (B2Course's narrow layout scrolls the document);
+  inspector and Tracy zones; focus into view; stores, `watch` and props for views.
 
 ## M4 · Animation
 

@@ -318,3 +318,33 @@ test "views render again only when what they read changed" {
         \\
     );
 }
+
+const List = struct {
+    scroll: element.Scroll = .{},
+
+    pub fn render(self: *List, cx: *RenderCx) *Element {
+        const b = cx.build;
+        const box = ui.div(b, .{ .style = .{ .height = .px(100), .overflow_y = .auto }, .scroll = &self.scroll });
+        for (0..10) |_| _ = box.child(ui.div(b, .{ .style = .{ .height = .px(40) } }));
+        return box;
+    }
+};
+
+test "a smooth scroll draws frames until it ends" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const list = try app.view(List, .{});
+    const l = list.get(app).?;
+    var h: Headless = .init(app, list, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual([2]f32{ 0, 300 }, l.scroll.max);
+
+    try h.wheel(50, 50, 1);
+    try h.advance(100);
+    try testing.expectApproxEqAbs(@as(f32, 60), l.scroll.offset[1], 0.01);
+    try testing.expect(h.window.needsFrame());
+    try h.advance(100);
+    try testing.expectEqual(@as(f32, 120), l.scroll.offset[1]);
+    try testing.expect(!h.window.needsFrame());
+}

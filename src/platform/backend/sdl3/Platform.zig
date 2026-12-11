@@ -112,6 +112,14 @@ fn translate(e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => .{ .scale_changed = e.window.windowID },
         c.SDL_EVENT_WINDOW_EXPOSED => .{ .exposed = e.window.windowID },
         c.SDL_EVENT_WINDOW_MOUSE_LEAVE => .{ .mouse_left = e.window.windowID },
+        // Where the pointer came in, which may be all there is until it moves.
+        c.SDL_EVENT_WINDOW_MOUSE_ENTER => blk: {
+            var x: f32 = 0;
+            var y: f32 = 0;
+            _ = c.SDL_GetMouseState(&x, &y);
+            const p = logical(e.window.windowID, x, y);
+            break :blk .{ .mouse_moved = .{ .window = e.window.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
+        },
         c.SDL_EVENT_WINDOW_FOCUS_LOST => .{ .focus_lost = e.window.windowID },
         c.SDL_EVENT_MOUSE_MOTION => blk: {
             const p = logical(e.motion.windowID, e.motion.x, e.motion.y);

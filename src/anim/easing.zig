@@ -49,6 +49,18 @@ pub const CubicBezier = struct {
         return @floatCast(self.sampleY(self.solveT(x)));
     }
 
+    /// The curve's slope dy/dx at progress `x`, as Chromium's `CubicBezier::Slope`.
+    pub fn slope(self: CubicBezier, x: f32) f32 {
+        const t = self.solveT(std.math.clamp(@as(f64, x), 0, 1));
+        const dx = self.sampleDerivX(t);
+        if (dx == 0) return 0;
+        return @floatCast(self.sampleDerivY(t) / dx);
+    }
+
+    fn sampleDerivY(self: CubicBezier, t: f64) f64 {
+        return (3.0 * self.ay * t + 2.0 * self.by) * t + self.cy;
+    }
+
     fn sampleX(self: CubicBezier, t: f64) f64 {
         return ((self.ax * t + self.bx) * t + self.cx) * t;
     }

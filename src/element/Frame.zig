@@ -27,6 +27,8 @@ scrolls: std.AutoHashMapUnmanaged(u64, Kept) = .empty,
 /// This frame's scroll containers, in tree order.
 scrollers: std.ArrayList(*Element) = .empty,
 layouts: u32 = 0,
+/// A smooth scroll is under way: draw another frame.
+animating: bool = false,
 /// Hit entries painted out of tree order, whose parent entry is known once the frame is done.
 adopted: std.ArrayList(struct { u32, *const Element }) = .empty,
 
@@ -74,6 +76,8 @@ pub const Env = struct {
     viewport: [2]f32,
     /// Device pixels per logical pixel.
     scale: f32 = 1,
+    /// The frame's time, which smooth scrolls move to.
+    now_ms: i64 = 0,
     states: ?States = null,
     views: ?Views = null,
 };
@@ -108,6 +112,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.hits.clearRetainingCapacity();
     self.scrollers.clearRetainingCapacity();
     self.next_order = 0;
+    self.animating = false;
     self.layouts +%= 1;
     self.tree.reset();
     _ = try self.styleTree(root, null, 0, env);
@@ -129,6 +134,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             if (c.overflow_x.scrolls()) @max(0, content[0] - s.client[0]) else 0,
             if (c.overflow_y.scrolls()) @max(0, content[1] - s.client[1]) else 0,
         };
+        s.clamp();
+        if (s.step(env.now_ms)) self.animating = true;
         s.clamp();
     }
     var it = self.scrolls.iterator();
