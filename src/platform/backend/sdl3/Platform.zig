@@ -109,6 +109,11 @@ pub fn ticksNs() u64 {
     return c.SDL_GetTicksNS();
 }
 
+/// Sleeps `ns` nanoseconds, to within a fraction of a millisecond.
+pub fn sleepNs(ns: u64) void {
+    c.SDL_DelayPrecise(ns);
+}
+
 /// Wakes a sleeping `waitEvent` / `waitEventTimeout` from any thread.
 pub fn wake() void {
     var e = std.mem.zeroes(c.SDL_Event);

@@ -145,6 +145,15 @@ pub fn isOccluded(self: Window) bool {
     return c.SDL_GetWindowFlags(self.handle) & c.SDL_WINDOW_OCCLUDED != 0;
 }
 
+/// The refresh rate of the display the window is on, in hertz; 0 when the system does not
+/// say.
+pub fn refreshHz(self: Window) f32 {
+    const display = c.SDL_GetDisplayForWindow(self.handle);
+    if (display == 0) return 0;
+    const mode = c.SDL_GetCurrentDisplayMode(display) orelse return 0;
+    return mode.*.refresh_rate;
+}
+
 pub fn isFullscreen(self: Window) bool {
     return c.SDL_GetWindowFlags(self.handle) & c.SDL_WINDOW_FULLSCREEN != 0;
 }

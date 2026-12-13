@@ -29,6 +29,8 @@ pub const Options = struct {
     max_size: ?[2]u32 = null,
     /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
     on_close_requested: ?*const fn (*App) bool = null,
+    /// Which GPU draws on a machine with two: the integrated one unless the app asks.
+    gpu: render.Renderer.Gpu = .low_power,
 };
 
 /// Answers the system's hit tests from the last painted frame: the resize edges of an
@@ -76,7 +78,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer pw.close();
     if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
     if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
-    var renderer = try render.Renderer.init(app.gpa, pw);
+    var renderer = try render.Renderer.init(app.gpa, pw, .{ .gpu = opts.gpu });
     defer renderer.deinit();
     var window: Window = .init(app, root, logicalSize(pw), pw.scale());
     defer window.deinit();
@@ -91,9 +93,11 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     window.setMaximized(pw.isMaximized());
 
     var failures: Failures = .{};
+    var pacer: Pacer = .{};
     while (true) {
         const deadline = earliest(window.input.deadline(), app.nextTimer());
-        var next = if (failures.backingOff()) p.waitEventTimeout(Failures.retry_ms) else if (window.needsFrame()) p.pollEvent() else if (deadline) |d|
+        const pace_ms = if (window.needsFrame()) pacer.waitMs(platform.Platform.ticksNs(), pw.refreshHz()) else 0;
+        var next = if (failures.backingOff()) p.waitEventTimeout(Failures.retry_ms) else if (pace_ms > 0) p.waitEventTimeout(pace_ms) else if (window.needsFrame()) p.pollEvent() else if (deadline) |d|
             p.waitEventTimeout(@intCast(std.math.clamp(d - p.now(), 0, 1000)))
         else
             p.waitEvent();
@@ -124,6 +128,9 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         }
         window.tick(p.now()) catch |err| try failures.note("a timer", err);
         if (window.needsFrame()) {
+            const hz = pw.refreshHz();
+            if (pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) continue;
+            platform.Platform.sleepNs(pacer.left(platform.Platform.ticksNs(), hz));
             if (window.wantsFreeze()) try renderer.freeze(&window.scene, pw.sizePx(), opts.background);
             const fx = window.draw(renderer.atlas()) catch |err| {
                 try failures.note("a frame", err);
@@ -137,11 +144,42 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 try renderer.draw(&window.scene, opts.background);
             }
             window.stats.render_ns = platform.Platform.ticksNs() - start;
+            pacer.last_ns = platform.Platform.ticksNs();
             trace.frame();
             p.setCursor(fx.cursor);
         }
     }
 }
+
+/// Spaces frames about a refresh apart. After a pause the window's images are all free, so
+/// the swapchain holds nothing back: frames drawn back to back would wait in its queue and
+/// reach the screen a refresh apart each, showing motion sampled a moment apart (a stall, then
+/// a jump). Paced, each frame samples motion when it will show; the swapchain's wait keeps
+/// them on the refresh.
+const Pacer = struct {
+    /// When the last frame was handed to the swapchain; 0 before the first.
+    last_ns: u64 = 0,
+
+    /// A refresh, less a little, so the swapchain and not this sets the rhythm while it waits.
+    fn spacing(hz: f32) u64 {
+        if (!(hz > 0)) return 0;
+        return @intFromFloat(1e9 / @as(f64, hz) * 0.875);
+    }
+
+    /// Nanoseconds until the next frame may start.
+    fn left(self: *const Pacer, now_ns: u64, hz: f32) u64 {
+        if (self.last_ns == 0) return 0;
+        const due = self.last_ns + spacing(hz);
+        return if (now_ns >= due) 0 else due - now_ns;
+    }
+
+    /// Whole milliseconds the loop can wait for events before the next frame, keeping the
+    /// last one for a precise sleep.
+    fn waitMs(self: *const Pacer, now_ns: u64, hz: f32) i32 {
+        const ns = self.left(now_ns, hz);
+        return if (ns < 2 * std.time.ns_per_ms) 0 else @intCast((ns - std.time.ns_per_ms) / std.time.ns_per_ms);
+    }
+};
 
 /// Frames, events and timers that fail are dropped and logged, and the window is drawn again
 /// a moment later: memory or a font may be back by then. The app ends only when frames keep
@@ -197,4 +235,19 @@ test "allowClose honors on_close_requested callback with app state" {
     try std.testing.expect(!allowClose(app, .{ .on_close_requested = cb }));
     st.allow = true;
     try std.testing.expect(allowClose(app, .{ .on_close_requested = cb }));
+}
+
+test "frames after a pause are spaced a refresh apart, not drawn back to back" {
+    var pacer: Pacer = .{};
+    const hz: f32 = 144;
+    try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_000, hz));
+    pacer.last_ns = 5_000_000;
+    // 6.07 ms after a frame at 144 Hz.
+    try std.testing.expectEqual(@as(u64, 6_076_388), pacer.left(5_000_000, hz));
+    try std.testing.expectEqual(@as(i32, 5), pacer.waitMs(5_000_000, hz));
+    try std.testing.expectEqual(@as(i32, 0), pacer.waitMs(10_000_000, hz));
+    try std.testing.expectEqual(@as(u64, 1_076_388), pacer.left(10_000_000, hz));
+    try std.testing.expectEqual(@as(u64, 0), pacer.left(12_000_000, hz));
+    // A display that does not say its rate: the swapchain alone paces.
+    try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_001, 0));
 }

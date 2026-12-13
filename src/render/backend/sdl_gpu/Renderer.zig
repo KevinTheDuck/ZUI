@@ -129,9 +129,23 @@ const layouts = std.EnumArray(Scene.Kind, Layout).init(.{
 
 const blur_layout: Layout = .{ .program = shaders.blur, .vert_storage = 0, .vert_uniforms = 0, .frag_uniforms = 1, .samplers = 1, .blend = false };
 
+/// Which GPU draws on a machine with two.
+pub const Gpu = enum {
+    /// The integrated one, as browsers draw pages: a discrete GPU stays asleep, and its
+    /// wake-up stays out of the first frame after a pause (20 to 30 ms), as does copying each
+    /// frame to the GPU the display hangs off.
+    low_power,
+    /// The discrete one, for apps whose scenes need it.
+    high_performance,
+};
+
+pub const Options = struct {
+    gpu: Gpu = .low_power,
+};
+
 /// A renderer that presents to `window`.
-pub fn init(gpa: std.mem.Allocator, window: Window) Error!Renderer {
-    const device = c.SDL_CreateGPUDevice(shaders.formats, false, null) orelse return error.GpuDevice;
+pub fn init(gpa: std.mem.Allocator, window: Window, opts: Options) Error!Renderer {
+    const device = try createDevice(opts);
     errdefer c.SDL_DestroyGPUDevice(device);
     if (!c.SDL_ClaimWindowForGPUDevice(device, window.handle)) return error.ClaimWindow;
     errdefer c.SDL_ReleaseWindowFromGPUDevice(device, window.handle);
@@ -139,10 +153,25 @@ pub fn init(gpa: std.mem.Allocator, window: Window) Error!Renderer {
 }
 
 /// A renderer without a window, for `snapshot`.
-pub fn initHeadless(gpa: std.mem.Allocator) Error!Renderer {
-    const device = c.SDL_CreateGPUDevice(shaders.formats, false, null) orelse return error.GpuDevice;
+pub fn initHeadless(gpa: std.mem.Allocator, opts: Options) Error!Renderer {
+    const device = try createDevice(opts);
     errdefer c.SDL_DestroyGPUDevice(device);
     return create(gpa, device, null, c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+}
+
+fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
+    const props = c.SDL_CreateProperties();
+    if (props == 0) return error.GpuDevice;
+    defer c.SDL_DestroyProperties(props);
+    const set = [_]struct { [*:0]const u8, bool }{
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, opts.gpu == .low_power },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_SPIRV != 0 },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_MSL != 0 },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_DXIL != 0 },
+    };
+    for (set) |kv| if (!c.SDL_SetBooleanProperty(props, kv[0], kv[1])) return error.GpuDevice;
+    return c.SDL_CreateGPUDeviceWithProperties(props) orelse error.GpuDevice;
 }
 
 fn create(gpa: std.mem.Allocator, device: *c.SDL_GPUDevice, window: ?*c.SDL_Window, format: c.SDL_GPUTextureFormat) Error!Renderer {
@@ -782,7 +811,7 @@ test "per-side border colors render distinct edge colors" {
     const gpa = std.testing.allocator;
     var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
     defer plat.deinit();
-    var r = initHeadless(gpa) catch return error.SkipZigTest;
+    var r = initHeadless(gpa, .{}) catch return error.SkipZigTest;
     defer r.deinit();
     var sc: Scene = .{};
     defer sc.deinit(gpa);
