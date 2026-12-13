@@ -32,6 +32,9 @@ pub const CachedStyle = struct {
     node: layout.NodeId,
     /// The last full pass that styled the box: the next drops the boxes it no longer has.
     seen: u32 = 0,
+    /// The last pass that synced the box in place: a frame of motion that restyles a subtree
+    /// leaves the boxes in it alone afterwards.
+    synced: u32 = 0,
 };
 
 /// `replaced`: the box was styled again from scratch, so its parent links its new node.
@@ -70,6 +73,7 @@ pub fn syncRetained(
     const key = if (key_override != .none) key_override else el.key;
     const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
     if (slot.gid != gid) return .rebuild;
+    slot.synced = self.visit_gen;
     el.gid = gid;
     el.order = self.next_order;
     self.next_order += 1;
@@ -127,6 +131,12 @@ pub fn syncRetained(
         el.lines = null;
         return .ok;
     }
+    return if (try syncChildren(self, el, env, child_inh_hash, layout_dirty) == .rebuild) .rebuild else .ok;
+}
+
+/// Syncs `el`'s children in place against `inh_hash`, its inherited values. `.replaced` when
+/// some were styled afresh, whose new nodes it has linked.
+pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash: u64, layout_dirty: *bool) Error!SyncResult {
     var raw = el.first;
     var i: u32 = 0;
     var replaced = false;
@@ -168,6 +178,7 @@ pub fn syncRetained(
         }
         try self.tree.setChildren(el.node, ids.items);
         layout_dirty.* = true;
+        return .replaced;
     }
     return .ok;
 }

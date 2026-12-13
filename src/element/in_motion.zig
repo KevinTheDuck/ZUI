@@ -19,6 +19,7 @@ const setGutter = scrolling.setGutter;
 const touchScrollers = scrolling.touchScrollers;
 const transformAt = paint_tree.transformAt;
 const unionBounds = paint_tree.unionBounds;
+const syncChildren = @import("styling.zig").syncChildren;
 const Env = Frame.Env;
 const Error = Frame.Error;
 
@@ -88,8 +89,9 @@ pub fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
         // Boxes of the retained tree, which is the view arenas' and mutable.
         const el: *Element = @constCast(el_const);
         const slot = self.cached_styles.getPtr(el) orelse return undoMoveOnly(self);
+        // Styled already this frame, with an ancestor whose inherited values moved.
+        if (slot.synced == self.visit_gen) continue;
         const shown = try motion(self, el, el.gid, slot.computed, site.index, env, site.root_font_size);
-        if (shown.computed.inheritedHash() != site.inh and el.first != null) return undoMoveOnly(self);
         // Children that show now were never styled.
         if (site.hidden and shown.computed.display != .none and el.first != null) return undoMoveOnly(self);
         el.computed = shown.computed;
@@ -104,12 +106,30 @@ pub fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
                 sc.computed = shown.computed;
             };
         }
+        // Its children inherit what moved: they are styled again in place, numbered as the
+        // last pass numbered them. Children arranged for presence, or styled afresh (whose
+        // numbers may run into the boxes after), take a fuller pass.
+        const inh = shown.computed.inheritedHash();
+        if (inh != site.inh and el.first != null and shown.computed.display != .none) {
+            if (el.shown != null) return undoMoveOnly(self);
+            self.next_order = firstChildOrder(el) orelse continue;
+            if (try syncChildren(self, el, env, inh, &layout_dirty) != .ok) return undoMoveOnly(self);
+        }
     }
     // A box done leaving goes, which changes the tree.
     if (self.presence.leaving > 0 and self.presence.anyDone(presenceHooks(self))) return undoMoveOnly(self);
     try touchScrollers(self);
     if (layout_dirty) try runLayoutPasses(self, root);
     return true;
+}
+
+fn firstChildOrder(el: *const Element) ?u32 {
+    var c = el.first;
+    while (c) |e| : (c = e.next) {
+        const kid = if (e.kind == .view) e.resolved orelse continue else e;
+        return kid.order;
+    }
+    return null;
 }
 
 pub fn presenceHooks(self: *Frame) Presence.Hooks {

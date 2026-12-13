@@ -1567,7 +1567,7 @@ const Busy = struct {
     }
 };
 
-test "frames where only motion changed style only the boxes in motion, unless children inherit it" {
+test "frames where only motion changed style only the boxes in motion, and the children that inherit it" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();
     const v = try app.view(Busy, .{});
@@ -1590,12 +1590,15 @@ test "frames where only motion changed style only the boxes in motion, unless ch
     try testing.expectEqual(element.Frame.Pass.motion, h.window.frame.pass);
     try testing.expectApproxEqAbs(@as(f32, 0.5), Busy.boxOf(&h, &Busy.fade).computed.opacity, 0.01);
 
-    // Color is: its text follows it, through a pass over the children.
+    // Color is: its text follows it, styled again with it in the same frame of motion.
     v.get(app).?.inked.set(app, true);
     try h.settle();
     const retained = h.window.frame.passes.get(.retained);
+    const full = h.window.frame.passes.get(.full);
     try h.advance(50);
-    try testing.expectEqual(retained + 1, h.window.frame.passes.get(.retained));
+    try testing.expectEqual(element.Frame.Pass.motion, h.window.frame.pass);
+    try testing.expectEqual(retained, h.window.frame.passes.get(.retained));
+    try testing.expectEqual(full, h.window.frame.passes.get(.full));
     const label = Busy.boxOf(&h, &Busy.ink).first.?;
     try testing.expectEqualStrings("label", label.text);
     try testing.expectApproxEqAbs(@as(f32, 0.5), label.computed.color.r, 0.02);
@@ -1648,12 +1651,23 @@ test "the text cache's budget is the app's to set" {
 const Cell = struct {
     props: struct { n: *reactive.Signal(u32) },
 
-    const base: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .width = .px(90), .height = .px(60), .padding = .all(.px(2)), .hover = &.{ .color = .hex("#ff0000"), .font_size = .px(14) } };
+    const base: style.Style = .{
+        .display = .flex,
+        .flex_wrap = .wrap,
+        .width = .px(90),
+        .height = .px(60),
+        .padding = .all(.px(2)),
+        .hover = &.{ .color = .hex("#ff0000"), .font_size = .px(14) },
+        .transition = &.{.{ .props = .{ .color = true }, .ms = 120, .ease = .{ .easing = .linear } }},
+    };
     const pane: style.Style = .{ .width = .px(30), .height = .px(20), .hover = &.{ .overflow_y = .scroll } };
     const wide: style.Style = .{ .width = .px(130) };
     const big: style.Style = .{ .font_size = .px(20) };
     const gone: style.Style = .{ .display = .none };
-    const line: style.Style = .{ .hover = &.{ .padding = .all(.px(4)), .font_size = .px(18) } };
+    const line: style.Style = .{
+        .hover = &.{ .padding = .all(.px(4)), .font_size = .px(18) },
+        .transition = &.{.{ .props = .{ .padding = true }, .ms = 80 }},
+    };
 
     pub fn render(self: *Cell, cx: *RenderCx) *Element {
         const n = self.props.n.get(cx);
@@ -1684,14 +1698,14 @@ const Board = struct {
     fn print(el: *const Element, out: *std.Io.Writer) !void {
         const c = el.computed;
         const b = el.bounds;
-        try out.print("{t} {s} {d} {d} {d}x{d} {d} {d} {d} {t} {t}\n", .{ el.kind, if (el.kind == .text) el.text else "", b.x, b.y, b.w, b.h, c.color.r, c.font_size, c.opacity, c.display, c.overflow_y });
+        try out.print("{d} {t} {s} {d} {d} {d}x{d} {d} {d} {d} {t} {t}\n", .{ el.order, el.kind, if (el.kind == .text) el.text else "", b.x, b.y, b.w, b.h, c.color.r, c.font_size, c.opacity, c.display, c.overflow_y });
         if (c.display == .none) return;
         var it = el.iterator();
         while (it.next()) |child| try print(child, out);
     }
 };
 
-test "retained passes style and lay out a tree as a full pass does, through random edits" {
+test "retained and motion passes style and lay out a tree as a full pass does, through random edits" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();
     const v = try app.view(Board, .{});
@@ -1707,10 +1721,14 @@ test "retained passes style and lay out a tree as a full pass does, through rand
     defer full.deinit();
     for (0..60) |_| {
         for (0..rand.intRangeAtMost(u8, 1, 3)) |_| {
-            if (rand.boolean()) {
-                v.get(app).?.ns[rand.uintLessThan(usize, 6)].set(app, rand.uintLessThan(u32, 16));
-                try h.settle();
-            } else try h.move(rand.float(f32) * 400, rand.float(f32) * 300);
+            switch (rand.uintLessThan(u8, 3)) {
+                0 => {
+                    v.get(app).?.ns[rand.uintLessThan(usize, 6)].set(app, rand.uintLessThan(u32, 16));
+                    try h.settle();
+                },
+                1 => try h.move(rand.float(f32) * 400, rand.float(f32) * 300),
+                else => try h.advance(rand.intRangeAtMost(i64, 5, 60)),
+            }
         }
         retained.clearRetainingCapacity();
         try Board.fingerprint(&h, &retained.writer);
@@ -1722,6 +1740,7 @@ test "retained passes style and lay out a tree as a full pass does, through rand
         try testing.expectEqualStrings(full.written(), retained.written());
     }
     try testing.expect(f.passes.get(.retained) > 20);
+    try testing.expect(f.passes.get(.motion) > 10);
 }
 
 const Drawer = struct {
