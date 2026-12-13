@@ -1,0 +1,214 @@
+//! Scroll containers and the viewport: their scroll states, the room their bars take and
+//! the layout passes that make it, and scrolling a box into view.
+
+const std = @import("std");
+const scene = @import("scene");
+const style = @import("style");
+const Element = @import("Element.zig");
+const paint_box = @import("paint.zig");
+const Scroll = @import("Scroll.zig");
+const Frame = @import("Frame.zig");
+
+const Error = Frame.Error;
+const no_parent = Frame.no_parent;
+
+pub const Kept = struct { scroll: Scroll = .{}, seen: u32 = 0 };
+
+pub const Scroller = struct {
+    el: *Element,
+    computed: *style.Computed,
+    /// The pass that last found it: one whose box went with a view that rendered again is
+    /// dropped without reading it.
+    seen: u32 = 0,
+};
+
+pub fn dropUnseenScrollers(self: *Frame) void {
+    var n: usize = 0;
+    for (self.scrollers.items) |sc| if (sc.seen == self.visit_gen) {
+        self.scrollers.items[n] = sc;
+        n += 1;
+    };
+    self.scrollers.shrinkRetainingCapacity(n);
+}
+
+pub fn touchScrollers(self: *Frame) error{OutOfMemory}!void {
+    for (self.scrollers.items) |sc| {
+        if (sc.el.scroll == null) {
+            const e = try self.scrolls.getOrPut(self.gpa, sc.el.gid);
+            if (!e.found_existing) e.value_ptr.* = .{};
+            e.value_ptr.seen = self.visit_gen;
+        }
+    }
+}
+
+pub fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
+    try self.tree.compute(root.node, viewportClient(self));
+    // Room was kept for the bars that showed last frame; when the content now needs others,
+    // lay out again with those, as Chromium does when a scrollbar appears.
+    var passes: u8 = 0;
+    while (passes < 3) : (passes += 1) {
+        const inner = updateBars(self);
+        const outer = updateViewport(self, root);
+        if (!inner and !outer) break;
+        if (outer) self.tree.markDirty(root.node);
+        try self.tree.compute(root.node, viewportClient(self));
+    }
+    self.layouts +%= 1;
+}
+
+/// The viewport's content area: the window beside its scrollbars.
+pub fn viewportClient(self: *const Frame) [2]f32 {
+    const size = self.viewport_scrollbar.size;
+    return .{
+        @max(0, self.viewport_size[0] - if (self.viewport.bars[1]) size else 0),
+        @max(0, self.viewport_size[1] - if (self.viewport.bars[0]) size else 0),
+    };
+}
+
+pub const default_viewport_scrollbar: style.Computed.Scrollbar = style.Computed.Scrollbar.chromium;
+
+/// The page's own bars: the theme's, else Chromium's. A root's `scrollbar` styles the bars
+/// inside it, as `.app ::-webkit-scrollbar` does, not the page's.
+pub fn resolveViewportScrollbar(theme: *const style.Theme, root_comp: *const style.Computed) style.Computed.Scrollbar {
+    if (theme.viewport_scrollbar) |sb| return style.Computed.resolveScrollbar(sb, root_comp.color, theme);
+    return default_viewport_scrollbar;
+}
+
+/// Which bars the viewport needs for the layout just made; whether that changed. An axis
+/// the root clips does not scroll, as the root's overflow passes to the viewport.
+pub fn updateViewport(self: *Frame, root: *const Element) bool {
+    const r = self.tree.rect(root.node);
+    const c = root.computed;
+    const size = self.viewport_scrollbar.size;
+    var want: [2]bool = .{ false, false };
+    // Each bar narrows the room for the other.
+    for (0..2) |_| {
+        const room: [2]f32 = .{
+            self.viewport_size[0] - if (want[1]) size else 0,
+            self.viewport_size[1] - if (want[0]) size else 0,
+        };
+        want = .{
+            c.overflow_x == .visible and r.w > room[0] + 0.5,
+            c.overflow_y == .visible and r.h > room[1] + 0.5,
+        };
+    }
+    if (want[0] == self.viewport.bars[0] and want[1] == self.viewport.bars[1]) return false;
+    self.viewport.bars = want;
+    return true;
+}
+
+/// Whether a point is on the viewport's scrollbars, which cover the page.
+pub fn onViewportBar(self: *const Frame, x: f32, y: f32) bool {
+    const client = viewportClient(self);
+    return (self.viewport.bars[1] and x >= client[0]) or (self.viewport.bars[0] and y >= client[1]);
+}
+
+/// The viewport's bounds, for its bars.
+pub fn viewportBounds(self: *const Frame) scene.Bounds {
+    return .{ .x = 0, .y = 0, .w = self.viewport_size[0], .h = self.viewport_size[1] };
+}
+
+/// Where `scrollIntoView` puts a box along each axis, as CSS's `scrollIntoView` and Blink's
+/// focus do: `center_if_needed` leaves a box that shows, brings a partly hidden one to the
+/// nearest edge and centers a hidden one; `nearest` moves it the least.
+pub const Align = enum { start, center, end, nearest, center_if_needed };
+
+/// Scrolls the containers around hit `i`, innermost first, then the page, until its border
+/// box shows as `how` says; smoothly with `kind`, else at once. Whether anything moved.
+pub fn scrollIntoView(self: *Frame, i: u32, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
+    var r = self.hits.items[i].bounds;
+    var moved = false;
+    var j = self.hits.items[i].parent;
+    while (j != no_parent) : (j = self.hits.items[j].parent) {
+        const h = self.hits.items[j];
+        if (!isScroller(h.el.computed)) continue;
+        const border = paint_box.borderWidths(h.el.computed, self.scale);
+        const s = scrollOf(self, h.el);
+        moved = reveal(s, &r, .{ h.bounds.x + border.left, h.bounds.y + border.top }, how, kind, now_ms) or moved;
+    }
+    return reveal(&self.viewport, &r, .{ 0, 0 }, how, kind, now_ms) or moved;
+}
+
+/// Scrolls `s`, whose client box starts at `at`, to show `r`, and moves `r` with its content.
+pub fn reveal(s: *Scroll, r: *scene.Bounds, at: [2]f32, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
+    var dest = s.offset;
+    for ([_]u1{ 0, 1 }) |axis| {
+        if (s.max[axis] <= 0) continue;
+        const lo = if (axis == 0) r.x else r.y;
+        const len = if (axis == 0) r.w else r.h;
+        const start = at[axis];
+        const end = start + s.client[axis];
+        const to_start = lo - start;
+        const to_end = lo + len - end;
+        const to_center = lo + len / 2 - (start + end) / 2;
+        const nearest: f32 = if (to_start < 0 and to_end < 0)
+            (if (len > s.client[axis]) to_end else to_start)
+        else if (to_start > 0 and to_end > 0)
+            (if (len > s.client[axis]) to_start else to_end)
+        else
+            0;
+        const d: f32 = switch (how) {
+            .start => to_start,
+            .end => to_end,
+            .center => to_center,
+            .nearest => nearest,
+            .center_if_needed => if (to_start >= 0 and to_end <= 0)
+                0
+            else if (lo + len <= start or lo >= end)
+                to_center
+            else
+                nearest,
+        };
+        dest[axis] = std.math.clamp(s.offset[axis] + d, 0, s.max[axis]);
+        const shift = dest[axis] - s.offset[axis];
+        if (axis == 0) r.x -= shift else r.y -= shift;
+    }
+    if (dest[0] == s.offset[0] and dest[1] == s.offset[1]) return false;
+    if (kind) |k| s.animateTo(dest, k, now_ms) else s.to(dest[0], dest[1]);
+    return true;
+}
+
+/// The scroll state of a scroll container laid out this frame.
+pub fn scrollOf(self: *Frame, el: *const Element) *Scroll {
+    if (el.scroll) |s| return s;
+    return &self.scrolls.getPtr(el.gid).?.scroll;
+}
+
+pub fn isScroller(c: *const style.Computed) bool {
+    return c.display != .none and (c.overflow_x.scrolls() or c.overflow_y.scrolls());
+}
+
+/// Which bars each container needs for the layout just made; whether any changed.
+pub fn updateBars(self: *Frame) bool {
+    var changed = false;
+    for (self.scrollers.items) |sc| {
+        const el = sc.el;
+        const s = scrollOf(self, el);
+        const c = sc.computed;
+        const r = self.tree.rect(el.node);
+        const content = self.tree.contentSize(el.node);
+        const client: [2]f32 = .{
+            r.w - c.border.left - c.border.right - c.gutter[0],
+            r.h - c.border.top - c.border.bottom - c.gutter[1],
+        };
+        var want: [2]bool = undefined;
+        for (0..2) |i| {
+            const o = if (i == 0) c.overflow_x else c.overflow_y;
+            // Half a pixel of slack, as layout rounds.
+            want[i] = o == .scroll or (o == .auto and content[i] > client[i] + 0.5);
+        }
+        if (want[0] != s.bars[0] or want[1] != s.bars[1]) {
+            s.bars = want;
+            setGutter(c, s);
+            self.tree.markDirty(el.node);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+/// The vertical bar takes room on the right, the horizontal one at the bottom.
+pub fn setGutter(c: *style.Computed, s: *const Scroll) void {
+    const size = c.scrollbar.size;
+    c.gutter = .{ if (s.bars[1]) size else 0, if (s.bars[0]) size else 0 };
+}

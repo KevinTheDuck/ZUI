@@ -1,0 +1,365 @@
+//! Styles the element tree into the layout tree. Each box's computed style is cached by box,
+//! and shared by every box styled from the same classes, own style, states and inherited
+//! values. A full pass styles every box; a retained pass styles again only the boxes whose
+//! states or inherited values changed and the views that rendered again.
+
+const std = @import("std");
+const style = @import("style");
+const layout = @import("layout");
+const Element = @import("Element.zig");
+const Presence = @import("Presence.zig");
+const Frame = @import("Frame.zig");
+const in_motion = @import("in_motion.zig");
+const scrolling = @import("scrolling.zig");
+const text_boxes = @import("text_boxes.zig");
+
+const TextMeasure = text_boxes.TextMeasure;
+const isScroller = scrolling.isScroller;
+const motion = in_motion.motion;
+const presenceHooks = in_motion.presenceHooks;
+const resolveViewportScrollbar = scrolling.resolveViewportScrollbar;
+const scrollOf = scrolling.scrollOf;
+const setGutter = scrolling.setGutter;
+const Env = Frame.Env;
+const Error = Frame.Error;
+
+pub const CachedStyle = struct {
+    computed: *style.Computed,
+    states: style.Style.States,
+    gid: u64,
+    parent_inh_hash: u64,
+    own_inh_hash: u64,
+    root_font_size: f32,
+    node: layout.NodeId,
+    measure: ?layout.Measure = null,
+    /// The last full pass that styled the box: the next drops the boxes it no longer has.
+    seen: u32 = 0,
+};
+
+/// `replaced`: the box was styled again from scratch, so its parent links its new node.
+pub const SyncResult = enum { ok, replaced, rebuild };
+
+pub fn statesOf(el: *const Element, env: *const Env) style.Style.States {
+    var s: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
+    if (env.states) |st| {
+        const got = st.f(st.ctx, el);
+        s.hover = got.hover;
+        s.active = got.active;
+        s.focus_visible = got.focus_visible;
+    }
+    return s;
+}
+
+/// Forgets the boxes the full pass just made did not style: their views rendered again or
+/// went, and their memory may be another box's now. Their computed styles stay, shared.
+pub fn dropUnseenStyles(self: *Frame) void {
+    var it = self.cached_styles.iterator();
+    while (it.next()) |kv| if (kv.value_ptr.seen != self.visit_gen) self.cached_styles.removeByPtr(kv.key_ptr);
+}
+
+pub fn syncRetained(
+    self: *Frame,
+    el: *Element,
+    parent: ?*const Element,
+    index: u32,
+    env: *const Env,
+    key_override: Element.Key,
+    parent_inh_hash: u64,
+    layout_dirty: *bool,
+) Error!SyncResult {
+    if (!el.styled) return .rebuild;
+    const slot = self.cached_styles.getPtr(el) orelse return .rebuild;
+    const key = if (key_override != .none) key_override else el.key;
+    const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
+    if (slot.gid != gid) return .rebuild;
+    el.gid = gid;
+    el.order = self.next_order;
+    self.next_order += 1;
+    const states = statesOf(el, env);
+    var child_inh_hash = slot.own_inh_hash;
+    if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
+        const rfs: f32 = if (parent == null) 16 else self.root_font_size;
+        const new_comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
+        // Its children appear or go, or it starts or stops scrolling them: style it afresh.
+        if ((new_comp.display == .none) != (slot.computed.display == .none) or isScroller(new_comp) != isScroller(slot.computed)) {
+            const p = parent orelse return .rebuild;
+            self.next_order -= 1;
+            _ = try styleTree(self, el, p, index, env, key_override, parent_inh_hash);
+            return .replaced;
+        }
+        if (parent == null) {
+            if (new_comp.font_size != self.root_font_size) return .rebuild;
+            const prev_sb_size = self.viewport_scrollbar.size;
+            self.viewport_scrollbar = resolveViewportScrollbar(env.theme, new_comp);
+            if (self.viewport_scrollbar.size != prev_sb_size) {
+                self.tree.markDirty(slot.node);
+                layout_dirty.* = true;
+            }
+        }
+        // A scroll container's style is its own: its gutter changes with its bars.
+        if (isScroller(new_comp)) new_comp.gutter = slot.computed.gutter;
+        if (!slot.computed.layoutEqual(new_comp)) {
+            self.tree.markDirty(slot.node);
+            layout_dirty.* = true;
+        }
+        slot.computed = new_comp;
+        slot.states = states;
+        slot.parent_inh_hash = parent_inh_hash;
+        slot.own_inh_hash = new_comp.inheritedHash();
+        slot.root_font_size = rfs;
+        child_inh_hash = slot.own_inh_hash;
+    }
+    const shown = try motion(self, el, gid, slot.computed, index, env, if (parent == null) 16 else self.root_font_size);
+    el.computed = shown.computed;
+    el.node = slot.node;
+    self.tree.setStyle(slot.node, shown.computed);
+    if (shown.relayout) {
+        self.tree.markDirty(slot.node);
+        layout_dirty.* = true;
+    }
+    if (shown.computed != slot.computed) child_inh_hash = shown.computed.inheritedHash();
+    if (isScroller(shown.computed)) {
+        setGutter(shown.computed, scrollOf(self, el));
+        for (self.scrollers.items) |*sc| if (sc.el == el) {
+            sc.computed = shown.computed;
+            sc.seen = self.visit_gen;
+        };
+    }
+    if (el.computed.display == .none) {
+        el.lines = null;
+        return .ok;
+    }
+    var raw = el.first;
+    var i: u32 = 0;
+    var replaced = false;
+    while (raw) |c| : (raw = c.next) {
+        if (c.kind == .view) {
+            const r = if (env.views) |v| try v.f(v.ctx, c.view) else null;
+            // A view that rendered again may reuse its old root's memory: unstyled, it is new.
+            if (r != c.resolved or (r != null and !r.?.styled)) {
+                if (!try restyleView(self, el, c, r, i, env, child_inh_hash)) return .rebuild;
+                replaced = true;
+                i += 1;
+                continue;
+            }
+            const rr = r orelse continue;
+            const view_was = self.view_now;
+            self.view_now = c.view;
+            defer self.view_now = view_was;
+            switch (try syncRetained(self, rr, el, i, env, c.key, child_inh_hash, layout_dirty)) {
+                .ok => {},
+                .replaced => replaced = true,
+                .rebuild => return .rebuild,
+            }
+            i += 1;
+        } else {
+            switch (try syncRetained(self, c, el, i, env, .none, child_inh_hash, layout_dirty)) {
+                .ok => {},
+                .replaced => replaced = true,
+                .rebuild => return .rebuild,
+            }
+            i += 1;
+        }
+    }
+    if (replaced) {
+        var ids: std.ArrayList(layout.NodeId) = .empty;
+        raw = el.first;
+        while (raw) |c| : (raw = c.next) {
+            const kid = if (c.kind == .view) c.resolved orelse continue else c;
+            try ids.append(env.arena, kid.node);
+        }
+        try self.tree.setChildren(el.node, ids.items);
+        layout_dirty.* = true;
+    }
+    return .ok;
+}
+
+/// Styles a view that rendered again in place of its old tree, leaving the rest as it is.
+/// False when only a full pass will do: the view's box appears, goes or changes key, which
+/// presence may have to play out, or its parent's children are arranged for presence.
+pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, index: u32, env: *const Env, inh_hash: u64) Error!bool {
+    const old = c.resolved orelse return false;
+    const new = r orelse return false;
+    // The old root's memory may be the new root's, so its key is read from what was styled.
+    const was = self.cached_styles.get(old) orelse return false;
+    const new_key = if (c.key != .none) c.key else new.key;
+    if (was.gid != Element.idOf(parent.gid, new_key, index)) return false;
+    if (parent.shown != null or self.presence.parents.contains(parent.gid)) return false;
+    c.resolved = new;
+    const view_was = self.view_now;
+    defer self.view_now = view_was;
+    self.view_now = c.view;
+    _ = try styleTree(self, new, parent, index, env, c.key, inh_hash);
+    return true;
+}
+
+/// The computed style of `el`, shared with every box whose style comes from the same: its
+/// classes and own style (by value, as they are made again each render), states, inherited
+/// values and root font size. A scroll container gets its own, as its gutter is set in it.
+pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, states: style.Style.States, env: *const Env, rfs: f32, parent_inh_hash: u64) Error!*style.Computed {
+    var h: style.deep_hash.Hasher = .init(parent_inh_hash);
+    style.deep_hash.deep(&h, states);
+    style.deep_hash.deep(&h, rfs);
+    h.word(@as(u64, @intFromBool(parent == null)) | @as(u64, @intFromBool(el.kind == .icon)) << 1);
+    if (el.kind == .icon) style.deep_hash.deep(&h, el.icon_size);
+    h.word(el.class.len);
+    for (el.class) |cl| {
+        const got = try self.class_hashes.getOrPut(self.gpa, cl);
+        if (!got.found_existing) got.value_ptr.* = style.deep_hash.of128(cl.*);
+        h.word(@truncate(got.value_ptr.*));
+        h.word(@truncate(got.value_ptr.* >> 64));
+    }
+    style.deep_hash.deep(&h, el.style);
+    const key = h.final128();
+    if (self.shared_styles.get(key)) |c| return c;
+
+    const style_alloc = self.style_arena.allocator();
+    const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+    const comp = try style_alloc.create(style.Computed);
+    comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+        .theme = env.theme,
+        .arena = style_alloc,
+        .viewport = env.viewport,
+        .root_font_size = rfs,
+    });
+    self.style_allocs += 1;
+    if (el.kind == .icon) {
+        if (comp.width.auto) comp.width = .{ .px = el.icon_size };
+        if (comp.height.auto) comp.height = .{ .px = el.icon_size };
+    }
+    if (!isScroller(comp)) try self.shared_styles.put(self.gpa, key, comp);
+    return comp;
+}
+
+/// Whether boxes styled again since the last full pass left enough behind (their old layout
+/// nodes and cached styles) that the next pass should be a full one, which starts afresh.
+pub fn outgrown(self: *const Frame) bool {
+    const limit = 2 * self.full_nodes + 256;
+    return self.tree.nodeCount() > limit or self.cached_styles.count() > limit;
+}
+
+pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env, key_override: Element.Key, parent_inh_hash: u64) Error!layout.NodeId {
+    const key = if (key_override != .none) key_override else el.key;
+    const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
+    el.gid = gid;
+    el.order = self.next_order;
+    self.next_order += 1;
+    const states = statesOf(el, env);
+
+    const style_alloc = self.style_arena.allocator();
+    const rfs: f32 = if (parent == null) 16 else self.root_font_size;
+    var comp: *style.Computed = undefined;
+    var own_inh_hash: u64 = 0;
+    var measure: ?layout.Measure = null;
+
+    // A box not styled yet may sit in an old one's memory: its slot is not its own.
+    const cached = if (el.styled) self.cached_styles.getPtr(el) else null;
+    if (cached) |slot| {
+        slot.seen = self.visit_gen;
+        if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs) {
+            comp = slot.computed;
+            own_inh_hash = slot.own_inh_hash;
+            measure = slot.measure;
+        } else {
+            comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
+            own_inh_hash = comp.inheritedHash();
+            measure = slot.measure;
+            slot.computed = comp;
+            slot.states = states;
+            slot.gid = gid;
+            slot.parent_inh_hash = parent_inh_hash;
+            slot.own_inh_hash = own_inh_hash;
+            slot.root_font_size = rfs;
+        }
+    } else {
+        comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
+        own_inh_hash = comp.inheritedHash();
+        if (el.kind == .text) {
+            const m = try style_alloc.create(TextMeasure);
+            self.style_allocs += 1;
+            m.* = .{ .el = el, .env_box = self.env_box.? };
+            measure = m.of();
+        }
+        try self.cached_styles.put(self.gpa, el, .{
+            .computed = comp,
+            .states = states,
+            .gid = gid,
+            .parent_inh_hash = parent_inh_hash,
+            .own_inh_hash = own_inh_hash,
+            .root_font_size = rfs,
+            .node = 0,
+            .measure = measure,
+            .seen = self.visit_gen,
+        });
+    }
+
+    if (parent == null) {
+        self.root_font_size = comp.font_size;
+        self.viewport_scrollbar = resolveViewportScrollbar(env.theme, comp);
+    }
+
+    const target = comp;
+    comp = (try motion(self, el, gid, target, index, env, rfs)).computed;
+    if (comp != target) own_inh_hash = comp.inheritedHash();
+    el.computed = comp;
+    el.styled = true;
+    el.lines = null;
+    el.shown = null;
+    if (comp.display == .none) {
+        el.node = try self.tree.add(comp, null);
+        if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
+        return el.node;
+    }
+    if (isScroller(comp)) {
+        if (el.scroll == null) {
+            const e = try self.scrolls.getOrPut(self.gpa, el.gid);
+            if (!e.found_existing) e.value_ptr.* = .{};
+            e.value_ptr.seen = self.visit_gen;
+        }
+        setGutter(comp, scrollOf(self, el));
+        try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp, .seen = self.visit_gen });
+    }
+    el.node = try self.tree.add(comp, measure);
+    if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
+
+    // The children, views resolved (none inside a leaving box, whose views may be gone).
+    var list: std.ArrayList(Presence.Child) = .empty;
+    var raw = el.first;
+    var i: u32 = 0;
+    while (raw) |c| : (raw = c.next) {
+        if (c.kind == .view) {
+            c.resolved = if (self.in_leaver) null else if (env.views) |v| try v.f(v.ctx, c.view) else null;
+            const r = c.resolved orelse continue;
+            const k = if (c.key != .none) c.key else r.key;
+            try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = c.view, .gid = Element.idOf(gid, k, i) });
+        } else {
+            try list.append(env.arena, .{ .el = c, .index = i, .view = self.view_now, .gid = Element.idOf(gid, c.key, i) });
+        }
+        i += 1;
+    }
+    const kids = if (self.in_leaver) list.items else try self.presence.arrange(self.gpa, env.arena, el, list.items, presenceHooks(self), env.now_ms, self.visit_gen);
+    if (kids.ptr != list.items.ptr or kids.len != list.items.len) {
+        // Kept by frames that style only what moves, until the next full pass.
+        const alloc = self.style_arena.allocator();
+        const shown = try alloc.alloc(*Element, kids.len);
+        for (kids, shown) |k, *s| s.* = k.el;
+        const list_of = try alloc.create([]const *Element);
+        list_of.* = shown;
+        el.shown = list_of;
+        self.style_allocs += 1;
+    }
+    const ids = try env.arena.alloc(layout.NodeId, kids.len);
+    for (kids, ids) |k, *id| {
+        const view_was = self.view_now;
+        const leaver_was = self.in_leaver;
+        defer {
+            self.view_now = view_was;
+            self.in_leaver = leaver_was;
+        }
+        self.view_now = k.view;
+        if (k.leaving) self.in_leaver = true;
+        id.* = try styleTree(self, k.el, el, k.index, env, k.key, own_inh_hash);
+    }
+    try self.tree.setChildren(el.node, ids);
+    return el.node;
+}

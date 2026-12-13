@@ -21,6 +21,12 @@ test {
     _ = @import("Animations.zig");
     _ = @import("Transitions.zig");
     _ = @import("Presence.zig");
+    _ = @import("styling.zig");
+    _ = @import("in_motion.zig");
+    _ = @import("scrolling.zig");
+    _ = @import("text_boxes.zig");
+    _ = @import("svg_outlines.zig");
+    _ = @import("paint_tree.zig");
     _ = Element;
     _ = Frame;
     _ = Scroll;
