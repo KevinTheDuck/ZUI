@@ -52,11 +52,6 @@ active_window: ?*Window = null,
 frame_requested: bool = true,
 /// Incremented whenever any view is created, marked dirty, re-rendered, or released.
 views_version: u64 = 0,
-/// The window's size in logical pixels, for views that change with it beyond what `@media`
-/// rules do.
-size: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
-/// Whether the window is maximized, for a title bar that draws its own restore button.
-maximized: reactive.Signal(bool) = .init(false),
 globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
 watchers: core.SlotMap(Owned) = .empty,
 
@@ -541,12 +536,16 @@ pub const RenderCx = struct {
         return ui.viewElement(cx, key, @backingInt(v.id));
     }
 
+    /// The size in logical pixels of the window rendering, for views that change with it
+    /// beyond what `@media` rules do.
     pub fn windowSize(cx: *RenderCx) [2]f32 {
-        return if (cx.app.active_window) |w| w.size_signal.get(cx) else cx.app.size.get(cx);
+        return if (cx.app.active_window) |w| w.size_signal.get(cx) else .{ 0, 0 };
     }
 
+    /// Whether the window rendering is maximized, for a title bar that draws its own
+    /// restore button.
     pub fn isMaximized(cx: *RenderCx) bool {
-        return if (cx.app.active_window) |w| w.maximized.get(cx) else cx.app.maximized.get(cx);
+        return if (cx.app.active_window) |w| w.maximized.get(cx) else false;
     }
 };
 

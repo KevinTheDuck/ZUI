@@ -49,7 +49,6 @@ clock: ?*const fn () u64 = null,
 pub const Error = Frame.Error;
 
 pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
-    app.size.set(app, size);
     return .{
         .app = app,
         .root = root.id,
@@ -116,12 +115,10 @@ pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
     self.scale = scale;
     self.dirty = true;
     self.size_signal.set(self.app, size);
-    self.app.size.set(self.app, size);
 }
 
 pub fn setMaximized(self: *Window, maximized: bool) void {
     self.maximized.set(self.app, maximized);
-    self.app.maximized.set(self.app, maximized);
 }
 
 /// Handles one event; the result's cursor is for the platform to show.
