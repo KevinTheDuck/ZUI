@@ -1592,6 +1592,43 @@ test "frames where only motion changed style only the boxes in motion, unless ch
     try testing.expectApproxEqAbs(@as(f32, 0.5), label.computed.color.r, 0.02);
 }
 
+const Peek = struct {
+    const item: style.Style = .{ .height = .px(20), .flex_shrink = 0 };
+    const list: style.Style = .{ .height = .px(30), .display = .flex, .flex_direction = .column, .hover = &.{ .overflow_y = .scroll } };
+
+    pub fn render(_: *Peek, cx: *RenderCx) *Element {
+        const l = ui.div(cx, .{ .class = &.{&list} });
+        for (0..5) |_| _ = l.child(ui.div(cx, .{ .class = &.{&item} }).child("row"));
+        return ui.div(cx, .{}).children(.{ "top", l, "bottom" });
+    }
+};
+
+test "a box that starts scrolling on hover is styled again alone, as a full pass would" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Peek, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    const f = &h.window.frame;
+    const full = f.passes.get(.full);
+    try h.move(10, 40);
+    try testing.expectEqual(full, f.passes.get(.full));
+    try testing.expectEqual(@as(u64, 0), f.gave_way);
+    try testing.expectEqual(@as(usize, 1), f.scrollers.items.len);
+
+    const retained = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(retained);
+    f.tree_valid = false;
+    h.window.dirty = true;
+    try h.settle();
+    try testing.expectEqual(full + 1, f.passes.get(.full));
+    const fresh = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(fresh);
+    try testing.expectEqualStrings(fresh, retained);
+    try testing.expectEqual(@as(usize, 1), f.scrollers.items.len);
+}
+
 const Ring = struct {
     done: reactive.Signal(f32) = .init(0),
 

@@ -61,6 +61,8 @@ moving_layout: bool = false,
 /// How the last frame was styled, from least work to most, and how many frames took each.
 pass: Pass = .full,
 passes: std.EnumArray(Pass, u64) = .initFill(0),
+/// Retained passes that found a change only a full pass handles, and gave way to one.
+gave_way: u64 = 0,
 /// Device pixels per logical pixel at the last layout.
 scale: f32 = 1,
 /// The document's scroll: the viewport scrolls when the root is larger than the window, as a
@@ -221,7 +223,8 @@ pub fn deinit(self: *Frame) void {
     self.tree.deinit();
 }
 
-const SyncResult = enum { ok, rebuild };
+/// `replaced`: the box was styled again from scratch, so its parent links its new node.
+const SyncResult = enum { ok, replaced, rebuild };
 
 fn statesOf(el: *const Element, env: *const Env) style.Style.States {
     var s: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
@@ -276,8 +279,13 @@ fn syncRetained(
     if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
         const rfs: f32 = if (parent == null) 16 else self.root_font_size;
         const new_comp = try self.computeShared(el, parent, states, env, rfs, parent_inh_hash);
-        if ((new_comp.display == .none) != (slot.computed.display == .none)) return .rebuild;
-        if (isScroller(new_comp) != isScroller(slot.computed)) return .rebuild;
+        // Its children appear or go, or it starts or stops scrolling them: style it afresh.
+        if ((new_comp.display == .none) != (slot.computed.display == .none) or isScroller(new_comp) != isScroller(slot.computed)) {
+            const p = parent orelse return .rebuild;
+            self.next_order -= 1;
+            _ = try self.styleTree(el, p, index, env, key_override, parent_inh_hash);
+            return .replaced;
+        }
         if (parent == null) {
             if (new_comp.font_size != self.root_font_size) return .rebuild;
             const prev_sb_size = self.viewport_scrollbar.size;
@@ -334,10 +342,21 @@ fn syncRetained(
                 continue;
             }
             const rr = r orelse continue;
-            if (try self.syncRetained(rr, el, i, env, c.key, child_inh_hash, layout_dirty) == .rebuild) return .rebuild;
+            const view_was = self.view_now;
+            self.view_now = c.view;
+            defer self.view_now = view_was;
+            switch (try self.syncRetained(rr, el, i, env, c.key, child_inh_hash, layout_dirty)) {
+                .ok => {},
+                .replaced => replaced = true,
+                .rebuild => return .rebuild,
+            }
             i += 1;
         } else {
-            if (try self.syncRetained(c, el, i, env, .none, child_inh_hash, layout_dirty) == .rebuild) return .rebuild;
+            switch (try self.syncRetained(c, el, i, env, .none, child_inh_hash, layout_dirty)) {
+                .ok => {},
+                .replaced => replaced = true,
+                .rebuild => return .rebuild,
+            }
             i += 1;
         }
     }
@@ -365,8 +384,6 @@ fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, index:
     const new_key = if (c.key != .none) c.key else new.key;
     if (was.gid != Element.idOf(parent.gid, new_key, index)) return false;
     if (parent.shown != null or self.presence.parents.contains(parent.gid)) return false;
-    if (self.tree.nodeCount() > 2 * self.full_nodes + 256) return false;
-    if (self.cached_styles.count() > 2 * self.full_nodes + 256) return false;
     c.resolved = new;
     const view_was = self.view_now;
     defer self.view_now = view_was;
@@ -509,6 +526,13 @@ fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
     return true;
 }
 
+/// Whether boxes styled again since the last full pass left enough behind (their old layout
+/// nodes and cached styles) that the next pass should be a full one, which starts afresh.
+fn outgrown(self: *const Frame) bool {
+    const limit = 2 * self.full_nodes + 256;
+    return self.tree.nodeCount() > limit or self.cached_styles.count() > limit;
+}
+
 fn presenceHooks(self: *Frame) Presence.Hooks {
     return .{ .ctx = self, .hold = holdView, .busy = stillMoving };
 }
@@ -620,9 +644,10 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     } else if (unchanged and try self.moveOnly(root, env)) {
         did_layout = true;
         self.pass = .motion;
-    } else if (can_retain and !leaving) {
+    } else if (can_retain and !leaving and !self.outgrown()) {
         var layout_dirty = false;
         self.beginMotion();
+        self.view_now = env.root_view;
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
             self.pruneMotion();
             self.dropUnseenScrollers();
@@ -630,7 +655,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             if (layout_dirty) try self.runLayoutPasses(root);
             did_layout = true;
             self.pass = .retained;
-        }
+        } else self.gave_way += 1;
     }
     if (!did_layout) {
         self.pass = .full;
