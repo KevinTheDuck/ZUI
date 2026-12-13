@@ -22,6 +22,10 @@ const Entry = struct {
     factor: [Animated.count]f32 = @splat(1),
     running: std.EnumSet(Prop) = .empty,
     seen: u32,
+    /// The style `to` was taken from, and the `epoch` it was from: while nothing runs, the
+    /// same style again changes nothing.
+    target: ?*const Computed = null,
+    epoch: u64 = 0,
 };
 
 entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
@@ -29,6 +33,9 @@ entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
 running: u32 = 0,
 /// Elements with a transition that ran to its end since the frame last told them.
 ended: std.ArrayList(u64) = .empty,
+/// Changes when computed styles' memory may hold other styles, so one is not known by its
+/// address across the change.
+epoch: u64 = 0,
 
 pub fn deinit(self: *Transitions, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
@@ -60,15 +67,21 @@ pub fn show(
         if (self.entries.fetchRemove(gid)) |kv| return .{ .computed = target, .relayout = layoutRunning(kv.value.running) };
         return .{ .computed = target };
     }
-    const after = Animated.of(target);
     const got = try self.entries.getOrPut(gpa, gid);
     const e = got.value_ptr;
+    if (got.found_existing and e.running.count() == 0 and e.target == target and e.epoch == self.epoch) {
+        e.seen = gen;
+        return .{ .computed = target };
+    }
+    const after = Animated.of(target);
     if (!got.found_existing) {
         // No before-change style: the first style an element has does not transition.
-        e.* = .{ .to = after, .from = after, .rev = after, .seen = gen };
+        e.* = .{ .to = after, .from = after, .rev = after, .seen = gen, .target = target, .epoch = self.epoch };
         return .{ .computed = target };
     }
     e.seen = gen;
+    e.target = target;
+    e.epoch = self.epoch;
     const was_layout = layoutRunning(e.running);
 
     var now = e.to;

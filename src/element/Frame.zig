@@ -637,6 +637,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.tree_valid = false;
     self.class_hashes.clearRetainingCapacity();
     self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
+    self.transitions.epoch = self.animations.epoch;
 
     const same_viewport = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1];
     const can_retain = was_valid and self.last_root == root and root.styled and same_viewport and self.last_scale == env.scale and self.style_allocs < 4096;
@@ -671,6 +672,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             _ = self.style_arena.reset(.retain_capacity);
             self.style_resets +%= 1;
             self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
+            self.transitions.epoch = self.animations.epoch;
             self.cached_styles.clearRetainingCapacity();
             self.shared_styles.clearRetainingCapacity();
             self.held.clearRetainingCapacity();
