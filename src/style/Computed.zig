@@ -171,6 +171,11 @@ pub const Transform = struct {
     }
 };
 
+/// `t` with its lengths resolved against the font size `em` and the context.
+pub fn resolveTransform(t: v.Transform, em: f32, cx: Context) Transform {
+    return .{ .x = length(t.x, em, cx), .y = length(t.y, em, cx), .sx = t.sx, .sy = t.sy, .deg = t.deg };
+}
+
 pub const Sizing = union(enum) { len: Length, fr: f32, auto, min_content, max_content };
 
 pub const Track = union(enum) {
@@ -297,7 +302,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.outline_offset, s.outline.offset);
     if (s.outline.color) |col| c.outline_color = resolveColor(col, c.color, cx.theme);
     set(&c.opacity, s.opacity);
-    if (s.transform) |t| c.transform = .{ .x = length(t.x, em, cx), .y = length(t.y, em, cx), .sx = t.sx, .sy = t.sy, .deg = t.deg };
+    if (s.transform) |t| c.transform = resolveTransform(t, em, cx);
     set(&c.backdrop_blur, s.backdrop_blur);
     // Kept as long as the computed style, which may outlive the style it came from.
     if (s.transition) |t| c.transitions = try deep_copy.copy(cx.arena, t);

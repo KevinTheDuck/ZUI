@@ -132,6 +132,13 @@ pub fn movesTransform(self: *const Transitions, gid: u64, now_ms: i64) bool {
     return e.running.contains(.transform) and !e.timing[@backingInt(Prop.transform)].done(now_ms);
 }
 
+/// Where element `gid`'s running transform transition starts and ends, if one runs.
+pub fn transformEnds(self: *const Transitions, gid: u64, now_ms: i64) ?[2]Computed.Transform {
+    if (!self.movesTransform(gid, now_ms)) return null;
+    const e = self.entries.getPtr(gid).?;
+    return .{ e.from.transform, e.to.transform };
+}
+
 /// Starts a new pass over the elements; `show` counts the running ones again.
 pub fn begin(self: *Transitions) void {
     self.running = 0;

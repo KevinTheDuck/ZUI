@@ -420,18 +420,49 @@ fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Computed, i
 }
 
 /// Whether a box in motion shows after this paint: painted, and within the window and its
-/// ancestors' clips, with room around it for what its transform moves.
-fn motionShows(self: *const Frame, viewport: [2]f32) bool {
+/// ancestors' clips. A box whose transform moves may move into view from anywhere, so only
+/// its ancestors' clips can hide it; others are where their transform puts them now, with
+/// room for strokes and shadows.
+fn motionShows(self: *const Frame, viewport: [2]f32, now_ms: i64) bool {
+    const window: scene.Bounds = .{ .x = 0, .y = 0, .w = viewport[0], .h = viewport[1] };
     for (self.moving.items) |el| {
         if (el.hit >= self.hits.items.len or self.hits.items[el.hit].el != el) continue;
-        const b = el.bounds;
-        const pad = @max(b.w, b.h) * 0.5 + 16;
-        var r: scene.Bounds = .{ .x = b.x - pad, .y = b.y - pad, .w = b.w + 2 * pad, .h = b.h + 2 * pad };
-        r = intersect(r, .{ .x = 0, .y = 0, .w = viewport[0], .h = viewport[1] });
-        if (self.hits.items[el.hit].clip) |cl| r = intersect(r, cl);
+        const hit = self.hits.items[el.hit];
+        const room = if (hit.clip) |cl| intersect(window, cl) else window;
+        if (room.w <= 0 or room.h <= 0) continue;
+        const to_window = hit.inverse.invert() orelse continue;
+        var b = to_window.mapBounds(hit.bounds);
+        if (self.animations.movesTransform(el.gid, now_ms) or self.transitions.movesTransform(el.gid, now_ms))
+            b = unionBounds(b, self.transformReach(el, to_window, hit.bounds, viewport, now_ms));
+        const pad = 16;
+        const r = intersect(.{ .x = b.x - pad, .y = b.y - pad, .w = b.w + 2 * pad, .h = b.h + 2 * pad }, room);
         if (r.w > 0 and r.h > 0) return true;
     }
     return false;
+}
+
+/// Where `el`'s moving transform can put its box, in window coordinates: the box under each
+/// keyframe's transform and its transition's ends, and where no transform puts it. Between
+/// them a box moves and scales within their union; a turn reaches half its size further.
+fn transformReach(self: *const Frame, el: *const Element, to_window: scene.Transform, box: scene.Bounds, viewport: [2]f32, now_ms: i64) scene.Bounds {
+    const parent = to_window.mul(localTransformOf(el).invert() orelse return to_window.mapBounds(box));
+    var reach = parent.mapBounds(box);
+    var turns = el.computed.transform.deg != 0;
+    const cx: style.Computed.Context = .{ .theme = self.last_theme orelse return reach, .arena = undefined, .viewport = viewport, .root_font_size = self.root_font_size };
+    for (el.computed.animations) |a| for (a.keyframes) |k| if (k.style.transform) |t| {
+        const ct = style.Computed.resolveTransform(t, el.computed.font_size, cx);
+        if (ct.deg != 0) turns = true;
+        reach = unionBounds(reach, parent.mul(transformAt(ct, el.bounds)).mapBounds(box));
+    };
+    if (self.transitions.transformEnds(el.gid, now_ms)) |ends| for (ends) |ct| {
+        if (ct.deg != 0) turns = true;
+        reach = unionBounds(reach, parent.mul(transformAt(ct, el.bounds)).mapBounds(box));
+    };
+    if (turns) {
+        const r = @max(reach.w, reach.h) / 2;
+        reach = .{ .x = reach.x - r, .y = reach.y - r, .w = reach.w + 2 * r, .h = reach.h + 2 * r };
+    }
+    return reach;
 }
 
 fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
@@ -1089,7 +1120,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
     try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, self.viewportBounds(), .{}, env.scale);
     // Motion out of sight waits: time moves it all the same once it shows again.
-    if (!self.animating and self.motionShows(env.viewport)) self.animating = true;
+    if (!self.animating and self.motionShows(env.viewport, env.now_ms)) self.animating = true;
 }
 
 /// A box its stacking context paints out of tree order: positioned, or a context itself.
@@ -1242,11 +1273,15 @@ pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
 }
 
 fn localTransformOf(el: *const Element) scene.Transform {
-    const c = el.computed;
-    return (scene.Transform.translate(c.transform.x.of(el.bounds.w), c.transform.y.of(el.bounds.h))
-        .mul(.scale(c.transform.sx, c.transform.sy))
-        .mul(.rotate(std.math.degreesToRadians(c.transform.deg))))
-        .around(el.bounds.x + el.bounds.w / 2, el.bounds.y + el.bounds.h / 2);
+    return transformAt(el.computed.transform, el.bounds);
+}
+
+/// Transform `t` of a box at `b`, about its center.
+fn transformAt(t: style.Computed.Transform, b: scene.Bounds) scene.Transform {
+    return (scene.Transform.translate(t.x.of(b.w), t.y.of(b.h))
+        .mul(.scale(t.sx, t.sy))
+        .mul(.rotate(std.math.degreesToRadians(t.deg))))
+        .around(b.x + b.w / 2, b.y + b.h / 2);
 }
 
 fn unionBounds(a: scene.Bounds, b: scene.Bounds) scene.Bounds {

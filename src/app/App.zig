@@ -1308,6 +1308,34 @@ test "motion out of sight asks for no frames, and moves on with time when it sho
     try testing.expectEqual(@as(f32, 90), h2.window.frame.moving.items[0].computed.transform.deg);
 }
 
+const SlideIn = struct {
+    const enter = [_]style.Style.Keyframe{.{ .at = 1, .style = .{ .transform = .translate(.px(450), .zero) } }};
+    const drawer: style.Style = .{
+        .position = .absolute,
+        .inset = .{ .left = .px(-400), .top = .px(0) },
+        .width = .px(100),
+        .height = .px(40),
+        .animation = &.{.{ .keyframes = &enter, .ms = 1000, .ease = .{ .easing = .linear }, .fill = .forwards }},
+    };
+
+    pub fn render(_: *SlideIn, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .width = .px(100), .height = .px(100) } })
+            .child(ui.div(cx, .{ .class = &.{&drawer} }));
+    }
+};
+
+test "a box laid out out of sight keeps its frames while its transform brings it into view" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(SlideIn, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expect(h.window.needsFrame());
+    try h.advance(900);
+    try testing.expect(h.window.needsFrame());
+}
+
 const Ring = struct {
     done: reactive.Signal(f32) = .init(0),
 
