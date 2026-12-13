@@ -62,6 +62,8 @@ leave: ?*const style_mod.Style = null,
 presence: Presence = .sync,
 handlers: ?*const Handlers = null,
 
+/// Whether a parent holds it: an element shows in one place.
+attached: bool = false,
 first: ?*Element = null,
 last: ?*Element = null,
 next: ?*Element = null,
@@ -162,6 +164,9 @@ pub fn child(self: *Element, item: anytype) *Element {
     std.debug.assert(c != self);
     // Elements other than `ui.none` come from the frame arena and are mutable.
     const m: *Element = @constCast(c);
+    // Added again, it would be cut from its first parent with the siblings after it.
+    if (std.debug.runtime_safety and m.attached) @panic("an element was added to a second parent: build one element for each place it shows");
+    m.attached = true;
     m.next = null;
     if (self.last) |l| l.next = m else self.first = m;
     self.last = m;
