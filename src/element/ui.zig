@@ -1,8 +1,19 @@
-//! Element builders: `ui.div(cx, .{ .class = &.{&cls.btn} }).child(ui.text(cx, .{}, "Save"))`.
+//! Element builders: `ui.div(cx, .{ .class = &.{&cls.btn} }).child("Save")`.
 //! Elements go to the frame arena. Builders never fail: when the arena is out of memory they
 //! return `none`, and the frame reports it once the tree is built.
+//!
+//! What the tree points to and how long it must live:
+//! - `.style` and strings (text, `ui.fmt`) are copied: build them anywhere.
+//! - `.class` and `.leave` styles are not: make them `const`s at file scope, or fields of
+//!   something that outlives the view. Debug builds stop with a message when one is on
+//!   `render`'s stack.
+//! - Handlers' arguments are copied; the pointer they are bound to (`cx.on(self, ...)`) must
+//!   outlive the view, as a view's own `self` does.
+//! - Icons, SVG documents and `.scroll` positions are not copied: keep them in consts or in
+//!   the view.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 const style = @import("style");
 const scene = @import("scene");
@@ -14,6 +25,9 @@ const Scroll = @import("Scroll.zig");
 pub const Build = struct {
     arena: std.mem.Allocator,
     failed: bool = false,
+    /// In debug builds, a frame address above `render`'s: memory between it and a builder's
+    /// own frame is `render`'s stack, gone once it returns.
+    stack_top: usize = 0,
 };
 
 pub const Options = struct {
@@ -53,35 +67,6 @@ const none_element: Element = .{ .kind = .none };
 pub const none: *const Element = &none_element;
 
 /// The `Build` of a context: a `*Build`, or anything with a `build: *Build` field.
-/// A handler that calls `f(ptr, event, args...)`, the arguments copied into the frame arena:
-/// `.on_click = ui.bind(cx, self, Rail.select, .{i})` for
-/// `fn select(self: *Rail, e: *MouseEvent, i: usize) void`.
-pub fn bind(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) events.Handler(BoundEvent(f)) {
-    const E = BoundEvent(f);
-    const Bound = struct {
-        ptr: @TypeOf(ptr),
-        args: @TypeOf(args),
-
-        fn call(ctx: *anyopaque, e: *E) void {
-            const self: *const @This() = @ptrCast(@alignCast(ctx));
-            @call(.auto, f, .{ self.ptr, e } ++ self.args);
-        }
-
-        fn ignore(_: *anyopaque, _: *E) void {}
-    };
-    const b = buildOf(cx);
-    const bound = b.arena.create(Bound) catch {
-        b.failed = true;
-        return .{ .ctx = undefined, .f = Bound.ignore };
-    };
-    bound.* = .{ .ptr = ptr, .args = args };
-    return .{ .ctx = bound, .f = Bound.call };
-}
-
-fn BoundEvent(comptime f: anytype) type {
-    return @typeInfo(@typeInfo(@TypeOf(f)).@"fn".param_types[1].?).pointer.child;
-}
-
 fn buildOf(cx: anytype) *Build {
     return if (@TypeOf(cx) == *Build) cx else cx.build;
 }
@@ -100,6 +85,10 @@ fn hasHandlers(opts: Options) bool {
 
 fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style, opts: Options) *Element {
     const b = buildOf(cx);
+    if (builtin.mode == .debug and b.stack_top != 0) {
+        for (opts.class) |cl| if (onRenderStack(b, cl)) stackPanic("a class", cl);
+        if (opts.leave) |l| if (onRenderStack(b, l)) stackPanic("a `.leave` style", l);
+    }
     const e = b.arena.create(Element) catch {
         b.failed = true;
         return @constCast(none);
@@ -171,8 +160,60 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         .leave = opts.leave,
         .presence = opts.presence,
         .handlers = handlers,
+        .build = b,
     };
     return e;
+}
+
+/// Whether `ptr` is on the stack of the `render` that `b` builds for. Its own frame is below
+/// every frame of `render`, as it is never inlined.
+noinline fn onRenderStack(b: *const Build, ptr: *const anyopaque) bool {
+    const at = @intFromPtr(ptr);
+    return at > @frameAddress() and at < b.stack_top;
+}
+
+fn stackPanic(comptime what: []const u8, s: *const style.Style) noreturn {
+    std.debug.panic(what ++ " ({s}) is on `render`'s stack, and the tree outlives it: make it a `const` at file scope, or give its fields in `.style`, which is copied", .{s.name orelse "unnamed"});
+}
+
+/// Classes for `.class`, some of them only when a condition holds, as Vue's `:class` object:
+/// `ui.classes(cx, .{ &cls.tab, .{ open, &cls.tab_open }, .{ i == active, &cls.tab_on } })`.
+/// Entries are a class, an optional class, or a `.{ condition, class }` pair; order is kept.
+pub fn classes(cx: anytype, list: anytype) []const *const style.Style {
+    var buf: [list.len]*const style.Style = undefined;
+    var n: usize = 0;
+    inline for (list) |item| {
+        const T = @TypeOf(item);
+        switch (@typeInfo(T)) {
+            .@"struct" => if (item[0]) {
+                buf[n] = item[1];
+                n += 1;
+            },
+            .optional => if (item) |cl| {
+                buf[n] = cl;
+                n += 1;
+            },
+            .pointer => {
+                buf[n] = item;
+                n += 1;
+            },
+            else => @compileError("ui.classes takes classes, optional classes and .{ condition, class } pairs, not " ++ @typeName(T)),
+        }
+    }
+    const b = buildOf(cx);
+    return b.arena.dupe(*const style.Style, buf[0..n]) catch {
+        b.failed = true;
+        return &.{};
+    };
+}
+
+/// A string formatted into the view's arena, for a text child: `.child(ui.fmt(cx, "{d} items", .{n}))`.
+pub fn fmt(cx: anytype, comptime f: []const u8, args: anytype) []const u8 {
+    const b = buildOf(cx);
+    return std.fmt.allocPrint(b.arena, f, args) catch {
+        b.failed = true;
+        return "";
+    };
 }
 
 fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
@@ -221,7 +262,8 @@ fn makeText(cx: anytype, opts: Options, s: []const u8) *Element {
     return e;
 }
 
-/// A box of text. Non-empty strings are copied into the frame arena.
+/// A box of text with options; plain text is a string child: `.child("Save")`. Non-empty
+/// strings are copied into the frame arena.
 pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
     const copy = if (s.len > 0) blk: {
         const b = buildOf(cx);
@@ -250,10 +292,10 @@ pub fn viewElement(cx: anytype, key: Element.Key, id: u64) *Element {
     return e;
 }
 
-/// A box of formatted text, formatted into the frame arena.
-pub fn textf(cx: anytype, opts: Options, comptime fmt: []const u8, args: anytype) *Element {
+/// A box of formatted text with options, formatted into the frame arena.
+pub fn textf(cx: anytype, opts: Options, comptime f: []const u8, args: anytype) *Element {
     const b = buildOf(cx);
-    const s = std.fmt.allocPrint(b.arena, fmt, args) catch {
+    const s = std.fmt.allocPrint(b.arena, f, args) catch {
         b.failed = true;
         return @constCast(none);
     };
@@ -276,23 +318,6 @@ test "builders nest, skip none and survive a full arena" {
     const dead = div(&f, .{}).child(div(&f, .{}));
     try std.testing.expectEqual(Element.Kind.none, dead.kind);
     try std.testing.expect(f.failed);
-}
-
-test "bound handlers carry their arguments" {
-    const State = struct {
-        got: usize = 0,
-        fn pick(s: *@This(), _: *events.MouseEvent, i: usize, j: usize) void {
-            s.got = i * 10 + j;
-        }
-    };
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var b: Build = .{ .arena = arena.allocator() };
-    var state: State = .{};
-    const h = bind(&b, &state, State.pick, .{ @as(usize, 4), @as(usize, 2) });
-    var e: events.MouseEvent = .{ .x = 0, .y = 0 };
-    h.call(&e);
-    try std.testing.expectEqual(@as(usize, 42), state.got);
 }
 
 test "all builders survive OOM at element or secondary allocations without touching none" {
@@ -388,4 +413,57 @@ test "an element's own style is copied with what it points to, so it may be buil
     hover.opacity = 1;
     try std.testing.expect(el.style.?.background.?[0].solid.color.eql8(.hex("#123456")));
     try std.testing.expectEqual(@as(?f32, 0.5), el.style.?.hover.?.opacity);
+}
+
+test "strings are text children; ui.fmt formats one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var b: Build = .{ .arena = arena.allocator() };
+    var buf: [8]u8 = undefined;
+    const runtime = std.fmt.bufPrint(&buf, "n={d}", .{3}) catch unreachable;
+    const maybe: ?[]const u8 = null;
+    const root = row(&b, .{}).children(.{ "Save", fmt(&b, "{d} items", .{12}), runtime, maybe });
+    @memset(&buf, 'x');
+    var it = root.iterator();
+    try std.testing.expectEqualStrings("Save", it.next().?.text);
+    try std.testing.expectEqualStrings("12 items", it.next().?.text);
+    // Copied: the buffer it came from changed since.
+    try std.testing.expectEqualStrings("n=3", it.next().?.text);
+    try std.testing.expectEqual(null, it.next());
+}
+
+test "ui.classes keeps the classes whose conditions hold, in order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var b: Build = .{ .arena = arena.allocator() };
+    const tab: style.Style = .{ .name = "tab" };
+    const open: style.Style = .{ .name = "open" };
+    const on: style.Style = .{ .name = "on" };
+    const extra: ?*const style.Style = null;
+    var is_open = true;
+    _ = &is_open;
+    const list = classes(&b, .{ &tab, .{ is_open, &open }, .{ !is_open, &on }, extra, &on });
+    try std.testing.expectEqual(@as(usize, 3), list.len);
+    try std.testing.expectEqualStrings("tab", list[0].name.?);
+    try std.testing.expectEqualStrings("open", list[1].name.?);
+    try std.testing.expectEqualStrings("on", list[2].name.?);
+}
+
+const file_class: style.Style = .{ .name = "file" };
+
+noinline fn localClassOnStack(b: *const Build) bool {
+    var local: style.Style = .{ .name = "local" };
+    _ = &local;
+    return onRenderStack(b, &local);
+}
+
+test "debug builds tell classes on render's stack from ones that outlive it" {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const b: Build = .{ .arena = arena.allocator(), .stack_top = @frameAddress() };
+    try std.testing.expect(localClassOnStack(&b));
+    try std.testing.expect(!onRenderStack(&b, &file_class));
+    const heap = try arena.allocator().create(style.Style);
+    try std.testing.expect(!onRenderStack(&b, heap));
 }

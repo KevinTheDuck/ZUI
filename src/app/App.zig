@@ -13,6 +13,7 @@
 //! `app.watch(&signal, ctx, f)` calls `f` with the old and new value after each change.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 const anim = @import("anim");
 const reactive = @import("reactive");
@@ -727,7 +728,7 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
             node.memory = fresh;
         } else _ = node.memory.arena.reset(.retain_capacity);
         node.mount_gen +%= 1;
-        var b: ui.Build = .{ .arena = node.memory.arena.allocator() };
+        var b: ui.Build = .{ .arena = node.memory.arena.allocator(), .stack_top = if (builtin.mode == .debug) @frameAddress() else 0 };
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id };
         const prev = app.graph.begin(node.node);
         const root = node.render(node.ptr, &cx);

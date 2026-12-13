@@ -214,7 +214,7 @@ pub const Paint = union(enum) {
         return .{ .solid = .{ .token = t } };
     }
 
-    pub fn solidColor(c: Color) Paint {
+    pub fn of(c: Color) Paint {
         return .{ .solid = .of(c) };
     }
 };

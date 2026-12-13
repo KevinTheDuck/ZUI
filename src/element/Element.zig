@@ -8,6 +8,7 @@ const scene = @import("scene");
 const text_mod = @import("text");
 const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
+const ui = @import("ui.zig");
 
 const Element = @This();
 
@@ -61,6 +62,8 @@ leave: ?*const style_mod.Style = null,
 /// How the element's children enter while others leave.
 presence: Presence = .sync,
 handlers: ?*const Handlers = null,
+/// What built it, while its view renders: string children become text elements there.
+build: ?*ui.Build = null,
 
 /// Whether a parent holds it: an element shows in one place.
 attached: bool = false,
@@ -142,24 +145,38 @@ pub const Key = enum(u64) {
     }
 };
 
-fn asElement(item: anytype) ?*const Element {
+fn asElement(self: *Element, item: anytype) ?*const Element {
     const T = @TypeOf(item);
     if (T == @TypeOf(null)) return null;
+    if (comptime isString(T)) return ui.text(self.build orelse return null, .{}, item);
     return switch (@typeInfo(T)) {
         .pointer => item,
-        .optional => |info| if (item) |v| switch (@typeInfo(info.child)) {
-            .pointer => v,
-            else => @compileError("unsupported child type: " ++ @typeName(T)),
-        } else null,
+        .optional => |info| if (item) |v| self.asElement(@as(info.child, v)) else null,
         else => @compileError("unsupported child type: " ++ @typeName(T)),
     };
 }
 
-/// Appends `item` (`*Element`, `?*const Element`, or `null`) and returns this
-/// element, so trees nest like markup. Appending `null` or `ui.none` does nothing.
+fn isString(comptime T: type) bool {
+    const p = switch (@typeInfo(T)) {
+        .pointer => |p| p,
+        else => return false,
+    };
+    return switch (p.size) {
+        .slice => p.child == u8,
+        .one => switch (@typeInfo(p.child)) {
+            .array => |a| a.child == u8,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+/// Appends `item` (`*Element`, a string, which becomes a text child, an optional of either,
+/// or `null`) and returns this element, so trees nest like markup. Appending `null` or
+/// `ui.none` does nothing.
 pub fn child(self: *Element, item: anytype) *Element {
     if (self.kind == .none) return self;
-    const c = asElement(item) orelse return self;
+    const c = self.asElement(item) orelse return self;
     if (c.kind == .none) return self;
     std.debug.assert(c != self);
     // Elements other than `ui.none` come from the frame arena and are mutable.
@@ -230,5 +247,6 @@ pub const Iterator = struct {
 };
 
 test "Element stays compact with Computed and Handlers stored out of line" {
-    try std.testing.expect(@sizeOf(Element) <= 200);
+    // 200 bytes, and its `build` for string children.
+    try std.testing.expect(@sizeOf(Element) <= 208);
 }
