@@ -16,6 +16,10 @@ const Graph = @This();
 
 gpa: std.mem.Allocator,
 nodes: core.SlotMap(Node) = .empty,
+/// Each "reader read value" edge, in its reader's `deps` and in its value's list of readers.
+edges: std.ArrayList(Edge) = .empty,
+/// Edges free for reuse, linked through `next`.
+free_edges: u32 = no_edge,
 /// The reader whose reads are being recorded.
 current: Id = .none,
 pending_head: Id = .none,
@@ -33,15 +37,35 @@ const Recompute = *const fn (ctx: *anyopaque, graph: *Graph) bool;
 const Node = struct {
     kind: Kind,
     state: State,
-    deps: std.ArrayList(Id) = .empty,
-    subs: std.ArrayList(Id) = .empty,
+    /// The edges of what it read, in order.
+    deps: std.ArrayList(u32) = .empty,
+    /// The first and last edge of its readers, so dropping one costs the same with many.
+    subs_head: u32 = no_edge,
+    subs_tail: u32 = no_edge,
+    /// The reader and run that last read it, so a value read again in a run adds no edge.
+    read_by: Id = .none,
+    read_run: u32 = 0,
+    /// Times it began recording reads.
+    runs: u32 = 0,
     ctx: ?*anyopaque = null,
     recompute: ?Recompute = null,
     run: ?Run = null,
     queued: bool = false,
     visiting: bool = false,
+    prev: Id = .none,
     next: Id = .none,
 };
+
+const Edge = struct {
+    /// `.none` once the value is removed; the reader drops the edge when it runs again.
+    dep: Id,
+    sub: Id,
+    /// Neighbours in the value's list of readers.
+    prev: u32 = no_edge,
+    next: u32 = no_edge,
+};
+
+const no_edge = std.math.maxInt(u32);
 
 pub fn init(gpa: std.mem.Allocator) Graph {
     return .{ .gpa = gpa };
@@ -49,11 +73,9 @@ pub fn init(gpa: std.mem.Allocator) Graph {
 
 pub fn deinit(g: *Graph) void {
     // Removed nodes keep empty lists, so every slot can be freed.
-    for (g.nodes.slots.items) |*slot| {
-        slot.value.deps.deinit(g.gpa);
-        slot.value.subs.deinit(g.gpa);
-    }
+    for (g.nodes.slots.items) |*slot| slot.value.deps.deinit(g.gpa);
     g.nodes.deinit(g.gpa);
+    g.edges.deinit(g.gpa);
 }
 
 /// A reader that `run` is called for, from `flush`, once a value it read changed. It starts
@@ -79,24 +101,31 @@ pub fn effect(g: *Graph, comptime Ctx: type, ctx: *Ctx, comptime f: fn (*Ctx, *G
 /// Drops a node and its edges; its readers become dirty.
 pub fn remove(g: *Graph, id: Id) void {
     const n = g.nodes.get(id) orelse return;
-    for (n.deps.items) |dep| if (g.nodes.get(dep)) |d| removeId(&d.subs, id);
-    for (n.subs.items) |sub| {
-        if (g.nodes.get(sub)) |s| removeId(&s.deps, id);
-        g.mark(sub, .dirty);
+    for (n.deps.items) |e| g.dropEdge(e);
+    // Its readers keep their edges to it, marked gone, until they run again.
+    var e = n.subs_head;
+    while (e != no_edge) {
+        const edge = &g.edges.items[e];
+        e = edge.next;
+        edge.dep = .none;
+        edge.prev = no_edge;
+        edge.next = no_edge;
+        g.mark(edge.sub, .dirty);
     }
     if (n.queued) g.unlink(id);
     n.deps.deinit(g.gpa);
-    n.subs.deinit(g.gpa);
     n.deps = .empty;
-    n.subs = .empty;
+    n.subs_head = no_edge;
+    n.subs_tail = no_edge;
     _ = g.nodes.remove(id);
 }
 
 /// Starts recording `id`'s reads, replacing the edges it had; returns the reader to restore.
 pub fn begin(g: *Graph, id: Id) Id {
     if (g.nodes.get(id)) |n| {
-        for (n.deps.items) |dep| if (g.nodes.get(dep)) |d| removeId(&d.subs, id);
+        for (n.deps.items) |e| g.dropEdge(e);
         n.deps.clearRetainingCapacity();
+        n.runs +%= 1;
     }
     const prev = g.current;
     g.current = id;
@@ -144,21 +173,77 @@ fn create(g: *Graph, node: Node) Id {
 /// Records that the current reader read `dep`.
 fn read(g: *Graph, dep: Id) void {
     const reader = g.nodes.get(g.current) orelse return;
-    for (reader.deps.items) |d| if (d == dep) return;
     const d = g.nodes.get(dep) orelse return;
-    reader.deps.append(g.gpa, dep) catch {
+    // A reader in between (a derived value it pulled) may read it too; then it gets a second
+    // edge, which costs nothing but its memory.
+    if (d.read_by == g.current and d.read_run == reader.runs) return;
+    const e = g.newEdge(dep, g.current) catch {
         g.failed = true;
         return;
     };
-    d.subs.append(g.gpa, g.current) catch {
-        _ = reader.deps.pop();
+    reader.deps.append(g.gpa, e) catch {
+        g.freeEdge(e);
         g.failed = true;
+        return;
     };
+    const edge = &g.edges.items[e];
+    edge.prev = d.subs_tail;
+    if (d.subs_tail != no_edge) g.edges.items[d.subs_tail].next = e else d.subs_head = e;
+    d.subs_tail = e;
+    d.read_by = g.current;
+    d.read_run = reader.runs;
+}
+
+fn newEdge(g: *Graph, dep: Id, sub: Id) error{OutOfMemory}!u32 {
+    const e = if (g.free_edges != no_edge) blk: {
+        const e = g.free_edges;
+        g.free_edges = g.edges.items[e].next;
+        break :blk e;
+    } else blk: {
+        if (g.edges.items.len == no_edge) return error.OutOfMemory;
+        try g.edges.append(g.gpa, undefined);
+        break :blk @as(u32, @intCast(g.edges.items.len - 1));
+    };
+    g.edges.items[e] = .{ .dep = dep, .sub = sub };
+    return e;
+}
+
+fn freeEdge(g: *Graph, e: u32) void {
+    g.edges.items[e] = .{ .dep = .none, .sub = .none, .next = g.free_edges };
+    g.free_edges = e;
+}
+
+/// Takes edge `e` out of its value's list of readers and frees it.
+fn dropEdge(g: *Graph, e: u32) void {
+    const edge = g.edges.items[e];
+    if (g.nodes.get(edge.dep)) |d| {
+        if (edge.prev != no_edge) g.edges.items[edge.prev].next = edge.next else d.subs_head = edge.next;
+        if (edge.next != no_edge) g.edges.items[edge.next].prev = edge.prev else d.subs_tail = edge.prev;
+    }
+    g.freeEdge(e);
+}
+
+/// The readers of a node, first to last.
+const Readers = struct {
+    edges: []const Edge,
+    at: u32,
+
+    fn next(it: *Readers) ?Id {
+        if (it.at == no_edge) return null;
+        const e = it.edges[it.at];
+        it.at = e.next;
+        return e.sub;
+    }
+};
+
+fn readers(g: *const Graph, n: *const Node) Readers {
+    return .{ .edges = g.edges.items, .at = n.subs_head };
 }
 
 fn changed(g: *Graph, id: Id) void {
     const n = g.nodes.get(id) orelse return;
-    for (n.subs.items) |sub| g.mark(sub, .dirty);
+    var it = g.readers(n);
+    while (it.next()) |sub| g.mark(sub, .dirty);
 }
 
 fn mark(g: *Graph, id: Id, state: State) void {
@@ -166,7 +251,8 @@ fn mark(g: *Graph, id: Id, state: State) void {
     if (@backingInt(n.state) >= @backingInt(state)) return;
     if (n.state == .clean and n.kind == .observer) g.enqueue(id);
     n.state = state;
-    for (n.subs.items) |sub| g.mark(sub, .check);
+    var it = g.readers(n);
+    while (it.next()) |sub| g.mark(sub, .check);
 }
 
 /// Brings `id` up to date: recomputes the derived values it read, then itself if derived and
@@ -181,7 +267,7 @@ fn fresh(g: *Graph, id: Id) void {
     if (n.state == .check) {
         var i: usize = 0;
         while (i < n.deps.items.len) : (i += 1) {
-            g.fresh(n.deps.items[i]);
+            g.fresh(g.edges.items[n.deps.items[i]].dep);
             // Recomputing can create nodes, which moves them.
             n = g.nodes.get(id) orelse return;
             if (n.state == .dirty) break;
@@ -196,7 +282,8 @@ fn fresh(g: *Graph, id: Id) void {
     };
     if (!differs) return;
     const after = g.nodes.get(id) orelse return;
-    for (after.subs.items) |sub| {
+    var it = g.readers(after);
+    while (it.next()) |sub| {
         if (g.nodes.get(sub)) |s| {
             if (s.state == .clean and s.kind == .observer) g.enqueue(sub);
             s.state = .dirty;
@@ -208,6 +295,7 @@ fn enqueue(g: *Graph, id: Id) void {
     const n = g.nodes.get(id).?;
     if (n.queued) return;
     n.queued = true;
+    n.prev = g.pending_tail;
     n.next = .none;
     if (g.nodes.get(g.pending_tail)) |tail| tail.next = id else g.pending_head = id;
     g.pending_tail = id;
@@ -215,35 +303,19 @@ fn enqueue(g: *Graph, id: Id) void {
 
 fn pop(g: *Graph) ?Id {
     const id = g.pending_head;
-    const n = g.nodes.get(id) orelse return null;
-    g.pending_head = n.next;
-    if (g.pending_head == .none) g.pending_tail = .none;
-    n.queued = false;
-    n.next = .none;
+    if (g.nodes.get(id) == null) return null;
+    g.unlink(id);
     return id;
 }
 
 fn unlink(g: *Graph, id: Id) void {
-    var prev: Id = .none;
-    var at = g.pending_head;
-    while (g.nodes.get(at)) |n| : ({
-        prev = at;
-        at = n.next;
-    }) {
-        if (at != id) continue;
-        if (g.nodes.get(prev)) |p| p.next = n.next else g.pending_head = n.next;
-        if (g.pending_tail == id) g.pending_tail = prev;
-        n.queued = false;
-        n.next = .none;
-        return;
-    }
-}
-
-fn removeId(list: *std.ArrayList(Id), id: Id) void {
-    for (list.items, 0..) |x, i| if (x == id) {
-        _ = list.swapRemove(i);
-        return;
-    };
+    const n = g.nodes.get(id) orelse return;
+    if (!n.queued) return;
+    if (g.nodes.get(n.prev)) |p| p.next = n.next else g.pending_head = n.next;
+    if (g.nodes.get(n.next)) |x| x.prev = n.prev else g.pending_tail = n.prev;
+    n.queued = false;
+    n.prev = .none;
+    n.next = .none;
 }
 
 /// The graph of a context: a `*Graph`, a pointer with `graph: Graph` or `graph: *Graph`,
@@ -701,4 +773,45 @@ test "Signal update, mutate, and notify trigger observers cleanly" {
     s.count.notify(&cx);
     try g.flush();
     try testing.expectEqual(@as(u32, 3), s.hits);
+}
+
+test "many readers of one signal and many reads by one reader keep one edge each, reused" {
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    const Wide = struct {
+        signals: *[64]Signal(u32),
+        runs: u32 = 0,
+        fn read(w: *@This(), graph: *Graph) void {
+            w.runs += 1;
+            // Each signal read twice: the second adds nothing.
+            for (w.signals) |*s| _ = s.get(graph) + s.get(graph);
+        }
+    };
+    var signals: [64]Signal(u32) = @splat(.init(0));
+    var wides: [200]Wide = @splat(.{ .signals = undefined });
+    var ids: [200]Id = undefined;
+    for (&wides, &ids) |*w, *id| {
+        w.signals = &signals;
+        id.* = try g.effect(Wide, w, Wide.read);
+    }
+    try g.flush();
+    try testing.expectEqual(@as(usize, 64 * 200), g.edges.items.len);
+    for (0..3) |round| {
+        signals[round].set(&g, @intCast(round + 1));
+        try g.flush();
+    }
+    // Readers that ran again reuse the edges they dropped.
+    try testing.expectEqual(@as(usize, 64 * 200), g.edges.items.len);
+    for (wides) |w| try testing.expectEqual(@as(u32, 4), w.runs);
+
+    // Removing readers in the middle leaves the others in the lists.
+    for (ids[50..150]) |id| g.remove(id);
+    signals[10].set(&g, 9);
+    try g.flush();
+    for (wides[0..50]) |w| try testing.expectEqual(@as(u32, 5), w.runs);
+    for (wides[50..150]) |w| try testing.expectEqual(@as(u32, 4), w.runs);
+    for (wides[150..]) |w| try testing.expectEqual(@as(u32, 5), w.runs);
+    for (&signals) |*s| g.remove(s.node);
+    for (ids[0..50] ++ ids[150..]) |id| g.remove(id);
+    try testing.expectEqual(0, g.nodes.len);
 }
