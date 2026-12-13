@@ -75,6 +75,9 @@ pub fn build(b: *std.Build) void {
     });
     for (features, modules) |f, mod| zui.addImport(f.name, mod);
     zui.addImport("bundled_fonts", bundled_fonts);
+    // The public API as an app uses it: examples are kept out of the repository, so this is
+    // what catches a change that breaks them.
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "zui", .root_module = zui })).step);
 
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);

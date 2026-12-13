@@ -1645,6 +1645,85 @@ test "the text cache's budget is the app's to set" {
     try testing.expectEqual(@as(usize, 10), app.texts.idle_entries);
 }
 
+const Cell = struct {
+    props: struct { n: *reactive.Signal(u32) },
+
+    const base: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .width = .px(90), .height = .px(60), .padding = .all(.px(2)), .hover = &.{ .color = .hex("#ff0000"), .font_size = .px(14) } };
+    const pane: style.Style = .{ .width = .px(30), .height = .px(20), .hover = &.{ .overflow_y = .scroll } };
+    const wide: style.Style = .{ .width = .px(130) };
+    const big: style.Style = .{ .font_size = .px(20) };
+    const gone: style.Style = .{ .display = .none };
+    const line: style.Style = .{ .hover = &.{ .padding = .all(.px(4)), .font_size = .px(18) } };
+
+    pub fn render(self: *Cell, cx: *RenderCx) *Element {
+        const n = self.props.n.get(cx);
+        const root = ui.div(cx, .{ .class = ui.classes(cx, .{ &base, .{ n & 1 == 1, &wide }, .{ n & 2 == 2, &big } }) });
+        if (n & 4 == 4) _ = root.child(ui.div(cx, .{ .class = &.{&pane} }).child("pane text"));
+        for (0..n % 5) |i| _ = root.child(ui.div(cx, .{ .class = ui.classes(cx, .{ &line, .{ n & 8 == 8 and i == 0, &gone } }) }).child("ab cd ef"));
+        return root;
+    }
+};
+
+const Board = struct {
+    ns: [6]reactive.Signal(u32) = @splat(.init(0)),
+
+    const grid: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .color = .hex("#000000") };
+
+    pub fn render(self: *Board, cx: *RenderCx) *Element {
+        const root = ui.div(cx, .{ .class = &.{&grid} });
+        for (&self.ns, 0..) |*n, i| _ = root.child(cx.mount(.of(@as(u32, @intCast(i))), Cell, .{ .props = .{ .n = n } }));
+        return root;
+    }
+
+    /// Each box's kind, text, bounds and the computed values a pass could get wrong.
+    fn fingerprint(h: *Headless, out: *std.Io.Writer) !void {
+        const root = try h.window.app.rootOf(h.window.root) orelse return;
+        try print(root, out);
+    }
+
+    fn print(el: *const Element, out: *std.Io.Writer) !void {
+        const c = el.computed;
+        const b = el.bounds;
+        try out.print("{t} {s} {d} {d} {d}x{d} {d} {d} {d} {t} {t}\n", .{ el.kind, if (el.kind == .text) el.text else "", b.x, b.y, b.w, b.h, c.color.r, c.font_size, c.opacity, c.display, c.overflow_y });
+        if (c.display == .none) return;
+        var it = el.iterator();
+        while (it.next()) |child| try print(child, out);
+    }
+};
+
+test "retained passes style and lay out a tree as a full pass does, through random edits" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Board, .{});
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const f = &h.window.frame;
+    var prng: std.Random.DefaultPrng = .init(0x5eed);
+    const rand = prng.random();
+    var retained: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer retained.deinit();
+    var full: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer full.deinit();
+    for (0..60) |_| {
+        for (0..rand.intRangeAtMost(u8, 1, 3)) |_| {
+            if (rand.boolean()) {
+                v.get(app).?.ns[rand.uintLessThan(usize, 6)].set(app, rand.uintLessThan(u32, 16));
+                try h.settle();
+            } else try h.move(rand.float(f32) * 400, rand.float(f32) * 300);
+        }
+        retained.clearRetainingCapacity();
+        try Board.fingerprint(&h, &retained.writer);
+        f.tree_valid = false;
+        h.window.dirty = true;
+        try h.settle();
+        full.clearRetainingCapacity();
+        try Board.fingerprint(&h, &full.writer);
+        try testing.expectEqualStrings(full.written(), retained.written());
+    }
+    try testing.expect(f.passes.get(.retained) > 20);
+}
+
 const Rerender = struct {
     n: reactive.Signal(u32) = .init(0),
     const cell: style.Style = .{ .width = .px(10), .height = .px(10) };

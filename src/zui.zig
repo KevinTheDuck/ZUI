@@ -65,3 +65,90 @@ test {
     _ = input;
     _ = app;
 }
+
+const Todos = struct {
+    count: Signal(u32) = .init(3),
+    done: Signal(u32) = .init(0),
+
+    const row: Style = .{ .height = .px(20) };
+    const finished: Style = .{ .opacity = 0.5 };
+    const button: Style = .{ .width = .px(40), .height = .px(20) };
+    const fade = [_]Keyframe{.{ .at = 1, .style = .{ .opacity = 0 } }};
+    const leaving: Style = .{ .animation = &.{.{ .keyframes = &fade, .ms = 100 }} };
+
+    fn add(self: *Todos, cx: *EventCx) void {
+        self.count.set(cx, self.count.peek() + 1);
+    }
+
+    fn drop(self: *Todos, cx: *EventCx) void {
+        self.count.set(cx, self.count.peek() - 1);
+    }
+
+    fn finish(self: *Todos, cx: *EventCx, i: u32) void {
+        self.done.set(cx, self.done.peek() | @as(u32, 1) << @intCast(i));
+    }
+
+    pub fn render(self: *Todos, cx: *RenderCx) *Element {
+        const done = self.done.get(cx);
+        const list = ui.div(cx, .{});
+        for (0..self.count.get(cx)) |n| {
+            const i: u32 = @intCast(n);
+            _ = list.child(ui.div(cx, .{
+                .key = .of(i),
+                .class = ui.classes(cx, .{ &row, .{ done >> @intCast(i) & 1 == 1, &finished } }),
+                .leave = &leaving,
+                .on_click = cx.on(self, finish, .{i}),
+            }).child(ui.fmt(cx, "item {d}", .{i})));
+        }
+        return ui.div(cx, .{}).children(.{
+            ui.fmt(cx, "{d} done", .{@popCount(done)}),
+            list,
+            ui.div(cx, .{ .class = &.{&button}, .on_click = cx.on(self, add, .{}) }).child("add"),
+            ui.div(cx, .{ .class = &.{&button}, .on_click = cx.on(self, drop, .{}) }).child("drop"),
+        });
+    }
+
+    /// The `nth` painted box whose first class is `class`, in paint order, and how many there are.
+    fn find(h: *const app.Headless, class: *const Style, nth: usize) struct { el: ?*const Element, n: usize } {
+        var el: ?*const Element = null;
+        var n: usize = 0;
+        for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == class) {
+            if (n == nth) el = hit.el;
+            n += 1;
+        };
+        return .{ .el = el, .n = n };
+    }
+
+    fn clickOn(h: *app.Headless, class: *const Style, nth: usize) !void {
+        const b = find(h, class, nth).el.?.bounds;
+        try h.click(b.x + b.w / 2, b.y + b.h / 2);
+    }
+};
+
+test "an app through the public API: signals, handlers, conditional classes, keyed lists that leave" {
+    const testing = @import("std").testing;
+    const a = try App.create(testing.allocator, .{});
+    defer a.destroy();
+    const v = try a.view(Todos, .{});
+    var h: app.Headless = .init(a, v, .{ 300, 300 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(@as(usize, 3), Todos.find(&h, &Todos.row, 0).n);
+
+    try Todos.clickOn(&h, &Todos.row, 1);
+    const dump = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(dump);
+    try testing.expect(@import("std").mem.indexOf(u8, dump, "\"1 done\"") != null);
+    for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == &Todos.row) {
+        const finished = hit.el.key == Element.Key.of(@as(u32, 1));
+        try testing.expectEqual(@as(f32, if (finished) 0.5 else 1), hit.el.computed.opacity);
+    };
+
+    try Todos.clickOn(&h, &Todos.button, 0);
+    try testing.expectEqual(@as(usize, 4), Todos.find(&h, &Todos.row, 0).n);
+    // The dropped row stays while it fades out.
+    try Todos.clickOn(&h, &Todos.button, 1);
+    try testing.expectEqual(@as(usize, 4), Todos.find(&h, &Todos.row, 0).n);
+    try h.advance(150);
+    try testing.expectEqual(@as(usize, 3), Todos.find(&h, &Todos.row, 0).n);
+}
