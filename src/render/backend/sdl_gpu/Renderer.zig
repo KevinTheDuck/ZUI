@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("sdl3");
 const Color = @import("core").Color;
+const trace = @import("trace");
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
 const Window = @import("platform").Window;
@@ -239,7 +240,14 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     var target: ?*c.SDL_GPUTexture = null;
     var width: u32 = 0;
     var height: u32 = 0;
-    if (!c.SDL_WaitAndAcquireGPUSwapchainTexture(cmd, self.window, &target, &width, &height)) return error.Frame;
+    // Waits for the window's next image: the display's refresh, and the frame before last
+    // done on the GPU.
+    const za = trace.zone(@src(), "acquire");
+    const acquired = c.SDL_WaitAndAcquireGPUSwapchainTexture(cmd, self.window, &target, &width, &height);
+    za.end();
+    if (!acquired) return error.Frame;
+    const ze = trace.zone(@src(), "encode");
+    defer ze.end();
     const swapchain = target orelse {
         pending_cmd = null;
         _ = c.SDL_SubmitGPUCommandBuffer(cmd);
