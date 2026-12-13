@@ -13,7 +13,6 @@ const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
 const text_boxes = @import("text_boxes.zig");
 
-const TextMeasure = text_boxes.TextMeasure;
 const isScroller = scrolling.isScroller;
 const motion = in_motion.motion;
 const presenceHooks = in_motion.presenceHooks;
@@ -31,7 +30,6 @@ pub const CachedStyle = struct {
     own_inh_hash: u64,
     root_font_size: f32,
     node: layout.NodeId,
-    measure: ?layout.Measure = null,
     /// The last full pass that styled the box: the next drops the boxes it no longer has.
     seen: u32 = 0,
 };
@@ -246,11 +244,9 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     self.next_order += 1;
     const states = statesOf(el, env);
 
-    const style_alloc = self.style_arena.allocator();
     const rfs: f32 = if (parent == null) 16 else self.root_font_size;
     var comp: *style.Computed = undefined;
     var own_inh_hash: u64 = 0;
-    var measure: ?layout.Measure = null;
 
     // A box not styled yet may sit in an old one's memory: its slot is not its own.
     const cached = if (el.styled) self.cached_styles.getPtr(el) else null;
@@ -259,11 +255,9 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs) {
             comp = slot.computed;
             own_inh_hash = slot.own_inh_hash;
-            measure = slot.measure;
         } else {
             comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
             own_inh_hash = comp.inheritedHash();
-            measure = slot.measure;
             slot.computed = comp;
             slot.states = states;
             slot.gid = gid;
@@ -274,12 +268,6 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     } else {
         comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
         own_inh_hash = comp.inheritedHash();
-        if (el.kind == .text) {
-            const m = try style_alloc.create(TextMeasure);
-            self.style_allocs += 1;
-            m.* = .{ .el = el, .env_box = self.env_box.? };
-            measure = m.of();
-        }
         try self.cached_styles.put(self.gpa, el, .{
             .computed = comp,
             .states = states,
@@ -288,7 +276,6 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
             .own_inh_hash = own_inh_hash,
             .root_font_size = rfs,
             .node = 0,
-            .measure = measure,
             .seen = self.visit_gen,
         });
     }
@@ -319,7 +306,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         setGutter(comp, scrollOf(self, el));
         try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp, .seen = self.visit_gen });
     }
-    el.node = try self.tree.add(comp, measure);
+    el.node = try self.tree.add(comp, if (el.kind == .text) text_boxes.measureOf(el) else null);
     if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
 
     // The children, views resolved (none inside a leaving box, whose views may be gone).

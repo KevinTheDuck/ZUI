@@ -46,6 +46,8 @@ pub const MotionSite = struct {
     inh: u64,
 };
 
+/// What box `gid` shows: its target style with its running transitions, then its
+/// animations, laid over it.
 pub fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Computed, index: u32, env: *const Env, rfs: f32) Error!Transitions.Shown {
     const before = self.transitions.running + self.animations.running;
     const t = try self.transitions.show(self.gpa, env.arena, gid, target, index, env.theme, env.now_ms, self.visit_gen, env.reduced_motion);
@@ -165,14 +167,13 @@ pub fn transformReach(self: *const Frame, el: *const Element, to_window: scene.T
 
 pub fn holdView(ctx: *anyopaque, view: u64) ?Presence.Hold {
     const self: *Frame = @ptrCast(@alignCast(ctx));
-    const env = self.env_box.?.*.?;
-    const v = env.views orelse return null;
+    const v = self.env.?.views orelse return null;
     const hold = v.hold orelse return null;
     return hold(v.ctx, view);
 }
 
 pub fn stillMoving(ctx: *anyopaque, gid: u64, since_ms: i64) bool {
     const self: *Frame = @ptrCast(@alignCast(ctx));
-    const now = self.env_box.?.*.?.now_ms;
+    const now = self.env.?.now_ms;
     return self.animations.busy(gid, now, since_ms) or self.transitions.busy(gid, now);
 }

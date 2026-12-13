@@ -18,6 +18,8 @@ gpa: std.mem.Allocator,
 nodes: std.MultiArrayList(Node) = .empty,
 children: std.ArrayList(NodeId) = .empty,
 scratch: std.heap.ArenaAllocator,
+/// What `compute` was given for the measures, while it runs.
+cx: ?*const anyopaque = null,
 
 pub const NodeId = u32;
 pub const no_node: NodeId = std.math.maxInt(NodeId);
@@ -42,12 +44,13 @@ pub const Avail = union(enum) {
     }
 };
 
-/// Sizes a leaf's content box: `known` axes are imposed, the others fit `avail`.
+/// Sizes a leaf's content box: `known` axes are imposed, the others fit `avail`. `ctx` is
+/// the leaf's own; `cx` is the one `compute` was given, for what every leaf shares.
 pub const Measure = struct {
     ctx: *anyopaque,
-    f: *const fn (ctx: *anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32,
+    f: *const fn (ctx: *anyopaque, cx: ?*const anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32,
     /// The first baseline from the content box's top, at a content width.
-    baseline: ?*const fn (ctx: *anyopaque, width: f32) Error!?f32 = null,
+    baseline: ?*const fn (ctx: *anyopaque, cx: ?*const anyopaque, width: f32) Error!?f32 = null,
 };
 
 /// A box relative to its parent's border box.
@@ -154,7 +157,9 @@ pub fn contentSize(t: *const Tree, id: NodeId) [2]f32 {
 /// Lays out the tree from `root` in a viewport whose content area is `size`. Unless its
 /// style sizes it, the root fills the width, and the height or its content's if taller,
 /// which the viewport then scrolls.
-pub fn compute(t: *Tree, root: NodeId, size: [2]f32) Error!void {
+pub fn compute(t: *Tree, root: NodeId, size: [2]f32, cx: ?*const anyopaque) Error!void {
+    t.cx = cx;
+    defer t.cx = null;
     _ = t.scratch.reset(.retain_capacity);
     const s = t.nodes.items(.style)[root];
     const cb: [2]?f32 = .{ size[0], size[1] };
@@ -196,7 +201,7 @@ fn layout(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mo
         const got = try t.leaf(id, known, cb, avail);
         if (mode == .place) if (measure.?.baseline) |f| {
             const pb = paddingBorder(s, cb[0]);
-            const b = try f(measure.?.ctx, @max(0, got[0] - along(pb, 0)));
+            const b = try f(measure.?.ctx, t.cx, @max(0, got[0] - along(pb, 0)));
             t.nodes.items(.baseline)[id] = if (b) |v| pb[top] + v else null;
         };
         break :blk got;
@@ -311,7 +316,7 @@ fn leaf(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Erro
         inner_avail[i] = avail[i].minus(along(pb, a));
     }
     if (size[0] != null and size[1] != null) return .{ size[0].?, size[1].? };
-    const m = try measure.?.f(measure.?.ctx, inner_known, inner_avail);
+    const m = try measure.?.f(measure.?.ctx, t.cx, inner_known, inner_avail);
     return .{
         size[0] orelse finish(s, 0, m[0], pb, cb),
         size[1] orelse finish(s, 1, m[1], pb, cb),
@@ -1394,7 +1399,7 @@ const Words = struct {
     count: f32,
     line: f32 = 10,
 
-    fn measure(ctx: *anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32 {
+    fn measure(ctx: *anyopaque, _: ?*const anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32 {
         const w: *Words = @ptrCast(@alignCast(ctx));
         const full = w.word * w.count;
         const width = known[0] orelse switch (avail[0]) {
@@ -1428,7 +1433,7 @@ test "flex row: grow, fixed basis, gap, padding and centered cross" {
     const b = try t.add(&b_s, null);
     const c = try t.add(&c_s, null);
     try t.setChildren(root, &.{ a, b, c });
-    try t.compute(root, .{ 400, 100 });
+    try t.compute(root, .{ 400, 100 }, null);
     // 380 inner - 100 - 2 gaps of 8 = 264 free, split 1:2.
     try expectRect(&t, a, 10, 40, 100, 20);
     try expectRect(&t, b, 118, 30, 88, 40);
@@ -1445,7 +1450,7 @@ test "flex shrink weights by base size and stops at min-content" {
     const a = try t.add(&a_s, null);
     const b = try t.add(&.{}, words.leaf());
     try t.setChildren(root, &.{ a, b });
-    try t.compute(root, .{ 1000, 500 });
+    try t.compute(root, .{ 1000, 500 }, null);
     // b's base is its max-content 200; the 100 over is taken in proportion to base.
     try expectRect(&t, a, 0, 0, 150, 500);
     try expectRect(&t, b, 150, 0, 150, 500);
@@ -1457,7 +1462,7 @@ test "flex shrink weights by base size and stops at min-content" {
     t.nodes.items(.measure)[b] = wide.leaf();
     t.markDirty(b);
     t.markDirty(root);
-    try t.compute(root, .{ 1000, 500 });
+    try t.compute(root, .{ 1000, 500 }, null);
     try testing.expectEqual(@as(f32, 80), t.rect(b).w);
     try testing.expectEqual(@as(f32, 40), t.rect(a).w);
 }
@@ -1474,7 +1479,7 @@ test "flex wrap, space-between and auto margins" {
     ids[1] = try t.add(&item, null);
     ids[2] = try t.add(&pushed, null);
     try t.setChildren(root, &ids);
-    try t.compute(root, .{ 500, 500 });
+    try t.compute(root, .{ 500, 500 }, null);
     try expectRect(&t, ids[0], 0, 0, 40, 10);
     try expectRect(&t, ids[1], 50, 0, 40, 10);
     // Wrapped to the second line, pushed right by its auto margin.
@@ -1491,7 +1496,7 @@ test "block flow collapses sibling margins and centers with auto margins" {
     const a = try t.add(&a_s, null);
     const b = try t.add(&b_s, null);
     try t.setChildren(root, &.{ a, b });
-    try t.compute(root, .{ 210, 300 });
+    try t.compute(root, .{ 210, 300 }, null);
     try expectRect(&t, a, 5, 5, 200, 10);
     try expectRect(&t, b, 55, 35, 100, 10);
 }
@@ -1512,7 +1517,7 @@ test "absolute boxes use the nearest positioned ancestor; relative boxes shift" 
     try t.setChildren(root, &.{panel});
     try t.setChildren(panel, &.{wrap});
     try t.setChildren(wrap, &.{ badge, fill });
-    try t.compute(root, .{ 400, 300 });
+    try t.compute(root, .{ 400, 300 }, null);
     try expectRect(&t, panel, 10, 13, 200, 100);
     // Against the panel's padding box, which wrap's border box starts at.
     try expectRect(&t, badge, 198 - 4 - 20, 0, 20, 10);
@@ -1527,7 +1532,7 @@ test "text wraps to the width a flex item is given and its height follows" {
     const root = try t.add(&root_s, null);
     const p = try t.add(&.{}, words.leaf());
     try t.setChildren(root, &.{p});
-    try t.compute(root, .{ 500, 500 });
+    try t.compute(root, .{ 500, 500 }, null);
     // Stretched to 95: 3 words a line, 4 lines.
     try expectRect(&t, p, 0, 0, 95, 40);
     try expectRect(&t, root, 0, 0, 95, 500);
@@ -1544,7 +1549,7 @@ fn expectGrid(grid_s: Computed, item_styles: []const Computed, measures: []const
     var ids: [8]NodeId = undefined;
     for (item_styles, 0..) |*s, i| ids[i] = try t.add(s, if (i < measures.len) measures[i] else null);
     try t.setChildren(g, ids[0..item_styles.len]);
-    try t.compute(root, .{ 1000, 500 });
+    try t.compute(root, .{ 1000, 500 }, null);
     for (want, 0..) |w, i| try expectRect(&t, ids[i], w[0], w[1], w[2], w[3]);
 }
 
@@ -1647,7 +1652,7 @@ test "grid: a 0fr row holds a clipped item at zero height" {
     try t.setChildren(root, &.{g});
     try t.setChildren(g, &.{item});
     try t.setChildren(item, &.{content});
-    try t.compute(root, .{ 1000, 500 });
+    try t.compute(root, .{ 1000, 500 }, null);
     try expectRect(&t, item, 0, 0, 100, 0);
 }
 
@@ -1678,7 +1683,7 @@ test "a flex item that does not stretch fits its content in the cross axis" {
     try t.setChildren(rail, &.{nav_n});
     try t.setChildren(nav_n, &.{btn});
     try t.setChildren(btn, &.{tip});
-    try t.compute(rail, .{ 500, 500 });
+    try t.compute(rail, .{ 500, 500 }, null);
     try expectRect(&t, nav_n, 8, 0, 42, 42);
 }
 
@@ -1700,7 +1705,7 @@ test "a filled block keeps its max-width, a single flex line its min-height, abs
     try t.setChildren(root, &.{ page, bar, btn });
     try t.setChildren(bar, &.{item});
     try t.setChildren(btn, &.{icon});
-    try t.compute(root, .{ 300, 500 });
+    try t.compute(root, .{ 300, 500 }, null);
     try expectRect(&t, page, 50, 0, 200, 10);
     try expectRect(&t, bar, 0, 10, 300, 60);
     try expectRect(&t, item, 0, 15, 20, 34);
@@ -1717,7 +1722,7 @@ test "baseline alignment in a row" {
     const a = try t.add(&.{}, big.leaf());
     const b = try t.add(&.{}, small.leaf());
     try t.setChildren(row, &.{ a, b });
-    try t.compute(row, .{ 400, 100 });
+    try t.compute(row, .{ 400, 100 }, null);
     try expectRect(&t, a, 0, 0, 100, 40);
     try expectRect(&t, b, 100, 21, 50, 12);
     try testing.expectEqual(@as(?f32, 30), t.nodes.items(.baseline)[row]);
@@ -1727,11 +1732,11 @@ const Baseline = struct {
     size: [2]f32,
     baseline: f32,
 
-    fn measure(ctx: *anyopaque, _: [2]?f32, _: [2]Avail) Error![2]f32 {
+    fn measure(ctx: *anyopaque, _: ?*const anyopaque, _: [2]?f32, _: [2]Avail) Error![2]f32 {
         const b: *Baseline = @ptrCast(@alignCast(ctx));
         return b.size;
     }
-    fn first(ctx: *anyopaque, _: f32) Error!?f32 {
+    fn first(ctx: *anyopaque, _: ?*const anyopaque, _: f32) Error!?f32 {
         const b: *Baseline = @ptrCast(@alignCast(ctx));
         return b.baseline;
     }
@@ -1744,7 +1749,7 @@ test "empty grid lays out without underflow" {
     var t: Tree = .init(testing.allocator);
     defer t.deinit();
     const g = try t.add(&.{ .display = .grid }, null);
-    try t.compute(g, .{ 400, 300 });
+    try t.compute(g, .{ 400, 300 }, null);
     try expectRect(&t, g, 0, 0, 400, 300);
 }
 
@@ -1768,7 +1773,7 @@ test "row-locked grid items overflow explicit columns into implicit tracks" {
 test "per-node cache rotates across all slots without thrashing slot 0" {
     const Counter = struct {
         calls: u32 = 0,
-        fn measure(ctx: *anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32 {
+        fn measure(ctx: *anyopaque, _: ?*const anyopaque, known: [2]?f32, avail: [2]Avail) Error![2]f32 {
             const c: *@This() = @ptrCast(@alignCast(ctx));
             c.calls += 1;
             return .{ known[0] orelse (avail[0].value() orelse 10), known[1] orelse 10 };
@@ -1804,7 +1809,7 @@ test "transformed ancestor establishes containing block for absolute and fixed c
     const fix = try t.add(&fix_s, null);
     try t.setChildren(root, &.{box});
     try t.setChildren(box, &.{ abs, fix });
-    try t.compute(root, .{ 400, 300 });
+    try t.compute(root, .{ 400, 300 }, null);
     try expectRect(&t, abs, 170, 5, 20, 10);
     try expectRect(&t, fix, 10, 85, 20, 10);
 }
@@ -1813,7 +1818,7 @@ test "dirty subtree invalidation skips clean sibling subtrees on re-compute" {
     const Counter = struct {
         calls: u32 = 0,
         w: f32 = 50,
-        fn measure(ctx: *anyopaque, known: [2]?f32, _: [2]Avail) Error![2]f32 {
+        fn measure(ctx: *anyopaque, _: ?*const anyopaque, known: [2]?f32, _: [2]Avail) Error![2]f32 {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.calls += 1;
             return .{ known[0] orelse self.w, known[1] orelse 20 };
@@ -1837,14 +1842,14 @@ test "dirty subtree invalidation skips clean sibling subtrees on re-compute" {
     try t.setChildren(dirty_branch, &.{dirty_leaf});
     try t.setChildren(root, &.{ clean_branch, dirty_branch });
 
-    try t.compute(root, .{ 300, 100 });
+    try t.compute(root, .{ 300, 100 }, null);
     const calls_after_first = clean_c.calls;
     try testing.expect(calls_after_first > 0);
     try expectRect(&t, dirty_leaf, 0, 0, 60, 100);
 
     t.setStyle(dirty_leaf, &leaf_grown);
     t.markDirty(dirty_leaf);
-    try t.compute(root, .{ 300, 100 });
+    try t.compute(root, .{ 300, 100 }, null);
     try testing.expectEqual(calls_after_first, clean_c.calls);
     try expectRect(&t, dirty_leaf, 0, 0, 120, 100);
 }
@@ -1866,7 +1871,7 @@ test "nested absolute inside absolute still lays out with has_abs pruning" {
     try t.setChildren(outer, &.{mid});
     try t.setChildren(root, &.{ plain, outer });
 
-    try t.compute(root, .{ 400, 300 });
+    try t.compute(root, .{ 400, 300 }, null);
     try testing.expect(!t.nodes.items(.has_abs)[plain]);
     try testing.expect(t.nodes.items(.has_abs)[outer]);
     try expectRect(&t, outer, 30, 20, 200, 100);

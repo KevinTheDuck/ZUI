@@ -42,7 +42,7 @@ pub fn touchScrollers(self: *Frame) error{OutOfMemory}!void {
 }
 
 pub fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
-    try self.tree.compute(root.node, viewportClient(self));
+    try self.tree.compute(root.node, viewportClient(self), self.env);
     // Room was kept for the bars that showed last frame; when the content now needs others,
     // lay out again with those, as Chromium does when a scrollbar appears.
     var passes: u8 = 0;
@@ -51,7 +51,7 @@ pub fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
         const outer = updateViewport(self, root);
         if (!inner and !outer) break;
         if (outer) self.tree.markDirty(root.node);
-        try self.tree.compute(root.node, viewportClient(self));
+        try self.tree.compute(root.node, viewportClient(self), self.env);
     }
     self.layouts +%= 1;
 }

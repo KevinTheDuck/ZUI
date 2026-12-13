@@ -84,8 +84,8 @@ cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
 shared_styles: std.AutoHashMapUnmanaged(u128, *style.Computed) = .empty,
 /// Each class's deep hash, for this pass: within one, a class's memory holds the same class.
 class_hashes: std.AutoHashMapUnmanaged(*const style.Style, u128) = .empty,
-/// Heap-stable pointer to the active `Env`, cleared after `layoutTree`.
-env_box: ?*?*const Env = null,
+/// The pass's `Env` while `layoutTree` runs, for the presence hooks.
+env: ?*const Env = null,
 layouts: u32 = 0,
 visit_gen: u32 = 0,
 /// A smooth scroll, a transition or an animation is under way where it shows: draw another
@@ -238,12 +238,9 @@ pub fn deinit(self: *Frame) void {
     self.dropSvgText();
     self.svg_text.deinit(self.gpa);
     self.style_arena.deinit();
-    if (self.env_box) |box| self.gpa.destroy(box);
     self.tree.deinit();
 }
 
-/// What box `gid` shows: its target style with its running transitions, then its
-/// animations, laid over it.
 pub const Pass = enum {
     /// Nothing changed but scroll positions.
     still,
@@ -257,12 +254,8 @@ pub const Pass = enum {
 
 /// Styles and lays out the tree under `root`, which fills the viewport.
 pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
-    if (self.env_box == null) {
-        self.env_box = try self.gpa.create(?*const Env);
-        self.env_box.?.* = null;
-    }
-    self.env_box.?.* = env;
-    defer self.env_box.?.* = null;
+    self.env = env;
+    defer self.env = null;
 
     self.hits.clearRetainingCapacity();
     self.next_order = 0;

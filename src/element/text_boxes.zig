@@ -10,39 +10,35 @@ const Frame = @import("Frame.zig");
 const Env = Frame.Env;
 const Error = Frame.Error;
 
-pub const TextMeasure = struct {
-    el: *Element,
-    env_box: *const ?*const Env,
+/// How a text box sizes in layout: its text laid out at the width offered, through the text
+/// cache. The layout's `cx` is the pass's `Env`.
+pub fn measureOf(el: *Element) layout.Measure {
+    return .{ .ctx = el, .f = measure, .baseline = baseline };
+}
 
-    pub fn of(m: *TextMeasure) layout.Measure {
-        return .{ .ctx = m, .f = measure, .baseline = baseline };
-    }
+fn measure(ctx: *anyopaque, cx: ?*const anyopaque, known: [2]?f32, avail: [2]layout.Avail) layout.Tree.Error![2]f32 {
+    const width: ?f32 = known[0] orelse switch (avail[0]) {
+        .definite => |d| d,
+        .min_content => 0,
+        .max_content => null,
+    };
+    const lines = try linesOf(ctx, cx, width);
+    return .{ known[0] orelse layoutUnit(lines.width), known[1] orelse lines.height };
+}
 
-    fn measure(ctx: *anyopaque, known: [2]?f32, avail: [2]layout.Avail) layout.Tree.Error![2]f32 {
-        const m: *TextMeasure = @ptrCast(@alignCast(ctx));
-        const env = m.env_box.* orelse return error.MeasureFailed;
-        const width: ?f32 = known[0] orelse switch (avail[0]) {
-            .definite => |d| d,
-            .min_content => 0,
-            .max_content => null,
-        };
-        const lines = textLayout(m.el, env, width) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.MeasureFailed,
-        };
-        return .{ known[0] orelse layoutUnit(lines.width), known[1] orelse lines.height };
-    }
+fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, width: f32) layout.Tree.Error!?f32 {
+    const lines = try linesOf(ctx, cx, width);
+    return if (lines.lines.items.len > 0) lines.lines.items[0].baseline else null;
+}
 
-    fn baseline(ctx: *anyopaque, width: f32) layout.Tree.Error!?f32 {
-        const m: *TextMeasure = @ptrCast(@alignCast(ctx));
-        const env = m.env_box.* orelse return error.MeasureFailed;
-        const lines = textLayout(m.el, env, width) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.MeasureFailed,
-        };
-        return if (lines.lines.items.len > 0) lines.lines.items[0].baseline else null;
-    }
-};
+fn linesOf(ctx: *anyopaque, cx: ?*const anyopaque, width: ?f32) layout.Tree.Error!*const text.Layout {
+    const el: *Element = @ptrCast(@alignCast(ctx));
+    const env: *const Env = @ptrCast(@alignCast(cx orelse return error.MeasureFailed));
+    return textLayout(el, env, width) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.MeasureFailed,
+    };
+}
 
 /// Blink sizes text in LayoutUnits of 1/64 px, rounding widths up.
 pub fn layoutUnit(v: f32) f32 {
