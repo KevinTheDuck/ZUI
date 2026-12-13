@@ -948,7 +948,7 @@ fn svgTextIn(self: *Frame, c: *const style.Computed, env: *const Env) error{OutO
 fn svgWithText(self: *Frame, doc: *const scene.Svg, env: *const Env) error{OutOfMemory}!*const scene.Svg {
     var h = std.hash.Wyhash.init(0);
     for (doc.parts) |part| if (part.text) |t| {
-        h.update(std.mem.asBytes(&[_]f32{ t.x, t.y, t.size, @floatFromInt(t.weight), @floatFromInt(@intFromEnum(t.anchor)) }));
+        h.update(std.mem.asBytes(&[_]f32{ t.x, t.y, t.size, @floatFromInt(t.weight), @floatFromInt(@backingInt(t.anchor)) }));
         h.update(t.content);
         h.update(t.family);
     };

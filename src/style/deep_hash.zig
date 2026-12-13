@@ -42,7 +42,7 @@ pub fn deep(h: *Hasher, v: anytype) void {
             h.word(@bitCast(@as(i64, v)))
         else
             h.word(@as(u64, v)),
-        .@"enum" => h.word(@as(u64, @bitCast(@as(i64, @intCast(@intFromEnum(v)))))),
+        .@"enum" => h.word(@as(u64, @bitCast(@as(i64, @intCast(@backingInt(v)))))),
         .float => {
             const x: f64 = if (v == 0) 0 else v;
             h.word(@bitCast(x));
