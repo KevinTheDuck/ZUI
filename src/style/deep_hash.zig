@@ -6,27 +6,40 @@
 
 const std = @import("std");
 
+/// Two independent 64-bit lanes: caches that take equal hashes for equal values key by both,
+/// so two different styles sharing a key is as likely as guessing a 128-bit number.
 pub const Hasher = struct {
-    h: u64,
+    a: u64,
+    b: u64,
 
     pub fn init(seed: u64) Hasher {
-        return .{ .h = seed ^ 0x2d35_8dcc_aa6c_78a5 };
+        return .{ .a = seed ^ 0x2d35_8dcc_aa6c_78a5, .b = seed ^ 0xe703_7ed1_a0b4_28db };
     }
 
-    /// Mixes in one word, as wyhash's multiply-fold does.
+    /// Mixes in one word, as wyhash's multiply-fold does, into each lane with its own secrets.
     pub fn word(self: *Hasher, x: u64) void {
-        const r = @as(u128, self.h ^ x) *% @as(u128, 0x8bb8_4b93_962e_acc9 ^ x);
-        self.h = @as(u64, @truncate(r)) ^ @as(u64, @truncate(r >> 64));
+        self.a = mum(self.a ^ 0x8bb8_4b93_962e_acc9, x ^ 0x4b33_a62e_d433_d4a3);
+        self.b = mum(self.b ^ 0x5899_65cc_7537_4cc3, x ^ 0x1d8e_4e27_c47d_124f);
     }
 
     pub fn bytes(self: *Hasher, b: []const u8) void {
-        self.word(std.hash.Wyhash.hash(self.h, b));
+        self.word(std.hash.Wyhash.hash(self.a, b));
+        self.word(std.hash.Wyhash.hash(self.b, b));
     }
 
     pub fn final(self: Hasher) u64 {
+        return @truncate(self.final128());
+    }
+
+    pub fn final128(self: Hasher) u128 {
         var m = self;
-        m.word(0x4b33_a62e_d433_d4a3);
-        return m.h;
+        m.word(0xa076_1d64_78bd_642f);
+        return @as(u128, m.a) << 64 | m.b;
+    }
+
+    fn mum(x: u64, y: u64) u64 {
+        const r = @as(u128, x) *% y;
+        return @as(u64, @truncate(r)) ^ @as(u64, @truncate(r >> 64));
     }
 };
 
@@ -83,6 +96,13 @@ pub fn of(v: anytype) u64 {
     var h: Hasher = .init(0);
     deep(&h, v);
     return h.final();
+}
+
+/// Both lanes of the deep hash of `v` alone.
+pub fn of128(v: anytype) u128 {
+    var h: Hasher = .init(0);
+    deep(&h, v);
+    return h.final128();
 }
 
 test "values that look alike hash alike wherever they live; any difference shows" {

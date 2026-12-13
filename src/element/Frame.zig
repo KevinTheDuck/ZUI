@@ -34,9 +34,9 @@ style_arena: std.heap.ArenaAllocator,
 cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
 /// Computed styles by what they are computed from (see `computeShared`), so boxes rendered
 /// again or alike share one; they live in `style_arena` and go with it.
-shared_styles: std.AutoHashMapUnmanaged(u64, *style.Computed) = .empty,
+shared_styles: std.AutoHashMapUnmanaged(u128, *style.Computed) = .empty,
 /// Each class's deep hash, for this pass: within one, a class's memory holds the same class.
-class_hashes: std.AutoHashMapUnmanaged(*const style.Style, u64) = .empty,
+class_hashes: std.AutoHashMapUnmanaged(*const style.Style, u128) = .empty,
 /// Heap-stable pointer to the active `Env`, cleared after `layoutTree`.
 env_box: ?*?*const Env = null,
 layouts: u32 = 0,
@@ -370,11 +370,12 @@ fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, stat
     h.word(el.class.len);
     for (el.class) |cl| {
         const got = try self.class_hashes.getOrPut(self.gpa, cl);
-        if (!got.found_existing) got.value_ptr.* = style.deep_hash.of(cl.*);
-        h.word(got.value_ptr.*);
+        if (!got.found_existing) got.value_ptr.* = style.deep_hash.of128(cl.*);
+        h.word(@truncate(got.value_ptr.*));
+        h.word(@truncate(got.value_ptr.* >> 64));
     }
     style.deep_hash.deep(&h, el.style);
-    const key = h.final();
+    const key = h.final128();
     if (self.shared_styles.get(key)) |c| return c;
 
     const style_alloc = self.style_arena.allocator();
