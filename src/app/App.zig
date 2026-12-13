@@ -1150,8 +1150,11 @@ test "a dropped box with a leave style stays until its animation ends, and takes
     try testing.expect(kept[0].computed.pointer_events);
     try testing.expect(h.window.needsFrame());
 
+    // While it leaves and nothing else changes, only what moves is styled.
+    const motion = h.window.frame.passes.get(.motion);
     try h.advance(50);
     try testing.expectEqual(@as(f32, 0.5), boxesUnder(&h, "list")[1].computed.opacity);
+    try testing.expect(h.window.frame.passes.get(.motion) > motion);
     try h.advance(60);
     try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
     try testing.expectEqual(@as(usize, 0), boxesUnder(&h, "list").len);

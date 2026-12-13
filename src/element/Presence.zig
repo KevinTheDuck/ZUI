@@ -198,6 +198,18 @@ pub fn arrange(
     return out.items;
 }
 
+/// Whether a leaving box is done, so the next pass takes it away.
+pub fn anyDone(self: *const Presence, hooks: Hooks) bool {
+    var it = self.parents.valueIterator();
+    while (it.next()) |p| for (p.leavers.items) |l| {
+        const busy = for (l.parts.items) |part| {
+            if (hooks.busy(hooks.ctx, part.gid, l.since_ms)) break true;
+        } else false;
+        if (!busy) return true;
+    };
+    return false;
+}
+
 fn has(children: []const Child, gid: u64) bool {
     for (children) |c| if (c.gid == gid) return true;
     return false;

@@ -502,9 +502,15 @@ fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
             };
         }
     }
+    // A box done leaving goes, which changes the tree.
+    if (self.presence.leaving > 0 and self.presence.anyDone(self.presenceHooks())) return self.undoMoveOnly();
     try self.touchScrollers();
     if (layout_dirty) try self.runLayoutPasses(root);
     return true;
+}
+
+fn presenceHooks(self: *Frame) Presence.Hooks {
+    return .{ .ctx = self, .hold = holdView, .busy = stillMoving };
 }
 
 /// Leaves what `moveOnly` began to the retained pass, which shows every box again.
@@ -606,8 +612,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
 
     var did_layout = false;
     const leaving = self.presence.leaving > 0;
-    const unchanged = can_retain and same_versions and !leaving;
-    if (unchanged and self.transitions.running == 0 and self.animations.running == 0) {
+    const unchanged = can_retain and same_versions;
+    if (unchanged and !leaving and self.transitions.running == 0 and self.animations.running == 0) {
         try self.touchScrollers();
         did_layout = true;
         self.pass = .still;
@@ -1010,17 +1016,16 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
         }
         i += 1;
     }
-    const kids = if (self.in_leaver) list.items else try self.presence.arrange(self.gpa, env.arena, el, list.items, .{
-        .ctx = self,
-        .hold = holdView,
-        .busy = stillMoving,
-    }, env.now_ms, self.visit_gen);
+    const kids = if (self.in_leaver) list.items else try self.presence.arrange(self.gpa, env.arena, el, list.items, self.presenceHooks(), env.now_ms, self.visit_gen);
     if (kids.ptr != list.items.ptr or kids.len != list.items.len) {
-        const shown = try env.arena.alloc(*Element, kids.len);
+        // Kept by frames that style only what moves, until the next full pass.
+        const alloc = self.style_arena.allocator();
+        const shown = try alloc.alloc(*Element, kids.len);
         for (kids, shown) |k, *s| s.* = k.el;
-        const list_of = try env.arena.create([]const *Element);
+        const list_of = try alloc.create([]const *Element);
         list_of.* = shown;
         el.shown = list_of;
+        self.style_allocs += 1;
     }
     const ids = try env.arena.alloc(layout.NodeId, kids.len);
     for (kids, ids) |k, *id| {
