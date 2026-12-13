@@ -28,6 +28,9 @@ arena: std.heap.ArenaAllocator,
 /// The latest time events or ticks brought, which the next frame is drawn at.
 now_ms: i64 = 0,
 revealing: ?Revealing = null,
+/// The app's frame requests and reveals this window has seen.
+frames: u64 = 0,
+reveals: u64,
 /// A frame was drawn, which a reveal can grow over.
 drawn: bool = false,
 size: [2]f32,
@@ -59,6 +62,8 @@ pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
         .size = size,
         .size_signal = .init(size),
         .scale = scale,
+        // A window opened after a reveal does not play it.
+        .reveals = app.reveals,
     };
 }
 
@@ -68,7 +73,7 @@ const Revealing = struct { from: [2]f32, timing: anim.Timing };
 /// Whether the renderer should freeze the frame shown now, before the next draw: a reveal
 /// was asked for, which grows over it.
 pub fn wantsFreeze(self: *const Window) bool {
-    return self.app.pending_reveal != null and !self.app.reduced_motion and self.drawn;
+    return self.reveals != self.app.reveals and !self.app.reduced_motion and self.drawn;
 }
 
 /// The circle the new frame shows in, or null once the reveal is over.
@@ -101,7 +106,7 @@ fn ticks(self: *const Window) u64 {
 
 /// Whether something changed since the last frame and the window is visible.
 pub fn needsFrame(self: *const Window) bool {
-    return self.visible and (self.dirty or self.app.frame_requested or self.frame.animating);
+    return self.visible and (self.dirty or self.frames != self.app.frames or self.frame.animating);
 }
 
 pub fn setVisible(self: *Window, visible: bool) void {
@@ -182,12 +187,13 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     const app = self.app;
     const t0 = self.ticks();
     try app.graph.flush();
-    app.frame_requested = false;
+    self.frames = app.frames;
     self.dirty = false;
     // A frame that fails is drawn again from the start.
     errdefer self.dirty = true;
-    if (app.pending_reveal) |r| {
-        app.pending_reveal = null;
+    if (self.reveals != app.reveals) {
+        self.reveals = app.reveals;
+        const r = app.last_reveal;
         if (!app.reduced_motion and r.ms > 0 and self.drawn)
             self.revealing = .{ .from = r.from orelse self.input.pointer orelse .{ self.size[0] / 2, self.size[1] / 2 }, .timing = .{ .start_ms = self.now_ms, .ms = r.ms, .ease = r.ease } };
     }

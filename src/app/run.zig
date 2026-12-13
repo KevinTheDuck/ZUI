@@ -1,5 +1,6 @@
-//! Runs an app in an SDL window until it is closed: events are handled as they come, then one
-//! frame is drawn if anything changed, and the loop sleeps while nothing does.
+//! Runs an app in SDL windows until the last is closed: events are handled as they come, then
+//! each window draws one frame if anything it shows changed, and the loop sleeps while
+//! nothing does.
 
 const std = @import("std");
 const core = @import("core");
@@ -71,85 +72,159 @@ fn allowClose(app: *App, opts: Options) bool {
     return if (opts.on_close_requested) |f| f(app) else true;
 }
 
+/// Opens a window showing `root` and runs until the last window closes: events are handled as
+/// they come, then each window draws a frame if anything it shows changed, and the loop
+/// sleeps while nothing does. `App.openWindow` opens more.
 pub fn run(app: *App, root: anytype, opts: Options) !void {
     var p = try platform.Platform.init();
     defer p.deinit();
-    const pw = try platform.Window.open(.{ .title = opts.title, .width = opts.size[0], .height = opts.size[1], .decorated = opts.decorated });
-    defer pw.close();
-    if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
-    if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
-    var renderer = try render.Renderer.init(app.gpa, pw, .{ .gpu = opts.gpu });
-    defer renderer.deinit();
-    var window: Window = .init(app, root, logicalSize(pw), pw.scale());
-    defer window.deinit();
-    window.inspector_hotkey = opts.inspector_hotkey;
-    window.setVisible(!pw.isMinimized() and !pw.isOccluded());
-    window.scene.reduced_effects = renderer.isSoftware();
-    window.clock = platform.Platform.ticksNs;
-    var hits: Hits = .{ .window = &window, .pw = pw, .opts = &opts };
-    const hit_test: platform.Window.HitTest = .{ .ctx = &hits, .f = Hits.region };
-    pw.setHitTest(&hit_test);
-    defer pw.setHitTest(null);
-    window.setMaximized(pw.isMaximized());
+    var hosts: std.ArrayList(*Host) = .empty;
+    defer {
+        for (hosts.items) |h| h.close();
+        hosts.deinit(app.gpa);
+    }
+    try hosts.ensureUnusedCapacity(app.gpa, 1);
+    hosts.appendAssumeCapacity(try Host.open(app, root.id, opts, opts.title));
 
-    var failures: Failures = .{};
-    var pacer: Pacer = .{};
-    while (true) {
-        const deadline = earliest(window.input.deadline(), app.nextTimer());
-        const pace_ms = if (window.needsFrame()) pacer.waitMs(platform.Platform.ticksNs(), pw.refreshHz()) else 0;
-        var next = if (failures.backingOff()) p.waitEventTimeout(Failures.retry_ms) else if (pace_ms > 0) p.waitEventTimeout(pace_ms) else if (window.needsFrame()) p.pollEvent() else if (deadline) |d|
+    while (hosts.items.len > 0) {
+        while (app.opening.items.len > 0) {
+            const o = app.opening.orderedRemove(0);
+            defer app.gpa.free(o.title);
+            try hosts.ensureUnusedCapacity(app.gpa, 1);
+            hosts.appendAssumeCapacity(try Host.open(app, o.root, o.opts, o.title));
+        }
+
+        var deadline = app.nextTimer();
+        var pace_ms: ?i32 = null;
+        var backing_off = false;
+        for (hosts.items) |h| {
+            deadline = earliest(deadline, h.window.input.deadline());
+            if (h.failures.backingOff()) backing_off = true;
+            if (h.window.needsFrame()) {
+                const ms = h.pacer.waitMs(platform.Platform.ticksNs(), h.pw.refreshHz());
+                pace_ms = if (pace_ms) |m| @min(m, ms) else ms;
+            }
+        }
+        var next = if (backing_off) p.waitEventTimeout(Failures.retry_ms) else if (pace_ms) |ms| (if (ms > 0) p.waitEventTimeout(ms) else p.pollEvent()) else if (deadline) |d|
             p.waitEventTimeout(@intCast(std.math.clamp(d - p.now(), 0, 1000)))
         else
             p.waitEvent();
         while (next) |e| : (next = p.pollEvent()) {
-            switch (e) {
-                .quit => return,
-                .close_requested => if (allowClose(app, opts)) return else continue,
-                .resized, .scale_changed => {
-                    window.resize(logicalSize(pw), pw.scale());
-                    if (pw.isMaximized() != window.maximized.peek()) window.setMaximized(pw.isMaximized());
-                    if (e == .scale_changed) {
-                        if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
-                        if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
-                    }
-                },
-                else => {},
-            }
-            const fx = window.handle(e, p.now()) catch |err| {
-                try failures.note("an event", err);
+            if (e == .quit) return;
+            const id = e.window() orelse {
+                for (hosts.items) |h| _ = try h.handle(&p, e);
                 continue;
             };
-            p.setCursor(fx.cursor);
-            if (fx.window) |action| switch (action) {
-                .minimize => pw.minimize(),
-                .toggle_maximize => pw.toggleMaximize(),
-                .close => if (allowClose(app, opts)) return,
-            };
+            const at = for (hosts.items, 0..) |h, n| {
+                if (h.pw.id() == id) break n;
+            } else continue;
+            if (!try hosts.items[at].handle(&p, e)) hosts.orderedRemove(at).close();
         }
-        window.tick(p.now()) catch |err| try failures.note("a timer", err);
-        if (window.needsFrame()) {
-            const hz = pw.refreshHz();
-            if (pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) continue;
-            platform.Platform.sleepNs(pacer.left(platform.Platform.ticksNs(), hz));
-            if (window.wantsFreeze()) try renderer.freeze(&window.scene, pw.sizePx(), opts.background);
-            const fx = window.draw(renderer.atlas()) catch |err| {
-                try failures.note("a frame", err);
-                continue;
-            };
-            failures.n = 0;
-            const start = platform.Platform.ticksNs();
-            {
-                const z = trace.zone(@src(), "render");
-                defer z.end();
-                try renderer.draw(&window.scene, opts.background);
-            }
-            window.stats.render_ns = platform.Platform.ticksNs() - start;
-            pacer.last_ns = platform.Platform.ticksNs();
-            trace.frame();
-            p.setCursor(fx.cursor);
-        }
+        for (hosts.items) |h| try h.frame(&p);
     }
 }
+
+/// A window the loop runs: the system's window, its renderer and the app's window.
+const Host = struct {
+    app: *App,
+    pw: platform.Window,
+    renderer: render.Renderer,
+    window: Window,
+    opts: Options,
+    hits: Hits,
+    hit_test: platform.Window.HitTest,
+    pacer: Pacer = .{},
+    failures: Failures = .{},
+
+    fn open(app: *App, root: core.Id, opts: Options, title: [:0]const u8) !*Host {
+        const h = try app.gpa.create(Host);
+        errdefer app.gpa.destroy(h);
+        const pw = try platform.Window.open(.{ .title = title, .width = opts.size[0], .height = opts.size[1], .decorated = opts.decorated });
+        errdefer pw.close();
+        if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
+        if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
+        h.* = .{
+            .app = app,
+            .pw = pw,
+            .renderer = try render.Renderer.init(app.gpa, pw, .{ .gpu = opts.gpu }),
+            .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
+            .opts = opts,
+            .hits = undefined,
+            .hit_test = undefined,
+        };
+        // The title is the caller's: the system has its copy.
+        h.opts.title = "";
+        const w = &h.window;
+        w.inspector_hotkey = opts.inspector_hotkey;
+        w.setVisible(!pw.isMinimized() and !pw.isOccluded());
+        w.scene.reduced_effects = h.renderer.isSoftware();
+        w.clock = platform.Platform.ticksNs;
+        w.setMaximized(pw.isMaximized());
+        h.hits = .{ .window = w, .pw = pw, .opts = &h.opts };
+        h.hit_test = .{ .ctx = &h.hits, .f = Hits.region };
+        pw.setHitTest(&h.hit_test);
+        return h;
+    }
+
+    fn close(h: *Host) void {
+        h.pw.setHitTest(null);
+        h.window.deinit();
+        h.renderer.deinit();
+        h.pw.close();
+        h.app.gpa.destroy(h);
+    }
+
+    /// Handles an event for this window; false when the window is to close.
+    fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
+        const w = &h.window;
+        switch (e) {
+            .close_requested => return !allowClose(h.app, h.opts),
+            .resized, .scale_changed => {
+                w.resize(logicalSize(h.pw), h.pw.scale());
+                if (h.pw.isMaximized() != w.maximized.peek()) w.setMaximized(h.pw.isMaximized());
+                if (e == .scale_changed) {
+                    if (h.opts.min_size) |s| h.pw.setMinSize(s[0], s[1]);
+                    if (h.opts.max_size) |s| h.pw.setMaxSize(s[0], s[1]);
+                }
+            },
+            else => {},
+        }
+        const fx = w.handle(e, p.now()) catch |err| {
+            try h.failures.note("an event", err);
+            return true;
+        };
+        p.setCursor(fx.cursor);
+        if (fx.window) |action| switch (action) {
+            .minimize => h.pw.minimize(),
+            .toggle_maximize => h.pw.toggleMaximize(),
+            .close => return !allowClose(h.app, h.opts),
+        };
+        return true;
+    }
+
+    /// Runs the window's timers and draws a frame if it needs one and its pacing allows.
+    fn frame(h: *Host, p: *platform.Platform) !void {
+        const w = &h.window;
+        w.tick(p.now()) catch |err| try h.failures.note("a timer", err);
+        if (!w.needsFrame()) return;
+        const hz = h.pw.refreshHz();
+        if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return;
+        platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
+        if (w.wantsFreeze()) try h.renderer.freeze(&w.scene, h.pw.sizePx(), h.opts.background);
+        const fx = w.draw(h.renderer.atlas()) catch |err| return h.failures.note("a frame", err);
+        h.failures.n = 0;
+        const start = platform.Platform.ticksNs();
+        {
+            const z = trace.zone(@src(), "render");
+            defer z.end();
+            try h.renderer.draw(&w.scene, h.opts.background);
+        }
+        w.stats.render_ns = platform.Platform.ticksNs() - start;
+        h.pacer.last_ns = platform.Platform.ticksNs();
+        trace.frame();
+        p.setCursor(fx.cursor);
+    }
+};
 
 /// Spaces frames about a refresh apart. After a pause the window's images are all free, so
 /// the swapchain holds nothing back: frames drawn back to back would wait in its queue and

@@ -41,15 +41,20 @@ theme_version: u64 = 0,
 /// Transitions jump and animations play once instantly; see `setReducedMotion`.
 reduced_motion: bool = false,
 /// Asked for by `reveal`, for the next frame a window draws.
-pending_reveal: ?Reveal = null,
+/// The last reveal asked for, and how many have been: each window plays the ones it has not.
+last_reveal: Reveal = .{},
+reveals: u64 = 0,
 /// Callbacks waiting for their time, from `after`; `now_ms` is the latest time a window ticked.
 timers: std.ArrayList(Timer) = .empty,
 next_timer: u64 = 1,
 now_ms: i64 = 0,
 /// The window currently running handlers, ticks, or rendering.
 active_window: ?*Window = null,
-/// A view changed or the theme did: windows draw a new frame.
-frame_requested: bool = true,
+/// Counts the times a view changed or the theme did: a window whose last frame saw fewer
+/// draws a new one.
+frames: u64 = 1,
+/// Windows the app asked for with `openWindow`, which `run` opens.
+opening: std.ArrayList(Opening) = .empty,
 /// Incremented whenever any view is created, marked dirty, re-rendered, or released.
 views_version: u64 = 0,
 globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
@@ -117,6 +122,8 @@ pub fn destroy(app: *App) void {
     // Stores last, newest first, as later ones may use earlier ones.
     while (app.globals.pop()) |kv| kv.value.destroy(app, kv.value.ptr);
     app.globals.deinit(app.gpa);
+    for (app.opening.items) |o| app.gpa.free(o.title);
+    app.opening.deinit(app.gpa);
     app.keymap.deinit();
     app.texts.deinit(app.gpa);
     app.fonts.deinit();
@@ -127,7 +134,7 @@ pub fn destroy(app: *App) void {
 pub fn setTheme(app: *App, theme: *const style.Theme) void {
     app.theme = theme;
     app.theme_version +%= 1;
-    app.frame_requested = true;
+    app.wantFrame();
 }
 
 const Timer = struct {
@@ -201,7 +208,7 @@ pub fn runTimers(app: *App, now_ms: i64) void {
         };
         const t = app.timers.orderedRemove(due orelse return);
         t.f(t.ctx);
-        app.frame_requested = true;
+        app.wantFrame();
     }
 }
 
@@ -219,21 +226,46 @@ pub const Reveal = struct {
 /// circle()` does. For a theme switch: `app.reveal(.{}); app.setTheme(t);`.
 /// With reduced motion the change shows at once.
 pub fn reveal(app: *App, r: Reveal) void {
-    app.pending_reveal = r;
-    app.frame_requested = true;
+    app.last_reveal = r;
+    app.reveals +%= 1;
+    app.wantFrame();
+}
+
+pub const WindowOptions = @import("run.zig").Options;
+
+/// A window `openWindow` asked for, waiting for the loop.
+pub const Opening = struct {
+    root: core.Id,
+    opts: WindowOptions,
+    /// The title, owned until the window opens.
+    title: [:0]u8,
+};
+
+/// Opens another window showing `root` (a view, as `run` takes) when the loop next runs,
+/// beside the others: closing it leaves them open, and the app ends with the last one.
+pub fn openWindow(app: *App, root: anytype, opts: WindowOptions) error{OutOfMemory}!void {
+    const title = try app.gpa.dupeSentinel(u8, opts.title, 0);
+    errdefer app.gpa.free(title);
+    try app.opening.append(app.gpa, .{ .root = root.id, .opts = opts, .title = title });
+    app.wantFrame();
 }
 
 /// Motion off, for people it makes unwell: transitions jump to their end, and animations
 /// play once instantly, ending where a forwards fill would hold them.
 pub fn setReducedMotion(app: *App, on: bool) void {
     app.reduced_motion = on;
-    app.frame_requested = true;
+    app.wantFrame();
 }
 
 /// Asks every window for a new frame.
 pub fn requestFrame(app: *App) void {
-    app.frame_requested = true;
+    app.wantFrame();
     app.views_version +%= 1;
+}
+
+/// A new frame in every window, with the views as they are.
+fn wantFrame(app: *App) void {
+    app.frames +%= 1;
 }
 
 fn typeId(comptime T: type) usize {
@@ -370,7 +402,7 @@ pub fn View(comptime T: type) type {
         pub fn notify(self: @This(), app: *App) void {
             const n = app.views.get(self.id) orelse return;
             n.*.dirty = true;
-            app.frame_requested = true;
+            app.wantFrame();
             app.views_version +%= 1;
         }
     };
@@ -387,7 +419,7 @@ pub const EventCx = struct {
     pub fn notify(self: *const EventCx) void {
         if (self.app.views.get(self.view)) |n| {
             n.*.dirty = true;
-            self.app.frame_requested = true;
+            self.app.wantFrame();
             self.app.views_version +%= 1;
         }
     }
@@ -593,7 +625,7 @@ const ViewNode = struct {
     fn run(ctx: *anyopaque, _: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
         const n: *ViewNode = @ptrCast(@alignCast(ctx));
         n.dirty = true;
-        n.app.frame_requested = true;
+        n.app.wantFrame();
         n.app.views_version +%= 1;
     }
 };
@@ -631,7 +663,7 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     node.node = try app.graph.observer(node, ViewNode.run);
     errdefer app.graph.remove(node.node);
     const id = try app.views.insert(gpa, node);
-    app.frame_requested = true;
+    app.wantFrame();
     app.views_version +%= 1;
     return .{ .id = id };
 }
@@ -2174,4 +2206,39 @@ test "App.global uses collision-free type ids and supports custom init error set
     const g = try app.global(GoodStore);
     try testing.expectEqual(@as(u32, 42), g.val);
     try testing.expectError(error.CustomFailure, app.global(FailingStore));
+}
+
+test "every window draws what the app asks for, and openWindow queues a window for the loop" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const a = try app.view(Drawer, .{});
+    const b = try app.view(Drawer, .{});
+    var ha: Headless = .init(app, a, .{ 200, 200 });
+    defer ha.deinit();
+    var hb: Headless = .init(app, b, .{ 300, 100 });
+    defer hb.deinit();
+    try ha.settle();
+    try hb.settle();
+    try testing.expect(!ha.window.needsFrame() and !hb.window.needsFrame());
+
+    // One window drawing does not take the request from the other.
+    app.requestFrame();
+    try testing.expect(ha.window.needsFrame() and hb.window.needsFrame());
+    try ha.settle();
+    try testing.expect(hb.window.needsFrame());
+    try hb.settle();
+
+    // A reveal plays in each window; one opened after it does not play it.
+    app.reveal(.{});
+    try testing.expect(ha.window.wantsFreeze() and hb.window.wantsFreeze());
+    var hc: Headless = .init(app, b, .{ 100, 100 });
+    defer hc.deinit();
+    try testing.expect(!hc.window.wantsFreeze());
+
+    var title_buf = "second".*;
+    try app.openWindow(b, .{ .title = &title_buf, .size = .{ 320, 240 } });
+    title_buf[0] = 'X';
+    try testing.expectEqual(@as(usize, 1), app.opening.items.len);
+    try testing.expectEqualStrings("second", app.opening.items[0].title);
+    try testing.expectEqual(b.id, app.opening.items[0].root);
 }

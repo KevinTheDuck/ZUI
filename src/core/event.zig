@@ -31,6 +31,14 @@ pub const Event = union(enum) {
     wake,
     /// The window lost keyboard focus: held keys and buttons are let go.
     focus_lost: WindowId,
+
+    /// The window the event is for; null for the app's (`quit`, `wake`).
+    pub fn window(e: Event) ?WindowId {
+        return switch (e) {
+            .quit, .wake => null,
+            inline else => |v| if (@TypeOf(v) == WindowId) v else v.window,
+        };
+    }
 };
 
 /// `text` points into the platform event scratch buffer and is valid until the next poll/wait.
@@ -135,3 +143,10 @@ pub const Mods = packed struct(u8) {
 
 /// The pointer's shape, as CSS `cursor` names it.
 pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize };
+
+test "events name their window, except the app's own" {
+    const std = @import("std");
+    try std.testing.expectEqual(@as(?WindowId, 3), (Event{ .resized = 3 }).window());
+    try std.testing.expectEqual(@as(?WindowId, 7), (Event{ .mouse_moved = .{ .window = 7, .x = 0, .y = 0, .mods = .{} } }).window());
+    try std.testing.expectEqual(@as(?WindowId, null), (Event{ .wake = {} }).window());
+}
