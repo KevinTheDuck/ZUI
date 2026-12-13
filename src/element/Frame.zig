@@ -89,7 +89,6 @@ presence: Presence = .{},
 view_now: u64 = 0,
 in_leaver: bool = false,
 style_allocs: usize = 0,
-node_count: usize = 0,
 /// Layout nodes after the last full styling pass: views styled again since leave their old
 /// nodes behind, and past twice this many the next pass starts over.
 full_nodes: usize = 0,
@@ -122,6 +121,8 @@ const CachedStyle = struct {
     root_font_size: f32,
     node: layout.NodeId,
     measure: ?layout.Measure = null,
+    /// The last full pass that styled the box: the next drops the boxes it no longer has.
+    seen: u32 = 0,
 };
 
 pub const Hit = struct {
@@ -235,6 +236,13 @@ fn statesOf(el: *const Element, env: *const Env) style.Style.States {
         s.focus_visible = got.focus_visible;
     }
     return s;
+}
+
+/// Forgets the boxes the full pass just made did not style: their views rendered again or
+/// went, and their memory may be another box's now. Their computed styles stay, shared.
+fn dropUnseenStyles(self: *Frame) void {
+    var it = self.cached_styles.iterator();
+    while (it.next()) |kv| if (kv.value_ptr.seen != self.visit_gen) self.cached_styles.removeByPtr(kv.key_ptr);
 }
 
 fn dropUnseenScrollers(self: *Frame) void {
@@ -659,7 +667,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     }
     if (!did_layout) {
         self.pass = .full;
-        if (!same_viewport or self.style_allocs >= 4096 or self.cached_styles.count() > self.node_count * 2 + 256) {
+        if (!same_viewport or self.style_allocs >= 4096) {
             _ = self.style_arena.reset(.retain_capacity);
             self.style_resets +%= 1;
             self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
@@ -675,6 +683,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.view_now = env.root_view;
         self.in_leaver = false;
         _ = try self.styleTree(root, null, 0, env, .none, 0);
+        self.dropUnseenStyles();
         self.pruneMotion();
         self.presence.prune(self.gpa, self.visit_gen);
         self.viewport_size = env.viewport;
@@ -728,7 +737,6 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.last_scale = env.scale;
     self.last_states_version = env.states_version;
     self.last_views_version = env.views_version;
-    self.node_count = self.tree.nodeCount();
     self.tree_valid = true;
 }
 
@@ -944,6 +952,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
     var measure: ?layout.Measure = null;
 
     if (el.styled) if (self.cached_styles.getPtr(el)) |slot| {
+        slot.seen = self.visit_gen;
         if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs) {
             comp = slot.computed;
             own_inh_hash = slot.own_inh_hash;
@@ -964,6 +973,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
         own_inh_hash = comp.inheritedHash();
         if (el.kind == .text) {
             const m = try style_alloc.create(TextMeasure);
+            self.style_allocs += 1;
             m.* = .{ .el = el, .env_box = self.env_box.? };
             measure = .{ .ctx = m, .f = TextMeasure.measure, .baseline = TextMeasure.baseline };
         }
@@ -976,12 +986,14 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
             .root_font_size = rfs,
             .node = 0,
             .measure = measure,
+            .seen = self.visit_gen,
         });
     } else {
         comp = try self.computeShared(el, parent, states, env, rfs, parent_inh_hash);
         own_inh_hash = comp.inheritedHash();
         if (el.kind == .text) {
             const m = try style_alloc.create(TextMeasure);
+            self.style_allocs += 1;
             m.* = .{ .el = el, .env_box = self.env_box.? };
             measure = .{ .ctx = m, .f = TextMeasure.measure, .baseline = TextMeasure.baseline };
         }
@@ -994,6 +1006,7 @@ fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, en
             .root_font_size = rfs,
             .node = 0,
             .measure = measure,
+            .seen = self.visit_gen,
         });
     }
 

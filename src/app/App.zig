@@ -1629,6 +1629,34 @@ test "a box that starts scrolling on hover is styled again alone, as a full pass
     try testing.expectEqual(@as(usize, 1), f.scrollers.items.len);
 }
 
+const Rerender = struct {
+    n: reactive.Signal(u32) = .init(0),
+    const cell: style.Style = .{ .width = .px(10), .height = .px(10) };
+
+    pub fn render(self: *Rerender, cx: *RenderCx) *Element {
+        const root = ui.div(cx, .{ .key = .of(self.n.get(cx)) });
+        for (0..10) |_| _ = root.child(ui.div(cx, .{ .class = &.{&cell} }));
+        return root;
+    }
+};
+
+test "rendering again forgets the old boxes but keeps the styles they shared" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Rerender, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    const f = &h.window.frame;
+    const resets = f.style_resets;
+    for (1..100) |i| {
+        v.get(app).?.n.set(app, @intCast(i));
+        try h.settle();
+    }
+    try testing.expectEqual(@as(usize, 11), f.cached_styles.count());
+    try testing.expectEqual(resets, f.style_resets);
+}
+
 const Ring = struct {
     done: reactive.Signal(f32) = .init(0),
 
