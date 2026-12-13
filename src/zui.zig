@@ -1,3 +1,15 @@
+//! ZUI: views render element trees from their state; signals they read re-render them.
+//!
+//! Three contexts, by where code runs:
+//! - `*RenderCx` in `render`: build elements (`ui.div(cx, ...)`), read signals (`.get(cx)`),
+//!   bind handlers (`cx.on(self, f, args)`), mount child views (`cx.mount`).
+//! - `*EventCx` in handlers bound with `cx.on`: change signals (`.set(cx, v)`), move focus,
+//!   `notify` the view.
+//! - `*App` anywhere else (timers, threads that call `zui.app.wake`, setup): signals take it too.
+//! `ui` builders also take a bare `*ui.Build`, for trees built outside a view (tests).
+//!
+//! Signals take any of them. A runtime update is `s.set(cx, s.peek() + n)`; `update` and
+//! `mutate` take comptime functions, for updates that need no runtime values.
 pub const core = @import("core");
 pub const anim = @import("anim");
 pub const reactive = @import("reactive");
