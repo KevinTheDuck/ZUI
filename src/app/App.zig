@@ -1525,6 +1525,70 @@ test "hidden boxes keep their place but take no clicks; children may show again;
     try testing.expectEqual(@as(u32, 2), state.clicks);
 }
 
+const Busy = struct {
+    hot: reactive.Signal(bool) = .init(false),
+    inked: reactive.Signal(bool) = .init(false),
+
+    const turn = [_]style.Style.Keyframe{.{ .at = 1, .style = .{ .transform = .rotate(360) } }};
+    const spin: style.Style = .{
+        .width = .px(20),
+        .height = .px(20),
+        .animation = &.{.{ .keyframes = &turn, .ms = 1000, .ease = .{ .easing = .linear }, .iterations = style.Style.Animation.infinite }},
+    };
+    const fade: style.Style = .{ .width = .px(50), .height = .px(20), .transition = &.{.{ .props = .{ .opacity = true }, .ms = 100, .ease = .{ .easing = .linear } }} };
+    const ink: style.Style = .{ .color = .hex("#000000"), .transition = &.{.{ .props = .{ .color = true }, .ms = 100, .ease = .{ .easing = .linear } }} };
+    const dim = [_]style.Style.Keyframe{.{ .at = 1, .style = .{ .opacity = 0.5 } }};
+    const settled: style.Style = .{ .width = .px(10), .height = .px(10), .animation = &.{.{ .keyframes = &dim, .ms = 50, .fill = .forwards }} };
+
+    fn boxOf(h: *const Headless, class: *const style.Style) *const Element {
+        for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == class) return hit.el;
+        unreachable;
+    }
+
+    pub fn render(self: *Busy, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .class = &.{&spin} }),
+            ui.div(cx, .{ .class = &.{&settled} }),
+            ui.div(cx, .{ .class = &.{&fade}, .style = if (self.hot.get(cx)) .{ .opacity = 0 } else null }).child("x"),
+            ui.div(cx, .{ .class = &.{&ink}, .style = if (self.inked.get(cx)) .{ .color = .hex("#ffffff") } else null }).child("label"),
+        });
+    }
+};
+
+test "frames where only motion changed style only the boxes in motion, unless children inherit it" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Busy, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    try h.advance(250);
+    try testing.expectEqual(element.Frame.Pass.motion, h.window.frame.pass);
+    try testing.expectApproxEqAbs(@as(f32, 90), Busy.boxOf(&h, &Busy.spin).computed.transform.deg, 0.01);
+    // An ended animation holds its last frame in memory that outlives the frame: no frame
+    // styles its box again.
+    const settled = Busy.boxOf(&h, &Busy.settled);
+    try testing.expectEqual(@as(f32, 0.5), settled.computed.opacity);
+    try testing.expectEqual(h.window.frame.held.get(settled.gid).?.shown, settled.computed);
+
+    // Opacity is not inherited: its box moves alone.
+    v.get(app).?.hot.set(app, true);
+    try h.settle();
+    try h.advance(50);
+    try testing.expectEqual(element.Frame.Pass.motion, h.window.frame.pass);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), Busy.boxOf(&h, &Busy.fade).computed.opacity, 0.01);
+
+    // Color is: its text follows it, through a pass over the children.
+    v.get(app).?.inked.set(app, true);
+    try h.settle();
+    const retained = h.window.frame.passes.get(.retained);
+    try h.advance(50);
+    try testing.expectEqual(retained + 1, h.window.frame.passes.get(.retained));
+    const label = Busy.boxOf(&h, &Busy.ink).first.?;
+    try testing.expectEqualStrings("label", label.text);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), label.computed.color.r, 0.02);
+}
+
 const Ring = struct {
     done: reactive.Signal(f32) = .init(0),
 

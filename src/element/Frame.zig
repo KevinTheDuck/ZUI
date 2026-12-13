@@ -48,7 +48,19 @@ animating: bool = false,
 /// The boxes whose transitions or animations run, which keep frames coming only while one
 /// of them shows; and whether one moves a layout value, which may move boxes that show.
 moving: std.ArrayList(*const Element) = .empty,
+/// Styles that ended animations hold (`fill: forwards`), by box: kept in `style_arena`, as
+/// the box is not styled again while nothing changes, and the frame's memory is not kept.
+held: std.AutoHashMapUnmanaged(u64, Held) = .empty,
+/// For each box in `moving`, what styling it again on its own takes.
+moving_sites: std.ArrayList(MotionSite) = .empty,
+/// The last frame's `moving` and its sites: on frames where only motion changes, they are
+/// the boxes styled again, and the rest of the tree is left as it is.
+was_moving: std.ArrayList(*const Element) = .empty,
+was_moving_sites: std.ArrayList(MotionSite) = .empty,
 moving_layout: bool = false,
+/// How the last frame was styled, from least work to most, and how many frames took each.
+pass: Pass = .full,
+passes: std.EnumArray(Pass, u64) = .initFill(0),
 /// Device pixels per logical pixel at the last layout.
 scale: f32 = 1,
 /// The document's scroll: the viewport scrolls when the root is larger than the window, as a
@@ -198,6 +210,10 @@ pub fn deinit(self: *Frame) void {
     self.animations.deinit(self.gpa);
     self.presence.deinit(self.gpa);
     self.moving.deinit(self.gpa);
+    self.held.deinit(self.gpa);
+    self.moving_sites.deinit(self.gpa);
+    self.was_moving.deinit(self.gpa);
+    self.was_moving_sites.deinit(self.gpa);
     self.dropSvgText();
     self.svg_text.deinit(self.gpa);
     self.style_arena.deinit();
@@ -409,6 +425,31 @@ fn pruneMotion(self: *Frame) void {
 
 /// What box `gid` shows: its target style with its running transitions, then its
 /// animations, laid over it.
+pub const Pass = enum {
+    /// Nothing changed but scroll positions.
+    still,
+    /// Only motion changed: the boxes in motion were styled.
+    motion,
+    /// States or views changed: the retained tree was walked and what changed styled.
+    retained,
+    /// Everything was styled and laid out again.
+    full,
+};
+
+const Held = struct {
+    /// The style the animations ended over: the same one holds the same values.
+    base: *const style.Computed,
+    shown: *style.Computed,
+};
+
+const MotionSite = struct {
+    /// Its place among its siblings, for per-index delays.
+    index: u32,
+    root_font_size: f32,
+    /// The inherited hash its children were styled against.
+    inh: u64,
+};
+
 fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Computed, index: u32, env: *const Env, rfs: f32) Error!Transitions.Shown {
     const before = self.transitions.running + self.animations.running;
     const t = try self.transitions.show(self.gpa, env.arena, gid, target, index, env.theme, env.now_ms, self.visit_gen, env.reduced_motion);
@@ -416,9 +457,62 @@ fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Computed, i
     const a = try self.animations.show(self.gpa, gid, t.computed, index, cx, env.now_ms, self.visit_gen, env.reduced_motion);
     if (self.transitions.running + self.animations.running > before) {
         try self.moving.append(self.gpa, el);
+        try self.moving_sites.append(self.gpa, .{ .index = index, .root_font_size = rfs, .inh = a.computed.inheritedHash() });
         if (t.relayout or a.relayout) self.moving_layout = true;
+    } else if (a.computed != target) {
+        return .{ .computed = try self.holdShown(gid, target, a.computed), .relayout = t.relayout or a.relayout };
     }
     return .{ .computed = a.computed, .relayout = t.relayout or a.relayout };
+}
+
+/// `shown`, which ended animations hold over `base`, moved out of the frame's memory.
+fn holdShown(self: *Frame, gid: u64, base: *const style.Computed, shown: *const style.Computed) Error!*style.Computed {
+    const got = try self.held.getOrPut(self.gpa, gid);
+    if (got.found_existing and got.value_ptr.base == base) return got.value_ptr.shown;
+    const alloc = self.style_arena.allocator();
+    const c = try alloc.create(style.Computed);
+    c.* = try style.deep_copy.copy(alloc, shown.*);
+    self.style_allocs += 1;
+    got.value_ptr.* = .{ .base = base, .shown = c };
+    return c;
+}
+
+/// Styles only the boxes that were moving, when nothing else changed: motion cannot start
+/// without a change of state or of a view. False, before the frame shows any of it, when a
+/// box's motion changed what its children inherit, which only a pass over them can follow.
+fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
+    self.beginMotion();
+    var layout_dirty = false;
+    for (self.was_moving.items, self.was_moving_sites.items) |el_const, site| {
+        // Boxes of the retained tree, which is the view arenas' and mutable.
+        const el: *Element = @constCast(el_const);
+        const slot = self.cached_styles.getPtr(el) orelse return self.undoMoveOnly();
+        const shown = try self.motion(el, el.gid, slot.computed, site.index, env, site.root_font_size);
+        if (shown.computed.inheritedHash() != site.inh and el.first != null) return self.undoMoveOnly();
+        el.computed = shown.computed;
+        self.tree.setStyle(slot.node, shown.computed);
+        if (shown.relayout) {
+            self.tree.markDirty(slot.node);
+            layout_dirty = true;
+        }
+        if (isScroller(shown.computed)) {
+            setGutter(shown.computed, self.scrollOf(el));
+            for (self.scrollers.items) |*sc| if (sc.el == el) {
+                sc.computed = shown.computed;
+            };
+        }
+    }
+    try self.touchScrollers();
+    if (layout_dirty) try self.runLayoutPasses(root);
+    return true;
+}
+
+/// Leaves what `moveOnly` began to the retained pass, which shows every box again.
+fn undoMoveOnly(self: *Frame) bool {
+    self.moving.clearRetainingCapacity();
+    self.moving_sites.clearRetainingCapacity();
+    self.moving_layout = false;
+    return false;
 }
 
 /// Whether a box in motion shows after this paint: painted, and within the window and its
@@ -494,7 +588,10 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.hits.clearRetainingCapacity();
     self.next_order = 0;
     self.animating = false;
+    std.mem.swap(std.ArrayList(*const Element), &self.moving, &self.was_moving);
+    std.mem.swap(std.ArrayList(MotionSite), &self.moving_sites, &self.was_moving_sites);
     self.moving.clearRetainingCapacity();
+    self.moving_sites.clearRetainingCapacity();
     self.moving_layout = false;
     self.scale = env.scale;
     self.visit_gen +%= 1;
@@ -509,9 +606,14 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
 
     var did_layout = false;
     const leaving = self.presence.leaving > 0;
-    if (can_retain and same_versions and self.transitions.running == 0 and self.animations.running == 0 and !leaving) {
+    const unchanged = can_retain and same_versions and !leaving;
+    if (unchanged and self.transitions.running == 0 and self.animations.running == 0) {
         try self.touchScrollers();
         did_layout = true;
+        self.pass = .still;
+    } else if (unchanged and try self.moveOnly(root, env)) {
+        did_layout = true;
+        self.pass = .motion;
     } else if (can_retain and !leaving) {
         var layout_dirty = false;
         self.beginMotion();
@@ -521,15 +623,18 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             try self.touchScrollers();
             if (layout_dirty) try self.runLayoutPasses(root);
             did_layout = true;
+            self.pass = .retained;
         }
     }
     if (!did_layout) {
+        self.pass = .full;
         if (!same_viewport or self.style_allocs >= 4096 or self.cached_styles.count() > self.node_count * 2 + 256) {
             _ = self.style_arena.reset(.retain_capacity);
             self.style_resets +%= 1;
             self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
             self.cached_styles.clearRetainingCapacity();
             self.shared_styles.clearRetainingCapacity();
+            self.held.clearRetainingCapacity();
             self.style_allocs = 0;
         }
         self.scrollers.clearRetainingCapacity();
@@ -546,6 +651,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         try self.runLayoutPasses(root);
     }
 
+    self.passes.getPtr(self.pass).* += 1;
     if (self.moving_layout or self.presence.leaving > 0) self.animating = true;
     {
         const v = &self.viewport;
