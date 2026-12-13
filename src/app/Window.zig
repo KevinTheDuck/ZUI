@@ -187,6 +187,8 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     try app.graph.flush();
     app.frame_requested = false;
     self.dirty = false;
+    // A frame that fails is drawn again from the start.
+    errdefer self.dirty = true;
     if (app.pending_reveal) |r| {
         app.pending_reveal = null;
         if (!app.reduced_motion and r.ms > 0 and self.drawn)
@@ -428,4 +430,47 @@ test "a timer scheduled by a handler after a long idle counts from the event, no
     try testing.expectEqual(@as(u32, 0), hit.n);
     try h.window.tick(13_000);
     try testing.expectEqual(@as(u32, 1), hit.n);
+}
+
+const Labelled = struct {
+    const card: @import("style").Style = .{ .width = .px(80), .padding = .all(.px(4)), .transition = &.{.{ .props = .{ .opacity = true }, .ms = 100 }} };
+
+    pub fn render(_: *Labelled, cx: *App.RenderCx) *element.Element {
+        return ui.div(cx, .{}).child(ui.div(cx, .{ .class = &.{&card} }).child(ui.text(cx, .{}, "Hello, frames")));
+    }
+};
+
+test "a frame that runs out of memory anywhere is dropped, and the next one draws what it would have" {
+    const want = blk: {
+        const app = try App.create(testing.allocator, .{});
+        defer app.destroy();
+        var h: Headless = .init(app, try app.view(Labelled, .{}), .{ 300, 200 });
+        defer h.deinit();
+        try h.settle();
+        break :blk try h.dumpAlloc(testing.allocator);
+    };
+    defer testing.allocator.free(want);
+
+    // The first frame of a new window allocates the most: fail each of its allocations in turn.
+    var k: usize = 0;
+    while (true) : (k += 1) {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        const app = try App.create(failing.allocator(), .{});
+        defer app.destroy();
+        var h: Headless = .init(app, try app.view(Labelled, .{}), .{ 300, 200 });
+        defer h.deinit();
+        failing.fail_index = failing.alloc_index + k;
+        const failed = if (h.window.draw(Headless.null_atlas)) |_| false else |err| blk: {
+            try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expect(h.window.needsFrame());
+            break :blk true;
+        };
+        failing.fail_index = std.math.maxInt(usize);
+        try h.settle();
+        const got = try h.dumpAlloc(testing.allocator);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(want, got);
+        if (!failed) break;
+    }
+    try testing.expect(k > 20);
 }

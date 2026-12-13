@@ -90,9 +90,10 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer pw.setHitTest(null);
     window.setMaximized(pw.isMaximized());
 
+    var failures: Failures = .{};
     while (true) {
         const deadline = earliest(window.input.deadline(), app.nextTimer());
-        var next = if (window.needsFrame()) p.pollEvent() else if (deadline) |d|
+        var next = if (failures.backingOff()) p.waitEventTimeout(Failures.retry_ms) else if (window.needsFrame()) p.pollEvent() else if (deadline) |d|
             p.waitEventTimeout(@intCast(std.math.clamp(d - p.now(), 0, 1000)))
         else
             p.waitEvent();
@@ -110,7 +111,10 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 },
                 else => {},
             }
-            const fx = try window.handle(e, p.now());
+            const fx = window.handle(e, p.now()) catch |err| {
+                try failures.note("an event", err);
+                continue;
+            };
             p.setCursor(fx.cursor);
             if (fx.window) |action| switch (action) {
                 .minimize => pw.minimize(),
@@ -118,10 +122,14 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 .close => if (allowClose(app, opts)) return,
             };
         }
-        try window.tick(p.now());
+        window.tick(p.now()) catch |err| try failures.note("a timer", err);
         if (window.needsFrame()) {
             if (window.wantsFreeze()) try renderer.freeze(&window.scene, pw.sizePx(), opts.background);
-            const fx = try window.draw(renderer.atlas());
+            const fx = window.draw(renderer.atlas()) catch |err| {
+                try failures.note("a frame", err);
+                continue;
+            };
+            failures.n = 0;
             const start = platform.Platform.ticksNs();
             {
                 const z = trace.zone(@src(), "render");
@@ -134,6 +142,31 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         }
     }
 }
+
+/// Frames, events and timers that fail are dropped and logged, and the window is drawn again
+/// a moment later: memory or a font may be back by then. The app ends only when frames keep
+/// failing.
+const Failures = struct {
+    /// Failures since the last frame that drew.
+    n: u32 = 0,
+    retrying: bool = false,
+
+    const limit = 50;
+    const retry_ms = 100;
+
+    fn note(self: *Failures, what: []const u8, err: anyerror) anyerror!void {
+        self.n += 1;
+        self.retrying = true;
+        std.log.err("{s} failed ({s}); trying again", .{ what, @errorName(err) });
+        if (self.n >= limit) return err;
+    }
+
+    /// Whether to wait before the next try, once.
+    fn backingOff(self: *Failures) bool {
+        defer self.retrying = false;
+        return self.retrying;
+    }
+};
 
 fn earliest(a: ?i64, b: ?i64) ?i64 {
     if (a) |x| return if (b) |y| @min(x, y) else x;
