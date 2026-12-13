@@ -7,6 +7,7 @@ const core = @import("core");
 const scene = @import("scene");
 const text = @import("text");
 const v = @import("values.zig");
+const deep_copy = @import("deep_copy.zig");
 const Style = @import("Style.zig");
 const Theme = @import("Theme.zig");
 const Color = core.Color;
@@ -217,7 +218,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     const em = c.font_size;
     if (s.font) |f| c.font = switch (f) {
         .token => |t| cx.theme.font(t),
-        .stack => |stack| stack,
+        .stack => |stack| try deep_copy.copy(cx.arena, stack),
     };
     if (s.weight) |w| c.weight = w;
     set(&c.font_style, s.font_style);
@@ -235,7 +236,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.text_decoration, s.text_decoration);
     set(&c.cursor, s.cursor);
     set(&c.pointer_events, s.pointer_events);
-    set(&c.stroke_dasharray, s.stroke_dasharray);
+    if (s.stroke_dasharray) |d| c.stroke_dasharray = try cx.arena.dupe(f32, d);
     set(&c.stroke_dashoffset, s.stroke_dashoffset);
     set(&c.user_select, s.user_select);
     set(&c.text_overflow, s.text_overflow);
@@ -298,9 +299,10 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.opacity, s.opacity);
     if (s.transform) |t| c.transform = .{ .x = length(t.x, em, cx), .y = length(t.y, em, cx), .sx = t.sx, .sy = t.sy, .deg = t.deg };
     set(&c.backdrop_blur, s.backdrop_blur);
-    set(&c.transitions, s.transition);
+    // Kept as long as the computed style, which may outlive the style it came from.
+    if (s.transition) |t| c.transitions = try deep_copy.copy(cx.arena, t);
     if (s.transition_delay) |d| c.transition_delay = d;
-    set(&c.animations, s.animation);
+    if (s.animation) |a| c.animations = try deep_copy.copy(cx.arena, a);
     if (s.animation_delay) |d| c.animation_delay = d;
     return c;
 }

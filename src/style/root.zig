@@ -4,6 +4,7 @@ pub const Style = @import("Style.zig");
 pub const Computed = @import("Computed.zig");
 pub const Animated = @import("Animated.zig");
 pub const deep_hash = @import("deep_hash.zig");
+pub const deep_copy = @import("deep_copy.zig");
 pub const Theme = @import("Theme.zig");
 pub const Len = values.Len;
 pub const Length = values.Length;
@@ -51,6 +52,7 @@ pub const PaintToken = values.PaintToken;
 test {
     _ = @import("Animated.zig");
     _ = deep_hash;
+    _ = deep_copy;
     _ = values;
     _ = Style;
     _ = Computed;

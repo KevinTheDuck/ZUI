@@ -14,8 +14,9 @@ const Animations = @This();
 pub const max_per_box = 8;
 
 const Started = struct {
-    /// An animation is the same one while its keyframes are, as CSS matches by name.
-    keyframes: [*]const Keyframe,
+    /// An animation is the same one while its keyframes are, by content, as CSS matches by
+    /// name: keyframes built again each render, or copied, keep playing.
+    id: u64,
     start_ms: i64,
     /// When its delay and active phase are over; infinite for endless iterations.
     end_ms: f64 = 0,
@@ -42,6 +43,10 @@ const Resolved = struct {
 
 entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
 resolved: std.AutoHashMapUnmanaged(u64, Resolved) = .empty,
+/// Keyframes' content ids by address, for `epoch`: memory keyframes live in is not used for
+/// others until styles' memory is reset, which changes the epoch.
+ids: std.AutoHashMapUnmanaged(usize, u64) = .empty,
+ids_epoch: u64 = 0,
 /// Boxes with an animation still to play after the last `show`s.
 running: u32 = 0,
 /// Changes when keyframes may compute to other values for the same box style: a theme edited
@@ -50,6 +55,7 @@ epoch: u64 = 0,
 
 pub fn deinit(self: *Animations, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
+    self.ids.deinit(gpa);
     var it = self.resolved.valueIterator();
     while (it.next()) |r| r.arena.deinit();
     self.resolved.deinit(gpa);
@@ -57,6 +63,17 @@ pub fn deinit(self: *Animations, gpa: std.mem.Allocator) void {
 
 pub fn begin(self: *Animations) void {
     self.running = 0;
+}
+
+/// The content id of `a`'s keyframes.
+fn idOf(self: *Animations, gpa: std.mem.Allocator, a: Animation) error{OutOfMemory}!u64 {
+    if (self.ids_epoch != self.epoch) {
+        self.ids.clearRetainingCapacity();
+        self.ids_epoch = self.epoch;
+    }
+    const got = try self.ids.getOrPut(gpa, @intFromPtr(a.keyframes.ptr));
+    if (!got.found_existing) got.value_ptr.* = style.deep_hash.of(a.keyframes);
+    return got.value_ptr.*;
 }
 
 pub fn prune(self: *Animations, gen: u32) void {
@@ -102,9 +119,10 @@ pub fn show(
     var next: [max_per_box]Started = undefined;
     const n = @min(list.len, max_per_box);
     for (list[0..n], 0..) |a, i| {
-        next[i] = .{ .keyframes = a.keyframes.ptr, .start_ms = now_ms };
+        const id = try self.idOf(gpa, a);
+        next[i] = .{ .id = id, .start_ms = now_ms };
         const kept = for (e.started[0..e.n]) |s| {
-            if (s.keyframes == a.keyframes.ptr) break s;
+            if (s.id == id) break s;
         } else null;
         if (kept) |s| {
             next[i].start_ms = s.start_ms;
@@ -210,8 +228,7 @@ fn directed(dir: Animation.Direction, iteration: f32, p: f32) f32 {
 /// they depend on changed.
 fn resolve(self: *Animations, gpa: std.mem.Allocator, gen: u32, a: Animation, base: *const Computed, cx: Computed.Context) error{OutOfMemory}!*const Resolved {
     var h = std.hash.Wyhash.init(self.epoch);
-    h.update(std.mem.asBytes(&a.keyframes.ptr));
-    h.update(std.mem.asBytes(&a.keyframes.len));
+    h.update(std.mem.asBytes(&try self.idOf(gpa, a)));
     h.update(std.mem.asBytes(base));
     h.update(std.mem.asBytes(&cx.theme));
     h.update(std.mem.asBytes(&cx.viewport));
@@ -326,6 +343,27 @@ test "an animation starts with the box, fills both ways and keeps its start whil
     // Without a forwards fill, the box shows its own values once it ends.
     base.animations = &.{.{ .keyframes = &rise, .ms = 100, .ease = .{ .easing = .linear } }};
     try testing.expectEqual(&base, try showAt(&a, al, &base, 0, 1200, false));
+}
+
+test "keyframes made again at another address are the same animation, which keeps playing" {
+    var a: Animations = .{};
+    defer a.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var base: Computed = .{};
+    // As a render builds them: a fresh copy each time, the same content.
+    const first = try al.dupe(Keyframe, &rise);
+    base.animations = &.{.{ .keyframes = first, .ms = 100, .ease = .{ .easing = .linear } }};
+    _ = try showAt(&a, al, &base, 0, 1000, false);
+    const again = try al.dupe(Keyframe, &rise);
+    base.animations = &.{.{ .keyframes = again, .ms = 100, .ease = .{ .easing = .linear } }};
+    try testing.expectEqual(@as(f32, 0.5), (try showAt(&a, al, &base, 0, 1050, false)).opacity);
+    // Other keyframes are another animation, which starts over.
+    var other = try al.dupe(Keyframe, &rise);
+    other[1].style.opacity = 0.8;
+    base.animations = &.{.{ .keyframes = other, .ms = 100, .ease = .{ .easing = .linear } }};
+    try testing.expectEqual(@as(f32, 0), (try showAt(&a, al, &base, 0, 1060, false)).opacity);
 }
 
 test "keyframes computed once follow the box's style when it changes in place" {
