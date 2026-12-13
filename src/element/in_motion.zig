@@ -87,6 +87,8 @@ pub fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
         const slot = self.cached_styles.getPtr(el) orelse return undoMoveOnly(self);
         const shown = try motion(self, el, el.gid, slot.computed, site.index, env, site.root_font_size);
         if (shown.computed.inheritedHash() != site.inh and el.first != null) return undoMoveOnly(self);
+        // Children that show now were never styled.
+        if (el.computed.display == .none and shown.computed.display != .none and el.first != null) return undoMoveOnly(self);
         el.computed = shown.computed;
         self.tree.setStyle(slot.node, shown.computed);
         if (shown.relayout) {

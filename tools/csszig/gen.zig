@@ -1029,6 +1029,7 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
         .{ "flex-grow", ".{ .flex_grow = true }" },
         .{ "flex-shrink", ".{ .flex_shrink = true }" },
         .{ "flex", ".{ .flex_grow = true, .flex_shrink = true }" },
+        .{ "display", ".{ .display = true }" },
     };
     var out: std.ArrayList([]const u8) = .empty;
     var dropped: std.ArrayList([]const u8) = .empty;
@@ -1036,8 +1037,11 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
         var prop: ?[]const u8 = null;
         var times: [2]?values.Lin = .{ null, null };
         var ease: ?[]const u8 = null;
+        var discrete = false;
         for (g) |n| {
-            if (values.isEasing(n) or cx.token(n, .ease) != null) {
+            if (n == .ident and std.mem.eql(u8, n.ident, "allow-discrete")) {
+                discrete = true;
+            } else if (n == .ident and std.mem.eql(u8, n.ident, "normal")) {} else if (values.isEasing(n) or cx.token(n, .ease) != null) {
                 ease = try values.easeRef(cx, n);
             } else if (n == .ident and prop == null) {
                 prop = n.ident;
@@ -1047,6 +1051,11 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
             }
         }
         const p = prop orelse "all";
+        // `display` moves only with `allow-discrete`, as in CSS.
+        if (std.mem.eql(u8, p, "display") and !discrete) {
+            try dropped.append(cx.arena, p);
+            continue;
+        }
         const field = for (props) |m| {
             if (std.mem.eql(u8, m[0], p)) break m[1];
         } else {
@@ -1056,7 +1065,8 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
         const dur = times[0] orelse return cx.fail("transition without a duration", .{});
         const delay = times[1] orelse values.Lin{};
         var s: std.ArrayList(u8) = .empty;
-        try s.print(cx.arena, ".{{ .props = {s}", .{if (std.mem.eql(u8, field, "all")) ".all" else field});
+        const all = if (discrete) ".all_discrete" else ".all";
+        try s.print(cx.arena, ".{{ .props = {s}", .{if (std.mem.eql(u8, field, "all")) all else field});
         try s.print(cx.arena, ", .ms = {s}", .{try values.num(cx, dur.ms)});
         if (delay.ms != 0) try s.print(cx.arena, ", .delay_ms = {s}", .{try values.num(cx, delay.ms)});
         if (delay.per_index_ms != 0) try s.print(cx.arena, ", .delay_per_index_ms = {s}", .{try values.num(cx, delay.per_index_ms)});
@@ -1623,4 +1633,19 @@ test "box-sizing translates" {
     try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
     try std.testing.expectEqualStrings(".content_box", g.classes.get("a").?.states.get(.base).get("box_sizing").?);
     try std.testing.expectEqualStrings(".border_box", g.classes.get("b").?.states.get(.base).get("box_sizing").?);
+}
+
+test "display transitions only with allow-discrete" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "f.css",
+        \\.pop { transition: opacity 0.2s, display 0.2s allow-discrete }
+        \\.all { transition: all 0.1s allow-discrete }
+        \\.plain { transition: opacity 0.2s, display 0.2s }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 }, .{ .props = .{ .display = true }, .ms = 200 } }", g.classes.get("pop").?.states.get(.base).get("transition").?);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .all_discrete, .ms = 100 } }", g.classes.get("all").?.states.get(.base).get("transition").?);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 } }", g.classes.get("plain").?.states.get(.base).get("transition").?);
 }

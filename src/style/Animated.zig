@@ -12,13 +12,13 @@ const Sides = Computed.Sides;
 
 const Animated = @This();
 
-pub const Prop = enum { background, border, color, opacity, visibility, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset, flex_grow, flex_shrink };
+pub const Prop = enum { background, border, color, opacity, visibility, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset, flex_grow, flex_shrink, display };
 pub const count = @typeInfo(Prop).@"enum".field_names.len;
 
 /// Whether `p` changes layout while it moves, rather than only paint.
 pub fn affectsLayout(p: Prop) bool {
     return switch (p) {
-        .border, .width, .height, .inset, .padding, .margin, .gap, .flex_grow, .flex_shrink => true,
+        .border, .width, .height, .inset, .padding, .margin, .gap, .flex_grow, .flex_shrink, .display => true,
         else => false,
     };
 }
@@ -43,6 +43,7 @@ pub fn specified(s: *const Style) std.EnumSet(Prop) {
     if (anySet(s.radius)) out.insert(.radius);
     if (s.flex_grow != null) out.insert(.flex_grow);
     if (s.flex_shrink != null) out.insert(.flex_shrink);
+    if (s.display != null) out.insert(.display);
     return out;
 }
 
@@ -96,6 +97,7 @@ gap: [2]Length = .{ .zero, .zero },
 radius: [4]Length = @splat(.zero),
 flex_grow: f32 = 0,
 flex_shrink: f32 = 1,
+display: v.Display = .block,
 
 pub fn of(c: *const Computed) Animated {
     var a: Animated = .{
@@ -114,6 +116,7 @@ pub fn of(c: *const Computed) Animated {
         .radius = c.radius,
         .flex_grow = c.flex_grow,
         .flex_shrink = c.flex_shrink,
+        .display = c.display,
     };
     if (c.background.len <= max_layers) {
         a.background.n = @intCast(c.background.len);
@@ -192,6 +195,7 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
         // Negative values are invalid in CSS; an overshooting ease clamps to zero.
         .flex_grow => c.flex_grow = @max(0, a.flex_grow),
         .flex_shrink => c.flex_shrink = @max(0, a.flex_shrink),
+        .display => c.display = a.display,
     }
 }
 
@@ -223,6 +227,12 @@ fn mixValue(comptime T: type, a: T, b: T, t: f32) T {
     // Visible all the way between a visible end and a hidden one, so a box fades out before
     // it hides and shows before it fades in.
     if (T == v.Visibility) return if (t <= 0) a else if (t >= 1) b else if (a == .visible or b == .visible) .visible else a;
+    // Shown from the start when it comes from `none`, and until the end when it goes to it.
+    if (T == v.Display) {
+        if (a == .none) return b;
+        if (b == .none) return if (t >= 1) b else a;
+        return if (t < 0.5) a else b;
+    }
     if (T == Length) return .{ .px = mixValue(f32, a.px, b.px, t), .pct = mixValue(f32, a.pct, b.pct, t), .rel = a.rel or b.rel };
     if (T == Fills) {
         var out = b;
@@ -334,4 +344,23 @@ test "visibility shows all the way between a visible end and a hidden one" {
     try testing.expectEqual(v.Visibility.hidden, out.visibility);
     mix(.visibility, &out, &hidden, &shown, 0);
     try testing.expectEqual(v.Visibility.hidden, out.visibility);
+}
+
+test "display shows all the way from none and to none, and flips halfway otherwise" {
+    const shown: Animated = .{ .display = .flex };
+    const gone: Animated = .{ .display = .none };
+    var out: Animated = .{};
+    for ([_]f32{ 0, 0.01, 0.5, 0.99 }) |t| {
+        mix(.display, &out, &gone, &shown, t);
+        try testing.expectEqual(v.Display.flex, out.display);
+        mix(.display, &out, &shown, &gone, t);
+        try testing.expectEqual(v.Display.flex, out.display);
+    }
+    mix(.display, &out, &shown, &gone, 1);
+    try testing.expectEqual(v.Display.none, out.display);
+    const grid: Animated = .{ .display = .grid };
+    mix(.display, &out, &shown, &grid, 0.4);
+    try testing.expectEqual(v.Display.flex, out.display);
+    mix(.display, &out, &shown, &grid, 0.6);
+    try testing.expectEqual(v.Display.grid, out.display);
 }

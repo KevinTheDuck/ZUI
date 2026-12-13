@@ -1724,6 +1724,66 @@ test "retained passes style and lay out a tree as a full pass does, through rand
     try testing.expect(f.passes.get(.retained) > 20);
 }
 
+const Drawer = struct {
+    open: reactive.Signal(bool) = .init(true),
+
+    const panel: style.Style = .{
+        .display = .flex,
+        .width = .px(100),
+        .height = .px(40),
+        .transition = &.{
+            .{ .props = .{ .opacity = true }, .ms = 100, .ease = .{ .easing = .linear } },
+            .{ .props = .{ .display = true }, .ms = 100 },
+        },
+    };
+    const item: style.Style = .{ .width = .px(20), .height = .px(20) };
+
+    pub fn render(self: *Drawer, cx: *RenderCx) *Element {
+        const closed: ?style.Style = if (self.open.get(cx)) null else .{ .display = .none, .opacity = 0 };
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .class = &.{&panel}, .style = closed }).child(ui.div(cx, .{ .class = &.{&item} })),
+        });
+    }
+
+    fn shown(h: *const Headless) ?*const Element {
+        for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == &panel) return hit.el;
+        return null;
+    }
+
+    fn itemShown(h: *const Headless) bool {
+        for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == &item) return hit.el.bounds.w == 20;
+        return false;
+    }
+};
+
+test "a box with a display transition fades out before it goes, and shows at once when it comes back" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Drawer, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+
+    v.get(app).?.open.set(app, false);
+    try h.settle();
+    try h.advance(50);
+    const leaving = Drawer.shown(&h) orelse return error.TestExpectedShown;
+    try testing.expectEqual(style.Display.flex, leaving.computed.display);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), leaving.computed.opacity, 0.01);
+    try testing.expect(Drawer.itemShown(&h));
+    try h.advance(60);
+    try testing.expectEqual(@as(?*const Element, null), Drawer.shown(&h));
+    try testing.expect(!h.window.needsFrame());
+
+    v.get(app).?.open.set(app, true);
+    try h.settle();
+    const entering = Drawer.shown(&h) orelse return error.TestExpectedShown;
+    try testing.expect(entering.computed.opacity < 0.1);
+    try testing.expect(Drawer.itemShown(&h));
+    try h.advance(110);
+    try testing.expectEqual(@as(f32, 1), Drawer.shown(&h).?.computed.opacity);
+}
+
 const Rerender = struct {
     n: reactive.Signal(u32) = .init(0),
     const cell: style.Style = .{ .width = .px(10), .height = .px(10) };

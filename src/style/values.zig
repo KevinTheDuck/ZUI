@@ -307,9 +307,14 @@ pub const Transition = struct {
         dash_offset: bool = false,
         flex_grow: bool = false,
         flex_shrink: bool = false,
-        _: u15 = 0,
+        /// Discrete, as CSS's `allow-discrete`: between `none` and a shown value the box
+        /// shows the whole time, so it fades in from and out to `none`. Not in `all`.
+        display: bool = false,
+        _: u14 = 0,
 
         pub const all: Props = @bitCast(@as(u32, 0x1ffff));
+        /// `all` with `display`, as `transition: all allow-discrete`.
+        pub const all_discrete: Props = @bitCast(@as(u32, 0x3ffff));
     };
 };
 
