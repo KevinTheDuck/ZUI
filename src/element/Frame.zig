@@ -241,6 +241,10 @@ pub fn deinit(self: *Frame) void {
     self.tree.deinit();
 }
 
+/// Styles and text kept in `style_arena` before a full pass starts it afresh: styles stay
+/// shared across frames, and views that render again do not grow it without bound.
+const style_alloc_limit = 4096;
+
 pub const Pass = enum {
     /// Nothing changed but scroll positions.
     still,
@@ -274,7 +278,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.transitions.epoch = self.animations.epoch;
 
     const same_viewport = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1];
-    const can_retain = was_valid and self.last_root == root and root.styled and same_viewport and self.last_scale == env.scale and self.style_allocs < 4096;
+    const can_retain = was_valid and self.last_root == root and root.styled and same_viewport and self.last_scale == env.scale and self.style_allocs < style_alloc_limit;
     const same_versions = env.states_version != null and env.states_version == self.last_states_version and env.views_version != null and env.views_version == self.last_views_version;
 
     var did_layout = false;
@@ -302,7 +306,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     }
     if (!did_layout) {
         self.pass = .full;
-        if (!same_viewport or self.style_allocs >= 4096) {
+        if (!same_viewport or self.style_allocs >= style_alloc_limit) {
             _ = self.style_arena.reset(.retain_capacity);
             self.style_resets +%= 1;
             self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);

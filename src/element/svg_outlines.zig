@@ -8,6 +8,10 @@ const Frame = @import("Frame.zig");
 
 const Env = Frame.Env;
 
+/// Images with outlined text kept before all are made again: a page has few, and each holds
+/// its glyph outlines.
+const max_images = 256;
+
 pub const SvgText = struct {
     doc: *const scene.Svg,
     arena: std.heap.ArenaAllocator,
@@ -46,7 +50,7 @@ pub fn svgWithText(self: *Frame, doc: *const scene.Svg, env: *const Env) error{O
         _ = self.svg_text.remove(doc);
     }
     // Images made at run time come and go: past a few hundred, start over.
-    if (self.svg_text.count() >= 256) dropSvgText(self);
+    if (self.svg_text.count() >= max_images) dropSvgText(self);
 
     var arena: std.heap.ArenaAllocator = .init(self.gpa);
     errdefer arena.deinit();

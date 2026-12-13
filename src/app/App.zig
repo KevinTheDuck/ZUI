@@ -76,6 +76,14 @@ pub const DefaultFont = union(enum) {
 pub const Options = struct {
     theme: *const style.Theme = &empty_theme,
     default_font: DefaultFont = .system,
+    text_cache: TextCache = .{},
+};
+
+/// How many shaped paragraphs the app keeps. Those drawn in the last two frames always stay;
+/// `idle` more are kept so a page shown again finds its text shaped, up to `max` in all.
+pub const TextCache = struct {
+    max: usize = text.Cache.default_max_entries,
+    idle: usize = text.Cache.default_idle_entries,
 };
 
 const empty_theme: style.Theme = .{};
@@ -97,6 +105,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .default_family = default_family,
         .keymap = .init(gpa),
         .theme = opts.theme,
+        .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
     app.fonts.openSystemSoon();
     return app;
@@ -1627,6 +1636,13 @@ test "a box that starts scrolling on hover is styled again alone, as a full pass
     defer testing.allocator.free(fresh);
     try testing.expectEqualStrings(fresh, retained);
     try testing.expectEqual(@as(usize, 1), f.scrollers.items.len);
+}
+
+test "the text cache's budget is the app's to set" {
+    const app = try App.create(testing.allocator, .{ .text_cache = .{ .max = 100, .idle = 10 } });
+    defer app.destroy();
+    try testing.expectEqual(@as(usize, 100), app.texts.max_entries);
+    try testing.expectEqual(@as(usize, 10), app.texts.idle_entries);
 }
 
 const Rerender = struct {

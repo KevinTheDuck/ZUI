@@ -229,10 +229,14 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     return comp;
 }
 
+/// Room past twice the full tree's size, so a small tree is not rebuilt for every view that
+/// renders again.
+const outgrown_slack = 256;
+
 /// Whether boxes styled again since the last full pass left enough behind (their old layout
 /// nodes and cached styles) that the next pass should be a full one, which starts afresh.
 pub fn outgrown(self: *const Frame) bool {
-    const limit = 2 * self.full_nodes + 256;
+    const limit = 2 * self.full_nodes + outgrown_slack;
     return self.tree.nodeCount() > limit or self.cached_styles.count() > limit;
 }
 

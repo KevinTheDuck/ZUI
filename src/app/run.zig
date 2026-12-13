@@ -151,7 +151,9 @@ const Failures = struct {
     n: u32 = 0,
     retrying: bool = false,
 
+    /// Failures in a row past which the app gives up: by then it is not passing.
     const limit = 50;
+    /// The wait before the next try, so a failure does not spin the processor.
     const retry_ms = 100;
 
     fn note(self: *Failures, what: []const u8, err: anyerror) anyerror!void {
