@@ -44,6 +44,9 @@ pub const MotionSite = struct {
     root_font_size: f32,
     /// The inherited hash its children were styled against.
     inh: u64,
+    /// It showed `display: none`: when the next frame shows it, its children were never
+    /// styled. (The style it showed is gone with the frame that made it.)
+    hidden: bool,
 };
 
 /// What box `gid` shows: its target style with its running transitions, then its
@@ -55,7 +58,7 @@ pub fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Compute
     const a = try self.animations.show(self.gpa, gid, t.computed, index, cx, env.now_ms, self.visit_gen, env.reduced_motion);
     if (self.transitions.running + self.animations.running > before) {
         try self.moving.append(self.gpa, el);
-        try self.moving_sites.append(self.gpa, .{ .index = index, .root_font_size = rfs, .inh = a.computed.inheritedHash() });
+        try self.moving_sites.append(self.gpa, .{ .index = index, .root_font_size = rfs, .inh = a.computed.inheritedHash(), .hidden = a.computed.display == .none });
         if (t.relayout or a.relayout) self.moving_layout = true;
     } else if (a.computed != target) {
         return .{ .computed = try holdShown(self, gid, target, a.computed), .relayout = t.relayout or a.relayout };
@@ -88,7 +91,7 @@ pub fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
         const shown = try motion(self, el, el.gid, slot.computed, site.index, env, site.root_font_size);
         if (shown.computed.inheritedHash() != site.inh and el.first != null) return undoMoveOnly(self);
         // Children that show now were never styled.
-        if (el.computed.display == .none and shown.computed.display != .none and el.first != null) return undoMoveOnly(self);
+        if (site.hidden and shown.computed.display != .none and el.first != null) return undoMoveOnly(self);
         el.computed = shown.computed;
         self.tree.setStyle(slot.node, shown.computed);
         if (shown.relayout) {
