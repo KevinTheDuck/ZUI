@@ -11,24 +11,36 @@ const Computed = style.Computed;
 
 const Transitions = @This();
 
+/// An element's values: every one, as a style that adds a transition starts it from the
+/// value the style before showed.
 const Entry = struct {
     /// The target: the after-change values.
     to: Animated,
+    seen: u32,
+    /// The style `to` was taken from, and the `epoch` it was from: while nothing runs, the
+    /// same style again changes nothing.
+    target: ?*const Computed = null,
+    epoch: u64 = 0,
+    /// Its running transitions, held only while one runs.
+    run: ?*Run = null,
+
+    fn running(e: *const Entry) std.EnumSet(Prop) {
+        return if (e.run) |r| r.props else .empty;
+    }
+};
+
+const Run = struct {
     /// The values each running transition started from.
     from: Animated,
     /// The reversing-adjusted start values.
     rev: Animated,
     timing: [Animated.count]anim.Timing = undefined,
     factor: [Animated.count]f32 = @splat(1),
-    running: std.EnumSet(Prop) = .empty,
-    seen: u32,
-    /// The style `to` was taken from, and the `epoch` it was from: while nothing runs, the
-    /// same style again changes nothing.
-    target: ?*const Computed = null,
-    epoch: u64 = 0,
+    props: std.EnumSet(Prop) = .empty,
 };
 
 entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
+runs: std.heap.MemoryPool(Run) = .empty,
 /// Elements with a transition running after the last `show`s.
 running: u32 = 0,
 /// Elements with a transition that ran to its end since the frame last told them.
@@ -39,6 +51,7 @@ epoch: u64 = 0,
 
 pub fn deinit(self: *Transitions, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
+    self.runs.deinit(gpa);
     self.ended.deinit(gpa);
 }
 
@@ -64,76 +77,91 @@ pub fn show(
     reduced: bool,
 ) error{OutOfMemory}!Shown {
     if (target.transitions.len == 0) {
-        if (self.entries.fetchRemove(gid)) |kv| return .{ .computed = target, .relayout = layoutRunning(kv.value.running) };
-        return .{ .computed = target };
+        const kv = self.entries.fetchRemove(gid) orelse return .{ .computed = target };
+        defer if (kv.value.run) |r| self.runs.destroy(r);
+        return .{ .computed = target, .relayout = layoutRunning(kv.value.running()) };
     }
     const got = try self.entries.getOrPut(gpa, gid);
     const e = got.value_ptr;
-    if (got.found_existing and e.running.count() == 0 and e.target == target and e.epoch == self.epoch) {
+    if (got.found_existing and e.run == null and e.target == target and e.epoch == self.epoch) {
         e.seen = gen;
         return .{ .computed = target };
     }
     const after = Animated.of(target);
     if (!got.found_existing) {
         // No before-change style: the first style an element has does not transition.
-        e.* = .{ .to = after, .from = after, .rev = after, .seen = gen, .target = target, .epoch = self.epoch };
+        e.* = .{ .to = after, .seen = gen, .target = target, .epoch = self.epoch };
         return .{ .computed = target };
     }
     e.seen = gen;
     e.target = target;
     e.epoch = self.epoch;
-    const was_layout = layoutRunning(e.running);
+    const was_layout = layoutRunning(e.running());
 
     var now = e.to;
-    for (std.enums.values(Prop)) |p| if (e.running.contains(p)) currentInto(e, p, now_ms, &now);
+    if (e.run) |r| {
+        var it = r.props.iterator();
+        while (it.next()) |p| currentInto(e, r, p, now_ms, &now);
+    }
 
     for (std.enums.values(Prop)) |p| {
         const i = @backingInt(p);
         const timing = if (reduced) null else timingOf(target, p, index, theme, now_ms);
         if (Animated.eql(p, &e.to, &after)) {
-            if (e.running.contains(p) and timing == null) e.running.remove(p);
+            if (e.run) |r| if (timing == null) r.props.remove(p);
             continue;
         }
         const movable = timing != null and Animated.interpolable(p, &now, &after) and !Animated.eql(p, &now, &after);
         if (!movable) {
-            e.running.remove(p);
+            if (e.run) |r| r.props.remove(p);
             Animated.copyProp(p, &e.to, &after);
             continue;
         }
+        const r = e.run orelse new: {
+            const r = try self.runs.create(gpa);
+            r.* = .{ .from = e.to, .rev = e.to };
+            e.run = r;
+            break :new r;
+        };
         var t = timing.?;
-        if (e.running.contains(p) and Animated.eql(p, &e.rev, &after)) {
+        if (r.props.contains(p) and Animated.eql(p, &r.rev, &after)) {
             // Going back to where it came from: as long as it took to get here.
-            const f = std.math.clamp(@abs(e.timing[i].at(now_ms) * e.factor[i] + 1 - e.factor[i]), 0, 1);
+            const f = std.math.clamp(@abs(r.timing[i].at(now_ms) * r.factor[i] + 1 - r.factor[i]), 0, 1);
             if (t.delay_ms < 0) t.delay_ms *= f;
             t.ms *= f;
-            e.factor[i] = f;
-            Animated.copyProp(p, &e.rev, &e.to);
+            r.factor[i] = f;
+            Animated.copyProp(p, &r.rev, &e.to);
         } else {
-            e.factor[i] = 1;
-            Animated.copyProp(p, &e.rev, &now);
+            r.factor[i] = 1;
+            Animated.copyProp(p, &r.rev, &now);
         }
-        Animated.copyProp(p, &e.from, &now);
+        Animated.copyProp(p, &r.from, &now);
         Animated.copyProp(p, &e.to, &after);
-        e.timing[i] = t;
-        e.running.insert(p);
+        r.timing[i] = t;
+        r.props.insert(p);
     }
 
+    const r = e.run orelse return .{ .computed = target, .relayout = was_layout };
     var ended = false;
-    for (std.enums.values(Prop)) |p| if (e.running.contains(p) and e.timing[@backingInt(p)].done(now_ms)) {
-        e.running.remove(p);
+    for (std.enums.values(Prop)) |p| if (r.props.contains(p) and r.timing[@backingInt(p)].done(now_ms)) {
+        r.props.remove(p);
         ended = true;
     };
     if (ended) try self.ended.append(gpa, gid);
-    const relayout = was_layout or layoutRunning(e.running);
-    if (e.running.count() == 0) return .{ .computed = target, .relayout = relayout };
+    const relayout = was_layout or layoutRunning(r.props);
+    if (r.props.count() == 0) {
+        self.runs.destroy(r);
+        e.run = null;
+        return .{ .computed = target, .relayout = relayout };
+    }
 
     self.running += 1;
     const shown = try arena.create(Computed);
     shown.* = target.*;
     var cur = e.to;
-    var it = e.running.iterator();
+    var it = r.props.iterator();
     while (it.next()) |p| {
-        currentInto(e, p, now_ms, &cur);
+        currentInto(e, r, p, now_ms, &cur);
         try Animated.apply(p, &cur, shown, arena);
     }
     return .{ .computed = shown, .relayout = relayout };
@@ -141,23 +169,23 @@ pub fn show(
 
 /// Whether element `gid` has a transition that still changes at `now_ms`.
 pub fn busy(self: *const Transitions, gid: u64, now_ms: i64) bool {
-    const e = self.entries.getPtr(gid) orelse return false;
-    var it = e.running.iterator();
-    while (it.next()) |p| if (!e.timing[@backingInt(p)].done(now_ms)) return true;
+    const r = (self.entries.getPtr(gid) orelse return false).run orelse return false;
+    var it = r.props.iterator();
+    while (it.next()) |p| if (!r.timing[@backingInt(p)].done(now_ms)) return true;
     return false;
 }
 
 /// Whether element `gid` has a transition of its transform still running at `now_ms`.
 pub fn movesTransform(self: *const Transitions, gid: u64, now_ms: i64) bool {
-    const e = self.entries.getPtr(gid) orelse return false;
-    return e.running.contains(.transform) and !e.timing[@backingInt(Prop.transform)].done(now_ms);
+    const r = (self.entries.getPtr(gid) orelse return false).run orelse return false;
+    return r.props.contains(.transform) and !r.timing[@backingInt(Prop.transform)].done(now_ms);
 }
 
 /// Where element `gid`'s running transform transition starts and ends, if one runs.
 pub fn transformEnds(self: *const Transitions, gid: u64, now_ms: i64) ?[2]Computed.Transform {
     if (!self.movesTransform(gid, now_ms)) return null;
     const e = self.entries.getPtr(gid).?;
-    return .{ e.from.transform, e.to.transform };
+    return .{ e.run.?.from.transform, e.to.transform };
 }
 
 /// Starts a new pass over the elements; `show` counts the running ones again.
@@ -169,13 +197,16 @@ pub fn begin(self: *Transitions) void {
 /// their transitions.
 pub fn prune(self: *Transitions, gen: u32) void {
     var it = self.entries.iterator();
-    while (it.next()) |kv| if (kv.value_ptr.seen != gen) self.entries.removeByPtr(kv.key_ptr);
+    while (it.next()) |kv| if (kv.value_ptr.seen != gen) {
+        if (kv.value_ptr.run) |r| self.runs.destroy(r);
+        self.entries.removeByPtr(kv.key_ptr);
+    };
 }
 
-fn currentInto(e: *const Entry, p: Prop, now_ms: i64, out: *Animated) void {
-    const t = e.timing[@backingInt(p)];
-    if (!t.started(now_ms)) return Animated.copyProp(p, out, &e.from);
-    Animated.mix(p, out, &e.from, &e.to, t.at(now_ms));
+fn currentInto(e: *const Entry, r: *const Run, p: Prop, now_ms: i64, out: *Animated) void {
+    const t = r.timing[@backingInt(p)];
+    if (!t.started(now_ms)) return Animated.copyProp(p, out, &r.from);
+    Animated.mix(p, out, &r.from, &e.to, t.at(now_ms));
 }
 
 fn layoutRunning(set: std.EnumSet(Prop)) bool {
@@ -242,6 +273,8 @@ test "a changed target moves from the shown value; the first style does not move
     shown = try tr.show(testing.allocator, a, 1, &s2, 0, &theme, 1150, 6, false);
     try testing.expectEqual(&s2, shown.computed);
     try testing.expect(shown.relayout);
+    // Ended: the entry keeps its values only.
+    try testing.expectEqual(@as(?*Run, null), tr.entries.get(1).?.run);
 
     // Not covered any more: it jumps.
     var s3 = styled(50, 0);
