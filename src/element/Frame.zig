@@ -10,6 +10,7 @@ const text = @import("text");
 const style = @import("style");
 const layout = @import("layout");
 const Element = @import("Element.zig");
+const events = @import("events.zig");
 const paint_box = @import("paint.zig");
 const Scroll = @import("Scroll.zig");
 const Transitions = @import("Transitions.zig");
@@ -704,6 +705,46 @@ fn reveal(s: *Scroll, r: *scene.Bounds, at: [2]f32, how: Align, kind: ?Scroll.Ki
     if (dest[0] == s.offset[0] and dest[1] == s.offset[1]) return false;
     if (kind) |k| s.animateTo(dest, k, now_ms) else s.to(dest[0], dest[1]);
     return true;
+}
+
+/// After a paint: tells boxes that scrolled, and boxes whose transitions and animations
+/// ended, in that order; whether a handler ran.
+pub fn tellEvents(self: *Frame) bool {
+    var ran = false;
+    for (self.scrollers.items) |sc| {
+        const s = self.scrollOf(sc.el);
+        const told = s.told orelse {
+            s.told = s.offset;
+            continue;
+        };
+        if (told[0] == s.offset[0] and told[1] == s.offset[1]) continue;
+        s.told = s.offset;
+        if (sc.el.disabled) continue;
+        if (sc.el.eventsOf().on_scroll) |h| {
+            var e: events.ScrollEvent = .{ .offset = s.offset };
+            h.call(&e);
+            ran = true;
+        }
+    }
+    for (self.transitions.ended.items) |gid| if (self.handlersOf(gid)) |hs| if (hs.on_transition_end) |h| {
+        var e: events.MotionEvent = .{};
+        h.call(&e);
+        ran = true;
+    };
+    self.transitions.ended.clearRetainingCapacity();
+    for (self.animations.ended.items) |end| if (self.handlersOf(end.gid)) |hs| if (hs.on_animation_end) |h| {
+        var e: events.MotionEvent = .{ .index = end.index };
+        h.call(&e);
+        ran = true;
+    };
+    self.animations.ended.clearRetainingCapacity();
+    return ran;
+}
+
+/// The handlers of the painted box `gid`, unless it is disabled.
+fn handlersOf(self: *const Frame, gid: u64) ?*const Element.Handlers {
+    for (self.hits.items) |h| if (h.el.gid == gid) return if (h.el.disabled) null else h.el.eventsOf();
+    return null;
 }
 
 /// The scroll state of a scroll container laid out this frame.

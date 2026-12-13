@@ -50,11 +50,21 @@ pub const Options = struct {
     leave: ?*const style.Style = null,
     /// How the children enter while others leave: `.out_in` waits for them.
     presence: Element.Presence = .sync,
+    // Handlers, as `Element.Handlers` describes them.
     key_context: ?[]const u8 = null,
     on_click: ?events.Handler(events.MouseEvent) = null,
+    on_context_menu: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
     on_mouse_up: ?events.Handler(events.MouseEvent) = null,
     on_mouse_move: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_enter: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_leave: ?events.Handler(events.MouseEvent) = null,
+    on_wheel: ?events.Handler(events.WheelEvent) = null,
+    on_scroll: ?events.Handler(events.ScrollEvent) = null,
+    on_focus: ?events.Handler(events.FocusEvent) = null,
+    on_blur: ?events.Handler(events.FocusEvent) = null,
+    on_transition_end: ?events.Handler(events.MotionEvent) = null,
+    on_animation_end: ?events.Handler(events.MotionEvent) = null,
     on_key_down: ?events.Handler(events.KeyEvent) = null,
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
     on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
@@ -72,15 +82,11 @@ fn buildOf(cx: anytype) *Build {
 }
 
 fn hasHandlers(opts: Options) bool {
-    return opts.key_context != null or
-        opts.on_click != null or
-        opts.on_mouse_down != null or
-        opts.on_mouse_up != null or
-        opts.on_mouse_move != null or
-        opts.on_key_down != null or
-        opts.on_key_down_capture != null or
-        opts.on_mouse_down_capture != null or
-        opts.actions.len > 0;
+    inline for (@typeInfo(Element.Handlers).@"struct".field_names) |name| {
+        const v = @field(opts, name);
+        if (if (@TypeOf(v) == []const events.ActionHandler) v.len > 0 else v != null) return true;
+    }
+    return false;
 }
 
 fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style, opts: Options) *Element {
@@ -134,17 +140,8 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
             b.failed = true;
             return @constCast(none);
         };
-        h.* = .{
-            .key_context = opts.key_context,
-            .on_click = opts.on_click,
-            .on_mouse_down = opts.on_mouse_down,
-            .on_mouse_up = opts.on_mouse_up,
-            .on_mouse_move = opts.on_mouse_move,
-            .on_key_down = opts.on_key_down,
-            .on_key_down_capture = opts.on_key_down_capture,
-            .on_mouse_down_capture = opts.on_mouse_down_capture,
-            .actions = actions,
-        };
+        inline for (@typeInfo(Element.Handlers).@"struct".field_names) |name| @field(h, name) = @field(opts, name);
+        h.actions = actions;
         break :blk h;
     } else null;
     e.* = .{

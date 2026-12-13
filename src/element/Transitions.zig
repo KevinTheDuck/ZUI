@@ -27,9 +27,12 @@ const Entry = struct {
 entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
 /// Elements with a transition running after the last `show`s.
 running: u32 = 0,
+/// Elements with a transition that ran to its end since the frame last told them.
+ended: std.ArrayList(u64) = .empty,
 
 pub fn deinit(self: *Transitions, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
+    self.ended.deinit(gpa);
 }
 
 pub const Shown = struct {
@@ -102,7 +105,12 @@ pub fn show(
         e.running.insert(p);
     }
 
-    for (std.enums.values(Prop)) |p| if (e.running.contains(p) and e.timing[@backingInt(p)].done(now_ms)) e.running.remove(p);
+    var ended = false;
+    for (std.enums.values(Prop)) |p| if (e.running.contains(p) and e.timing[@backingInt(p)].done(now_ms)) {
+        e.running.remove(p);
+        ended = true;
+    };
+    if (ended) try self.ended.append(gpa, gid);
     const relayout = was_layout or layoutRunning(e.running);
     if (e.running.count() == 0) return .{ .computed = target, .relayout = relayout };
 

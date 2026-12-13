@@ -415,47 +415,36 @@ pub const EventCx = struct {
     }
 };
 
-const OnKind = enum { click_cx, mouse_cx, mouse_raw, key_cx, key_raw, action_cx, action_raw };
-
+/// What a handler bound with `cx.on` takes: `(self, *EventCx, args...)` for a click,
+/// `(self, [*EventCx,] *Event, args...)` for an event, `(self, [*EventCx,] *const Action, args...)`
+/// for an action.
 fn OnSpec(comptime f: anytype, comptime Args: type) type {
-    const fn_info = @typeInfo(@TypeOf(f)).@"fn";
-    const pt = fn_info.param_types;
+    const pt = @typeInfo(@TypeOf(f)).@"fn".param_types;
     const args_len = @typeInfo(Args).@"struct".field_names.len;
-    if (pt.len < 2 + args_len) @compileError("RenderCx.on handler has too few parameters: " ++ @typeName(@TypeOf(f)));
+    if (pt.len < 2 + args_len) @compileError("cx.on handler has too few parameters: " ++ @typeName(@TypeOf(f)));
     const has_cx = pt[1].? == *EventCx;
+    if (has_cx and pt.len == 2 + args_len) return struct {
+        const with_cx = true;
+        const action = false;
+        const E = element.MouseEvent;
+        const no_event = true;
+        const Out = element.Handler(E);
+    };
     const ev_idx: usize = if (has_cx) 2 else 1;
-    if (has_cx and pt.len == 2 + args_len) {
-        return struct {
-            const kind: OnKind = .click_cx;
-            const Out = element.Handler(element.MouseEvent);
-        };
-    }
-    if (pt.len != ev_idx + 1 + args_len) @compileError("RenderCx.on handler signature mismatch: " ++ @typeName(@TypeOf(f)));
+    if (pt.len != ev_idx + 1 + args_len) @compileError("cx.on handler signature mismatch: " ++ @typeName(@TypeOf(f)));
     const P = pt[ev_idx].?;
     const pi = switch (@typeInfo(P)) {
-        .pointer => |p| p,
-        else => @compileError("RenderCx.on expected event/action pointer parameter, got " ++ @typeName(P)),
+        .pointer => |p| if (p.size == .one) p else @compileError("cx.on expected an event or action pointer, got " ++ @typeName(P)),
+        else => @compileError("cx.on expected an event or action pointer, got " ++ @typeName(P)),
     };
-    if (!pi.attrs.@"const" and pi.child == element.MouseEvent) {
-        return struct {
-            const kind: OnKind = if (has_cx) .mouse_cx else .mouse_raw;
-            const Out = element.Handler(element.MouseEvent);
-        };
-    }
-    if (!pi.attrs.@"const" and pi.child == element.KeyEvent) {
-        return struct {
-            const kind: OnKind = if (has_cx) .key_cx else .key_raw;
-            const Out = element.Handler(element.KeyEvent);
-        };
-    }
-    if (pi.attrs.@"const" and pi.size == .one) {
-        return struct {
-            const kind: OnKind = if (has_cx) .action_cx else .action_raw;
-            const ActionT = pi.child;
-            const Out = element.ActionHandler;
-        };
-    }
-    @compileError("unsupported RenderCx.on parameter type: " ++ @typeName(P));
+    return struct {
+        const with_cx = has_cx;
+        /// Actions come as `*const T`; events as `*E`, which handlers may stop.
+        const action = pi.attrs.@"const";
+        const E = pi.child;
+        const no_event = false;
+        const Out = if (action) element.ActionHandler else element.Handler(E);
+    };
 }
 
 /// What `render` gets: the app, its graph (so signals read here are recorded) and the view's
@@ -466,78 +455,44 @@ pub const RenderCx = struct {
     build: *ui.Build,
     view: core.Id,
 
-    /// Unified event/action binder (`cx.on(self, onClick, .{arg})`). Supports methods taking
-    /// `(self, *EventCx, ...)` (for clicks, mouse/key events, or `*const ActionT`) as well as
-    /// handlers without `*EventCx`.
+    /// A handler that calls `f` on `ptr` with `args` (copied into the view's arena), and an
+    /// `*EventCx` when `f` takes one: `.on_click = cx.on(self, Rail.select, .{i})`. Works for
+    /// every event (`*MouseEvent`, `*WheelEvent`, `*FocusEvent`...) and for actions
+    /// (`*const Save`). `ptr` must outlive the view, as the view's own `self` does.
     pub fn on(cx: *RenderCx, ptr: anytype, comptime f: anytype, args: anytype) OnSpec(f, @TypeOf(args)).Out {
         const Spec = OnSpec(f, @TypeOf(args));
-        const Args = @TypeOf(args);
         const Bound = struct {
             ptr: @TypeOf(ptr),
             app: *App,
             view: core.Id,
-            args: Args,
+            args: @TypeOf(args),
 
-            fn callMouse(ctx: *anyopaque, e: *element.MouseEvent) void {
-                const self: *const @This() = @ptrCast(@alignCast(ctx));
-                switch (Spec.kind) {
-                    .click_cx => {
-                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
-                        @call(.auto, f, .{ self.ptr, &evcx } ++ self.args);
-                    },
-                    .mouse_cx => {
-                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
-                        @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args);
-                    },
-                    .mouse_raw => @call(.auto, f, .{ self.ptr, e } ++ self.args),
-                    else => unreachable,
-                }
+            fn callWith(self: *const @This(), e: anytype) void {
+                if (Spec.with_cx) {
+                    var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
+                    if (Spec.no_event) @call(.auto, f, .{ self.ptr, &evcx } ++ self.args) else @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args);
+                } else @call(.auto, f, .{ self.ptr, e } ++ self.args);
             }
 
-            fn callKey(ctx: *anyopaque, e: *element.KeyEvent) void {
-                const self: *const @This() = @ptrCast(@alignCast(ctx));
-                switch (Spec.kind) {
-                    .key_cx => {
-                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
-                        @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args);
-                    },
-                    .key_raw => @call(.auto, f, .{ self.ptr, e } ++ self.args),
-                    else => unreachable,
-                }
+            fn callEvent(ctx: *anyopaque, e: *Spec.E) void {
+                callWith(@ptrCast(@alignCast(ctx)), e);
             }
 
             fn callAction(ctx: *anyopaque, data: *const anyopaque) void {
-                const self: *const @This() = @ptrCast(@alignCast(ctx));
-                const payload: *const Spec.ActionT = @ptrCast(@alignCast(data));
-                switch (Spec.kind) {
-                    .action_cx => {
-                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
-                        @call(.auto, f, .{ self.ptr, &evcx, payload } ++ self.args);
-                    },
-                    .action_raw => @call(.auto, f, .{ self.ptr, payload } ++ self.args),
-                    else => unreachable,
-                }
+                const payload: *const Spec.E = @ptrCast(@alignCast(data));
+                callWith(@ptrCast(@alignCast(ctx)), payload);
             }
 
-            fn ignoreMouse(_: *anyopaque, _: *element.MouseEvent) void {}
-            fn ignoreKey(_: *anyopaque, _: *element.KeyEvent) void {}
+            fn ignoreEvent(_: *anyopaque, _: *Spec.E) void {}
             fn ignoreAction(_: *anyopaque, _: *const anyopaque) void {}
         };
 
         const bound = cx.build.arena.create(Bound) catch {
             cx.build.failed = true;
-            return switch (Spec.kind) {
-                .click_cx, .mouse_cx, .mouse_raw => .{ .ctx = undefined, .f = Bound.ignoreMouse },
-                .key_cx, .key_raw => .{ .ctx = undefined, .f = Bound.ignoreKey },
-                .action_cx, .action_raw => .{ .id = .of(Spec.ActionT), .ctx = undefined, .f = Bound.ignoreAction },
-            };
+            return if (Spec.action) .{ .id = .of(Spec.E), .ctx = undefined, .f = Bound.ignoreAction } else .{ .ctx = undefined, .f = Bound.ignoreEvent };
         };
         bound.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
-        return switch (Spec.kind) {
-            .click_cx, .mouse_cx, .mouse_raw => .{ .ctx = bound, .f = Bound.callMouse },
-            .key_cx, .key_raw => .{ .ctx = bound, .f = Bound.callKey },
-            .action_cx, .action_raw => .{ .id = .of(Spec.ActionT), .ctx = bound, .f = Bound.callAction },
-        };
+        return if (Spec.action) .{ .id = .of(Spec.E), .ctx = bound, .f = Bound.callAction } else .{ .ctx = bound, .f = Bound.callEvent };
     }
 
     /// Keyed child view mounting scoped to this parent view's renders: creates `T` on first
@@ -1335,6 +1290,197 @@ test "a box laid out out of sight keeps its frames while its transform brings it
     try testing.expect(h.window.needsFrame());
     try h.advance(900);
     try testing.expect(h.window.needsFrame());
+}
+
+const Listener = struct {
+    log: [256]u8 = undefined,
+    len: usize = 0,
+    block_wheel: bool = true,
+    scroll: element.Scroll = .{},
+
+    fn note(self: *Listener, comptime f: []const u8, args: anytype) void {
+        const out = std.fmt.bufPrint(self.log[self.len..], f ++ " ", args) catch return;
+        self.len += out.len;
+    }
+
+    fn enter(self: *Listener, _: *element.MouseEvent, name: []const u8) void {
+        self.note("enter:{s}", .{name});
+    }
+    fn leave(self: *Listener, _: *element.MouseEvent, name: []const u8) void {
+        self.note("leave:{s}", .{name});
+    }
+    fn click(self: *Listener, _: *EventCx) void {
+        self.note("click", .{});
+    }
+    fn menu(self: *Listener, e: *element.MouseEvent) void {
+        self.note("menu:{d}", .{@as(i32, @intFromFloat(e.local[0]))});
+    }
+    fn wheel(self: *Listener, cx: *EventCx, e: *element.WheelEvent) void {
+        _ = cx;
+        self.note("wheel:{d}", .{@as(i32, @intFromFloat(e.dy))});
+        if (self.block_wheel) e.preventScroll();
+    }
+    fn focus(self: *Listener, e: *element.FocusEvent, name: []const u8) void {
+        self.note("focus:{s}:{}", .{ name, e.visible });
+    }
+    fn blur(self: *Listener, _: *element.FocusEvent, name: []const u8) void {
+        self.note("blur:{s}", .{name});
+    }
+
+    fn seen(self: *Listener) []const u8 {
+        defer self.len = 0;
+        return self.log[0..self.len];
+    }
+
+    const box: style.Style = .{ .width = .px(100), .height = .px(100) };
+    const inner: style.Style = .{ .width = .px(40), .height = .px(40) };
+    const list: style.Style = .{ .width = .px(100), .height = .px(50), .overflow_y = .auto };
+    const tall: style.Style = .{ .height = .px(500) };
+
+    pub fn render(self: *Listener, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{
+                .class = &.{&box},
+                .focus = .of("outer"),
+                .on_mouse_enter = cx.on(self, enter, .{"outer"}),
+                .on_mouse_leave = cx.on(self, leave, .{"outer"}),
+                .on_click = cx.on(self, click, .{}),
+                .on_context_menu = cx.on(self, menu, .{}),
+                .on_focus = cx.on(self, focus, .{"outer"}),
+                .on_blur = cx.on(self, blur, .{"outer"}),
+            }).child(ui.div(cx, .{
+                .class = &.{&inner},
+                .focus = .of("inner"),
+                .on_mouse_enter = cx.on(self, enter, .{"inner"}),
+                .on_mouse_leave = cx.on(self, leave, .{"inner"}),
+                .on_focus = cx.on(self, focus, .{"inner"}),
+            })),
+            ui.div(cx, .{ .class = &.{&list}, .scroll = &self.scroll, .on_wheel = cx.on(self, wheel, .{}) }).child(ui.div(cx, .{ .class = &.{&tall} })),
+        });
+    }
+};
+
+test "hover, focus, wheel and context menu events reach their elements" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Listener, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    const l = v.get(app).?;
+
+    // Into the inner box: the outer one is entered first.
+    try h.move(10, 10);
+    try testing.expectEqualStrings("enter:outer enter:inner ", l.seen());
+    try h.move(80, 80);
+    try testing.expectEqualStrings("leave:inner ", l.seen());
+    // Out of the window: the rest leave.
+    _ = try h.window.handle(.{ .mouse_left = 0 }, h.now_ms);
+    try testing.expectEqualStrings("leave:outer ", l.seen());
+
+    // A click focuses the outer box; the secondary button opens a menu and clicks nothing.
+    try h.click(80, 80);
+    try testing.expectEqualStrings("enter:outer focus:outer:false click ", l.seen());
+    const right: core.event.Button = .{ .window = 0, .x = 70, .y = 70, .button = .right, .clicks = 1, .mods = .{} };
+    _ = try h.window.handle(.{ .mouse_down = right }, h.now_ms);
+    _ = try h.window.handle(.{ .mouse_up = right }, h.now_ms);
+    try testing.expectEqualStrings("menu:70 ", l.seen());
+
+    // Tab moves focus on: blur, then focus, shown as from the keyboard.
+    try h.press("tab");
+    try testing.expectEqualStrings("blur:outer focus:inner:true ", l.seen());
+
+    // The wheel handler keeps the list from scrolling until it lets it.
+    try h.wheel(50, 120, 1);
+    try h.advance(300);
+    try testing.expectEqualStrings("leave:outer wheel:120 ", l.seen());
+    try testing.expectEqual(@as(f32, 0), l.scroll.offset[1]);
+    l.block_wheel = false;
+    try h.wheel(50, 120, 1);
+    try h.advance(300);
+    try testing.expect(l.scroll.offset[1] > 0);
+}
+
+const Ends = struct {
+    open: reactive.Signal(bool) = .init(false),
+    log: [128]u8 = undefined,
+    len: usize = 0,
+    scroll: element.Scroll = .{},
+
+    fn note(self: *Ends, comptime f: []const u8, args: anytype) void {
+        const out = std.fmt.bufPrint(self.log[self.len..], f ++ " ", args) catch return;
+        self.len += out.len;
+    }
+    fn seen(self: *Ends) []const u8 {
+        defer self.len = 0;
+        return self.log[0..self.len];
+    }
+    fn transitioned(self: *Ends, _: *element.MotionEvent) void {
+        self.note("transition", .{});
+    }
+    fn animated(self: *Ends, e: *element.MotionEvent) void {
+        self.note("animation:{d}", .{e.index});
+    }
+    fn scrolled(self: *Ends, e: *element.ScrollEvent) void {
+        self.note("scroll:{d}", .{@as(i32, @intFromFloat(e.offset[1]))});
+    }
+
+    const rise = [_]style.Style.Keyframe{.{ .at = 0, .style = .{ .opacity = 0 } }};
+    const panel: style.Style = .{
+        .width = .px(50),
+        .height = .px(50),
+        .opacity = 0,
+        .transition = &.{.{ .props = .{ .opacity = true }, .ms = 100 }},
+    };
+    const badge: style.Style = .{
+        .width = .px(20),
+        .height = .px(20),
+        .animation = &.{ .{ .keyframes = &rise, .ms = 50 }, .{ .keyframes = &rise, .ms = 300, .delay_ms = 1 } },
+    };
+    const list: style.Style = .{ .width = .px(100), .height = .px(50), .overflow_y = .auto };
+    const tall: style.Style = .{ .height = .px(500) };
+
+    pub fn render(self: *Ends, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .class = &.{&panel}, .style = if (self.open.get(cx)) .{ .opacity = 1 } else null, .on_transition_end = cx.on(self, transitioned, .{}) }),
+            ui.div(cx, .{ .class = &.{&badge}, .on_animation_end = cx.on(self, animated, .{}) }),
+            ui.div(cx, .{ .class = &.{&list}, .scroll = &self.scroll, .on_scroll = cx.on(self, scrolled, .{}) }).child(ui.div(cx, .{ .class = &.{&tall} })),
+        });
+    }
+};
+
+test "transitions and animations that end and boxes that scroll tell their elements once" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Ends, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    const l = v.get(app).?;
+    try testing.expectEqualStrings("", l.seen());
+
+    // Each animation, as it ends.
+    try h.advance(100);
+    try testing.expectEqualStrings("animation:0 ", l.seen());
+    try h.advance(300);
+    try testing.expectEqualStrings("animation:1 ", l.seen());
+    try h.advance(300);
+    try testing.expectEqualStrings("", l.seen());
+
+    l.open.set(app, true);
+    try h.settle();
+    try h.advance(50);
+    try testing.expectEqualStrings("", l.seen());
+    try h.advance(100);
+    try testing.expectEqualStrings("transition ", l.seen());
+
+    l.scroll.to(0, 40);
+    app.requestFrame();
+    try h.settle();
+    try testing.expectEqualStrings("scroll:40 ", l.seen());
+    app.requestFrame();
+    try h.settle();
+    try testing.expectEqualStrings("", l.seen());
 }
 
 const Ring = struct {

@@ -44,6 +44,46 @@ pub const MouseEvent = struct {
     }
 };
 
+/// The wheel turned over an element. It bubbles; `preventScroll` keeps boxes from scrolling,
+/// as `preventDefault` does.
+pub const WheelEvent = struct {
+    x: f32,
+    y: f32,
+    local: [2]f32 = .{ 0, 0 },
+    /// In pixels, 120 a notch, positive down and to the right; Shift turns a vertical wheel
+    /// sideways.
+    dx: f32,
+    dy: f32,
+    mods: ev.Mods = .{},
+    propagate: bool = true,
+    scroll: bool = true,
+
+    pub fn stop(self: *WheelEvent) void {
+        self.propagate = false;
+    }
+
+    pub fn preventScroll(self: *WheelEvent) void {
+        self.scroll = false;
+    }
+};
+
+/// Focus came to an element or left it. It does not bubble.
+pub const FocusEvent = struct {
+    /// Whether it came from the keyboard, as `:focus-visible` shows it.
+    visible: bool = false,
+};
+
+/// A scroll container's position changed, from the user or from code.
+pub const ScrollEvent = struct {
+    offset: [2]f32,
+};
+
+/// A transition or animation on the element ended, as `transitionend` and `animationend`.
+pub const MotionEvent = struct {
+    /// For an animation, which of the element's animations, in `animation` order.
+    index: u32 = 0,
+};
+
 pub const KeyEvent = struct {
     code: ev.KeyCode,
     mods: ev.Mods,

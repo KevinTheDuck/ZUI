@@ -12,14 +12,30 @@ const ui = @import("ui.zig");
 
 const Element = @This();
 
+/// What an element does on events. Mouse, key and wheel events bubble from the innermost box
+/// out; enter, leave, focus, blur, scroll and motion ends go to their element alone.
 pub const Handlers = struct {
     /// The name bindings refer to in this subtree: `Studio`, `Editor`.
     key_context: ?[]const u8 = null,
+    /// A press and release of the primary button within the element.
     on_click: ?events.Handler(events.MouseEvent) = null,
+    /// A secondary-button press: where a context menu opens.
+    on_context_menu: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
     on_mouse_up: ?events.Handler(events.MouseEvent) = null,
     /// Pointer moves over the element, and anywhere while a button pressed on it is held.
     on_mouse_move: ?events.Handler(events.MouseEvent) = null,
+    /// The pointer came over the element or one inside it, or left them all.
+    on_mouse_enter: ?events.Handler(events.MouseEvent) = null,
+    on_mouse_leave: ?events.Handler(events.MouseEvent) = null,
+    on_wheel: ?events.Handler(events.WheelEvent) = null,
+    /// Its scroll position changed.
+    on_scroll: ?events.Handler(events.ScrollEvent) = null,
+    /// It got or lost focus (its `.focus` key).
+    on_focus: ?events.Handler(events.FocusEvent) = null,
+    on_blur: ?events.Handler(events.FocusEvent) = null,
+    on_transition_end: ?events.Handler(events.MotionEvent) = null,
+    on_animation_end: ?events.Handler(events.MotionEvent) = null,
     /// Keys while the element or a descendant has focus, before the keymap sees them.
     on_key_down: ?events.Handler(events.KeyEvent) = null,
     /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,

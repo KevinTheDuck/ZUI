@@ -22,7 +22,12 @@ const Started = struct {
     end_ms: f64 = 0,
     /// Whether its keyframes move the box's transform.
     transform: bool = false,
+    /// Whether `ended` has it.
+    ended: bool = false,
 };
+
+/// An animation that played to its end, for `on_animation_end`.
+pub const Ended = struct { gid: u64, index: u32 };
 
 const Entry = struct {
     started: [max_per_box]Started = undefined,
@@ -49,6 +54,8 @@ ids: std.AutoHashMapUnmanaged(usize, u64) = .empty,
 ids_epoch: u64 = 0,
 /// Boxes with an animation still to play after the last `show`s.
 running: u32 = 0,
+/// Animations that ended since the frame last told their boxes.
+ended: std.ArrayList(Ended) = .empty,
 /// Changes when keyframes may compute to other values for the same box style: a theme edited
 /// in place, or styles' memory used again.
 epoch: u64 = 0,
@@ -56,6 +63,7 @@ epoch: u64 = 0,
 pub fn deinit(self: *Animations, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
     self.ids.deinit(gpa);
+    self.ended.deinit(gpa);
     var it = self.resolved.valueIterator();
     while (it.next()) |r| r.arena.deinit();
     self.resolved.deinit(gpa);
@@ -118,15 +126,21 @@ pub fn show(
     // Keep the start of those still listed; start the new ones now.
     var next: [max_per_box]Started = undefined;
     const n = @min(list.len, max_per_box);
+    // Each kept once: the same keyframes listed twice are two animations.
+    var claimed: [max_per_box]bool = @splat(false);
     for (list[0..n], 0..) |a, i| {
         const id = try self.idOf(gpa, a);
         next[i] = .{ .id = id, .start_ms = now_ms };
-        const kept = for (e.started[0..e.n]) |s| {
-            if (s.id == id) break s;
+        const kept = for (e.started[0..e.n], claimed[0..e.n]) |s, *c| {
+            if (s.id == id and !c.*) {
+                c.* = true;
+                break s;
+            }
         } else null;
         if (kept) |s| {
             next[i].start_ms = s.start_ms;
             next[i].transform = s.transform;
+            next[i].ended = s.ended;
         } else for (a.keyframes) |k| {
             if (k.style.transform != null) next[i].transform = true;
         }
@@ -138,9 +152,13 @@ pub fn show(
     var shown: ?*Computed = null;
     var relayout = false;
     var playing = false;
-    for (list[0..n], e.started[0..n]) |a, s| {
+    for (list[0..n], e.started[0..n], 0..) |a, *s, i| {
         const at = progress(a, base.animation_delay, index, now_ms - s.start_ms, reduced);
         if (at.playing) playing = true;
+        if (!at.playing and !s.ended) {
+            s.ended = true;
+            try self.ended.append(gpa, .{ .gid = gid, .index = @intCast(i) });
+        }
         if (!at.effect) continue;
         const out = shown orelse blk: {
             const c = try cx.arena.create(Computed);

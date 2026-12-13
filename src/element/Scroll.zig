@@ -24,6 +24,8 @@ motion: ?Motion = null,
 glide: ?Glide = null,
 /// The part of a bar held down, which paints pressed.
 pressed: ?Pressed = null,
+/// The offset `on_scroll` last heard of; null until the first layout, which it is not told.
+told: ?[2]f32 = null,
 
 pub const Part = enum { back, forward, back_track, forward_track, thumb };
 pub const Pressed = struct { axis: u1, part: Part };

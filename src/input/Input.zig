@@ -24,6 +24,8 @@ sequence_timeout_ms: i64 = 1000,
 smooth_scroll: bool = true,
 
 pointer: ?[2]f32 = null,
+/// Where the pointer last was, for the leave events of it going away.
+last_pointer: [2]f32 = .{ 0, 0 },
 /// Global ids of the box under the pointer and its ancestors, innermost first.
 hovered: std.ArrayList(u64) = .empty,
 /// The hovered path when a button went down, until it comes up.
@@ -31,6 +33,8 @@ active: std.ArrayList(u64) = .empty,
 pressed: ?ev.MouseButton = null,
 focused: Element.Key = .none,
 focus_visible: bool = false,
+/// The focus `on_focus` last went to: what `on_blur` goes to when it moves.
+focus_told: Element.Key = .none,
 /// Incremented whenever hovered, active, focused, or focus_visible changes.
 states_version: u64 = 0,
 pending: [Keymap.max_keys]Keystroke = undefined,
@@ -112,7 +116,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
     var fx: Effects = .{};
     switch (e) {
         .mouse_moved => |p| {
-            self.pointer = .{ p.x, p.y };
+            self.point(p.x, p.y);
             if (self.drag) |d| {
                 fx.redraw = dragThumb(frame, d, .{ p.x, p.y });
                 fx.cursor = .default;
@@ -131,12 +135,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         .mouse_left => {
             self.pointer = null;
             if (self.held != null) _ = self.glideHeld(frame, now_ms);
-            if (self.hovered.items.len > 0) self.states_version +%= 1;
-            fx.redraw = self.hovered.items.len > 0;
-            self.hovered.clearRetainingCapacity();
+            fx.redraw = try self.rehover(frame);
         },
         .mouse_down => |b| {
-            self.pointer = .{ b.x, b.y };
+            self.point(b.x, b.y);
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
                 fx.redraw = true;
                 return fx;
@@ -154,10 +156,16 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 if (!me.propagate) return fx;
             }
             self.focusAt(frame, hit);
-            if (hit) |t| _ = bubble(frame, t, "on_mouse_down", &me);
+            if (hit) |t| {
+                _ = bubble(frame, t, "on_mouse_down", &me);
+                if (b.button == .right) {
+                    var menu = mouseEvent(b);
+                    _ = bubble(frame, t, "on_context_menu", &menu);
+                }
+            }
         },
         .mouse_up => |b| {
-            self.pointer = .{ b.x, b.y };
+            self.point(b.x, b.y);
             if (self.drag != null or self.held != null) {
                 self.release(frame);
                 _ = try self.rehover(frame);
@@ -169,8 +177,9 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (frame.hitTest(b.x, b.y)) |hit| {
                 var me = mouseEvent(b);
                 _ = bubble(frame, hit, "on_mouse_up", &me);
-                // A click goes to the innermost box both the press and the release were in.
-                if (self.pressed == b.button) {
+                // A click is the primary button's, and goes to the innermost box both the
+                // press and the release were in.
+                if (self.pressed == b.button and b.button == .left) {
                     var i = hit;
                     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
@@ -187,13 +196,18 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.pressed = null;
         },
         .mouse_wheel => |w| {
-            self.pointer = .{ w.x, w.y };
+            self.point(w.x, w.y);
+            // A wheel turned somewhere new is the pointer arriving there first.
+            fx.redraw = try self.rehover(frame);
             // Shift turns a vertical wheel sideways.
             const d: [2]f32 = if (w.mods.shift and w.dx == 0) .{ w.dy, 0 } else .{ w.dx, w.dy };
-            fx.redraw = if (frame.hitTest(w.x, w.y)) |hit|
-                self.scrollFrom(frame, hit, d, .wheel, now_ms)
+            const hit = frame.hitTest(w.x, w.y);
+            var we: element.WheelEvent = .{ .x = w.x, .y = w.y, .dx = d[0], .dy = d[1], .mods = w.mods };
+            if (hit) |t| fx.redraw = bubble(frame, t, "on_wheel", &we) or fx.redraw;
+            if (we.scroll) fx.redraw = (if (hit) |t|
+                self.scrollFrom(frame, t, d, .wheel, now_ms)
             else
-                self.scrollBy(&frame.viewport, d, .wheel, now_ms);
+                self.scrollBy(&frame.viewport, d, .wheel, now_ms)) or fx.redraw;
         },
         .key_down => |k| {
             if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
@@ -208,17 +222,26 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         else => {},
     }
+    if (self.tellFocus(frame)) fx.redraw = true;
     fx.cursor = self.cursor(frame);
     return fx;
 }
 
+fn point(self: *Input, x: f32, y: f32) void {
+    self.pointer = .{ x, y };
+    self.last_pointer = .{ x, y };
+}
+
 /// After a new frame is painted: what is under a still pointer may have changed.
 pub fn afterPaint(self: *Input, frame: *const Frame) Error!Effects {
-    return .{ .redraw = try self.rehover(frame), .cursor = self.cursor(frame) };
+    const hover = try self.rehover(frame);
+    const told = self.tellFocus(frame);
+    return .{ .redraw = hover or told, .cursor = self.cursor(frame) };
 }
 
 /// When a partial key sequence times out, runs what its keys do alone.
 pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
+    if (self.tellFocus(frame)) return .{ .redraw = true, .cursor = self.cursor(frame) };
     if (self.held) |h| if (!h.started and now_ms >= h.since_ms + autoscroll_delay_ms) {
         _ = self.glideHeld(frame, now_ms);
         return .{ .redraw = true, .cursor = self.cursor(frame) };
@@ -301,7 +324,7 @@ fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anyt
     return ran;
 }
 
-fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: *element.MouseEvent) bool {
+fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytype) bool {
     var ran = false;
     var i = start;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
@@ -318,7 +341,8 @@ fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: *eleme
     return ran;
 }
 
-/// Recomputes the hovered path; whether it changed.
+/// Recomputes the hovered path; whether it changed. Boxes that left it hear `on_mouse_leave`,
+/// innermost first; then boxes that joined it hear `on_mouse_enter`, outermost first.
 fn rehover(self: *Input, frame: *const Frame) Error!bool {
     self.scratch.clearRetainingCapacity();
     if (self.pointer) |p| if (frame.hitTest(p[0], p[1])) |hit| {
@@ -328,16 +352,69 @@ fn rehover(self: *Input, frame: *const Frame) Error!bool {
         }
     };
     const changed = !std.mem.eql(u64, self.scratch.items, self.hovered.items);
-    if (changed) self.states_version +%= 1;
+    if (!changed) return false;
+    self.states_version +%= 1;
     std.mem.swap(std.ArrayList(u64), &self.scratch, &self.hovered);
-    return changed;
+    const old = self.scratch.items;
+    const new = self.hovered.items;
+    for (old) |gid| if (!has(new, gid)) self.tellHover(frame, gid, "on_mouse_leave");
+    var i = new.len;
+    while (i > 0) {
+        i -= 1;
+        if (!has(old, new[i])) self.tellHover(frame, new[i], "on_mouse_enter");
+    }
+    return true;
+}
+
+fn tellHover(self: *const Input, frame: *const Frame, gid: u64, comptime field: []const u8) void {
+    const i = hitOf(frame, gid) orelse return;
+    const h = frame.hits.items[i];
+    if (h.el.disabled) return;
+    const handler = @field(h.el.eventsOf(), field) orelse return;
+    const at = self.pointer orelse self.last_pointer;
+    const p = h.local(at[0], at[1]);
+    var e: element.MouseEvent = .{ .x = at[0], .y = at[1], .local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y } };
+    handler.call(&e);
+}
+
+fn hitOf(frame: *const Frame, gid: u64) ?u32 {
+    for (frame.hits.items, 0..) |h, i| if (h.el.gid == gid) return @intCast(i);
+    return null;
+}
+
+/// Tells the box that lost focus, then the one that has it once it is painted; whether a
+/// handler ran.
+fn tellFocus(self: *Input, frame: *const Frame) bool {
+    var ran = false;
+    if (self.focus_told != .none and self.focus_told != self.focused) {
+        if (focusedHit(frame, self.focus_told)) |el| if (el.eventsOf().on_blur) |h| {
+            var e: element.FocusEvent = .{};
+            h.call(&e);
+            ran = true;
+        };
+        self.focus_told = .none;
+    }
+    if (self.focused != .none and self.focus_told != self.focused) {
+        const el = focusedHit(frame, self.focused) orelse return ran;
+        self.focus_told = self.focused;
+        if (el.eventsOf().on_focus) |h| {
+            var e: element.FocusEvent = .{ .visible = self.focus_visible };
+            h.call(&e);
+            ran = true;
+        }
+    }
+    return ran;
+}
+
+fn focusedHit(frame: *const Frame, key: Element.Key) ?*const Element {
+    for (frame.hits.items) |h| if (h.el.focus == key) return h.el;
+    return null;
 }
 
 /// The box whose global id is first in `path`.
 fn find(_: *const Input, frame: *const Frame, path: []const u64) ?u32 {
     if (path.len == 0) return null;
-    for (frame.hits.items, 0..) |h, i| if (h.el.gid == path[0]) return @intCast(i);
-    return null;
+    return hitOf(frame, path[0]);
 }
 
 fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
@@ -1015,6 +1092,8 @@ test "scrolling by wheel, keys, thumb and track" {
     try testing.expectEqual(@as(f32, 0), h.fixed.bounds.y);
     _ = try input.handle(&h.frame, wheel(50, 50, 1000), 0);
     try testing.expectEqual(@as(f32, 300), h.offset());
+    // Over nothing that scrolls, it does nothing.
+    _ = try input.handle(&h.frame, move(300, 200), 0);
     try testing.expect(!(try input.handle(&h.frame, wheel(300, 200, 120), 0)).redraw);
 
     // Keys scroll what is under the pointer when nothing has focus.
