@@ -130,6 +130,8 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
     self.app.active_window = self;
     defer self.app.active_window = prev_window;
     self.now_ms = now_ms;
+    // Handlers schedule timers from now, not from the last tick, which may be long past.
+    self.app.advanceClock(now_ms);
     switch (e) {
         .key_down => |k| if (self.inspector_hotkey) |hk| {
             if (!k.repeat and k.code == hk.code and std.meta.eql(k.mods, hk.mods)) {
@@ -403,4 +405,27 @@ test "wake event marks the window dirty and requests redraw" {
     try testing.expect(fx.redraw);
     try testing.expect(h.window.dirty);
     try testing.expect(h.window.needsFrame());
+}
+
+test "a timer scheduled by a handler after a long idle counts from the event, not the last tick" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const page = try app.view(Page, .{});
+    var h: Headless = .init(app, page, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    const Hit = struct {
+        n: u32 = 0,
+        fn f(self: *@This()) void {
+            self.n += 1;
+        }
+    };
+    var hit: Hit = .{};
+    // Ten idle seconds, then an event whose handler schedules a three-second timer.
+    _ = try h.window.handle(.wake, 10_000);
+    _ = try app.after(3000, &hit, Hit.f);
+    try h.window.tick(10_001);
+    try testing.expectEqual(@as(u32, 0), hit.n);
+    try h.window.tick(13_000);
+    try testing.expectEqual(@as(u32, 1), hit.n);
 }

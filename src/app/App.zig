@@ -137,7 +137,8 @@ pub const TimerId = enum(u64) { _ };
 
 /// Calls `f(ctx)` on the UI thread once `ms` have passed, then draws a frame: a toast that
 /// dismisses itself, a debounce, a step of a demo. Call `after` again from `f` to repeat.
-/// `ctx` must live until then (usually a view).
+/// `ctx` must live until then: a view, or a field of one, whose timers are dropped when the
+/// view is released.
 pub fn after(app: *App, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
     const Ctx = @TypeOf(ctx);
     const id: TimerId = @fromBackingInt(@intCast(app.next_timer));
@@ -163,6 +164,21 @@ pub fn cancel(app: *App, id: TimerId) void {
     };
 }
 
+/// Drops the callbacks whose context lies in `[start, start + len)`: a view's state, when the
+/// view is released, so none runs on freed memory.
+fn cancelWithin(app: *App, start: usize, len: usize) void {
+    var i: usize = 0;
+    while (i < app.timers.items.len) {
+        const at = @intFromPtr(app.timers.items[i].ctx);
+        if (at >= start and at < start + @max(len, 1)) _ = app.timers.orderedRemove(i) else i += 1;
+    }
+}
+
+/// Moves the app's clock to `now_ms`, never back: timers scheduled from now count from it.
+pub fn advanceClock(app: *App, now_ms: i64) void {
+    app.now_ms = @max(app.now_ms, now_ms);
+}
+
 /// When the next callback is due, for an event loop that sleeps until then.
 pub fn nextTimer(app: *const App) ?i64 {
     var at: ?i64 = null;
@@ -172,7 +188,7 @@ pub fn nextTimer(app: *const App) ?i64 {
 
 /// Runs the callbacks due at `now_ms`, in the order they fall due.
 pub fn runTimers(app: *App, now_ms: i64) void {
-    app.now_ms = @max(app.now_ms, now_ms);
+    app.advanceClock(now_ms);
     while (true) {
         var due: ?usize = null;
         for (app.timers.items, 0..) |t, i| if (t.at_ms <= app.now_ms and (due == null or t.at_ms < app.timers.items[due.?].at_ms)) {
@@ -599,6 +615,8 @@ const Memory = struct {
 const ViewNode = struct {
     app: *App,
     ptr: *anyopaque,
+    /// The size of the view's state, so timers whose context lies in it go with it.
+    size: usize,
     render: *const fn (ptr: *anyopaque, cx: *RenderCx) *Element,
     destroy: *const fn (app: *App, ptr: *anyopaque) void,
     node: core.Id = .none,
@@ -630,6 +648,7 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     node.* = .{
         .app = app,
         .ptr = ptr,
+        .size = @sizeOf(T),
         .memory = memory,
         .render = struct {
             fn f(p: *anyopaque, cx: *RenderCx) *Element {
@@ -667,6 +686,7 @@ fn releaseId(app: *App, id: core.Id) void {
     while (mit.next()) |e| app.releaseId(e.id);
     mounted.deinit(app.gpa);
     app.graph.remove(node.node);
+    app.cancelWithin(@intFromPtr(node.ptr), node.size);
     node.destroy(app, node.ptr);
     node.memory.retire(app.gpa);
     app.gpa.destroy(node);
@@ -1370,6 +1390,24 @@ test "timers run on time, repeat from their callback, and cancel" {
     try h.advance(500);
     try testing.expectEqual(@as(u32, 3), t.count.peek());
     try testing.expectEqual(@as(?i64, null), app.nextTimer());
+}
+
+test "releasing a view drops the timers that would call into it" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const keep = try app.view(Ticker, .{ .app = app });
+    const gone = try app.view(Ticker, .{ .app = app });
+    _ = try app.after(50, keep.get(app).?, Ticker.step);
+    // One on the view itself, one on a field inside it.
+    _ = try app.after(50, gone.get(app).?, Ticker.step);
+    const Field = struct {
+        fn f(_: *reactive.Signal(u32)) void {}
+    };
+    _ = try app.after(50, &gone.get(app).?.count, Field.f);
+    app.release(gone);
+    try testing.expectEqual(@as(usize, 1), app.timers.items.len);
+    app.runTimers(100);
+    try testing.expectEqual(@as(u32, 1), keep.get(app).?.count.peek());
 }
 
 const Prefs = struct {
