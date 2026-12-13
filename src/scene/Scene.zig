@@ -720,13 +720,13 @@ fn tileMask(t: Transform) TileMask {
     };
 }
 
-/// `tileMask` for a moving transform: one mask at no phase, placed at the exact offset.
+/// `tileMask` for a moving transform: the same quarter-pixel masks, placed at the exact
+/// offset, so at most an eighth of a pixel is left to the GPU's sampling. A tile that stops
+/// keeps its mask and moves by that eighth at most, its sharpness the same.
 fn movingMask(t: Transform) TileMask {
     if (t.b != 0 or t.c != 0) return tileMask(t);
     var m = tileMask(t);
-    m.at = .{ t.tx, t.ty };
-    m.m.tx = 0;
-    m.m.ty = 0;
+    m.at = .{ t.tx - m.m.tx, t.ty - m.m.ty };
     return m;
 }
 
@@ -1363,7 +1363,7 @@ test "tiles that drift or scale reuse a few masks, drawn where the exact transfo
     try std.testing.expect(mem_atlas.inserts - before <= 8);
 }
 
-test "a moving transform rasterizes a tile once and places it at the exact offset" {
+test "a moving transform reuses the still tile's quarter-pixel masks and places them at the exact offset" {
     const gpa = std.testing.allocator;
     const MemAtlas = struct {
         map: std.AutoHashMapUnmanaged(u64, Atlas.Tile) = .empty,
@@ -1403,7 +1403,18 @@ test "a moving transform rasterizes a tile once and places it at the exact offse
         scene.popTransform();
         const y = scene.mono_sprites.items[0].bounds.y;
         if (i == 0) first_y = y;
-        try std.testing.expectApproxEqAbs(first_y + dy, y, 0.001);
+        // The mask holds the shape a quarter-pixel phase in; the rest is the placement's.
+        const phase = @mod(@round(dy * 4) / 4, 1);
+        try std.testing.expectApproxEqAbs(first_y + dy - phase, y, 0.001);
     }
-    try std.testing.expectEqual(@as(u32, 1), mem_atlas.inserts);
+    // One mask for each quarter-pixel phase it passes, as a still tile has.
+    try std.testing.expectEqual(@as(u32, 4), mem_atlas.inserts);
+    // Stopped at the last offset: the last mask, at most an eighth of a pixel from where it was.
+    const moving_y = scene.mono_sprites.items[0].bounds.y;
+    scene.clear();
+    try scene.pushTransform(gpa, .translate(0, 59.0 / 60.0));
+    try scene.addSvgTiles(gpa, atlas, &doc, .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ .x = 0, .y = 0, .w = 20, .h = 20 });
+    scene.popTransform();
+    try std.testing.expectEqual(@as(u32, 4), mem_atlas.inserts);
+    try std.testing.expect(@abs(scene.mono_sprites.items[0].bounds.y - moving_y) <= 0.125);
 }
