@@ -147,15 +147,13 @@ fn asElement(item: anytype) ?*const Element {
         .pointer => item,
         .optional => |info| if (item) |v| switch (@typeInfo(info.child)) {
             .pointer => v,
-            .@"struct" => v.el,
             else => @compileError("unsupported child type: " ++ @typeName(T)),
         } else null,
-        .@"struct" => item.el,
         else => @compileError("unsupported child type: " ++ @typeName(T)),
     };
 }
 
-/// Appends `item` (`*Element`, `?*const Element`, `Box`, `?Box`, or `null`) and returns this
+/// Appends `item` (`*Element`, `?*const Element`, or `null`) and returns this
 /// element, so trees nest like markup. Appending `null` or `ui.none` does nothing.
 pub fn child(self: *Element, item: anytype) *Element {
     if (self.kind == .none) return self;

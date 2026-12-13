@@ -2082,7 +2082,7 @@ test "rem units, text_transform, font_style, text_decoration, and theme viewport
         .text_transform = .uppercase,
         .width = .rem(5),
     } }, "hello world");
-    const root = ui.box(&b).size(20).hPx(300).child(txt).finish();
+    const root = ui.div(&b, .{ .style = .{ .font_size = .px(20), .height = .px(300) } }).child(txt);
 
     var frame: Frame = .init(gpa);
     defer frame.deinit();

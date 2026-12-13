@@ -20,7 +20,9 @@ pub const Options = struct {
     key: Element.Key = .none,
     /// Shared styles, applied in order; each pointed Style must outlive the frame (usually consts).
     class: []const *const style.Style = &.{},
-    /// This element's own style, copied into the frame arena.
+    /// This element's own style, copied into the view's arena with everything it points to
+    /// (backgrounds, transitions, keyframes, state variants...), so it may be built on the
+    /// stack. SVG documents it draws are not copied and must outlive the view.
     style: ?style.Style = null,
     selected: bool = false,
     /// Disabled elements still hover, but take no focus and run no handlers.
@@ -127,7 +129,11 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
             b.failed = true;
             return @constCast(none);
         };
-        p.* = s;
+        // Deep: the lists it points to may be on `render`'s stack, and the tree outlives it.
+        p.* = style.deep_copy.copy(b.arena, s) catch {
+            b.failed = true;
+            return @constCast(none);
+        };
         break :blk p;
     } else null;
     const handlers: ?*const Element.Handlers = if (hasHandlers(opts)) blk: {
@@ -207,351 +213,6 @@ pub fn button(cx: anytype, opts: Options) *Element {
 /// Vertical scroll container (`overflow-y: auto`).
 pub fn scroll(cx: anytype, opts: Options) *Element {
     return makeWithBase(cx, .div, &semantic_scroll, opts);
-}
-
-/// Lightweight fluent builder over `*Element` backed by the frame arena.
-pub const Box = struct {
-    el: *Element,
-    build: *Build,
-
-    fn ensureStyle(self: Box) ?*style.Style {
-        if (self.el.kind == .none) return null;
-        if (self.el.style) |s| return @constCast(s);
-        const s = self.build.arena.create(style.Style) catch {
-            self.build.failed = true;
-            return null;
-        };
-        s.* = .{};
-        self.el.style = s;
-        return s;
-    }
-
-    fn ensureHandlers(self: Box) ?*Element.Handlers {
-        if (self.el.kind == .none) return null;
-        if (self.el.handlers) |existing| return @constCast(existing);
-        const hs = self.build.arena.create(Element.Handlers) catch {
-            self.build.failed = true;
-            return null;
-        };
-        hs.* = .{};
-        self.el.handlers = hs;
-        return hs;
-    }
-
-    pub fn row(self: Box) Box {
-        if (self.ensureStyle()) |s| {
-            s.display = .flex;
-            s.flex_direction = .row;
-        }
-        return self;
-    }
-    pub fn col(self: Box) Box {
-        if (self.ensureStyle()) |s| {
-            s.display = .flex;
-            s.flex_direction = .column;
-        }
-        return self;
-    }
-    pub fn flex(self: Box) Box {
-        if (self.ensureStyle()) |s| s.display = .flex;
-        return self;
-    }
-    pub fn inlineFlex(self: Box) Box {
-        if (self.ensureStyle()) |s| s.display = .inline_flex;
-        return self;
-    }
-    pub fn grid(self: Box) Box {
-        if (self.ensureStyle()) |s| s.display = .grid;
-        return self;
-    }
-    pub fn grow(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| s.flex_grow = v;
-        return self;
-    }
-    pub fn shrink(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| s.flex_shrink = v;
-        return self;
-    }
-    pub fn wrap(self: Box) Box {
-        if (self.ensureStyle()) |s| s.flex_wrap = .wrap;
-        return self;
-    }
-    pub fn items(self: Box, a: style.Align) Box {
-        if (self.ensureStyle()) |s| s.align_items = a;
-        return self;
-    }
-    pub fn justify(self: Box, j: style.Justify) Box {
-        if (self.ensureStyle()) |s| s.justify_content = j;
-        return self;
-    }
-    pub fn itemsCenter(self: Box) Box {
-        return self.items(.center);
-    }
-    pub fn justifyCenter(self: Box) Box {
-        return self.justify(.center);
-    }
-    pub fn justifyBetween(self: Box) Box {
-        return self.justify(.space_between);
-    }
-    pub fn gap(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| s.gap = .px(v);
-        return self;
-    }
-    pub fn w(self: Box, len: style.Len) Box {
-        if (self.ensureStyle()) |s| s.width = len;
-        return self;
-    }
-    pub fn h(self: Box, len: style.Len) Box {
-        if (self.ensureStyle()) |s| s.height = len;
-        return self;
-    }
-    pub fn wPx(self: Box, v: f32) Box {
-        return self.w(.px(v));
-    }
-    pub fn hPx(self: Box, v: f32) Box {
-        return self.h(.px(v));
-    }
-    pub fn wFull(self: Box) Box {
-        return self.w(.pct(100));
-    }
-    pub fn hFull(self: Box) Box {
-        return self.h(.pct(100));
-    }
-    pub fn minW(self: Box, len: style.Len) Box {
-        if (self.ensureStyle()) |s| s.min_width = len;
-        return self;
-    }
-    pub fn maxW(self: Box, len: style.Len) Box {
-        if (self.ensureStyle()) |s| s.max_width = len;
-        return self;
-    }
-    pub fn minH(self: Box, len: style.Len) Box {
-        if (self.ensureStyle()) |s| s.min_height = len;
-        return self;
-    }
-    pub fn maxH(self: Box, len: style.Len) Box {
-        if (self.ensureStyle()) |s| s.max_height = len;
-        return self;
-    }
-    pub fn overflow(self: Box, o: style.Overflow) Box {
-        if (self.ensureStyle()) |s| s.overflow = o;
-        return self;
-    }
-    pub fn scrollY(self: Box) Box {
-        if (self.ensureStyle()) |s| s.overflow_y = .auto;
-        return self;
-    }
-
-    pub fn p(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| s.padding = .all(.px(v));
-        return self;
-    }
-    pub fn px(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| {
-            s.padding.left = .px(v);
-            s.padding.right = .px(v);
-        }
-        return self;
-    }
-    pub fn py(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| {
-            s.padding.top = .px(v);
-            s.padding.bottom = .px(v);
-        }
-        return self;
-    }
-    pub fn m(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| s.margin = .all(.px(v));
-        return self;
-    }
-    pub fn mx(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| {
-            s.margin.left = .px(v);
-            s.margin.right = .px(v);
-        }
-        return self;
-    }
-    pub fn my(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| {
-            s.margin.top = .px(v);
-            s.margin.bottom = .px(v);
-        }
-        return self;
-    }
-
-    pub fn bg(self: Box, c: style.ColorRef) Box {
-        const s = self.ensureStyle() orelse return self;
-        const paint = self.build.arena.create(style.Paint) catch {
-            self.build.failed = true;
-            return self;
-        };
-        paint.* = .color(c);
-        s.background = paint[0..1];
-        return self;
-    }
-    pub fn bgHex(self: Box, comptime str: []const u8) Box {
-        return self.bg(.hex(str));
-    }
-    pub fn bgColor(self: Box, c: core.Color) Box {
-        return self.bg(.of(c));
-    }
-    pub fn color(self: Box, c: style.ColorRef) Box {
-        if (self.ensureStyle()) |s| s.color = c;
-        return self;
-    }
-    pub fn border(self: Box, width: f32, c: style.ColorRef) Box {
-        if (self.ensureStyle()) |s| s.border = .all(width, c);
-        return self;
-    }
-    pub fn rounded(self: Box, r: f32) Box {
-        if (self.ensureStyle()) |s| s.radius = .all(.px(r));
-        return self;
-    }
-    pub fn opacity(self: Box, v: f32) Box {
-        if (self.ensureStyle()) |s| s.opacity = v;
-        return self;
-    }
-    pub fn cursor(self: Box, cur: style.Cursor) Box {
-        if (self.ensureStyle()) |s| s.cursor = cur;
-        return self;
-    }
-
-    pub fn size(self: Box, px_size: f32) Box {
-        if (self.ensureStyle()) |s| s.font_size = .px(px_size);
-        return self;
-    }
-    pub fn weight(self: Box, w_val: u16) Box {
-        if (self.ensureStyle()) |s| s.weight = w_val;
-        return self;
-    }
-    pub fn bold(self: Box) Box {
-        return self.weight(700);
-    }
-    pub fn italic(self: Box) Box {
-        if (self.ensureStyle()) |s| s.font_style = .italic;
-        return self;
-    }
-    pub fn underline(self: Box) Box {
-        if (self.ensureStyle()) |s| {
-            var d = s.text_decoration orelse style.TextDecoration.none;
-            d.under = true;
-            s.text_decoration = d;
-        }
-        return self;
-    }
-    pub fn lineThrough(self: Box) Box {
-        if (self.ensureStyle()) |s| {
-            var d = s.text_decoration orelse style.TextDecoration.none;
-            d.through = true;
-            s.text_decoration = d;
-        }
-        return self;
-    }
-    pub fn alignText(self: Box, a: style.TextAlign) Box {
-        if (self.ensureStyle()) |s| s.text_align = a;
-        return self;
-    }
-    pub fn nowrap(self: Box) Box {
-        if (self.ensureStyle()) |s| s.white_space = .nowrap;
-        return self;
-    }
-    pub fn ellipsis(self: Box) Box {
-        if (self.ensureStyle()) |s| {
-            s.white_space = .nowrap;
-            s.overflow = .hidden;
-            s.text_overflow = .ellipsis;
-        }
-        return self;
-    }
-
-    pub fn key(self: Box, k: Element.Key) Box {
-        if (self.el.kind != .none) self.el.key = k;
-        return self;
-    }
-    pub fn class(self: Box, slice: []const *const style.Style) Box {
-        if (self.el.kind == .none or slice.len == 0) return self;
-        self.el.class = self.build.arena.dupe(*const style.Style, slice) catch {
-            self.build.failed = true;
-            return self;
-        };
-        return self;
-    }
-    pub fn selected(self: Box, b: bool) Box {
-        if (self.el.kind != .none) self.el.selected = b;
-        return self;
-    }
-    pub fn disabled(self: Box, b: bool) Box {
-        if (self.el.kind != .none) self.el.disabled = b;
-        return self;
-    }
-    pub fn focus(self: Box, k: Element.Key) Box {
-        if (self.el.kind != .none) self.el.focus = k;
-        return self;
-    }
-    pub fn scrollRef(self: Box, ptr: ?*Scroll) Box {
-        if (self.el.kind != .none) self.el.scroll = ptr;
-        return self;
-    }
-    pub fn onClick(self: Box, handler: events.Handler(events.MouseEvent)) Box {
-        if (self.ensureHandlers()) |hs| hs.on_click = handler;
-        return self;
-    }
-    pub fn onMouseDown(self: Box, handler: events.Handler(events.MouseEvent)) Box {
-        if (self.ensureHandlers()) |hs| hs.on_mouse_down = handler;
-        return self;
-    }
-    pub fn onKeyDown(self: Box, handler: events.Handler(events.KeyEvent)) Box {
-        if (self.ensureHandlers()) |hs| hs.on_key_down = handler;
-        return self;
-    }
-    pub fn actions(self: Box, slice: []const events.ActionHandler) Box {
-        if (self.el.kind == .none or slice.len == 0) return self;
-        const hs = self.ensureHandlers() orelse return self;
-        hs.actions = self.build.arena.dupe(events.ActionHandler, slice) catch {
-            self.build.failed = true;
-            return self;
-        };
-        return self;
-    }
-    pub fn keyContext(self: Box, name: ?[]const u8) Box {
-        if (self.ensureHandlers()) |hs| hs.key_context = name;
-        return self;
-    }
-
-    pub fn child(self: Box, item: anytype) Box {
-        _ = self.el.child(item);
-        return self;
-    }
-    pub fn children(self: Box, list: anytype) Box {
-        _ = self.el.children(list);
-        return self;
-    }
-    pub fn add(self: Box, item: anytype) void {
-        self.el.add(item);
-    }
-    pub fn finish(self: Box) *Element {
-        return self.el;
-    }
-};
-
-/// Fluent box builder (`ui.box(cx).col().p(12).child(...)`).
-pub fn box(cx: anytype) Box {
-    return .{ .el = div(cx, .{}), .build = buildOf(cx) };
-}
-
-/// Fluent text builder (`ui.label(cx, "Hello").bold()`).
-pub fn label(cx: anytype, s: []const u8) Box {
-    return .{ .el = text(cx, .{}, s), .build = buildOf(cx) };
-}
-
-/// Fluent formatted text builder (`ui.labelf(cx, "{d}", .{n})`).
-pub fn labelf(cx: anytype, comptime fmt: []const u8, args: anytype) Box {
-    return .{ .el = textf(cx, .{}, fmt, args), .build = buildOf(cx) };
-}
-
-/// Wraps an existing `*Element` for fluent styling and child chaining.
-pub fn fluent(cx: anytype, el: *Element) Box {
-    return .{ .el = el, .build = buildOf(cx) };
 }
 
 fn makeText(cx: anytype, opts: Options, s: []const u8) *Element {
@@ -677,7 +338,7 @@ test "text copies transient strings into the frame arena" {
     try std.testing.expectEqualStrings("hello", el.text);
 }
 
-test "optional child, add, children, semantic builders, and fluent Box compose cleanly and survive OOM" {
+test "optional child, add, children and semantic builders compose cleanly and survive OOM" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var b: Build = .{ .arena = arena.allocator() };
@@ -686,11 +347,11 @@ test "optional child, add, children, semantic builders, and fluent Box compose c
     const custom: style.Style = .{ .gap = .px(16) };
     const root = row(&b, .{ .class = &.{&custom} })
         .child(if (show_mid) div(&b, .{}) else null)
-        .child(box(&b).col().p(8).bgHex("#112233").child(label(&b, "Title").bold().italic().underline()))
+        .child(col(&b, .{ .style = .{ .padding = .all(.px(8)) } }).child(text(&b, .{ .style = .{ .font_style = .italic } }, "Title")))
         .children(.{
         spacer(&b),
-        button(&b, .{}).child(labelf(&b, "#{d}", .{7}).lineThrough()),
-        @as(?Box, null),
+        button(&b, .{}).child(textf(&b, .{}, "#{d}", .{7})),
+        @as(?*Element, null),
     });
     root.add(scroll(&b, .{}));
 
@@ -701,26 +362,30 @@ test "optional child, add, children, semantic builders, and fluent Box compose c
 
     var it = root.iterator();
     const card = it.next().?;
-    try std.testing.expectEqual(style.FlexDirection.column, card.style.?.flex_direction.?);
+    try std.testing.expectEqual(style.FlexDirection.column, card.class[0].flex_direction.?);
     try std.testing.expectEqual(@as(f32, 8), card.style.?.padding.left.?.calc.px);
     try std.testing.expect(card.first.?.style.?.font_style.? == .italic);
-    try std.testing.expect(card.first.?.style.?.text_decoration.?.under);
 
     const sp = it.next().?;
     try std.testing.expectEqual(@as(f32, 1), sp.class[0].flex_grow.?);
     const btn = it.next().?;
     try std.testing.expectEqual(style.Cursor.pointer, btn.class[0].cursor.?);
     try std.testing.expectEqualStrings("#7", btn.first.?.text);
-    try std.testing.expect(btn.first.?.style.?.text_decoration.?.through);
     const sc = it.next().?;
     try std.testing.expectEqual(style.Overflow.auto, sc.class[0].overflow_y.?);
     try std.testing.expectEqual(@as(?*Element, null), it.next());
+}
 
-    // Fluent OOM on zero-byte allocator must never crash or mutate none.
-    var empty_buf: [0]u8 = .{};
-    var fba = std.heap.FixedBufferAllocator.init(&empty_buf);
-    var fb: Build = .{ .arena = fba.allocator() };
-    const dead = box(&fb).row().p(10).bgHex("#ff0000").bold().child(label(&fb, "x")).finish();
-    try std.testing.expectEqual(Element.Kind.none, dead.kind);
-    try std.testing.expect(fb.failed);
+test "an element's own style is copied with what it points to, so it may be built on the stack" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var b: Build = .{ .arena = arena.allocator() };
+    var paints = [_]style.Paint{.color(.hex("#123456"))};
+    var hover: style.Style = .{ .opacity = 0.5 };
+    const el = div(&b, .{ .style = .{ .background = &paints, .hover = &hover } });
+    // What the stack held changes once `render` returns.
+    paints[0] = .color(.hex("#000000"));
+    hover.opacity = 1;
+    try std.testing.expect(el.style.?.background.?[0].solid.color.eql8(.hex("#123456")));
+    try std.testing.expectEqual(@as(?f32, 0.5), el.style.?.hover.?.opacity);
 }
