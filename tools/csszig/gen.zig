@@ -513,9 +513,10 @@ fn variantOf(g: *Gen, attrs: []const Attr) error{OutOfMemory}!*Variant {
 const Assign = struct { path: []const u8, value: []const u8 };
 
 const silent = [_][]const u8{
-    "box-sizing",     "-webkit-font-smoothing", "-moz-osx-font-smoothing", "-webkit-box-orient",
-    "contain",        "will-change",            "isolation",               "-webkit-tap-highlight-color",
-    "text-rendering", "appearance",             "-webkit-appearance",
+    "-webkit-font-smoothing",      "-moz-osx-font-smoothing", "-webkit-box-orient",
+    "contain",                     "will-change",             "isolation",
+    "-webkit-tap-highlight-color", "text-rendering",          "appearance",
+    "-webkit-appearance",
 };
 
 fn set(cx: *Ctx, out: *std.ArrayList(Assign), path: []const u8, value: []const u8) values.Error!void {
@@ -575,6 +576,9 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "display")) return set(cx, out, "display", if (try one(cx, v) == .ident and is(v[0][0].ident, "-webkit-box")) ".block" else try keyword(cx, v, &.{
         .{ "block", ".block" }, .{ "inline-block", ".inline_block" }, .{ "flex", ".flex" }, .{ "inline-flex", ".inline_flex" },
         .{ "grid", ".grid" },   .{ "inline-grid", ".inline_grid" },   .{ "none", ".none" },
+    }));
+    if (is(name, "box-sizing")) return set(cx, out, "box_sizing", try keyword(cx, v, &.{
+        .{ "border-box", ".border_box" }, .{ "content-box", ".content_box" },
     }));
     if (is(name, "position")) return set(cx, out, "position", try keyword(cx, v, &.{
         .{ "static", ".static" }, .{ "relative", ".relative" }, .{ "absolute", ".absolute" }, .{ "fixed", ".fixed" },
@@ -1605,4 +1609,18 @@ test "visibility, its transition, and transform-origin translate" {
     try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 }, .{ .props = .{ .visibility = true }, .ms = 200 } }", menu.get("transition").?);
     try std.testing.expectEqualStrings(".{ .pct(50), .pct(100) }", g.classes.get("tip").?.states.get(.base).get("transform_origin").?);
     try std.testing.expectEqualStrings(".{ .px(10), .pct(25) }", g.classes.get("at").?.states.get(.base).get("transform_origin").?);
+}
+
+test "box-sizing translates" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "f.css",
+        \\.a { box-sizing: content-box }
+        \\.b { box-sizing: border-box }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    try std.testing.expectEqualStrings(".content_box", g.classes.get("a").?.states.get(.base).get("box_sizing").?);
+    try std.testing.expectEqualStrings(".border_box", g.classes.get("b").?.states.get(.base).get("box_sizing").?);
 }

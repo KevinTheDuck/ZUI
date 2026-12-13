@@ -1,8 +1,9 @@
 //! CSS layout over a tree of computed styles, as Taffy lays it out: flexbox (CSS Flexible Box
 //! Layout §9), grid (CSS Grid Layout §8 placement and §11 track sizing), block flow with adjacent sibling margins collapsing, relative offsets, and absolute
-//! and fixed boxes placed against their containing block. Every box is `box-sizing:
-//! border-box`, as B2Course sets it everywhere. Inline-level boxes in block flow are laid out
-//! as blocks that shrink to fit; inline formatting is the text system's.
+//! and fixed boxes placed against their containing block. Sizes are the border box's unless a
+//! box has `box-sizing: content-box`, whose sizes get its padding and border added. Inline-level
+//! boxes in block flow are laid out as blocks that shrink to fit; inline formatting is the text
+//! system's.
 //!
 //! The tree is rebuilt each frame; sizes asked of a node more than once within one `compute` are
 //! cached on it.
@@ -280,11 +281,23 @@ fn sizeOf(s: *const Computed, axis: u1) Length {
     return if (axis == 0) s.width else s.height;
 }
 
-/// The min and max sizes of an axis; an auto min is 0 here.
-fn minMax(s: *const Computed, axis: u1, basis: ?f32) [2]f32 {
+/// A size the style gives, as the border box's: `content-box` sizes have the padding and
+/// border `pb` added.
+fn specified(s: *const Computed, len: Length, axis: u1, basis: ?f32, pb: [4]f32) ?f32 {
+    const v = len.definite(basis) orelse return null;
+    return if (s.box_sizing == .content_box) v + along(pb, axis) else v;
+}
+
+/// The width or height the style gives, as the border box's.
+fn sizeAt(s: *const Computed, axis: u1, basis: ?f32, pb: [4]f32) ?f32 {
+    return specified(s, sizeOf(s, axis), axis, basis, pb);
+}
+
+/// The min and max sizes of an axis, as the border box's; an auto min is 0 here.
+fn minMax(s: *const Computed, axis: u1, basis: ?f32, pb: [4]f32) [2]f32 {
     const min = if (axis == 0) s.min_width else s.min_height;
     const max = if (axis == 0) s.max_width else s.max_height;
-    return .{ min.definite(basis) orelse 0, max.definite(basis) orelse inf };
+    return .{ specified(s, min, axis, basis, pb) orelse 0, specified(s, max, axis, basis, pb) orelse inf };
 }
 
 /// CSS clamping: the minimum wins over the maximum.
@@ -294,12 +307,13 @@ fn clamp(v: f32, mm: [2]f32) f32 {
 
 /// The size the style gives an axis, clamped, and never below its padding and border.
 fn styled(s: *const Computed, axis: u1, basis: ?f32, cb_width: ?f32) ?f32 {
-    const v = sizeOf(s, axis).definite(basis) orelse return null;
-    return @max(clamp(v, minMax(s, axis, basis)), along(paddingBorder(s, cb_width), axis));
+    const pb = paddingBorder(s, cb_width);
+    const v = sizeAt(s, axis, basis, pb) orelse return null;
+    return @max(clamp(v, minMax(s, axis, basis, pb)), along(pb, axis));
 }
 
 fn finish(s: *const Computed, axis: u1, content: f32, pb: [4]f32, cb: [2]?f32) f32 {
-    return @max(clamp(content + along(pb, axis), minMax(s, axis, cb[axis])), along(pb, axis));
+    return @max(clamp(content + along(pb, axis), minMax(s, axis, cb[axis], pb)), along(pb, axis));
 }
 
 fn leaf(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error![2]f32 {
@@ -343,7 +357,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     const pb = paddingBorder(s, cb[0]);
     var width = known[0] orelse styled(s, 0, cb[0], cb[0]);
     // A block-level box fills the width it is offered; others shrink to fit their content.
-    if (width == null and blockLevel(s.display) and avail[0] == .definite) width = clamp(avail[0].definite, minMax(s, 0, cb[0]));
+    if (width == null and blockLevel(s.display) and avail[0] == .definite) width = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
     const height = known[1] orelse styled(s, 1, cb[1], cb[0]);
     const inner_w: ?f32 = if (width) |w| @max(0, w - along(pb, 0)) else null;
     const inner_h: ?f32 = if (height) |h| @max(0, h - along(pb, 1)) else null;
@@ -359,7 +373,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
         const m = margins(cs, inner_w);
         const fills = blockLevel(cs.display) and cs.width.auto;
         const child_known: [2]?f32 = .{
-            if (fills) if (inner_w) |w| clamp(@max(0, w - marginsAlong(m, 0)), minMax(cs, 0, inner_w)) else null else null,
+            if (fills) if (inner_w) |w| clamp(@max(0, w - marginsAlong(m, 0)), minMax(cs, 0, inner_w, paddingBorder(cs, inner_w))) else null else null,
             null,
         };
         const size = try t.layout(child, child_known, .{ inner_w, inner_h }, .{ child_avail_w.minus(marginsAlong(m, 0)), .max_content }, mode);
@@ -443,7 +457,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
     var size: [2]?f32 = undefined;
     for (0..2) |i| size[i] = known[i] orelse styled(s, @intCast(i), cb[i], cb[0]);
-    if (size[0] == null and s.display == .flex and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0]));
+    if (size[0] == null and s.display == .flex and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
     var inner: [2]?f32 = undefined;
     var inner_avail: [2]Avail = undefined;
     for (0..2) |i| {
@@ -458,13 +472,14 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     for (t.childrenOf(id)) |child| {
         const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
+        const cpb = paddingBorder(cs, inner[0]);
         try list.append(t.scratch.allocator(), .{
             .id = child,
             .order = cs.order,
             .margin = margins(cs, inner[0]),
-            .pb = paddingBorder(cs, inner[0]),
-            .main_mm = minMax(cs, ma, inner[ma]),
-            .cross_mm = minMax(cs, ca, inner[ca]),
+            .pb = cpb,
+            .main_mm = minMax(cs, ma, inner[ma], cpb),
+            .cross_mm = minMax(cs, ca, inner[ca], cpb),
         });
     }
     const items = list.items;
@@ -484,8 +499,8 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         var probe_avail: [2]Avail = undefined;
         probe_avail[ma] = content_avail;
         probe_avail[ca] = inner_avail[ca].minus(marginsAlong(it.margin, ca));
-        const basis = if (!cs.flex_basis.auto) cs.flex_basis else sizeOf(cs, ma);
-        it.base = if (basis.definite(inner[ma])) |b|
+        const basis = if (!cs.flex_basis.auto) specified(cs, cs.flex_basis, ma, inner[ma], it.pb) else sizeAt(cs, ma, inner[ma], it.pb);
+        it.base = if (basis) |b|
             @max(b, along(it.pb, ma))
         else
             (try t.layout(it.id, cross_size, inner, probe_avail, .size))[ma];
@@ -496,7 +511,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         if (min_len.auto and !clips) {
             probe_avail[ma] = .min_content;
             var auto_min = (try t.layout(it.id, cross_size, inner, probe_avail, .size))[ma];
-            if (sizeOf(cs, ma).definite(inner[ma])) |spec| auto_min = @min(auto_min, spec);
+            if (sizeAt(cs, ma, inner[ma], it.pb)) |spec| auto_min = @min(auto_min, spec);
             it.main_mm[0] = @min(auto_min, it.main_mm[1]);
         }
         it.main_mm[0] = @max(it.main_mm[0], along(it.pb, ma));
@@ -514,7 +529,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         }
         const want = if (s.flex_wrap != .nowrap and inner_avail[ma] == .min_content) widest else sum;
         const fitted = if (inner_avail[ma].value()) |a| @min(want, a) else want;
-        break :blk clamp(fitted + along(pb, ma), minMax(s, ma, cb[ma])) - along(pb, ma);
+        break :blk clamp(fitted + along(pb, ma), minMax(s, ma, cb[ma], pb)) - along(pb, ma);
     };
     main_inner = @max(0, main_inner);
 
@@ -541,7 +556,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     for (lines.items) |*line| {
         for (items[line.start..line.end]) |*it| {
             const cs = t.nodes.items(.style)[it.id];
-            if (sizeOf(cs, ca).definite(inner[ca])) |c| {
+            if (sizeAt(cs, ca, inner[ca], it.pb)) |c| {
                 it.cross = clamp(@max(c, along(it.pb, ca)), it.cross_mm);
             } else {
                 var k: [2]?f32 = undefined;
@@ -572,7 +587,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     var cross_inner = inner[ca] orelse blk: {
         var sum: f32 = 0;
         for (lines.items, 0..) |l, i| sum += l.cross + if (i > 0) gap_cross else 0;
-        break :blk clamp(sum + along(pb, ca), minMax(s, ca, cb[ca])) - along(pb, ca);
+        break :blk clamp(sum + along(pb, ca), minMax(s, ca, cb[ca], pb)) - along(pb, ca);
     };
     cross_inner = @max(0, cross_inner);
     // A single line takes the container's cross size, within its min and max.
@@ -705,7 +720,7 @@ fn isBaseline(t: *const Tree, s: *const Computed, it: Item) bool {
 /// when it will stretch in a container of known cross size.
 fn itemCrossKnown(t: *const Tree, it: Item, s: *const Computed, inner: [2]?f32, ca: u1) ?f32 {
     const cs = t.nodes.items(.style)[it.id];
-    if (sizeOf(cs, ca).definite(inner[ca])) |c| return clamp(@max(c, along(it.pb, ca)), it.cross_mm);
+    if (sizeAt(cs, ca, inner[ca], it.pb)) |c| return clamp(@max(c, along(it.pb, ca)), it.cross_mm);
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
     if (al != .stretch or s.flex_wrap != .nowrap) return null;
     if (it.margin[startSide(ca)] == null or it.margin[endSide(ca)] == null) return null;
@@ -983,8 +998,8 @@ const Contribution = enum { minimum, min_content, max_content };
 fn contribution(t: *Tree, a: Area, axis: u1, kind: Contribution, other: ?f32, inner: [2]?f32) Error!f32 {
     const cs = t.nodes.items(.style)[a.id];
     const m = marginsAlong(a.margin, axis);
-    const mm = minMax(cs, axis, inner[axis]);
-    if (sizeOf(cs, axis).definite(inner[axis])) |v| return clamp(@max(v, along(a.pb, axis)), mm) + m;
+    const mm = minMax(cs, axis, inner[axis], a.pb);
+    if (sizeAt(cs, axis, inner[axis], a.pb)) |v| return clamp(@max(v, along(a.pb, axis)), mm) + m;
     var k = kind;
     if (kind == .minimum) {
         const min_len = if (axis == 0) cs.min_width else cs.min_height;
@@ -1011,7 +1026,7 @@ fn stretchedSize(t: *const Tree, a: Area, axis: u1, room: f32) ?f32 {
     const cs = t.nodes.items(.style)[a.id];
     if (!sizeOf(cs, axis).auto) return null;
     if (a.margin[startSide(axis)] == null or a.margin[endSide(axis)] == null) return null;
-    return clamp(@max(room, along(a.pb, axis)), minMax(cs, axis, null));
+    return clamp(@max(room, along(a.pb, axis)), minMax(cs, axis, null, a.pb));
 }
 
 fn spanSize(tracks: []const GridTrack, start: u32, span: u32, gap: f32) f32 {
@@ -1182,7 +1197,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     const pb = paddingBorder(s, cb[0]);
     var size: [2]?f32 = undefined;
     for (0..2) |i| size[i] = known[i] orelse styled(s, @intCast(i), cb[i], cb[0]);
-    if (size[0] == null and s.display == .grid and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0]));
+    if (size[0] == null and s.display == .grid and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
     var inner: [2]?f32 = undefined;
     var inner_avail: [2]Avail = undefined;
     for (0..2) |i| {
@@ -1241,8 +1256,8 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             var k: [2]?f32 = .{ null, null };
             for (0..2) |i| {
                 const ax: u1 = @intCast(i);
-                if (sizeOf(cs, ax).definite(inner[i])) |v| {
-                    k[i] = clamp(@max(v, along(a.pb, ax)), minMax(cs, ax, inner[i]));
+                if (sizeAt(cs, ax, inner[i], a.pb)) |v| {
+                    k[i] = clamp(@max(v, along(a.pb, ax)), minMax(cs, ax, inner[i], a.pb));
                 } else if (self_align[i] == .stretch) {
                     k[i] = t.stretchedSize(a, ax, room[i]);
                 }
@@ -1357,6 +1372,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
     const s = t.nodes.items(.style)[id];
     const size: [2]f32 = .{ cb.w, cb.h };
     const m = margins(s, cb.w);
+    const pb = paddingBorder(s, cb.w);
     const insets = [4]?f32{ s.inset.top.definite(cb.h), s.inset.right.definite(cb.w), s.inset.bottom.definite(cb.h), s.inset.left.definite(cb.w) };
     var known: [2]?f32 = undefined;
     for (0..2) |i| {
@@ -1364,7 +1380,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
         known[i] = styled(s, a, size[i], cb.w);
         if (known[i] == null) {
             if (insets[startSide(a)]) |st| if (insets[endSide(a)]) |en| {
-                known[i] = clamp(@max(0, size[i] - st - en - marginsAlong(m, a)), minMax(s, a, size[i]));
+                known[i] = clamp(@max(0, size[i] - st - en - marginsAlong(m, a)), minMax(s, a, size[i], pb));
             };
         }
     }
@@ -1374,7 +1390,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
         const room = size[0] - (insets[left] orelse 0) - (insets[right] orelse 0) - marginsAlong(m, 0);
         const max_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .max_content, .max_content }, .size))[0];
         const min_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .min_content, .max_content }, .size))[0];
-        known[0] = clamp(@min(max_c, @max(min_c, room)), minMax(s, 0, size[0]));
+        known[0] = clamp(@min(max_c, @max(min_c, room)), minMax(s, 0, size[0], pb));
     }
     const got = try t.layout(id, known, cbs, .{ .{ .definite = known[0].? }, .max_content }, .place);
     var pos: [2]f32 = undefined;
@@ -1877,4 +1893,27 @@ test "nested absolute inside absolute still lays out with has_abs pruning" {
     try expectRect(&t, outer, 30, 20, 200, 100);
     // Relative to `outer` (whose origin is 30,20) via containing block `outer` (200x100):
     try expectRect(&t, inner, 175, 85, 20, 10);
+}
+
+test "content-box sizes get the padding and border added, as do their limits and flex basis" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const pad: style.Computed.Sides(Length) = .all(.{ .px = 10 });
+    const root_s: Computed = .{ .display = .flex, .width = .{ .px = 500 }, .align_items = .start };
+    const sized: Computed = .{ .box_sizing = .content_box, .width = .{ .px = 100 }, .height = .{ .px = 50 }, .padding = pad, .border = .all(1), .flex_shrink = 0 };
+    const capped: Computed = .{ .box_sizing = .content_box, .flex_grow = 1, .max_width = .{ .px = 100 }, .padding = pad };
+    const based: Computed = .{ .box_sizing = .content_box, .flex_basis = .{ .px = 40 }, .flex_shrink = 0, .padding = pad };
+    const border_box: Computed = .{ .width = .{ .px = 100 }, .padding = pad, .flex_shrink = 0 };
+    const root = try t.add(&root_s, null);
+    const a = try t.add(&sized, null);
+    const b = try t.add(&capped, null);
+    const c = try t.add(&based, null);
+    const d = try t.add(&border_box, null);
+    try t.setChildren(root, &.{ a, b, c, d });
+    try t.compute(root, .{ 500, 100 }, null);
+    try testing.expectEqual(@as(f32, 122), t.rect(a).w);
+    try testing.expectEqual(@as(f32, 72), t.rect(a).h);
+    try testing.expectEqual(@as(f32, 120), t.rect(b).w);
+    try testing.expectEqual(@as(f32, 60), t.rect(c).w);
+    try testing.expectEqual(@as(f32, 100), t.rect(d).w);
 }

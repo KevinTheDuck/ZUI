@@ -12,6 +12,8 @@ const Style = @This();
 name: ?[]const u8 = null,
 display: ?v.Display = null,
 position: ?v.Position = null,
+/// `border-box` unless set: unlike CSS's `content-box` default, as most UI stylesheets reset it.
+box_sizing: ?v.BoxSizing = null,
 inset: v.Edges(v.Len) = .{},
 z: ?i16 = null,
 

@@ -407,6 +407,9 @@ pub const GridAutoFlow = enum { row, column };
 
 pub const Display = enum { block, inline_block, flex, inline_flex, grid, inline_grid, none };
 pub const Position = enum { static, relative, absolute, fixed };
+/// Which box `width`, `height` and their limits size: the border box, or the content box
+/// with the padding and border around it.
+pub const BoxSizing = enum { border_box, content_box };
 pub const Overflow = enum {
     visible,
     hidden,

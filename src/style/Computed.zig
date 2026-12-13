@@ -17,6 +17,7 @@ const Computed = @This();
 
 display: v.Display = .block,
 position: v.Position = .static,
+box_sizing: v.BoxSizing = .border_box,
 inset: Sides(Length) = .all(.auto_),
 z: ?i16 = null,
 
@@ -252,6 +253,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
 
     set(&c.display, s.display);
     set(&c.position, s.position);
+    set(&c.box_sizing, s.box_sizing);
     set(&c.z, s.z);
     c.inset = sides(s.inset, c.inset, em, cx);
     inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "flex_basis" }) |name| {
@@ -553,6 +555,7 @@ fn hashOptColor(h: *std.hash.Wyhash, c: ?Color) void {
 pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
     return a.display == b.display and
         a.position == b.position and
+        a.box_sizing == b.box_sizing and
         sidesLenEql(a.inset, b.inset) and
         lengthEql(a.width, b.width) and
         lengthEql(a.height, b.height) and
