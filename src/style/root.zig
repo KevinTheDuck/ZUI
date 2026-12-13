@@ -8,6 +8,7 @@ pub const deep_copy = @import("deep_copy.zig");
 pub const Theme = @import("Theme.zig");
 pub const Len = values.Len;
 pub const Length = values.Length;
+pub const Visibility = values.Visibility;
 pub const ColorRef = values.ColorRef;
 pub const Mix = values.Mix;
 pub const Paint = values.Paint;

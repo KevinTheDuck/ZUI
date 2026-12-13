@@ -290,6 +290,7 @@ pub const Transition = struct {
     };
 
     pub const Props = packed struct(u32) {
+        visibility: bool = false,
         background: bool = false,
         border: bool = false,
         color: bool = false,
@@ -306,11 +307,15 @@ pub const Transition = struct {
         dash_offset: bool = false,
         flex_grow: bool = false,
         flex_shrink: bool = false,
-        _: u16 = 0,
+        _: u15 = 0,
 
-        pub const all: Props = @bitCast(@as(u32, 0xffff));
+        pub const all: Props = @bitCast(@as(u32, 0x1ffff));
     };
 };
+
+/// Hidden boxes keep their place but paint nothing and take no pointer or focus; their
+/// children may show themselves again. Inherited.
+pub const Visibility = enum { visible, hidden };
 
 /// One side per field, each set on its own, so `padding-top` after `padding` overrides one side.
 pub fn Edges(comptime T: type) type {

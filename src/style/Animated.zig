@@ -12,7 +12,7 @@ const Sides = Computed.Sides;
 
 const Animated = @This();
 
-pub const Prop = enum { background, border, color, opacity, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset, flex_grow, flex_shrink };
+pub const Prop = enum { background, border, color, opacity, visibility, transform, shadow, width, height, inset, padding, margin, gap, radius, dash_offset, flex_grow, flex_shrink };
 pub const count = @typeInfo(Prop).@"enum".field_names.len;
 
 /// Whether `p` changes layout while it moves, rather than only paint.
@@ -30,6 +30,7 @@ pub fn specified(s: *const Style) std.EnumSet(Prop) {
     if (anySet(s.border.width) or anySet(s.border.color)) out.insert(.border);
     if (s.color != null) out.insert(.color);
     if (s.opacity != null) out.insert(.opacity);
+    if (s.visibility != null) out.insert(.visibility);
     if (s.stroke_dashoffset != null) out.insert(.dash_offset);
     if (s.transform != null) out.insert(.transform);
     if (s.shadow != null) out.insert(.shadow);
@@ -82,6 +83,7 @@ background: Fills = .{},
 border: Border = .{},
 color: Color = .transparent,
 opacity: f32 = 1,
+visibility: v.Visibility = .visible,
 dash_offset: f32 = 0,
 transform: Computed.Transform = .{},
 shadow: Shadows = .{},
@@ -100,6 +102,7 @@ pub fn of(c: *const Computed) Animated {
         .border = .{ .width = c.border, .color = c.border_color },
         .color = c.color,
         .opacity = c.opacity,
+        .visibility = c.visibility,
         .dash_offset = c.stroke_dashoffset,
         .transform = c.transform,
         .width = c.width,
@@ -172,6 +175,7 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
         },
         .color => c.color = a.color,
         .opacity => c.opacity = a.opacity,
+        .visibility => c.visibility = a.visibility,
         .dash_offset => c.stroke_dashoffset = a.dash_offset,
         .transform => c.transform = a.transform,
         .shadow => c.shadows = try arena.dupe(Computed.Shadow, a.shadow.items[0..@min(a.shadow.n, max_shadows)]),
@@ -216,6 +220,9 @@ fn mixValue(comptime T: type, a: T, b: T, t: f32) T {
     if (T == f32) return a + (b - a) * t;
     if (T == Color) return mixColor(a, b, t);
     if (T == bool) return if (t < 0.5) a else b;
+    // Visible all the way between a visible end and a hidden one, so a box fades out before
+    // it hides and shows before it fades in.
+    if (T == v.Visibility) return if (t <= 0) a else if (t >= 1) b else if (a == .visible or b == .visible) .visible else a;
     if (T == Length) return .{ .px = mixValue(f32, a.px, b.px, t), .pct = mixValue(f32, a.pct, b.pct, t), .rel = a.rel or b.rel };
     if (T == Fills) {
         var out = b;
@@ -311,4 +318,20 @@ test "a background's solid layers move under unchanged gradients" {
     try apply(.background, &out, &a, arena.allocator());
     try testing.expect(a.background[0] == .linear);
     try testing.expectApproxEqAbs(@as(f32, 0.25), a.background[1].solid.r, 1e-6);
+}
+
+test "visibility shows all the way between a visible end and a hidden one" {
+    const shown: Animated = .{ .visibility = .visible };
+    const hidden: Animated = .{ .visibility = .hidden };
+    var out: Animated = .{};
+    for ([_]f32{ 0.01, 0.5, 0.99 }) |t| {
+        mix(.visibility, &out, &shown, &hidden, t);
+        try testing.expectEqual(v.Visibility.visible, out.visibility);
+        mix(.visibility, &out, &hidden, &shown, t);
+        try testing.expectEqual(v.Visibility.visible, out.visibility);
+    }
+    mix(.visibility, &out, &shown, &hidden, 1);
+    try testing.expectEqual(v.Visibility.hidden, out.visibility);
+    mix(.visibility, &out, &hidden, &shown, 0);
+    try testing.expectEqual(v.Visibility.hidden, out.visibility);
 }

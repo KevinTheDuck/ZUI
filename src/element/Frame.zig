@@ -454,11 +454,11 @@ fn transformReach(self: *const Frame, el: *const Element, to_window: scene.Trans
     for (el.computed.animations) |a| for (a.keyframes) |k| if (k.style.transform) |t| {
         const ct = style.Computed.resolveTransform(t, el.computed.font_size, cx);
         if (ct.deg != 0) turns = true;
-        reach = unionBounds(reach, parent.mul(transformAt(ct, el.bounds)).mapBounds(box));
+        reach = unionBounds(reach, parent.mul(transformAt(ct, el.bounds, el.computed.transform_origin)).mapBounds(box));
     };
     if (self.transitions.transformEnds(el.gid, now_ms)) |ends| for (ends) |ct| {
         if (ct.deg != 0) turns = true;
-        reach = unionBounds(reach, parent.mul(transformAt(ct, el.bounds)).mapBounds(box));
+        reach = unionBounds(reach, parent.mul(transformAt(ct, el.bounds, el.computed.transform_origin)).mapBounds(box));
     };
     if (turns) {
         const r = @max(reach.w, reach.h) / 2;
@@ -1315,15 +1315,15 @@ pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
 }
 
 fn localTransformOf(el: *const Element) scene.Transform {
-    return transformAt(el.computed.transform, el.bounds);
+    return transformAt(el.computed.transform, el.bounds, el.computed.transform_origin);
 }
 
-/// Transform `t` of a box at `b`, about its center.
-fn transformAt(t: style.Computed.Transform, b: scene.Bounds) scene.Transform {
+/// Transform `t` of a box at `b`, about `origin` in it.
+fn transformAt(t: style.Computed.Transform, b: scene.Bounds, origin: [2]style.Length) scene.Transform {
     return (scene.Transform.translate(t.x.of(b.w), t.y.of(b.h))
         .mul(.scale(t.sx, t.sy))
         .mul(.rotate(std.math.degreesToRadians(t.deg))))
-        .around(b.x + b.w / 2, b.y + b.h / 2);
+        .around(b.x + origin[0].of(b.w), b.y + origin[1].of(b.h));
 }
 
 fn unionBounds(a: scene.Bounds, b: scene.Bounds) scene.Bounds {
@@ -1391,17 +1391,22 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         here.transform = at.transform.mul(t);
     }
     defer if (transformed) sc.popTransform();
-    const index: u32 = @intCast(self.hits.items.len);
-    try self.hits.append(self.gpa, .{
-        .el = el,
-        .parent = at.parent,
-        .bounds = b,
-        .radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h),
-        .inverse = here.transform.invert() orelse return,
-        .clip = at.clip,
-    });
-    el.hit = index;
-    here.parent = index;
+    const inverse = here.transform.invert() orelse return;
+    // Hidden, it is not there to the pointer or focus, and its children hang from its parent.
+    const shown = c.visibility == .visible;
+    if (shown) {
+        const index: u32 = @intCast(self.hits.items.len);
+        try self.hits.append(self.gpa, .{
+            .el = el,
+            .parent = at.parent,
+            .bounds = b,
+            .radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h),
+            .inverse = inverse,
+            .clip = at.clip,
+        });
+        el.hit = index;
+        here.parent = index;
+    }
     const layered = c.opacity < 1;
     if (layered) {
         if (c.opacity <= 0 or canFoldOpacity(el)) {
@@ -1411,10 +1416,10 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         }
     }
 
-    if (c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
-    try paint_box.box(sc, gpa, env.arena, atlas, try self.svgTextIn(c, env), b, env.scale);
+    if (shown and c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
+    if (shown) try paint_box.box(sc, gpa, env.arena, atlas, try self.svgTextIn(c, env), b, env.scale);
 
-    if (el.kind == .text and el.text.len > 0) {
+    if (shown and el.kind == .text and el.text.len > 0) {
         const pl = c.padding.left.of(at.cb_width) + c.border.left;
         const pr = c.padding.right.of(at.cb_width) + c.border.right;
         const pt = c.padding.top.of(at.cb_width) + c.border.top;
@@ -1455,7 +1460,7 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
         }
     }
 
-    if (el.kind == .icon) if (el.icon) |ic| {
+    if (shown and el.kind == .icon) if (el.icon) |ic| {
         const border = paint_box.borderWidths(c, env.scale);
         const pl = c.padding.left.of(at.cb_width) + border.left;
         const pt = c.padding.top.of(at.cb_width) + border.top;
@@ -1507,7 +1512,7 @@ fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: 
     }
     if (clip != null) sc.popClip();
     for (layers.items[next..]) |l| try self.paintLayered(l, env, sc, atlas, base);
-    if (isScroller(c)) try paintBars(self.scrollOf(el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
+    if (shown and isScroller(c)) try paintBars(self.scrollOf(el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
     try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
 }

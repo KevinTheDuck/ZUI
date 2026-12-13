@@ -76,6 +76,8 @@ outline_color: ?Color = null,
 outline_offset: f32 = 0,
 opacity: f32 = 1,
 transform: Transform = .{},
+transform_origin: [2]Length = .{ .{ .pct = 50, .rel = true }, .{ .pct = 50, .rel = true } },
+visibility: v.Visibility = .visible,
 backdrop_blur: f32 = 0,
 transitions: []const v.Transition = &.{},
 /// Overrides the delays in `transitions` when set.
@@ -214,6 +216,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.cursor = p.cursor;
         c.pointer_events = p.pointer_events;
         c.user_select = p.user_select;
+        c.visibility = p.visibility;
         c.stroke_dasharray = p.stroke_dasharray;
         c.stroke_dashoffset = p.stroke_dashoffset;
         c.scrollbar = p.scrollbar;
@@ -303,6 +306,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (s.outline.color) |col| c.outline_color = resolveColor(col, c.color, cx.theme);
     set(&c.opacity, s.opacity);
     if (s.transform) |t| c.transform = resolveTransform(t, em, cx);
+    if (s.transform_origin) |o| c.transform_origin = .{ length(o[0], em, cx), length(o[1], em, cx) };
+    set(&c.visibility, s.visibility);
     set(&c.backdrop_blur, s.backdrop_blur);
     // Kept as long as the computed style, which may outlive the style it came from.
     if (s.transition) |t| c.transitions = try deep_copy.copy(cx.arena, t);
@@ -614,6 +619,7 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         a.cursor == b.cursor and
         a.pointer_events == b.pointer_events and
         a.user_select == b.user_select and
+        a.visibility == b.visibility and
         scrollbarEql(a.scrollbar, b.scrollbar);
 }
 
@@ -643,6 +649,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @backingInt(c.cursor),
         @intFromBool(c.pointer_events),
         @intFromBool(c.user_select),
+        @backingInt(c.visibility),
     });
     hashColor(&h, c.color);
     h.update(std.mem.asBytes(&@as(u64, c.stroke_dasharray.len)));

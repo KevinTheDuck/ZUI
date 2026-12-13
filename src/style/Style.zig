@@ -65,7 +65,11 @@ radius: v.Corners(v.Len) = .{},
 shadow: ?v.Shadows = null,
 outline: v.Outline = .{},
 opacity: ?f32 = null,
+visibility: ?v.Visibility = null,
 transform: ?v.Transform = null,
+/// The point the transform turns and scales about, from the border box's corner: `.{ .pct(0),
+/// .pct(100) }` is the bottom-left corner. The center when unset.
+transform_origin: ?[2]v.Len = null,
 backdrop_blur: ?f32 = null,
 
 font: ?v.FontRef = null,

@@ -1483,6 +1483,48 @@ test "transitions and animations that end and boxes that scroll tell their eleme
     try testing.expectEqualStrings("", l.seen());
 }
 
+const Hidden = struct {
+    clicks: u32 = 0,
+
+    fn click(self: *Hidden, _: *element.MouseEvent) void {
+        self.clicks += 1;
+    }
+
+    const box: style.Style = .{ .width = .px(100), .height = .px(100), .visibility = .hidden };
+    const again: style.Style = .{ .width = .px(20), .height = .px(20), .visibility = .visible };
+    // Half size, from the top-left corner: it covers 0..50 on each axis.
+    const corner: style.Style = .{ .width = .px(100), .height = .px(100), .transform = .scale(0.5), .transform_origin = .{ .pct(0), .pct(0) } };
+
+    pub fn render(self: *Hidden, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .class = &.{&box}, .on_click = cx.on(self, click, .{}) }).child(ui.div(cx, .{ .class = &.{&again}, .on_click = cx.on(self, click, .{}) })),
+            ui.div(cx, .{ .class = &.{&corner}, .on_click = cx.on(self, click, .{}) }),
+        });
+    }
+};
+
+test "hidden boxes keep their place but take no clicks; children may show again; origins move transforms" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Hidden, .{});
+    var h: Headless = .init(app, v, .{ 200, 300 });
+    defer h.deinit();
+    try h.settle();
+    const state = v.get(app).?;
+    // The root, the child shown again and the scaled box.
+    try testing.expectEqual(@as(usize, 3), h.window.frame.hits.items.len);
+    try h.click(50, 50);
+    try testing.expectEqual(@as(u32, 0), state.clicks);
+    // The child, which bubbles past its hidden parent.
+    try h.click(10, 10);
+    try testing.expectEqual(@as(u32, 1), state.clicks);
+    // The scaled box is below the hidden one, and keeps its top-left corner.
+    try h.click(10, 110);
+    try testing.expectEqual(@as(u32, 2), state.clicks);
+    try h.click(60, 160);
+    try testing.expectEqual(@as(u32, 2), state.clicks);
+}
+
 const Ring = struct {
     done: reactive.Signal(f32) = .init(0),
 

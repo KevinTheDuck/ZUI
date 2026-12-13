@@ -744,6 +744,16 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         if (v.len != 1) return cx.fail("transform", .{});
         return set(cx, out, "transform", try values.transform(cx, v[0]));
     }
+    if (is(name, "transform-origin")) {
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 2) return cx.fail("transform origin", .{});
+        const g = v[0];
+        // One keyword of the vertical axis names y; x stays centered.
+        const vertical = g.len == 1 and g[0] == .ident and (is(g[0].ident, "top") or is(g[0].ident, "bottom"));
+        const x = if (vertical) ".pct(50)" else try values.position(cx, g[0]);
+        const y = if (vertical) try values.position(cx, g[0]) else if (g.len == 2) try values.position(cx, g[1]) else ".pct(50)";
+        return set(cx, out, "transform_origin", try cx.print(".{{ {s}, {s} }}", .{ x, y }));
+    }
+    if (is(name, "visibility")) return set(cx, out, "visibility", try keyword(cx, v, &.{ .{ "visible", ".visible" }, .{ "hidden", ".hidden" }, .{ "collapse", ".hidden" } }));
     if (is(name, "backdrop-filter") or is(name, "-webkit-backdrop-filter")) {
         const n = try one(cx, v);
         if (n == .ident and is(n.ident, "none")) return set(cx, out, "backdrop_blur", "0");
@@ -982,6 +992,7 @@ fn transition(cx: *Ctx, v: Value) values.Error![]const u8 {
         .{ "border", ".{ .border = true }" },
         .{ "color", ".{ .color = true }" },
         .{ "opacity", ".{ .opacity = true }" },
+        .{ "visibility", ".{ .visibility = true }" },
         .{ "transform", ".{ .transform = true }" },
         .{ "box-shadow", ".{ .shadow = true }" },
         .{ "width", ".{ .width = true }" },
@@ -1575,4 +1586,23 @@ test "translate3d moves by its x and y; translateZ is only a hint" {
     try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
     try std.testing.expectEqualStrings(".{ .x = .pct(-50), .y = .zero, .sx = 0.62, .sy = 0.62, .deg = 180 }", g.classes.get("name").?.states.get(.base).get("transform").?);
     try std.testing.expectEqualStrings(".{ .x = .zero, .y = .zero, .sx = 1, .sy = 1, .deg = 0 }", g.classes.get("hint").?.states.get(.base).get("transform").?);
+}
+
+test "visibility, its transition, and transform-origin translate" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "f.css",
+        \\.menu { visibility: hidden; transform-origin: right top; transition: opacity 0.2s, visibility 0.2s }
+        \\.tip { transform-origin: bottom }
+        \\.at { transform-origin: 10px 25% }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    const menu = g.classes.get("menu").?.states.get(.base);
+    try std.testing.expectEqualStrings(".hidden", menu.get("visibility").?);
+    try std.testing.expectEqualStrings(".{ .pct(100), .pct(0) }", menu.get("transform_origin").?);
+    try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 }, .{ .props = .{ .visibility = true }, .ms = 200 } }", menu.get("transition").?);
+    try std.testing.expectEqualStrings(".{ .pct(50), .pct(100) }", g.classes.get("tip").?.states.get(.base).get("transform_origin").?);
+    try std.testing.expectEqualStrings(".{ .px(10), .pct(25) }", g.classes.get("at").?.states.get(.base).get("transform_origin").?);
 }
