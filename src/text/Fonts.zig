@@ -1292,9 +1292,12 @@ test "resolveFamily resolves registered names first and falls back to system fon
     try std.testing.expectEqual(@as(?FamilyId, null), try fonts.addSystemDefault());
 
     fonts.use_system = true;
-    if (try fonts.addSystemDefault()) |sys_fam| {
-        const resolved = try fonts.resolveFamily(&.{ "NoSuchFont", "sans-serif" }, 400, outfit);
-        try std.testing.expectEqual(sys_fam, resolved);
+    _ = try fonts.addSystemDefault();
+    // `sans-serif` is the system's own pick, which `system-ui` need not share: Segoe UI and
+    // Arial on Windows, SF and Helvetica on macOS, one family under fontconfig.
+    if (try fonts.namedSystemFamily("sans-serif", 400)) |sans| {
+        try std.testing.expect(sans != outfit);
+        try std.testing.expectEqual(sans, try fonts.resolveFamily(&.{ "NoSuchFont", "sans-serif" }, 400, outfit));
     }
 }
 

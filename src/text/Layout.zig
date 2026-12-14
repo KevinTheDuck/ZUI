@@ -888,12 +888,13 @@ test "emoji go to the color emoji font and draw in color" {
     const thumb = g[3];
     if (thumb.font == font) return error.SkipZigTest;
     try testing.expect(fonts.get(thumb.font).color);
-    // The skin tone joins the thumb in one glyph. The plain heart is not an emoji sequence, but
-    // as in Chromium the system lookup still finds it in the color font when no family has it.
+    // The skin tone joins the thumb in one glyph. The plain heart is not an emoji sequence, so
+    // the system's fallback picks its font: under fontconfig, as in Chromium on Linux, the color
+    // font when no family has it; Windows and macOS pick a symbol font.
     try testing.expectEqual(@as(usize, 6), g.len);
     try testing.expectEqual(@as(u32, 11), g[4].cluster);
     try testing.expectEqual(font, g[4].font);
-    try testing.expect(fonts.get(g[5].font).color);
+    if (@import("builtin").os.tag == .linux) try testing.expect(fonts.get(g[5].font).color);
 
     // A keycap is an emoji though it starts in ASCII; the digits beside it are not.
     try layout.build(testing.allocator, &fonts, "12\u{FE0F}\u{20E3}3", .{ .font = font, .size = 20 }, .{});
