@@ -4,6 +4,7 @@
 //! it to `Renderer.initShared` for each.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("sdl3");
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
@@ -25,16 +26,19 @@ sets: std.ArrayList(*Pipelines) = .empty,
 
 /// Which GPU draws on a machine with two.
 pub const Gpu = enum {
-    /// The integrated one, as browsers draw pages: a discrete GPU stays asleep, and its
-    /// wake-up stays out of the first frame after a pause (20 to 30 ms), as does copying each
-    /// frame to the GPU the display hangs off.
+    /// The one the desktop draws with: frames reach the screen without a copy between GPUs,
+    /// and a compositor that cannot read another GPU's images still shows them. On Linux, Mesa's
+    /// device-select layer says which; without it, the discrete one.
+    auto,
+    /// The integrated one: a discrete GPU stays asleep. Windows may show nothing where the
+    /// desktop draws with the other GPU and cannot read this one's images.
     low_power,
     /// The discrete one, for apps whose scenes need it.
     high_performance,
 };
 
 pub const Options = struct {
-    gpu: Gpu = .low_power,
+    gpu: Gpu = .auto,
 };
 
 /// The scene's storage buffers, one per primitive kind and table.
@@ -141,6 +145,13 @@ pub fn pipelines(self: *Device, format: c.SDL_GPUTextureFormat) Error!*const Pip
 }
 
 fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
+    // SDL ranks devices by kind alone. Mesa's layer, asked for the desktop's device only,
+    // leaves SDL that one to pick.
+    const ask_mesa = opts.gpu == .auto and builtin.os.tag == .linux and c.SDL_getenv_unsafe(default_device_env) == null;
+    if (ask_mesa) _ = c.SDL_setenv_unsafe(default_device_env, "1", 1);
+    defer if (ask_mesa) {
+        _ = c.SDL_unsetenv_unsafe(default_device_env);
+    };
     const props = c.SDL_CreateProperties();
     if (props == 0) return error.GpuDevice;
     defer c.SDL_DestroyProperties(props);
@@ -154,6 +165,8 @@ fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
     for (set) |kv| if (!c.SDL_SetBooleanProperty(props, kv[0], kv[1])) return error.GpuDevice;
     return c.SDL_CreateGPUDeviceWithProperties(props) orelse error.GpuDevice;
 }
+
+const default_device_env = "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE";
 
 fn deviceNameOf(device: *c.SDL_GPUDevice) [*:0]const u8 {
     return c.SDL_GetStringProperty(c.SDL_GetGPUDeviceProperties(device), c.SDL_PROP_GPU_DEVICE_NAME_STRING, "");

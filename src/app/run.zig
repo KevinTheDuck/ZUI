@@ -30,9 +30,9 @@ pub const Options = struct {
     max_size: ?[2]u32 = null,
     /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
     on_close_requested: ?*const fn (*App) bool = null,
-    /// Which GPU draws on a machine with two: the integrated one unless the app asks. All
-    /// windows draw with the first window's.
-    gpu: render.Device.Gpu = .low_power,
+    /// Which GPU draws on a machine with two: the one the desktop draws with unless the app
+    /// asks. All windows draw with the first window's.
+    gpu: render.Device.Gpu = .auto,
 };
 
 /// Answers the system's hit tests from the last painted frame: the resize edges of an
