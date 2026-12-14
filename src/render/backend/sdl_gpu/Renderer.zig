@@ -7,20 +7,19 @@ const Scene = scene_mod.Scene;
 const Window = @import("platform").Window;
 const shaders = @import("shaders.zig");
 const Atlas = @import("Atlas.zig");
+pub const Device = @import("Device.zig");
 
 const Renderer = @This();
 const ids = Scene.texture_ids;
 
-gpa: std.mem.Allocator,
-device: *c.SDL_GPUDevice,
+device: *Device,
+/// Whether `deinit` destroys `device`: one `init` made for this renderer alone.
+owns_device: bool,
 window: ?*c.SDL_Window,
 format: c.SDL_GPUTextureFormat,
-software: bool,
-pipelines: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline),
-blur_pipeline: *c.SDL_GPUGraphicsPipeline,
-sampler: *c.SDL_GPUSampler,
-mirror_sampler: *c.SDL_GPUSampler,
-atlas_pages: Atlas,
+pipelines: *const Device.Pipelines,
+/// The atlas pages the last frame drew from, held so other windows' glyphs cannot take them.
+held: Atlas.Pages = 0,
 buffers: [buffer_count]Storage = @splat(.{}),
 upload: ?*c.SDL_GPUTransferBuffer = null,
 upload_capacity: u32 = 0,
@@ -87,9 +86,9 @@ const TargetPool = struct {
     }
 };
 
-pub const Error = error{ GpuDevice, ClaimWindow, Shader, Pipeline, Buffer, Texture, Frame, OutOfMemory };
+pub const Error = Device.Error;
 
-const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops };
+const Buffer = Device.Buffer;
 const buffer_count = @typeInfo(Buffer).@"enum".field_names.len;
 
 const Globals = extern struct {
@@ -109,149 +108,78 @@ const BlurParams = extern struct {
 /// Larger blurs run on a downsampled copy, so kernels stay under 25 taps a side.
 const max_sigma = 8.0;
 
-const Layout = struct {
-    program: shaders.Program,
-    primitives: Buffer = .quads,
-    vert_storage: u32 = 2,
-    vert_uniforms: u32 = 1,
-    frag_storage: u32 = 0,
-    frag_uniforms: u32 = 0,
-    samplers: u32 = 0,
-    blend: bool = true,
-};
+const layouts = Device.layouts;
 
-const layouts = std.EnumArray(Scene.Kind, Layout).init(.{
-    .shadow = .{ .program = shaders.shadow, .primitives = .shadows, .frag_storage = 1 },
-    .quad = .{ .program = shaders.quad, .primitives = .quads, .frag_storage = 2 },
-    .mono_sprite = .{ .program = shaders.mono_sprite, .primitives = .mono_sprites, .frag_storage = 1, .samplers = 1 },
-    .poly_sprite = .{ .program = shaders.poly_sprite, .primitives = .poly_sprites, .frag_storage = 1, .samplers = 1 },
-});
-
-const blur_layout: Layout = .{ .program = shaders.blur, .vert_storage = 0, .vert_uniforms = 0, .frag_uniforms = 1, .samplers = 1, .blend = false };
-
-/// Which GPU draws on a machine with two.
-pub const Gpu = enum {
-    /// The integrated one, as browsers draw pages: a discrete GPU stays asleep, and its
-    /// wake-up stays out of the first frame after a pause (20 to 30 ms), as does copying each
-    /// frame to the GPU the display hangs off.
-    low_power,
-    /// The discrete one, for apps whose scenes need it.
-    high_performance,
-};
-
-pub const Options = struct {
-    gpu: Gpu = .low_power,
-};
-
-/// A renderer that presents to `window`.
-pub fn init(gpa: std.mem.Allocator, window: Window, opts: Options) Error!Renderer {
-    const device = try createDevice(opts);
-    errdefer c.SDL_DestroyGPUDevice(device);
-    if (!c.SDL_ClaimWindowForGPUDevice(device, window.handle)) return error.ClaimWindow;
-    errdefer c.SDL_ReleaseWindowFromGPUDevice(device, window.handle);
-    return create(gpa, device, window.handle, c.SDL_GetGPUSwapchainTextureFormat(device, window.handle));
+/// A renderer that presents to `window`, on a device of its own.
+pub fn init(gpa: std.mem.Allocator, window: Window, opts: Device.Options) Error!Renderer {
+    const device = try Device.create(gpa, opts);
+    errdefer device.destroy();
+    var self = try initShared(device, window);
+    self.owns_device = true;
+    return self;
 }
 
-/// A renderer without a window, for `snapshot`.
-pub fn initHeadless(gpa: std.mem.Allocator, opts: Options) Error!Renderer {
-    const device = try createDevice(opts);
-    errdefer c.SDL_DestroyGPUDevice(device);
-    return create(gpa, device, null, c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+/// A renderer without a window, for `snapshot` and `render`, on a device of its own.
+pub fn initHeadless(gpa: std.mem.Allocator, opts: Device.Options) Error!Renderer {
+    const device = try Device.create(gpa, opts);
+    errdefer device.destroy();
+    var self = try initShared(device, null);
+    self.owns_device = true;
+    return self;
 }
 
-fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
-    const props = c.SDL_CreateProperties();
-    if (props == 0) return error.GpuDevice;
-    defer c.SDL_DestroyProperties(props);
-    const set = [_]struct { [*:0]const u8, bool }{
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, opts.gpu == .low_power },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_SPIRV != 0 },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_MSL != 0 },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_DXIL != 0 },
-    };
-    for (set) |kv| if (!c.SDL_SetBooleanProperty(props, kv[0], kv[1])) return error.GpuDevice;
-    return c.SDL_CreateGPUDeviceWithProperties(props) orelse error.GpuDevice;
-}
-
-fn create(gpa: std.mem.Allocator, device: *c.SDL_GPUDevice, window: ?*c.SDL_Window, format: c.SDL_GPUTextureFormat) Error!Renderer {
-    var pipelines: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline) = undefined;
-    var made: usize = 0;
-    errdefer for (pipelines.values[0..made]) |pl| c.SDL_ReleaseGPUGraphicsPipeline(device, pl);
-    for (std.enums.values(Scene.Kind)) |kind| {
-        pipelines.set(kind, try createPipeline(device, format, layouts.get(kind)));
-        made += 1;
-    }
-    const blur = try createPipeline(device, format, blur_layout);
-    errdefer c.SDL_ReleaseGPUGraphicsPipeline(device, blur);
-    const sampler = try createSampler(device, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
-    errdefer c.SDL_ReleaseGPUSampler(device, sampler);
-    // Chromium blurs backdrops with mirrored edges.
-    const mirror = try createSampler(device, c.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT);
+/// A renderer drawing with `device`, which other renderers may share: to `window`, or
+/// offscreen without one. Deinit it before destroying the device.
+pub fn initShared(device: *Device, window: ?Window) Error!Renderer {
+    const handle = if (window) |w| w.handle else null;
+    if (handle) |h| if (!c.SDL_ClaimWindowForGPUDevice(device.handle, h)) return error.ClaimWindow;
+    errdefer if (handle) |h| c.SDL_ReleaseWindowFromGPUDevice(device.handle, h);
+    const format = if (handle) |h| c.SDL_GetGPUSwapchainTextureFormat(device.handle, h) else c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     return .{
-        .gpa = gpa,
         .device = device,
-        .window = window,
+        .owns_device = false,
+        .window = handle,
         .format = format,
-        .software = isSoftwareName(deviceNameOf(device)),
-        .pipelines = pipelines,
-        .blur_pipeline = blur,
-        .sampler = sampler,
-        .mirror_sampler = mirror,
-        .atlas_pages = .init(gpa, device),
+        .pipelines = try device.pipelines(format),
     };
 }
 
 pub fn deinit(self: *Renderer) void {
-    _ = c.SDL_WaitForGPUIdle(self.device);
-    for (&self.buffers) |*b| b.release(self.device);
-    if (self.upload) |u| c.SDL_ReleaseGPUTransferBuffer(self.device, u);
-    self.frame.release(self.device);
-    self.frozen.release(self.device);
+    const gpu = self.device.handle;
+    const gpa = self.device.gpa;
+    _ = c.SDL_WaitForGPUIdle(gpu);
+    for (&self.buffers) |*b| b.release(gpu);
+    if (self.upload) |u| c.SDL_ReleaseGPUTransferBuffer(gpu, u);
+    self.frame.release(gpu);
+    self.frozen.release(gpu);
     for (self.pool.entries.items) |*e| {
-        if (e.texture) |t| c.SDL_ReleaseGPUTexture(self.device, t);
+        if (e.texture) |t| c.SDL_ReleaseGPUTexture(gpu, t);
     }
-    self.pool.entries.deinit(self.gpa);
-    self.layer_slots.deinit(self.gpa);
-    self.blur_slots.deinit(self.gpa);
-    self.atlas_pages.deinit();
-    c.SDL_ReleaseGPUSampler(self.device, self.sampler);
-    c.SDL_ReleaseGPUSampler(self.device, self.mirror_sampler);
-    c.SDL_ReleaseGPUGraphicsPipeline(self.device, self.blur_pipeline);
-    for (self.pipelines.values) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.device, pl);
-    if (self.window) |w| c.SDL_ReleaseWindowFromGPUDevice(self.device, w);
-    c.SDL_DestroyGPUDevice(self.device);
+    self.pool.entries.deinit(gpa);
+    self.layer_slots.deinit(gpa);
+    self.blur_slots.deinit(gpa);
+    self.device.atlas_pages.hold(self.held, 0);
+    if (self.window) |w| c.SDL_ReleaseWindowFromGPUDevice(gpu, w);
+    if (self.owns_device) self.device.destroy();
 }
 
 pub fn driverName(self: *const Renderer) [*:0]const u8 {
-    return c.SDL_GetGPUDeviceDriver(self.device);
+    return self.device.driverName();
 }
 
 pub fn deviceName(self: *const Renderer) [*:0]const u8 {
-    return deviceNameOf(self.device);
+    return self.device.deviceName();
 }
 
 /// True on a CPU rasterizer (lavapipe, SwiftShader, WARP). Build scenes with
 /// `reduced_effects` set then: layers draw inline and backdrop blur is skipped.
 pub fn isSoftware(self: *const Renderer) bool {
-    return self.software;
+    return self.device.isSoftware();
 }
 
-fn deviceNameOf(device: *c.SDL_GPUDevice) [*:0]const u8 {
-    return c.SDL_GetStringProperty(c.SDL_GetGPUDeviceProperties(device), c.SDL_PROP_GPU_DEVICE_NAME_STRING, "");
-}
-
-fn isSoftwareName(name: [*:0]const u8) bool {
-    const n = std.mem.span(name);
-    for ([_][]const u8{ "llvmpipe", "lavapipe", "swiftshader", "basic render", "warp" }) |s| {
-        if (std.ascii.findIgnoreCase(n, s) != null) return true;
-    }
-    return false;
-}
-
-/// The sprite atlas. Valid while the renderer stays at this address.
+/// The sprite atlas, shared by every renderer on the device.
 pub fn atlas(self: *Renderer) scene_mod.Atlas {
-    return self.atlas_pages.interface();
+    return self.device.atlas();
 }
 
 fn hasRootBackdrop(scene: *const Scene) bool {
@@ -261,7 +189,7 @@ fn hasRootBackdrop(scene: *const Scene) bool {
 
 /// Draws a finished scene to the window at `scene.scale` and presents it.
 pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
-    const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
+    const cmd = c.SDL_AcquireGPUCommandBuffer(self.device.handle) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
     errdefer if (pending_cmd) |cb| {
         _ = c.SDL_CancelGPUCommandBuffer(cb);
@@ -283,7 +211,7 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
         return;
     };
     if (hasRootBackdrop(scene)) {
-        try self.frame.ensure(self.device, self.format, width, height);
+        try self.frame.ensure(self.device.handle, self.format, width, height);
         self.frame_last_used = self.frame_index + 1;
         try self.encode(cmd, scene, &self.frame, clear);
         var blit = std.mem.zeroes(c.SDL_GPUBlitInfo);
@@ -315,12 +243,12 @@ pub fn render(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color) 
 
 fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, keep: bool) Error!void {
     if (size[0] == 0 or size[1] == 0) return;
-    const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
+    const cmd = c.SDL_AcquireGPUCommandBuffer(self.device.handle) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
     errdefer if (pending_cmd) |cb| {
         _ = c.SDL_CancelGPUCommandBuffer(cb);
     };
-    try self.frame.ensure(self.device, self.format, size[0], size[1]);
+    try self.frame.ensure(self.device.handle, self.format, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
     try self.encode(cmd, scene, &self.frame, clear);
     if (!keep) {
@@ -329,7 +257,7 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
         return;
     }
     const tex = self.frame.texture.?;
-    try self.frozen.ensure(self.device, self.format, size[0], size[1]);
+    try self.frozen.ensure(self.device.handle, self.format, size[0], size[1]);
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
     c.SDL_CopyGPUTextureToTexture(copy, &location(tex, 0, 0), &location(self.frozen.texture.?, 0, 0), self.frame.w, self.frame.h, 1, false);
     c.SDL_EndGPUCopyPass(copy);
@@ -341,15 +269,15 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
 pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, size: [2]u32, clear: Color) Error![]u8 {
     const bytes = size[0] * size[1] * 4;
     const dl_info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = bytes, .props = 0 };
-    const download = c.SDL_CreateGPUTransferBuffer(self.device, &dl_info) orelse return error.Buffer;
-    defer c.SDL_ReleaseGPUTransferBuffer(self.device, download);
+    const download = c.SDL_CreateGPUTransferBuffer(self.device.handle, &dl_info) orelse return error.Buffer;
+    defer c.SDL_ReleaseGPUTransferBuffer(self.device.handle, download);
 
-    const cmd = c.SDL_AcquireGPUCommandBuffer(self.device) orelse return error.Frame;
+    const cmd = c.SDL_AcquireGPUCommandBuffer(self.device.handle) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
     errdefer if (pending_cmd) |cb| {
         _ = c.SDL_CancelGPUCommandBuffer(cb);
     };
-    try self.frame.ensure(self.device, self.format, size[0], size[1]);
+    try self.frame.ensure(self.device.handle, self.format, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
     try self.encode(cmd, scene, &self.frame, clear);
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
@@ -363,14 +291,14 @@ pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, si
     c.SDL_EndGPUCopyPass(copy);
     pending_cmd = null;
     const fence = c.SDL_SubmitGPUCommandBufferAndAcquireFence(cmd) orelse return error.Frame;
-    defer c.SDL_ReleaseGPUFence(self.device, fence);
-    if (!c.SDL_WaitForGPUFences(self.device, true, &fence, 1)) return error.Frame;
+    defer c.SDL_ReleaseGPUFence(self.device.handle, fence);
+    if (!c.SDL_WaitForGPUFences(self.device.handle, true, &fence, 1)) return error.Frame;
 
     const pixels = try gpa.alloc(u8, bytes);
     errdefer gpa.free(pixels);
-    const mapped: [*]const u8 = @ptrCast(c.SDL_MapGPUTransferBuffer(self.device, download, false) orelse return error.Buffer);
+    const mapped: [*]const u8 = @ptrCast(c.SDL_MapGPUTransferBuffer(self.device.handle, download, false) orelse return error.Buffer);
     @memcpy(pixels, mapped[0..bytes]);
-    c.SDL_UnmapGPUTransferBuffer(self.device, download);
+    c.SDL_UnmapGPUTransferBuffer(self.device.handle, download);
     if (self.format == c.SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM) {
         var i: usize = 0;
         while (i < bytes) : (i += 4) std.mem.swap(u8, &pixels[i], &pixels[i + 2]);
@@ -393,10 +321,10 @@ fn buffer(self: *const Renderer, which: Buffer) ?*c.SDL_GPUBuffer {
 }
 
 fn acquireTarget(self: *Renderer, w: u32, h: u32) Error!usize {
-    const picked = try self.pool.pickSlot(self.gpa, w, h, self.frame_index);
+    const picked = try self.pool.pickSlot(self.device.gpa, w, h, self.frame_index);
     const entry = &self.pool.entries.items[picked.idx];
     if (!picked.reused or entry.texture == null) {
-        entry.texture = createColorTexture(self.device, self.format, w, h) catch |err| {
+        entry.texture = createColorTexture(self.device.handle, self.format, w, h) catch |err| {
             entry.* = .{};
             return err;
         };
@@ -406,11 +334,11 @@ fn acquireTarget(self: *Renderer, w: u32, h: u32) Error!usize {
 
 fn evictUnusedTargets(self: *Renderer) void {
     while (self.pool.nextVictim(self.frame_index)) |i| {
-        if (self.pool.entries.items[i].texture) |t| c.SDL_ReleaseGPUTexture(self.device, t);
+        if (self.pool.entries.items[i].texture) |t| c.SDL_ReleaseGPUTexture(self.device.handle, t);
         self.pool.entries.items[i] = .{};
     }
     if (self.frame.texture != null and self.frame_index -| self.frame_last_used >= target_evict_frames) {
-        self.frame.release(self.device);
+        self.frame.release(self.device.handle);
     }
 }
 
@@ -421,9 +349,9 @@ fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, ro
     self.frame_index += 1;
     self.pool.beginFrame();
     const layers = scene.layers.items;
-    try self.layer_slots.resize(self.gpa, layers.len);
+    try self.layer_slots.resize(self.device.gpa, layers.len);
     @memset(self.layer_slots.items, null);
-    try self.blur_slots.resize(self.gpa, scene.backdrops.items.len);
+    try self.blur_slots.resize(self.device.gpa, scene.backdrops.items.len);
     @memset(self.blur_slots.items, .{ null, null });
     // A nested layer always has a higher index than its parent, so this draws children first.
     var l = layers.len;
@@ -440,7 +368,22 @@ fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, ro
     }
     try self.renderLayer(cmd, scene, 0, root_target, .{ 0, 0 }, clear, scale);
     self.evictUnusedTargets();
-    self.atlas_pages.endFrame();
+    const used = atlasPages(scene);
+    self.device.atlas_pages.hold(self.held, used);
+    self.held = used;
+    self.device.atlas_pages.endFrame();
+}
+
+/// The atlas pages `scene` draws from.
+fn atlasPages(scene: *const Scene) Atlas.Pages {
+    var pages: Atlas.Pages = 0;
+    for (scene.batches.items) |batch| {
+        if (batch.kind != .mono_sprite and batch.kind != .poly_sprite) continue;
+        const id = batch.texture;
+        if (id == ids.frozen or id & (ids.layer | ids.backdrop) != 0) continue;
+        pages |= @as(Atlas.Pages, 1) << @intCast(id);
+    }
+    return pages;
 }
 
 fn beginPass(cmd: *c.SDL_GPUCommandBuffer, texture: *c.SDL_GPUTexture, clear: ?Color) Error!*c.SDL_GPURenderPass {
@@ -467,9 +410,9 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
             pass = try beginPass(cmd, target.texture.?, null);
         }
         const layout = layouts.get(batch.kind);
-        var binding: c.SDL_GPUTextureSamplerBinding = .{ .sampler = self.sampler };
+        var binding: c.SDL_GPUTextureSamplerBinding = .{ .sampler = self.device.sampler };
         if (layout.samplers > 0) binding.texture = self.resolve(batch.texture) orelse continue;
-        c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.get(batch.kind));
+        c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.kinds.get(batch.kind));
         const vert = [_]?*c.SDL_GPUBuffer{ self.buffer(layout.primitives), self.buffer(.transforms) };
         c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
         c.SDL_BindGPUFragmentStorageBuffers(pass, 0, &frag, layout.frag_storage);
@@ -491,7 +434,7 @@ fn resolve(self: *const Renderer, id: u32) ?*c.SDL_GPUTexture {
         const slot = self.blur_slots.items[id & ~ids.backdrop][0] orelse return null;
         return self.pool.entries.items[slot].texture;
     }
-    return self.atlas_pages.texture(id);
+    return self.device.atlas_pages.texture(id);
 }
 
 /// Blurs the backdrop region of `source` into `blur_slots[index][0]`.
@@ -547,8 +490,8 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
         info.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
         info.store_op = c.SDL_GPU_STOREOP_STORE;
         const pass = c.SDL_BeginGPURenderPass(cmd, &info, 1, null) orelse return error.Frame;
-        c.SDL_BindGPUGraphicsPipeline(pass, self.blur_pipeline);
-        const binding: c.SDL_GPUTextureSamplerBinding = .{ .texture = from, .sampler = self.mirror_sampler };
+        c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.blur);
+        const binding: c.SDL_GPUTextureSamplerBinding = .{ .texture = from, .sampler = self.device.mirror_sampler };
         c.SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         const params: BlurParams = .{ .step = step, .sigma = sigma };
         c.SDL_PushGPUFragmentUniformData(cmd, 0, &params, @sizeOf(BlurParams));
@@ -624,23 +567,23 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
     var total: u32 = 0;
     for (data, &self.buffers) |bytes, *storage| {
         // Every binding needs a buffer, even for a kind the scene does not use.
-        try storage.ensure(self.device, @intCast(@max(bytes.len, 1)));
+        try storage.ensure(self.device.handle, @intCast(@max(bytes.len, 1)));
         total += @intCast(bytes.len);
     }
 
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Buffer;
     defer c.SDL_EndGPUCopyPass(copy);
-    self.atlas_pages.flush(copy) catch return error.Buffer;
+    self.device.atlas_pages.flush(copy) catch return error.Buffer;
     if (total == 0) return;
     try self.ensureUpload(total);
 
-    const mapped: [*]u8 = @ptrCast(c.SDL_MapGPUTransferBuffer(self.device, self.upload, true) orelse return error.Buffer);
+    const mapped: [*]u8 = @ptrCast(c.SDL_MapGPUTransferBuffer(self.device.handle, self.upload, true) orelse return error.Buffer);
     var offset: u32 = 0;
     for (data) |bytes| {
         @memcpy(mapped[offset..][0..bytes.len], bytes);
         offset += @intCast(bytes.len);
     }
-    c.SDL_UnmapGPUTransferBuffer(self.device, self.upload);
+    c.SDL_UnmapGPUTransferBuffer(self.device.handle, self.upload);
 
     offset = 0;
     for (data, self.buffers) |bytes, storage| {
@@ -657,12 +600,12 @@ fn ensureUpload(self: *Renderer, bytes: u32) Error!void {
     if (bytes <= self.upload_capacity) return;
     const capacity = growTo(bytes);
     if (self.upload) |u| {
-        c.SDL_ReleaseGPUTransferBuffer(self.device, u);
+        c.SDL_ReleaseGPUTransferBuffer(self.device.handle, u);
         self.upload = null;
         self.upload_capacity = 0;
     }
     const info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = capacity, .props = 0 };
-    self.upload = c.SDL_CreateGPUTransferBuffer(self.device, &info) orelse return error.Buffer;
+    self.upload = c.SDL_CreateGPUTransferBuffer(self.device.handle, &info) orelse return error.Buffer;
     self.upload_capacity = capacity;
 }
 
@@ -687,73 +630,6 @@ const Storage = struct {
 
 fn growTo(bytes: u32) u32 {
     return @max(std.math.ceilPowerOfTwoAssert(u32, bytes), 4096);
-}
-
-fn createSampler(device: *c.SDL_GPUDevice, mode: c.SDL_GPUSamplerAddressMode) Error!*c.SDL_GPUSampler {
-    var info = std.mem.zeroes(c.SDL_GPUSamplerCreateInfo);
-    info.min_filter = c.SDL_GPU_FILTER_LINEAR;
-    info.mag_filter = c.SDL_GPU_FILTER_LINEAR;
-    info.mipmap_mode = c.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-    info.address_mode_u = mode;
-    info.address_mode_v = mode;
-    info.address_mode_w = mode;
-    return c.SDL_CreateGPUSampler(device, &info) orelse error.Pipeline;
-}
-
-fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, layout: Layout) Error!*c.SDL_GPUGraphicsPipeline {
-    const vert = try createShader(device, layout.program.vert, c.SDL_GPU_SHADERSTAGE_VERTEX, layout.vert_storage, layout.vert_uniforms, 0);
-    defer c.SDL_ReleaseGPUShader(device, vert);
-    const frag = try createShader(device, layout.program.frag, c.SDL_GPU_SHADERSTAGE_FRAGMENT, layout.frag_storage, layout.frag_uniforms, layout.samplers);
-    defer c.SDL_ReleaseGPUShader(device, frag);
-
-    var target = std.mem.zeroes(c.SDL_GPUColorTargetDescription);
-    target.format = format;
-    target.blend_state.enable_blend = layout.blend;
-    target.blend_state.src_color_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.dst_color_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-    target.blend_state.color_blend_op = c.SDL_GPU_BLENDOP_ADD;
-    target.blend_state.src_alpha_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.dst_alpha_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-    target.blend_state.alpha_blend_op = c.SDL_GPU_BLENDOP_ADD;
-
-    var info = std.mem.zeroes(c.SDL_GPUGraphicsPipelineCreateInfo);
-    info.vertex_shader = vert;
-    info.fragment_shader = frag;
-    info.primitive_type = c.SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-    info.rasterizer_state.fill_mode = c.SDL_GPU_FILLMODE_FILL;
-    info.rasterizer_state.cull_mode = c.SDL_GPU_CULLMODE_NONE;
-    info.target_info.color_target_descriptions = &target;
-    info.target_info.num_color_targets = 1;
-    return c.SDL_CreateGPUGraphicsPipeline(device, &info) orelse error.Pipeline;
-}
-
-fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUShaderStage, storage_buffers: u32, uniform_buffers: u32, samplers: u32) Error!*c.SDL_GPUShader {
-    const available = c.SDL_GetGPUShaderFormats(device);
-    var info = std.mem.zeroes(c.SDL_GPUShaderCreateInfo);
-    const code = if (available & c.SDL_GPU_SHADERFORMAT_SPIRV != 0) blk: {
-        info.format = c.SDL_GPU_SHADERFORMAT_SPIRV;
-        break :blk stage.spv;
-    } else if (available & c.SDL_GPU_SHADERFORMAT_MSL != 0) blk: {
-        info.format = c.SDL_GPU_SHADERFORMAT_MSL;
-        break :blk stage.msl;
-    } else if (available & c.SDL_GPU_SHADERFORMAT_DXIL != 0) blk: {
-        info.format = c.SDL_GPU_SHADERFORMAT_DXIL;
-        break :blk stage.dxil;
-    } else return error.Shader;
-    info.code = code.ptr;
-    info.code_size = code.len;
-    info.entrypoint = stage.entry;
-    info.stage = kind;
-    info.num_storage_buffers = storage_buffers;
-    info.num_uniform_buffers = uniform_buffers;
-    info.num_samplers = samplers;
-    return c.SDL_CreateGPUShader(device, &info) orelse error.Shader;
-}
-
-test "software adapters are recognized by name" {
-    try std.testing.expect(isSoftwareName("llvmpipe (LLVM 19.1.7, 256 bits)"));
-    try std.testing.expect(isSoftwareName("Microsoft Basic Render Driver"));
-    try std.testing.expect(!isSoftwareName("NVIDIA GeForce RTX 3060"));
 }
 
 test "hasRootBackdrop distinguishes layer-0 backdrops from nested-layer backdrops" {
@@ -835,4 +711,48 @@ test "per-side border colors render distinct edge colors" {
     try std.testing.expectEqual([3]u8{ 0, 0, 255 }, pixel(px, 20, 38));
     try std.testing.expectEqual([3]u8{ 255, 255, 0 }, pixel(px, 1, 20));
     try std.testing.expectEqual([3]u8{ 0, 0, 0 }, pixel(px, 20, 20));
+}
+
+test "windows on one device share the atlas, and one window's glyphs cannot take a page another's last frame drew" {
+    const gpa = std.testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    const device = Device.create(gpa, .{}) catch return error.SkipZigTest;
+    defer device.destroy();
+    var a = try initShared(device, null);
+    defer a.deinit();
+    var b = try initShared(device, null);
+    defer b.deinit();
+    try std.testing.expectEqual(a.pipelines, b.pipelines);
+
+    // A tile a page wide, so each insert takes a page of its own.
+    const side = Atlas.page_size - 2;
+    const pixels = try gpa.alloc(u8, side * side);
+    defer gpa.free(pixels);
+    @memset(pixels, 255);
+    const bitmap: scene_mod.Atlas.Bitmap = .{ .width = side, .height = side, .pixels = pixels };
+    const atlas_ = device.atlas();
+
+    var sa: Scene = .{};
+    defer sa.deinit(gpa);
+    const tile = try atlas_.insert(.{ .kind = .mono, .id = 0 }, bitmap);
+    try sa.addMonoSprite(gpa, .{ .x = 0, .y = 0, .w = 8, .h = 8 }, tile, .white);
+    try sa.finish(gpa);
+    try a.render(&sa, .{ 8, 8 }, .black);
+
+    var empty: Scene = .{};
+    defer empty.deinit(gpa);
+    try empty.finish(gpa);
+    for (0..3) |_| try b.render(&empty, .{ 8, 8 }, .black);
+
+    // Every page is taken: the free ones were just drawn into, and window a holds the first.
+    for (1..8) |i| _ = try atlas_.insert(.{ .kind = .mono, .id = i }, bitmap);
+    try std.testing.expectError(error.AtlasFull, atlas_.insert(.{ .kind = .mono, .id = 8 }, bitmap));
+    try std.testing.expect(atlas_.get(.{ .kind = .mono, .id = 0 }) != null);
+
+    // Once window a draws without it, the page can go.
+    try a.render(&empty, .{ 8, 8 }, .black);
+    try b.render(&empty, .{ 8, 8 }, .black);
+    _ = try atlas_.insert(.{ .kind = .mono, .id = 8 }, bitmap);
+    try std.testing.expect(atlas_.get(.{ .kind = .mono, .id = 0 }) == null);
 }

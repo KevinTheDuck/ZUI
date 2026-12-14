@@ -1,5 +1,6 @@
 //! Atlas pages on the GPU. Inserts are staged and uploaded in the next frame's copy pass. When
-//! a kind runs out of pages, the least recently used page that no recent frame drew is cleared.
+//! a kind runs out of pages, the least recently used page that no recent frame drew and no
+//! window's last frame holds is cleared.
 
 const std = @import("std");
 const c = @import("sdl3");
@@ -14,6 +15,13 @@ const Error = scene.Atlas.Error;
 
 pub const page_size = 1024;
 const max_pages_per_kind = 8;
+const max_pages = max_pages_per_kind * @typeInfo(Kind).@"enum".field_names.len;
+
+/// A set of pages, one bit per page index.
+pub const Pages = u32;
+comptime {
+    std.debug.assert(max_pages <= @bitSizeOf(Pages));
+}
 
 gpa: std.mem.Allocator,
 device: *c.SDL_GPUDevice,
@@ -30,6 +38,8 @@ const Page = struct {
     texture: *c.SDL_GPUTexture,
     packer: ShelfPacker,
     last_used: u64,
+    /// Renderers whose last frame drew from this page.
+    holds: u16 = 0,
 };
 
 const Upload = struct { page: u32, x: u32, y: u32, w: u32, h: u32, offset: u32 };
@@ -59,6 +69,16 @@ pub fn interface(self: *Atlas) scene.Atlas {
 
 pub fn texture(self: *const Atlas, page: u32) *c.SDL_GPUTexture {
     return self.pages.items[page].texture;
+}
+
+/// Holds `next`, the pages a renderer's new frame draws from, in place of `prev`, those its
+/// last frame did: a held page is not cleared, as the renderer may draw its scene again.
+pub fn hold(self: *Atlas, prev: Pages, next: Pages) void {
+    for (self.pages.items, 0..) |*page, i| {
+        const bit = @as(Pages, 1) << @intCast(i);
+        if (next & bit != 0) page.holds += 1;
+        if (prev & bit != 0) page.holds -= 1;
+    }
 }
 
 /// Ends the frame whose scene was just drawn.
@@ -127,7 +147,7 @@ fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
     }
     var victim: ?usize = null;
     for (self.pages.items, 0..) |page, j| {
-        if (page.kind != kind or page.last_used + 1 >= self.frame) continue;
+        if (page.kind != kind or page.holds > 0 or page.last_used + 1 >= self.frame) continue;
         if (victim == null or page.last_used < self.pages.items[victim.?].last_used) victim = j;
     }
     const v = victim orelse return error.AtlasFull;

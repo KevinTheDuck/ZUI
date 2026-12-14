@@ -30,8 +30,9 @@ pub const Options = struct {
     max_size: ?[2]u32 = null,
     /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
     on_close_requested: ?*const fn (*App) bool = null,
-    /// Which GPU draws on a machine with two: the integrated one unless the app asks.
-    gpu: render.Renderer.Gpu = .low_power,
+    /// Which GPU draws on a machine with two: the integrated one unless the app asks. All
+    /// windows draw with the first window's.
+    gpu: render.Device.Gpu = .low_power,
 };
 
 /// Answers the system's hit tests from the last painted frame: the resize edges of an
@@ -78,20 +79,22 @@ fn allowClose(app: *App, opts: Options) bool {
 pub fn run(app: *App, root: anytype, opts: Options) !void {
     var p = try platform.Platform.init();
     defer p.deinit();
+    const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
+    defer device.destroy();
     var hosts: std.ArrayList(*Host) = .empty;
     defer {
         for (hosts.items) |h| h.close();
         hosts.deinit(app.gpa);
     }
     try hosts.ensureUnusedCapacity(app.gpa, 1);
-    hosts.appendAssumeCapacity(try Host.open(app, root.id, opts, opts.title));
+    hosts.appendAssumeCapacity(try Host.open(app, device, root.id, opts, opts.title));
 
     while (hosts.items.len > 0) {
         while (app.opening.items.len > 0) {
             const o = app.opening.orderedRemove(0);
             defer app.gpa.free(o.title);
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            hosts.appendAssumeCapacity(try Host.open(app, o.root, o.opts, o.title));
+            hosts.appendAssumeCapacity(try Host.open(app, device, o.root, o.opts, o.title));
         }
 
         var deadline = app.nextTimer();
@@ -124,7 +127,8 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     }
 }
 
-/// A window the loop runs: the system's window, its renderer and the app's window.
+/// A window the loop runs: the system's window, its renderer on the shared device and the
+/// app's window.
 const Host = struct {
     app: *App,
     pw: platform.Window,
@@ -136,7 +140,7 @@ const Host = struct {
     pacer: Pacer = .{},
     failures: Failures = .{},
 
-    fn open(app: *App, root: core.Id, opts: Options, title: [:0]const u8) !*Host {
+    fn open(app: *App, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8) !*Host {
         const h = try app.gpa.create(Host);
         errdefer app.gpa.destroy(h);
         const pw = try platform.Window.open(.{ .title = title, .width = opts.size[0], .height = opts.size[1], .decorated = opts.decorated });
@@ -146,7 +150,7 @@ const Host = struct {
         h.* = .{
             .app = app,
             .pw = pw,
-            .renderer = try render.Renderer.init(app.gpa, pw, .{ .gpu = opts.gpu }),
+            .renderer = try render.Renderer.initShared(device, pw),
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
             .opts = opts,
             .hits = undefined,

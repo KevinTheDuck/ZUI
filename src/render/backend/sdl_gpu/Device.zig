@@ -1,0 +1,235 @@
+//! A GPU and what every window drawn with it shares: pipelines, samplers and the sprite atlas,
+//! so a glyph rasterized for one window is drawn from the same page in all of them.
+//! `Renderer.init` makes one for a single window; apps with several windows make one and pass
+//! it to `Renderer.initShared` for each.
+
+const std = @import("std");
+const c = @import("sdl3");
+const scene_mod = @import("scene");
+const Scene = scene_mod.Scene;
+const shaders = @import("shaders.zig");
+const Atlas = @import("Atlas.zig");
+
+const Device = @This();
+
+pub const Error = error{ GpuDevice, ClaimWindow, Shader, Pipeline, Buffer, Texture, Frame, OutOfMemory };
+
+gpa: std.mem.Allocator,
+handle: *c.SDL_GPUDevice,
+software: bool,
+sampler: *c.SDL_GPUSampler,
+mirror_sampler: *c.SDL_GPUSampler,
+atlas_pages: Atlas,
+/// One set per target format the device has drawn to.
+sets: std.ArrayList(*Pipelines) = .empty,
+
+/// Which GPU draws on a machine with two.
+pub const Gpu = enum {
+    /// The integrated one, as browsers draw pages: a discrete GPU stays asleep, and its
+    /// wake-up stays out of the first frame after a pause (20 to 30 ms), as does copying each
+    /// frame to the GPU the display hangs off.
+    low_power,
+    /// The discrete one, for apps whose scenes need it.
+    high_performance,
+};
+
+pub const Options = struct {
+    gpu: Gpu = .low_power,
+};
+
+/// The scene's storage buffers, one per primitive kind and table.
+pub const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops };
+
+/// The pipelines drawing to one target format.
+pub const Pipelines = struct {
+    format: c.SDL_GPUTextureFormat,
+    kinds: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline),
+    blur: *c.SDL_GPUGraphicsPipeline,
+};
+
+pub const Layout = struct {
+    program: shaders.Program,
+    primitives: Buffer = .quads,
+    vert_storage: u32 = 2,
+    vert_uniforms: u32 = 1,
+    frag_storage: u32 = 0,
+    frag_uniforms: u32 = 0,
+    samplers: u32 = 0,
+    blend: bool = true,
+};
+
+pub const layouts = std.EnumArray(Scene.Kind, Layout).init(.{
+    .shadow = .{ .program = shaders.shadow, .primitives = .shadows, .frag_storage = 1 },
+    .quad = .{ .program = shaders.quad, .primitives = .quads, .frag_storage = 2 },
+    .mono_sprite = .{ .program = shaders.mono_sprite, .primitives = .mono_sprites, .frag_storage = 1, .samplers = 1 },
+    .poly_sprite = .{ .program = shaders.poly_sprite, .primitives = .poly_sprites, .frag_storage = 1, .samplers = 1 },
+});
+
+const blur_layout: Layout = .{ .program = shaders.blur, .vert_storage = 0, .vert_uniforms = 0, .frag_uniforms = 1, .samplers = 1, .blend = false };
+
+/// Opens the GPU `opts` picks. Destroy it after the renderers drawing with it.
+pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
+    const handle = try createDevice(opts);
+    errdefer c.SDL_DestroyGPUDevice(handle);
+    const sampler = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
+    errdefer c.SDL_ReleaseGPUSampler(handle, sampler);
+    // Chromium blurs backdrops with mirrored edges.
+    const mirror = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT);
+    errdefer c.SDL_ReleaseGPUSampler(handle, mirror);
+    const self = try gpa.create(Device);
+    self.* = .{
+        .gpa = gpa,
+        .handle = handle,
+        .software = isSoftwareName(deviceNameOf(handle)),
+        .sampler = sampler,
+        .mirror_sampler = mirror,
+        .atlas_pages = .init(gpa, handle),
+    };
+    return self;
+}
+
+pub fn destroy(self: *Device) void {
+    _ = c.SDL_WaitForGPUIdle(self.handle);
+    for (self.sets.items) |set| {
+        for (set.kinds.values) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl);
+        c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.blur);
+        self.gpa.destroy(set);
+    }
+    self.sets.deinit(self.gpa);
+    self.atlas_pages.deinit();
+    c.SDL_ReleaseGPUSampler(self.handle, self.sampler);
+    c.SDL_ReleaseGPUSampler(self.handle, self.mirror_sampler);
+    c.SDL_DestroyGPUDevice(self.handle);
+    self.gpa.destroy(self);
+}
+
+/// The sprite atlas every renderer on this device draws from.
+pub fn atlas(self: *Device) scene_mod.Atlas {
+    return self.atlas_pages.interface();
+}
+
+pub fn driverName(self: *const Device) [*:0]const u8 {
+    return c.SDL_GetGPUDeviceDriver(self.handle);
+}
+
+pub fn deviceName(self: *const Device) [*:0]const u8 {
+    return deviceNameOf(self.handle);
+}
+
+/// True on a CPU rasterizer (lavapipe, SwiftShader, WARP). Build scenes with
+/// `reduced_effects` set then: layers draw inline and backdrop blur is skipped.
+pub fn isSoftware(self: *const Device) bool {
+    return self.software;
+}
+
+/// The pipelines drawing to `format`, made on first use. Valid until `destroy`.
+pub fn pipelines(self: *Device, format: c.SDL_GPUTextureFormat) Error!*const Pipelines {
+    for (self.sets.items) |set| if (set.format == format) return set;
+    try self.sets.ensureUnusedCapacity(self.gpa, 1);
+    const set = try self.gpa.create(Pipelines);
+    errdefer self.gpa.destroy(set);
+    set.format = format;
+    var made: usize = 0;
+    errdefer for (set.kinds.values[0..made]) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl);
+    for (std.enums.values(Scene.Kind)) |kind| {
+        set.kinds.set(kind, try createPipeline(self.handle, format, layouts.get(kind)));
+        made += 1;
+    }
+    set.blur = try createPipeline(self.handle, format, blur_layout);
+    self.sets.appendAssumeCapacity(set);
+    return set;
+}
+
+fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
+    const props = c.SDL_CreateProperties();
+    if (props == 0) return error.GpuDevice;
+    defer c.SDL_DestroyProperties(props);
+    const set = [_]struct { [*:0]const u8, bool }{
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, opts.gpu == .low_power },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_SPIRV != 0 },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_MSL != 0 },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_DXIL != 0 },
+    };
+    for (set) |kv| if (!c.SDL_SetBooleanProperty(props, kv[0], kv[1])) return error.GpuDevice;
+    return c.SDL_CreateGPUDeviceWithProperties(props) orelse error.GpuDevice;
+}
+
+fn deviceNameOf(device: *c.SDL_GPUDevice) [*:0]const u8 {
+    return c.SDL_GetStringProperty(c.SDL_GetGPUDeviceProperties(device), c.SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+}
+
+fn isSoftwareName(name: [*:0]const u8) bool {
+    const n = std.mem.span(name);
+    for ([_][]const u8{ "llvmpipe", "lavapipe", "swiftshader", "basic render", "warp" }) |s| {
+        if (std.ascii.findIgnoreCase(n, s) != null) return true;
+    }
+    return false;
+}
+
+fn createSampler(device: *c.SDL_GPUDevice, mode: c.SDL_GPUSamplerAddressMode) Error!*c.SDL_GPUSampler {
+    var info = std.mem.zeroes(c.SDL_GPUSamplerCreateInfo);
+    info.min_filter = c.SDL_GPU_FILTER_LINEAR;
+    info.mag_filter = c.SDL_GPU_FILTER_LINEAR;
+    info.mipmap_mode = c.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    info.address_mode_u = mode;
+    info.address_mode_v = mode;
+    info.address_mode_w = mode;
+    return c.SDL_CreateGPUSampler(device, &info) orelse error.Pipeline;
+}
+
+fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, layout: Layout) Error!*c.SDL_GPUGraphicsPipeline {
+    const vert = try createShader(device, layout.program.vert, c.SDL_GPU_SHADERSTAGE_VERTEX, layout.vert_storage, layout.vert_uniforms, 0);
+    defer c.SDL_ReleaseGPUShader(device, vert);
+    const frag = try createShader(device, layout.program.frag, c.SDL_GPU_SHADERSTAGE_FRAGMENT, layout.frag_storage, layout.frag_uniforms, layout.samplers);
+    defer c.SDL_ReleaseGPUShader(device, frag);
+
+    var target = std.mem.zeroes(c.SDL_GPUColorTargetDescription);
+    target.format = format;
+    target.blend_state.enable_blend = layout.blend;
+    target.blend_state.src_color_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE;
+    target.blend_state.dst_color_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    target.blend_state.color_blend_op = c.SDL_GPU_BLENDOP_ADD;
+    target.blend_state.src_alpha_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE;
+    target.blend_state.dst_alpha_blendfactor = c.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    target.blend_state.alpha_blend_op = c.SDL_GPU_BLENDOP_ADD;
+
+    var info = std.mem.zeroes(c.SDL_GPUGraphicsPipelineCreateInfo);
+    info.vertex_shader = vert;
+    info.fragment_shader = frag;
+    info.primitive_type = c.SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.rasterizer_state.fill_mode = c.SDL_GPU_FILLMODE_FILL;
+    info.rasterizer_state.cull_mode = c.SDL_GPU_CULLMODE_NONE;
+    info.target_info.color_target_descriptions = &target;
+    info.target_info.num_color_targets = 1;
+    return c.SDL_CreateGPUGraphicsPipeline(device, &info) orelse error.Pipeline;
+}
+
+fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUShaderStage, storage_buffers: u32, uniform_buffers: u32, samplers: u32) Error!*c.SDL_GPUShader {
+    const available = c.SDL_GetGPUShaderFormats(device);
+    var info = std.mem.zeroes(c.SDL_GPUShaderCreateInfo);
+    const code = if (available & c.SDL_GPU_SHADERFORMAT_SPIRV != 0) blk: {
+        info.format = c.SDL_GPU_SHADERFORMAT_SPIRV;
+        break :blk stage.spv;
+    } else if (available & c.SDL_GPU_SHADERFORMAT_MSL != 0) blk: {
+        info.format = c.SDL_GPU_SHADERFORMAT_MSL;
+        break :blk stage.msl;
+    } else if (available & c.SDL_GPU_SHADERFORMAT_DXIL != 0) blk: {
+        info.format = c.SDL_GPU_SHADERFORMAT_DXIL;
+        break :blk stage.dxil;
+    } else return error.Shader;
+    info.code = code.ptr;
+    info.code_size = code.len;
+    info.entrypoint = stage.entry;
+    info.stage = kind;
+    info.num_storage_buffers = storage_buffers;
+    info.num_uniform_buffers = uniform_buffers;
+    info.num_samplers = samplers;
+    return c.SDL_CreateGPUShader(device, &info) orelse error.Shader;
+}
+
+test "software adapters are recognized by name" {
+    try std.testing.expect(isSoftwareName("llvmpipe (LLVM 19.1.7, 256 bits)"));
+    try std.testing.expect(isSoftwareName("Microsoft Basic Render Driver"));
+    try std.testing.expect(!isSoftwareName("NVIDIA GeForce RTX 3060"));
+}
