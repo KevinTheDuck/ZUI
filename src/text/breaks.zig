@@ -404,8 +404,8 @@ test "newlines are mandatory and CJK breaks between ideographs" {
 
 test "UAX #14 breaks where ICU's line breaker does" {
     const gpa = std.testing.allocator;
-    // ICU needs the C runtime.
-    if (!@import("builtin").link_libc) return error.SkipZigTest;
+    // ICU needs the C runtime, and is loaded as Linux ships it.
+    if (!@import("builtin").link_libc or @import("builtin").os.tag != .linux) return error.SkipZigTest;
     var lib = std.DynLib.open("libicuuc.so") catch return error.SkipZigTest;
     defer lib.close();
     const Icu = struct {

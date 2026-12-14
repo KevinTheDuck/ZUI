@@ -132,10 +132,20 @@ fn addStyledExample(
 /// `tools/csszig`, and `zig build check-css -Dcss=a.css,b.css`, which generates styles from
 /// those files and compiles them against ZUI.
 fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) *std.Build.Step.Compile {
-    const mod = b.createModule(.{ .root_source_file = b.path("tools/csszig/main.zig"), .target = target, .optimize = optimize });
+    // A build step runs it, so it is built for the machine building, whatever the target.
+    const host = b.graph.host;
+    const mod = b.createModule(.{ .root_source_file = b.path("tools/csszig/main.zig"), .target = host, .optimize = optimize });
     // To parse SVG data URLs as ZUI does.
-    mod.addImport("scene", zui.import_table.get("scene").?);
-    mod.addImport("core", zui.import_table.get("core").?);
+    if (target.query.isNative()) {
+        mod.addImport("scene", zui.import_table.get("scene").?);
+        mod.addImport("core", zui.import_table.get("core").?);
+    } else {
+        const core = b.createModule(.{ .root_source_file = b.path("src/core/root.zig"), .target = host, .optimize = optimize });
+        const scene = b.createModule(.{ .root_source_file = b.path("src/scene/root.zig"), .target = host, .optimize = optimize });
+        scene.addImport("core", core);
+        mod.addImport("scene", scene);
+        mod.addImport("core", core);
+    }
     const exe = b.addExecutable(.{ .name = "csszig", .root_module = mod });
     b.installArtifact(exe);
     b.step("csszig", "Build the CSS-to-ZUI compiler").dependOn(&b.addInstallArtifact(exe, .{}).step);
