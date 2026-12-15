@@ -14,6 +14,9 @@ const Kind = scene.Atlas.Kind;
 const Error = scene.Atlas.Error;
 
 pub const page_size = 1024;
+/// Offset alignment for atlas staging uploads: satisfies Vulkan texel-block/copy rules,
+/// Metal sourceOffset alignment, and modern D3D12 while keeping rows tightly packed.
+const staging_align: usize = 16;
 const max_pages_per_kind = 8;
 const max_pages = max_pages_per_kind * @typeInfo(Kind).@"enum".field_names.len;
 
@@ -107,9 +110,12 @@ fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
     const spot = try self.place(key.kind, pw, ph);
     try self.uploads.ensureUnusedCapacity(self.gpa, 1);
     try self.tiles.ensureUnusedCapacity(self.gpa, 1);
-    const offset: u32 = @intCast(self.staging.items.len);
-    const padded = try self.staging.addManyAsSlice(self.gpa, pw * ph * bpp);
-    @memset(padded, 0);
+    const aligned_start = std.mem.alignForward(usize, self.staging.items.len, staging_align);
+    const pad = aligned_start - self.staging.items.len;
+    const chunk = try self.staging.addManyAsSlice(self.gpa, pad + pw * ph * bpp);
+    @memset(chunk, 0);
+    const offset: u32 = @intCast(aligned_start);
+    const padded = chunk[pad..];
     for (0..h) |row| {
         const src = pixels[row * w * bpp ..][0 .. w * bpp];
         @memcpy(padded[((row + 1) * pw + 1) * bpp ..][0..src.len], src);
@@ -197,6 +203,9 @@ pub fn flush(self: *Atlas, copy: *c.SDL_GPUCopyPass) Error!void {
     @memcpy(mapped[0..bytes], self.staging.items);
     c.SDL_UnmapGPUTransferBuffer(self.device, self.transfer);
     for (self.uploads.items) |u| {
+        const bpp: u32 = if (self.pages.items[u.page].kind == .mono) 1 else 4;
+        std.debug.assert(u.offset % bpp == 0);
+        std.debug.assert(u.offset % staging_align == 0);
         const src: c.SDL_GPUTextureTransferInfo = .{ .transfer_buffer = self.transfer, .offset = u.offset, .pixels_per_row = u.w, .rows_per_layer = u.h };
         var dst = std.mem.zeroes(c.SDL_GPUTextureRegion);
         dst.texture = self.pages.items[u.page].texture;

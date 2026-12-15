@@ -39,6 +39,9 @@ pub const Gpu = enum {
 
 pub const Options = struct {
     gpu: Gpu = .auto,
+    /// Enable SDL GPU assertions and backend validation layers (Vulkan validation, D3D12 debug
+    /// layer, Metal validation). Defaults to true in debug builds.
+    debug: bool = builtin.mode == .debug,
 };
 
 /// The scene's storage buffers, one per primitive kind and table.
@@ -157,7 +160,7 @@ fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
     defer c.SDL_DestroyProperties(props);
     const set = [_]struct { [*:0]const u8, bool }{
         .{ c.SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, opts.gpu == .low_power },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, opts.debug },
         .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_SPIRV != 0 },
         .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_MSL != 0 },
         .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_DXIL != 0 },

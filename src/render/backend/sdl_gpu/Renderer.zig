@@ -756,3 +756,45 @@ test "windows on one device share the atlas, and one window's glyphs cannot take
     _ = try atlas_.insert(.{ .kind = .mono, .id = 8 }, bitmap);
     try std.testing.expect(atlas_.get(.{ .kind = .mono, .id = 0 }) == null);
 }
+
+test "odd-sized mono tile followed by poly tile renders cleanly on any GPU" {
+    const gpa = std.testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    var r = initHeadless(gpa, .{}) catch return error.SkipZigTest;
+    defer r.deinit();
+
+    const atlas_ = r.device.atlas();
+    // 1x1 mono adds (1+2)^2 = 9 bytes; 3x3 mono adds (3+2)^2 = 25 bytes. Both leave staging
+    // unaligned for RGBA8 unless Atlas pads offsets before queueing the poly upload.
+    const mono1: [1]u8 = .{255};
+    _ = try atlas_.insert(.{ .kind = .mono, .id = 1001 }, .{ .width = 1, .height = 1, .pixels = &mono1 });
+    const poly1: [4]u8 = .{ 255, 255, 255, 255 };
+    const t1 = try atlas_.insert(.{ .kind = .poly, .id = 1002 }, .{ .width = 1, .height = 1, .pixels = &poly1 });
+
+    const mono3: [9]u8 = @splat(255);
+    _ = try atlas_.insert(.{ .kind = .mono, .id = 1003 }, .{ .width = 3, .height = 3, .pixels = &mono3 });
+    const poly2: [16]u8 = .{
+        255, 0, 0, 255, 255, 0, 0, 255,
+        255, 0, 0, 255, 255, 0, 0, 255,
+    };
+    const t2 = try atlas_.insert(.{ .kind = .poly, .id = 1004 }, .{ .width = 2, .height = 2, .pixels = &poly2 });
+
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    try sc.addPolySprite(gpa, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, t1, .{});
+    try sc.addPolySprite(gpa, .{ .x = 8, .y = 0, .w = 8, .h = 8 }, t2, .{});
+    try sc.finish(gpa);
+
+    const px = try r.snapshot(gpa, &sc, .{ 16, 8 }, .black);
+    defer gpa.free(px);
+
+    const pixel = struct {
+        fn at(buf: []const u8, x: usize, y: usize) [4]u8 {
+            const off = (y * 16 + x) * 4;
+            return .{ buf[off], buf[off + 1], buf[off + 2], buf[off + 3] };
+        }
+    }.at;
+    try std.testing.expectEqual([4]u8{ 255, 255, 255, 255 }, pixel(px, 0, 0));
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pixel(px, 12, 4));
+}
