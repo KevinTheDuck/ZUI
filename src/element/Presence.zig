@@ -45,14 +45,11 @@ const Kid = struct {
 
 const Leaver = struct {
     kid: Kid,
-    /// The box and its descendants with leave styles, their classes with those laid over
-    /// them owned here; the box's first, with `inert` last.
-    parts: std.ArrayList(Part) = .empty,
+    /// Global ids of the leaving box and its descendants with leave styles, kept until none busy.
+    parts: std.ArrayList(u64) = .empty,
     /// When it started leaving: only motion started since keeps it.
     since_ms: i64,
 };
-
-const Part = struct { gid: u64, class: []const *const style.Style };
 
 const Parent = struct {
     kids: std.ArrayList(Kid) = .empty,
@@ -70,7 +67,7 @@ const Parent = struct {
     }
 };
 
-const inert: style.Style = .{ .name = "leaving", .pointer_events = false };
+pub const inert: style.Style = .{ .name = "leaving", .pointer_events = false };
 
 /// Parents with children that can leave, or leaving, by id.
 parents: std.AutoHashMapUnmanaged(u64, Parent) = .empty,
@@ -133,8 +130,8 @@ pub fn arrange(
     var i: usize = 0;
     while (i < p.leavers.items.len) {
         const l = &p.leavers.items[i];
-        const busy = for (l.parts.items) |part| {
-            if (hooks.busy(hooks.ctx, part.gid, l.since_ms)) break true;
+        const busy = for (l.parts.items) |part_gid| {
+            if (hooks.busy(hooks.ctx, part_gid, l.since_ms)) break true;
         } else false;
         if (has(children, l.kid.child.gid) or !busy) {
             finish(gpa, l);
@@ -153,7 +150,7 @@ pub fn arrange(
         };
         var l: Leaver = .{ .kid = k, .since_ms = now_ms };
         errdefer finish(gpa, &l);
-        try lay(gpa, &l, k.child.el, k.child.gid, leave, true);
+        try lay(gpa, &l, k.child.el, k.child.gid, leave);
         try p.leavers.append(gpa, l);
     }
     p.kids.clearRetainingCapacity();
@@ -202,8 +199,8 @@ pub fn arrange(
 pub fn anyDone(self: *const Presence, hooks: Hooks) bool {
     var it = self.parents.valueIterator();
     while (it.next()) |p| for (p.leavers.items) |l| {
-        const busy = for (l.parts.items) |part| {
-            if (hooks.busy(hooks.ctx, part.gid, l.since_ms)) break true;
+        const busy = for (l.parts.items) |part_gid| {
+            if (hooks.busy(hooks.ctx, part_gid, l.since_ms)) break true;
         } else false;
         if (!busy) return true;
     };
@@ -217,25 +214,14 @@ fn has(children: []const Child, gid: u64) bool {
 
 fn finish(gpa: std.mem.Allocator, l: *Leaver) void {
     if (l.kid.hold) |h| h.release();
-    for (l.parts.items) |part| gpa.free(part.class);
     l.parts.deinit(gpa);
 }
 
-/// Lays `leave` (and `inert`, for the leaving box itself) over `el`, and the descendants' own
-/// leave styles over them; takes focus from all. Views inside show nothing while it leaves.
-fn lay(gpa: std.mem.Allocator, l: *Leaver, el: *Element, gid: u64, leave: ?*const style.Style, root: bool) error{OutOfMemory}!void {
-    el.focus = .none;
-    if (leave) |s| {
-        const extra: usize = if (root) 2 else 1;
-        const class = try gpa.alloc(*const style.Style, el.class.len + extra);
-        errdefer gpa.free(class);
-        @memcpy(class[0..el.class.len], el.class);
-        class[el.class.len] = s;
-        if (root) class[el.class.len + 1] = &inert;
-        try l.parts.append(gpa, .{ .gid = gid, .class = class });
-        el.class = class;
-        el.styled = false;
-    }
+/// Records the gids of `el` and its non-view descendants that have a leave style so `busy`
+/// keeps the leaver alive until all of them finish. Styling applies the leave overlays
+/// without mutating the elements.
+fn lay(gpa: std.mem.Allocator, l: *Leaver, el: *const Element, gid: u64, leave: ?*const style.Style) error{OutOfMemory}!void {
+    if (leave != null) try l.parts.append(gpa, gid);
     var c = el.first;
-    while (c) |e| : (c = e.next) if (e.kind != .view) try lay(gpa, l, e, e.gid, e.leave, false);
+    while (c) |e| : (c = e.next) if (e.kind != .view) try lay(gpa, l, e, e.gid, e.leave);
 }

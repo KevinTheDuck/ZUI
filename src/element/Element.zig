@@ -56,6 +56,8 @@ selected: bool = false,
 disabled: bool = false,
 /// Set once `Frame` assigns `computed`, so reused view arenas detect stale pointers.
 styled: bool = false,
+/// True while the element is styled inside a leaving subtree (inert to pointer and focus).
+leaving: bool = false,
 /// For a text element.
 text: []const u8 = "",
 /// For an icon element: what it draws, and its size when its style sets none, as an SVG's
@@ -115,6 +117,11 @@ pub fn idOf(parent: u64, key: Key, index: u32) u64 {
 
 pub fn eventsOf(self: *const Element) *const Handlers {
     return self.handlers orelse &empty_handlers;
+}
+
+/// The element's focus key, or `.none` while it is in a leaving subtree.
+pub fn focusKey(self: *const Element) Key {
+    return if (self.leaving) .none else self.focus;
 }
 
 pub const Kind = enum {

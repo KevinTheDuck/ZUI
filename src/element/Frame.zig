@@ -322,7 +322,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.presence.begin();
         self.view_now = env.root_view;
         self.in_leaver = false;
-        _ = try self.styleTree(root, null, 0, env, .none, 0);
+        _ = try self.styleTree(root, null, 0, env, .none, 0, false);
         self.dropUnseenStyles();
         self.pruneMotion();
         self.presence.prune(self.gpa, self.visit_gen);

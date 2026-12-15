@@ -178,7 +178,7 @@ pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
         const el = self.hits.items[i].el;
         if (el.window_region != .none) return el.window_region;
         const h = el.eventsOf();
-        const interactive = h.on_click != null or h.on_mouse_down != null or h.on_mouse_up != null or el.focus != .none;
+        const interactive = h.on_click != null or h.on_mouse_down != null or h.on_mouse_up != null or el.focusKey() != .none;
         if (interactive) return .none;
     }
     return .none;
@@ -191,7 +191,7 @@ pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
     while (i > 0) {
         i -= 1;
         const h = self.hits.items[i];
-        if (h.el.computed.pointer_events and h.contains(x, y)) return @intCast(i);
+        if (!h.el.leaving and h.el.computed.pointer_events and h.contains(x, y)) return @intCast(i);
     }
     return null;
 }

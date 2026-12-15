@@ -30,6 +30,8 @@ pub const CachedStyle = struct {
     own_inh_hash: u64,
     root_font_size: f32,
     node: layout.NodeId,
+    /// 0 = normal, 1 = leaving descendant, 2 = leaving root (with `inert` overlay).
+    leaving_mode: u2 = 0,
     /// The last full pass that styled the box: the next drops the boxes it no longer has.
     seen: u32 = 0,
     /// The last pass that synced the box in place: a frame of motion that restyles a subtree
@@ -42,6 +44,7 @@ pub const SyncResult = enum { ok, replaced, rebuild };
 
 pub fn statesOf(el: *const Element, env: *const Env) style.Style.States {
     var s: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
+    if (el.leaving) return s;
     if (env.states) |st| {
         const got = st.f(st.ctx, el);
         s.hover = got.hover;
@@ -68,11 +71,11 @@ pub fn syncRetained(
     parent_inh_hash: u64,
     layout_dirty: *bool,
 ) Error!SyncResult {
-    if (!el.styled) return .rebuild;
+    if (!el.styled or el.leaving) return .rebuild;
     const slot = self.cached_styles.getPtr(el) orelse return .rebuild;
     const key = if (key_override != .none) key_override else el.key;
     const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
-    if (slot.gid != gid) return .rebuild;
+    if (slot.gid != gid or slot.leaving_mode != 0) return .rebuild;
     slot.synced = self.visit_gen;
     el.gid = gid;
     el.order = self.next_order;
@@ -81,12 +84,12 @@ pub fn syncRetained(
     var child_inh_hash = slot.own_inh_hash;
     if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
         const rfs: f32 = if (parent == null) 16 else self.root_font_size;
-        const new_comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
+        const new_comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, 0);
         // Its children appear or go, or it starts or stops scrolling them: style it afresh.
         if ((new_comp.display == .none) != (slot.computed.display == .none) or isScroller(new_comp) != isScroller(slot.computed)) {
             const p = parent orelse return .rebuild;
             self.next_order -= 1;
-            _ = try styleTree(self, el, p, index, env, key_override, parent_inh_hash);
+            _ = try styleTree(self, el, p, index, env, key_override, parent_inh_hash, false);
             return .replaced;
         }
         if (parent == null) {
@@ -198,21 +201,40 @@ pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, in
     const view_was = self.view_now;
     defer self.view_now = view_was;
     self.view_now = c.view;
-    _ = try styleTree(self, new, parent, index, env, c.key, inh_hash);
+    _ = try styleTree(self, new, parent, index, env, c.key, inh_hash, false);
     return true;
 }
 
 /// The computed style of `el`, shared with every box whose style comes from the same: its
 /// classes and own style (by value, as they are made again each render), states, inherited
 /// values and root font size. A scroll container gets its own, as its gutter is set in it.
-pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, states: style.Style.States, env: *const Env, rfs: f32, parent_inh_hash: u64) Error!*style.Computed {
+pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, states: style.Style.States, env: *const Env, rfs: f32, parent_inh_hash: u64, leaving_mode: u2) Error!*style.Computed {
     var h: style.deep_hash.Hasher = .init(parent_inh_hash);
     style.deep_hash.deep(&h, states);
     style.deep_hash.deep(&h, rfs);
     h.word(@as(u64, @intFromBool(parent == null)) | @as(u64, @intFromBool(el.kind == .icon)) << 1);
     if (el.kind == .icon) style.deep_hash.deep(&h, el.icon_size);
-    h.word(el.class.len);
+    var extra_buf: [2]*const style.Style = undefined;
+    var extra_len: usize = 0;
+    if (leaving_mode != 0) {
+        if (el.leave) |l| {
+            extra_buf[extra_len] = l;
+            extra_len += 1;
+        }
+        if (leaving_mode == 2) {
+            extra_buf[extra_len] = &Presence.inert;
+            extra_len += 1;
+        }
+    }
+    const extra = extra_buf[0..extra_len];
+    h.word(el.class.len + extra.len);
     for (el.class) |cl| {
+        const got = try self.class_hashes.getOrPut(self.gpa, cl);
+        if (!got.found_existing) got.value_ptr.* = style.deep_hash.of128(cl.*);
+        h.word(@truncate(got.value_ptr.*));
+        h.word(@truncate(got.value_ptr.* >> 64));
+    }
+    for (extra) |cl| {
         const got = try self.class_hashes.getOrPut(self.gpa, cl);
         if (!got.found_existing) got.value_ptr.* = style.deep_hash.of128(cl.*);
         h.word(@truncate(got.value_ptr.*));
@@ -223,7 +245,13 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     if (self.shared_styles.get(key)) |c| return c;
 
     const style_alloc = self.style_arena.allocator();
-    const cascaded = style.Style.cascade(el.class, el.style, states, env.viewport);
+    const class_slice = if (extra.len == 0) el.class else blk: {
+        const buf = try env.arena.alloc(*const style.Style, el.class.len + extra.len);
+        @memcpy(buf[0..el.class.len], el.class);
+        @memcpy(buf[el.class.len..], extra);
+        break :blk buf;
+    };
+    const cascaded = style.Style.cascade(class_slice, el.style, states, env.viewport);
     const comp = try style_alloc.create(style.Computed);
     comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
         .theme = env.theme,
@@ -251,12 +279,14 @@ pub fn outgrown(self: *const Frame) bool {
     return self.tree.nodeCount() > limit or self.cached_styles.count() > limit;
 }
 
-pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env, key_override: Element.Key, parent_inh_hash: u64) Error!layout.NodeId {
+pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32, env: *const Env, key_override: Element.Key, parent_inh_hash: u64, leaving_root: bool) Error!layout.NodeId {
     const key = if (key_override != .none) key_override else el.key;
     const gid = Element.idOf(if (parent) |p| p.gid else 0, key, index);
     el.gid = gid;
     el.order = self.next_order;
     self.next_order += 1;
+    el.leaving = self.in_leaver;
+    const leaving_mode: u2 = if (!self.in_leaver) 0 else if (leaving_root) 2 else 1;
     const states = statesOf(el, env);
 
     const rfs: f32 = if (parent == null) 16 else self.root_font_size;
@@ -267,11 +297,11 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     const cached = if (el.styled) self.cached_styles.getPtr(el) else null;
     if (cached) |slot| {
         slot.seen = self.visit_gen;
-        if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs) {
+        if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs and slot.leaving_mode == leaving_mode) {
             comp = slot.computed;
             own_inh_hash = slot.own_inh_hash;
         } else {
-            comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
+            comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, leaving_mode);
             own_inh_hash = comp.inheritedHash();
             slot.computed = comp;
             slot.states = states;
@@ -279,9 +309,10 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
             slot.parent_inh_hash = parent_inh_hash;
             slot.own_inh_hash = own_inh_hash;
             slot.root_font_size = rfs;
+            slot.leaving_mode = leaving_mode;
         }
     } else {
-        comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash);
+        comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, leaving_mode);
         own_inh_hash = comp.inheritedHash();
         try self.cached_styles.put(self.gpa, el, .{
             .computed = comp,
@@ -291,6 +322,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
             .own_inh_hash = own_inh_hash,
             .root_font_size = rfs,
             .node = 0,
+            .leaving_mode = leaving_mode,
             .seen = self.visit_gen,
         });
     }
@@ -360,7 +392,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         }
         self.view_now = k.view;
         if (k.leaving) self.in_leaver = true;
-        id.* = try styleTree(self, k.el, el, k.index, env, k.key, own_inh_hash);
+        id.* = try styleTree(self, k.el, el, k.index, env, k.key, own_inh_hash, k.leaving);
     }
     try self.tree.setChildren(el.node, ids);
     return el.node;

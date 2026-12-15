@@ -1186,7 +1186,7 @@ test "a dropped box with a leave style stays until its animation ends, and takes
     try testing.expectEqual(@as(usize, 3), kept.len);
     try testing.expectEqual(@as(f32, 20), kept[1].bounds.y);
     try testing.expect(!kept[1].computed.pointer_events);
-    try testing.expectEqual(Element.Key.none, kept[1].focus);
+    try testing.expectEqual(Element.Key.none, kept[1].focusKey());
     try testing.expect(kept[0].computed.pointer_events);
     try testing.expect(h.window.needsFrame());
 
@@ -1210,6 +1210,84 @@ test "a dropped box with a leave style stays until its animation ends, and takes
     try testing.expectEqual(@as(usize, 0), boxesUnder(&h, "list").len);
     try h.advance(200);
     try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
+}
+
+test "persistent child view survives leave animation and regains focus when re-shown" {
+    const PersistentModal = struct {
+        const box: style.Style = .{ .width = .px(80), .height = .px(40), .opacity = 1 };
+        const btn: style.Style = .{ .width = .px(20), .height = .px(20) };
+        pub fn render(_: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{
+                .key = .of("modal"),
+                .focus = .of("modal_focus"),
+                .class = &.{&box},
+                .leave = &Toasts.leave,
+            }).child(ui.div(cx, .{ .focus = .of("modal_btn"), .class = &.{&btn} }));
+        }
+    };
+    const Host = struct {
+        show: reactive.Signal(bool) = .init(true),
+        modal: View(PersistentModal),
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .width = .px(100), .height = .px(100) } })
+                .child(if (self.show.get(cx)) self.modal.element(cx) else null);
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const modal = try app.view(PersistentModal, .{});
+    const host = try app.view(Host, .{ .modal = modal });
+    var h: Headless = .init(app, host, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+
+    // Initially focusable.
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.of("modal_focus"), h.window.input.focused);
+
+    // Hide the persistent modal: plays leave animation inertly while preserving declared fields.
+    host.get(app).?.show.set(app, false);
+    try h.settle();
+    try h.advance(50);
+    try testing.expectEqual(@as(usize, 3), h.window.frame.hits.items.len);
+    const leaving_el = h.window.frame.hits.items[1].el;
+    try testing.expect(leaving_el.leaving);
+    try testing.expectEqual(@as(f32, 0.5), leaving_el.computed.opacity);
+    try testing.expect(!leaving_el.computed.pointer_events);
+    try testing.expectEqual(@as(?u32, @as(u32, 0)), h.window.frame.hitTest(10, 10));
+    h.window.input.blur();
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.none, h.window.input.focused);
+
+    // Finish leave animation, then re-show: original classes & focus keys work cleanly with no UAF.
+    try h.advance(100);
+    try testing.expectEqual(@as(usize, 1), h.window.frame.hits.items.len);
+    host.get(app).?.show.set(app, true);
+    try h.settle();
+    try testing.expectEqual(@as(usize, 3), h.window.frame.hits.items.len);
+    const shown_el = h.window.frame.hits.items[1].el;
+    try testing.expect(!shown_el.leaving);
+    try testing.expectEqual(@as(f32, 1), shown_el.computed.opacity);
+    try testing.expectEqual(&PersistentModal.box, shown_el.class[0]);
+    try testing.expectEqual(@as(usize, 1), shown_el.class.len);
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.of("modal_focus"), h.window.input.focused);
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.of("modal_btn"), h.window.input.focused);
+
+    // Interrupt mid-leave by re-showing before completion: restores normal styling and focus.
+    host.get(app).?.show.set(app, false);
+    try h.settle();
+    try h.advance(50);
+    host.get(app).?.show.set(app, true);
+    try h.settle();
+    try testing.expectEqual(@as(usize, 3), h.window.frame.hits.items.len);
+    try testing.expect(!h.window.frame.hits.items[1].el.leaving);
+    try testing.expectEqual(@as(f32, 1), h.window.frame.hits.items[1].el.computed.opacity);
+    h.window.input.blur();
+    try h.press("tab");
+    try testing.expectEqual(Element.Key.of("modal_focus"), h.window.input.focused);
 }
 
 const Modal = struct {

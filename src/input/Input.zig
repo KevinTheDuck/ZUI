@@ -101,10 +101,11 @@ pub fn states(self: *Input) Frame.States {
 
 fn statesOf(ctx: *anyopaque, el: *const Element) style.Style.States {
     const self: *Input = @ptrCast(@alignCast(ctx));
+    const fk = el.focusKey();
     return .{
         .hover = has(self.hovered.items, el.gid),
         .active = has(self.active.items, el.gid),
-        .focus_visible = self.focus_visible and el.focus != .none and el.focus == self.focused,
+        .focus_visible = self.focus_visible and fk != .none and fk == self.focused,
     };
 }
 
@@ -407,7 +408,7 @@ fn tellFocus(self: *Input, frame: *const Frame) bool {
 }
 
 fn focusedHit(frame: *const Frame, key: Element.Key) ?*const Element {
-    for (frame.hits.items) |h| if (h.el.focus == key) return h.el;
+    for (frame.hits.items) |h| if (h.el.focusKey() == key) return h.el;
     return null;
 }
 
@@ -427,9 +428,10 @@ fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
     var i = hit orelse Frame.no_parent;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
-        if (el.focus != .none and !el.disabled) {
-            if (self.focused != el.focus or self.focus_visible) self.states_version +%= 1;
-            self.focused = el.focus;
+        const fk = el.focusKey();
+        if (fk != .none and !el.disabled) {
+            if (self.focused != fk or self.focus_visible) self.states_version +%= 1;
+            self.focused = fk;
             self.focus_visible = false;
             return;
         }
@@ -441,7 +443,7 @@ fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
 fn focusTarget(self: *const Input, frame: *const Frame) ?u32 {
     if (frame.hits.items.len == 0) return null;
     if (self.focused != .none) {
-        for (frame.hits.items, 0..) |h, i| if (h.el.focus == self.focused) return @intCast(i);
+        for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == self.focused) return @intCast(i);
     }
     return 0;
 }
@@ -769,13 +771,13 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
     var first_i: u32 = 0;
     var cur_order: ?u32 = null;
     if (self.focused != .none) {
-        for (frame.hits.items) |h| if (h.el.focus == self.focused) {
+        for (frame.hits.items) |h| if (h.el.focusKey() == self.focused) {
             cur_order = h.el.order;
         };
     }
     for (frame.hits.items, 0..) |h, i| {
         const el = h.el;
-        if (el.focus == .none or el.disabled) continue;
+        if (el.focusKey() == .none or el.disabled) continue;
         // The first in the direction of travel, for wrapping around.
         if (first == null or (if (back) el.order > first.?.order else el.order < first.?.order)) {
             first = el;
@@ -789,8 +791,9 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
         }
     }
     if (best orelse first) |el| {
-        if (self.focused != el.focus or !self.focus_visible) self.states_version +%= 1;
-        self.focused = el.focus;
+        const fk = el.focusKey();
+        if (self.focused != fk or !self.focus_visible) self.states_version +%= 1;
+        self.focused = fk;
         self.focus_visible = true;
         _ = frame.scrollIntoView(if (best != null) best_i else first_i, .center_if_needed, null, 0);
     }
@@ -802,7 +805,7 @@ pub fn revealFocus(self: *Input, frame: *Frame) bool {
     if (!self.reveal) return false;
     self.reveal = false;
     if (self.focused == .none) return false;
-    for (frame.hits.items, 0..) |h, i| if (h.el.focus == self.focused)
+    for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == self.focused)
         return frame.scrollIntoView(@intCast(i), .center_if_needed, null, 0);
     return false;
 }
