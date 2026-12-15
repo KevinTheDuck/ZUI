@@ -18,6 +18,7 @@ const Frame = element.Frame;
 const Window = @This();
 
 app: *App,
+id: u64,
 root: core.Id,
 frame: Frame,
 input: input_mod.Input,
@@ -52,8 +53,11 @@ clock: ?*const fn () u64 = null,
 pub const Error = Frame.Error;
 
 pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
+    const wid = app.nextWindowId();
+    app.claimView(root.id, wid);
     return .{
         .app = app,
+        .id = wid,
         .root = root.id,
         .frame = .init(app.gpa),
         .input = .init(app.gpa, &app.keymap),
@@ -91,6 +95,7 @@ fn revealClip(self: *Window) ?scene_mod.Bounds {
 
 pub fn deinit(self: *Window) void {
     if (self.app.active_window == self) self.app.active_window = null;
+    self.app.releaseWindowViews(self.id);
     self.size_signal.deinit(&self.app.graph);
     self.maximized.deinit(&self.app.graph);
     self.inspector.deinit();

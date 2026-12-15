@@ -50,6 +50,8 @@ next_timer: u64 = 1,
 now_ms: i64 = 0,
 /// The window currently running handlers, ticks, or rendering.
 active_window: ?*Window = null,
+/// Monotonic id assigned to each `Window` on `init` for single-window view ownership.
+next_window_id: u64 = 1,
 /// Counts the times a view changed or the theme did: a window whose last frame saw fewer
 /// draws a new one.
 frames: u64 = 1,
@@ -244,10 +246,58 @@ pub const Opening = struct {
 /// Opens another window showing `root` (a view, as `run` takes) when the loop next runs,
 /// beside the others: closing it leaves them open, and the app ends with the last one.
 pub fn openWindow(app: *App, root: anytype, opts: WindowOptions) error{OutOfMemory}!void {
+    if (!app.canQueueWindow(root.id)) @panic("a View cannot be shown in two windows at once: create a separate View for each window");
     const title = try app.gpa.dupeSentinel(u8, opts.title, 0);
     errdefer app.gpa.free(title);
     try app.opening.append(app.gpa, .{ .root = root.id, .opts = opts, .title = title });
     app.wantFrame();
+}
+
+pub fn nextWindowId(app: *App) u64 {
+    const id = app.next_window_id;
+    app.next_window_id += 1;
+    return id;
+}
+
+/// Claims `id` for window `wid` if unowned or already owned by `wid`; false if another open
+/// window owns it.
+fn tryClaimView(app: *App, id: core.Id, wid: u64) bool {
+    const slot = app.views.get(id) orelse return true;
+    const node = slot.*;
+    if (node.owner_window != 0 and node.owner_window != wid) return false;
+    node.owner_window = wid;
+    return true;
+}
+
+pub fn claimView(app: *App, id: core.Id, wid: u64) void {
+    if (!app.tryClaimView(id, wid)) {
+        @panic("a View cannot be shown in two windows at once: create a separate View for each window");
+    }
+}
+
+fn canQueueWindow(app: *App, id: core.Id) bool {
+    if (app.views.get(id)) |slot| {
+        if (slot.*.owner_window != 0) return false;
+    }
+    for (app.opening.items) |o| if (o.root == id) return false;
+    return true;
+}
+
+/// Releases window `wid`'s claim on every view it owned, marking their trees dirty so no
+/// future window reads computed styles from the closing window's freed style arena.
+pub fn releaseWindowViews(app: *App, wid: u64) void {
+    var it = app.views.iterator();
+    while (it.next()) |id| {
+        const slot = app.views.get(id) orelse continue;
+        const node = slot.*;
+        if (node.owner_window == wid) {
+            node.owner_window = 0;
+            if (node.root != null) {
+                node.dirty = true;
+                app.views_version +%= 1;
+            }
+        }
+    }
 }
 
 /// Motion off, for people it makes unwell: transitions jump to their end, and animations
@@ -619,6 +669,7 @@ const ViewNode = struct {
     memory: *Memory,
     root: ?*Element = null,
     dirty: bool = true,
+    owner_window: u64 = 0,
     mounted: std.AutoHashMapUnmanaged(MountedKey, MountedEntry) = .empty,
     mount_gen: u64 = 0,
 
@@ -716,6 +767,7 @@ fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
 /// The view's tree, rendering it first if it changed.
 pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
+    if (app.active_window) |w| app.claimView(id, w.id);
     if (node.dirty or node.root == null or app.graph.stale(node.node)) {
         if (node.memory.holds > 0) {
             const fresh = try Memory.create(app.gpa);
@@ -2309,14 +2361,66 @@ test "every window draws what the app asks for, and openWindow queues a window f
     // A reveal plays in each window; one opened after it does not play it.
     app.reveal(.{});
     try testing.expect(ha.window.wantsFreeze() and hb.window.wantsFreeze());
-    var hc: Headless = .init(app, b, .{ 100, 100 });
+    const c = try app.view(Drawer, .{});
+    var hc: Headless = .init(app, c, .{ 100, 100 });
     defer hc.deinit();
     try testing.expect(!hc.window.wantsFreeze());
 
+    const d = try app.view(Drawer, .{});
     var title_buf = "second".*;
-    try app.openWindow(b, .{ .title = &title_buf, .size = .{ 320, 240 } });
+    try app.openWindow(d, .{ .title = &title_buf, .size = .{ 320, 240 } });
     title_buf[0] = 'X';
     try testing.expectEqual(@as(usize, 1), app.opening.items.len);
     try testing.expectEqualStrings("second", app.opening.items[0].title);
-    try testing.expectEqual(b.id, app.opening.items[0].root);
+    try testing.expectEqual(d.id, app.opening.items[0].root);
+}
+
+test "views enforce single-window ownership and release cleanly when their window closes" {
+    const Child = struct {
+        pub fn render(_: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .width = .pct(100), .height = .px(24), .opacity = 0.75 } });
+        }
+    };
+    const HostView = struct {
+        child_view: View(Child),
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .width = .pct(100), .height = .pct(100) } })
+                .child(self.child_view.element(cx));
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const child = try app.view(Child, .{});
+    const parent = try app.view(HostView, .{ .child_view = child });
+
+    {
+        var h1: Headless = .init(app, parent, .{ 300, 100 });
+        defer h1.deinit();
+        try h1.settle();
+
+        try testing.expect(app.tryClaimView(parent.id, h1.window.id));
+        try testing.expect(app.tryClaimView(child.id, h1.window.id));
+        try testing.expect(!app.tryClaimView(parent.id, h1.window.id + 1));
+        try testing.expect(!app.tryClaimView(child.id, h1.window.id + 1));
+        try testing.expect(!app.canQueueWindow(parent.id));
+        try testing.expect(!app.canQueueWindow(child.id));
+
+        const queued = try app.view(Child, .{});
+        try testing.expect(app.canQueueWindow(queued.id));
+        try app.openWindow(queued, .{ .title = "queued", .size = .{ 120, 80 } });
+        try testing.expect(!app.canQueueWindow(queued.id));
+    }
+
+    // Closing h1 released both root and child views and marked them dirty so a later window
+    // rebuilds fresh computed styles instead of dereferencing h1's freed style_arena.
+    try testing.expectEqual(@as(u64, 0), app.views.get(parent.id).?.*.owner_window);
+    try testing.expectEqual(@as(u64, 0), app.views.get(child.id).?.*.owner_window);
+
+    var h2: Headless = .init(app, parent, .{ 140, 50 });
+    defer h2.deinit();
+    try h2.settle();
+    const child_el = h2.window.frame.hits.items[1].el;
+    try testing.expectEqual(@as(f32, 140), child_el.bounds.w);
+    try testing.expectEqual(@as(f32, 0.75), child_el.computed.opacity);
 }
