@@ -37,6 +37,10 @@ pub const Handlers = struct {
     /// It got or lost focus (its `.focus` key).
     on_focus: ?events.Handler(events.FocusEvent) = null,
     on_blur: ?events.Handler(events.FocusEvent) = null,
+    /// Focus came to it or one inside it, or left one: `on_focus` and `on_blur` bubbling, as
+    /// the DOM's `focusin` and `focusout`.
+    on_focus_in: ?events.Handler(events.FocusEvent) = null,
+    on_focus_out: ?events.Handler(events.FocusEvent) = null,
     on_transition_end: ?events.Handler(events.MotionEvent) = null,
     on_animation_end: ?events.Handler(events.MotionEvent) = null,
     /// Keys while the element or a descendant has focus, before the keymap sees them.

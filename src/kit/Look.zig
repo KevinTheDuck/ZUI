@@ -41,12 +41,39 @@ select: Style,
 placeholder: Style,
 /// What a select's list adds to `menu`: at least as wide as the select.
 select_list: Style,
+tooltip: Style,
+/// A tooltip's shortcut, after its text.
+tooltip_end: Style,
+/// What fills the window behind a modal.
+backdrop: Style,
+dialog: Style,
+/// What `dialog_size` adds: its width.
+dialog_size: Sizes,
+dialog_title: Style,
+dialog_close: Style,
+/// A row of buttons at a dialog's end.
+actions: Style,
+/// The stack toasts show in, at a corner of the window.
+toaster: Style,
+toast: Style,
+/// What a toast goes to as it leaves.
+toast_leave: Style,
+toast_text: Style,
+toast_description: Style,
+/// A toast's icon color, by kind.
+toast_icon: struct { info: Style, success: Style, warning: Style, @"error": Style },
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
 /// 16-unit arrows: a select's, and a submenu's.
 down_icon: *const scene.Icon = &chevron_down,
 right_icon: *const scene.Icon = &chevron_right,
+close_icon: *const scene.Icon = &cross,
+/// A toast's, by kind.
+info_icon: *const scene.Icon = &info,
+success_icon: *const scene.Icon = &success,
+warning_icon: *const scene.Icon = &warning,
+error_icon: *const scene.Icon = &failure,
 
 pub const Variant = enum { primary, secondary, ghost, danger };
 pub const Size = enum { sm, md, lg };
@@ -69,6 +96,8 @@ pub const Palette = struct {
     on_accent: ColorRef,
     danger: ColorRef,
     on_danger: ColorRef,
+    success: ColorRef = .hex("#3fae6a"),
+    warning: ColorRef = .hex("#d99a2b"),
     /// The focus ring.
     focus: ColorRef,
     shadow: ColorRef = .of(.rgba8(0, 0, 0, 0.3)),
@@ -281,6 +310,86 @@ pub fn make(comptime p: Palette) Look {
         .select = .{ .position = .relative, .justify_content = .space_between, .min_width = .px(140), .padding = .{ .left = .px(12), .right = .px(8) } },
         .placeholder = .{ .color = p.muted },
         .select_list = .{ .position = .absolute, .min_width = Len.pct(100).plus(.px(2)) },
+        .tooltip = .{
+            .name = "kit-tooltip",
+            .display = .flex,
+            .align_items = .center,
+            .max_width = .px(280),
+            .padding = .{ .left = .px(8), .right = .px(8), .top = .px(4), .bottom = .px(5) },
+            .radius = .all(.px(@max(0, r - 2))),
+            .background = &.{.color(p.text)},
+            .color = p.popover,
+            .font_size = .px(12),
+            .weight = 500,
+            .pointer_events = false,
+            .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0, .transform = .scale(0.96) } }, .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } } }, .ms = 110, .ease = .{ .easing = .ease_out } }},
+        },
+        .tooltip_end = .{ .margin = .{ .left = .px(8) }, .opacity = 0.65 },
+        .backdrop = .{
+            .name = "kit-backdrop",
+            .inset = .all(.px(0)),
+            .display = .flex,
+            .align_items = .center,
+            .justify_content = .center,
+            .padding = .all(.px(24)),
+            .background = &.{.color(.of(.rgba8(0, 0, 0, 0.5)))},
+            .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0 } }, .{ .at = 1, .style = .{ .opacity = 1 } } }, .ms = 150 }},
+        },
+        .dialog = .{
+            .name = "kit-dialog",
+            .position = .relative,
+            .display = .flex,
+            .flex_direction = .column,
+            .gap = .px(12),
+            .max_width = .pct(100),
+            .max_height = .pct(100),
+            .overflow_y = .auto,
+            .padding = .all(.px(20)),
+            .radius = .all(.px(r + 6)),
+            .background = &.{.color(p.popover)},
+            .border = .all(1, p.border),
+            .color = p.text,
+            .font_size = .px(14),
+            .shadow = .{ .list = &.{.{ .y = 16, .blur = 48, .color = p.shadow }} },
+            .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0, .transform = .scale(0.96) } }, .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } } }, .ms = 160, .ease = .{ .easing = .ease_out } }},
+        },
+        .dialog_size = .{ .sm = .{ .width = .px(360) }, .md = .{ .width = .px(480) }, .lg = .{ .width = .px(640) } },
+        .dialog_title = .{ .font_size = .px(16), .weight = 600, .padding = .{ .right = .px(28) } },
+        .dialog_close = .{ .position = .absolute, .inset = .{ .top = .px(12), .right = .px(12) } },
+        .actions = .{ .display = .flex, .justify_content = .end, .gap = .px(8), .margin = .{ .top = .px(8) } },
+        .toaster = .{
+            .name = "kit-toaster",
+            .inset = .{ .right = .px(16), .bottom = .px(16) },
+            .display = .flex,
+            .flex_direction = .column,
+            .width = .px(360),
+            .max_width = Len.pct(100).plus(.px(-32)),
+            .gap = .px(8),
+            .pointer_events = false,
+        },
+        .toast = .{
+            .display = .flex,
+            .align_items = .start,
+            .gap = .px(10),
+            .padding = .{ .left = .px(12), .right = .px(8), .top = .px(10), .bottom = .px(10) },
+            .radius = .all(.px(r + 2)),
+            .background = &.{.color(p.popover)},
+            .border = .all(1, p.border),
+            .color = p.text,
+            .font_size = .px(14),
+            .shadow = .{ .list = &.{.{ .y = 8, .blur = 24, .color = p.shadow }} },
+            .pointer_events = true,
+            .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0, .transform = .translate(.zero, .px(8)) } }, .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } } }, .ms = 180, .ease = .{ .easing = .ease_out } }},
+        },
+        .toast_leave = .{ .opacity = 0, .transform = .translate(.px(16), .zero), .transition = &.{.{ .props = .{ .opacity = true, .transform = true }, .ms = 150 }} },
+        .toast_text = .{ .display = .flex, .flex_direction = .column, .gap = .px(2), .flex_grow = 1, .padding = .{ .top = .px(1) } },
+        .toast_description = .{ .color = p.muted, .font_size = .px(13) },
+        .toast_icon = .{
+            .info = .{ .color = p.accent, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
+            .success = .{ .color = p.success, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
+            .warning = .{ .color = p.warning, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
+            .@"error" = .{ .color = p.danger, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
+        },
     };
 }
 
@@ -303,4 +412,9 @@ fn fill(comptime bg: ColorRef, comptime fg: ColorRef, comptime border: ColorRef)
 const check_mark: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M3.5 8.5 6.5 11.5 12.5 4.5", .stroke = 2 }} };
 const chevron_down: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 6l4 4 4-4", .stroke = 1.5 }} };
 const chevron_right: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M6 4l4 4-4 4", .stroke = 1.5 }} };
+const cross: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 4l8 8M12 4l-8 8", .stroke = 1.5 }} };
+const info: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M8 7.5v4M8 5v.01", .stroke = 1.5 } } };
+const success: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M5.5 8.2l1.8 1.8 3.4-3.8", .stroke = 1.5 } } };
+const warning: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.8l6.5 11.7H1.5z", .stroke = 1.5 }, .{ .d = "M8 6.5v3.2M8 11.6v.01", .stroke = 1.5 } } };
+const failure: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4", .stroke = 1.5 } } };
 const dash: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 8h8", .stroke = 2 }} };

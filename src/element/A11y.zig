@@ -22,6 +22,9 @@ range: ?Range = null,
 live: Live = .off,
 /// A heading's level, 1 to 6.
 level: u8 = 0,
+/// Shuts out the rest of the window, as `aria-modal` with a backdrop: Tab keeps focus in the
+/// topmost such box, and the wheel scrolls nothing behind it.
+modal: bool = false,
 
 pub const Toggled = enum { off, on, mixed };
 pub const Range = struct { value: f32, min: f32 = 0, max: f32 = 100, step: ?f32 = null };

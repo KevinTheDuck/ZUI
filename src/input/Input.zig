@@ -522,21 +522,25 @@ fn tellFocus(self: *Input, frame: *const Frame) bool {
         ran = true;
     }
     if (self.focus_told != .none and self.focus_told != self.focused) {
-        if (focusedHit(frame, self.focus_told)) |el| if (el.eventsOf().on_blur) |h| {
+        if (focusedIndex(frame, self.focus_told)) |i| {
             var e: element.FocusEvent = .{};
-            h.call(&e);
-            ran = true;
-        };
+            if (frame.hits.items[i].el.eventsOf().on_blur) |h| {
+                h.call(&e);
+                ran = true;
+            }
+            ran = bubbleFocus(frame, i, "on_focus_out", &e) or ran;
+        }
         self.focus_told = .none;
     }
     if (self.focused != .none and self.focus_told != self.focused) {
-        const el = focusedHit(frame, self.focused) orelse return ran;
+        const i = focusedIndex(frame, self.focused) orelse return ran;
         self.focus_told = self.focused;
-        if (el.eventsOf().on_focus) |h| {
-            var e: element.FocusEvent = .{ .visible = self.focus_visible };
+        var e: element.FocusEvent = .{ .visible = self.focus_visible };
+        if (frame.hits.items[i].el.eventsOf().on_focus) |h| {
             h.call(&e);
             ran = true;
         }
+        ran = bubbleFocus(frame, i, "on_focus_in", &e) or ran;
     }
     return ran;
 }
@@ -629,6 +633,26 @@ fn codepointsToBytes(s: []const u8, n: i32) u32 {
     return @intCast(it.i);
 }
 
+fn focusedIndex(frame: *const Frame, key: Element.Key) ?u32 {
+    for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == key) return @intCast(i);
+    return null;
+}
+
+/// Calls `field` on hit `start` and the boxes around it, as focus events bubble.
+fn bubbleFocus(frame: *const Frame, start: u32, comptime field: []const u8, e: *element.FocusEvent) bool {
+    var ran = false;
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (el.disabled) continue;
+        if (@field(el.eventsOf(), field)) |h| {
+            h.call(e);
+            ran = true;
+        }
+    }
+    return ran;
+}
+
 fn focusedHit(frame: *const Frame, key: Element.Key) ?*const Element {
     for (frame.hits.items) |h| if (h.el.focusKey() == key) return h.el;
     return null;
@@ -695,11 +719,17 @@ fn scrollFrom(self: *const Input, frame: *Frame, start: u32, d: [2]f32, kind: el
     var i = start;
     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const el = frame.hits.items[i].el;
+        // Nothing behind a modal box scrolls.
+        if (el.a11y != null and el.a11y.?.modal) {
+            if (Frame.isScroller(el.computed)) return self.scrollBy(frame.scrollOf(el), d, kind, now_ms);
+            return false;
+        }
         if (!Frame.isScroller(el.computed)) continue;
         const dx = if (userScrolls(el.computed.overflow_x)) d[0] else 0;
         const dy = if (userScrolls(el.computed.overflow_y)) d[1] else 0;
         if (self.scrollBy(frame.scrollOf(el), .{ dx, dy }, kind, now_ms)) return true;
     }
+    if (modalOf(frame) != null) return false;
     // Then the page.
     return self.scrollBy(&frame.viewport, d, kind, now_ms);
 }
@@ -1152,7 +1182,31 @@ fn clearPending(self: *Input) void {
 /// Moves focus to the next (or previous) focusable box in tree order, wrapping around.
 /// Moves focus to the next focusable box in tab order (or the previous), wrapping around,
 /// and scrolls it into view as Blink does for focus.
+/// The topmost modal box shown, as a hit: what Tab keeps focus in.
+fn modalOf(frame: *const Frame) ?u32 {
+    var i = frame.overlay_hits.items.len;
+    while (i > 0) {
+        i -= 1;
+        const o = frame.overlay_hits.items[i];
+        const el = frame.hits.items[o].el;
+        if (el.leaving) continue;
+        if (modalWithin(frame, o)) |m| return m;
+    }
+    return null;
+}
+
+/// The overlay at hit `o` if modal, else its first modal box, which a backdrop overlay holds.
+fn modalWithin(frame: *const Frame, o: u32) ?u32 {
+    const el = frame.hits.items[o].el;
+    if (el.a11y != null and el.a11y.?.modal) return o;
+    for (frame.hits.items, 0..) |h, j| {
+        if (h.el.a11y != null and h.el.a11y.?.modal and within(frame, @intCast(j), o)) return @intCast(j);
+    }
+    return null;
+}
+
 fn tab(self: *Input, frame: *Frame, back: bool) void {
+    const trap = modalOf(frame);
     var best: ?*const Element = null;
     var first: ?*const Element = null;
     var best_i: u32 = 0;
@@ -1166,6 +1220,9 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
     for (frame.hits.items, 0..) |h, i| {
         const el = h.el;
         if (el.focusKey() == .none or el.disabled) continue;
+        if (trap) |t| if (!within(frame, @intCast(i), t)) continue;
+        // A dialog takes focus as it opens, not by Tab, as `tabindex="-1"` does.
+        if (el.role() == .dialog or el.role() == .alert_dialog) continue;
         if (el.focusKey() != self.focused and !self.tabStop(frame, @intCast(i))) continue;
         // The first in the direction of travel, for wrapping around.
         if (first == null or (if (back) el.order > first.?.order else el.order < first.?.order)) {

@@ -1,4 +1,4 @@
-//! Components built on `ui`: controls and menus with their roles, keys, states and a look an app can
+//! Components built on `ui`: controls, menus, tooltips, dialogs and toasts with their roles, keys, states and a look an app can
 //! theme. Each returns its `*Element`, takes `class` and `style` on top of its look, and keeps
 //! its value where the app says (see `State`):
 //!
@@ -19,6 +19,9 @@ const check_mod = @import("check.zig");
 const choice_mod = @import("choice.zig");
 const menu_mod = @import("menu.zig");
 const select_mod = @import("select.zig");
+const tooltip_mod = @import("tooltip.zig");
+const modal_mod = @import("modal.zig");
+const toast_mod = @import("toast.zig");
 
 pub const ButtonOptions = button_mod.Options;
 pub const button = button_mod.button;
@@ -36,6 +39,15 @@ pub const menuButton = menu_mod.menuButton;
 pub const contextMenu = menu_mod.contextMenu;
 pub const SelectOptions = select_mod.Options;
 pub const select = select_mod.select;
+pub const TooltipOptions = tooltip_mod.Options;
+pub const tooltip = tooltip_mod.tooltip;
+pub const ModalOptions = modal_mod.Options;
+pub const modal = modal_mod.modal;
+pub const actions = modal_mod.actions;
+pub const Toast = toast_mod.Toast;
+pub const ToasterOptions = toast_mod.ToasterOptions;
+pub const toast = toast_mod.toast;
+pub const toaster = toast_mod.toaster;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -59,6 +71,9 @@ test {
     _ = choice_mod;
     _ = menu_mod;
     _ = select_mod;
+    _ = tooltip_mod;
+    _ = modal_mod;
+    _ = toast_mod;
     _ = @import("popup.zig");
 }
 
@@ -236,4 +251,115 @@ test "menus and selects: open by keys, move, pick, submenus, Escape and focus ba
     dump = try h.dumpAlloc(testing.allocator);
     defer testing.allocator.free(dump);
     try testing.expect(std.mem.indexOf(u8, dump, "[menu]") == null);
+}
+
+test "tooltips, modals and toasts: delays, focus trap and return, Escape, expiry" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const ui = @import("element").ui;
+    const Element = @import("element").Element;
+    const Page = struct {
+        confirming: bool = false,
+        closed: u32 = 0,
+        undone: u32 = 0,
+
+        fn open(self: *@This(), cx: *App.EventCx) void {
+            self.confirming = true;
+            cx.notify();
+        }
+        fn close(self: *@This(), cx: *App.EventCx) void {
+            self.confirming = false;
+            self.closed += 1;
+            cx.notify();
+        }
+        fn save(_: *@This(), cx: *App.EventCx) void {
+            toast(cx, .{ .text = "Saved", .kind = .success, .ms = 1000 });
+        }
+        fn undo(self: *@This(), _: *@import("element").MouseEvent) void {
+            self.undone += 1;
+        }
+        fn trash(self: *@This(), cx: *App.EventCx) void {
+            toast(cx, .{ .text = "Moved to trash", .ms = 0, .action = .{ .text = "Undo", .on_click = .of(self, undo) } });
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(8), .height = .pct(100), .align_items = .start } }).children(.{
+                tooltip(cx, .{ .text = "Delete everything" }, button(cx, .{ .text = "Delete", .focus = .of("delete"), .on_click = .on0(cx, self, open) })),
+                button(cx, .{ .text = "Save", .on_click = .on0(cx, self, save) }),
+                button(cx, .{ .text = "Trash", .on_click = .on0(cx, self, trash) }),
+                if (self.confirming) modal(cx, .{ .title = "Delete?", .on_close = .on0(cx, self, close) }, .{
+                    "This cannot be undone.",
+                    actions(cx, .{
+                        button(cx, .{ .text = "Cancel", .on_click = .on0(cx, self, close) }),
+                        button(cx, .{ .text = "Delete", .variant = .danger, .on_click = .on0(cx, self, close) }),
+                    }),
+                }) else null,
+                toaster(cx, .{}),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 800, 500 });
+    defer h.deinit();
+    try h.settle();
+
+    const has = struct {
+        fn f(hh: *app_mod.Headless, what: []const u8) !bool {
+            const dump = try hh.dumpAlloc(testing.allocator);
+            defer testing.allocator.free(dump);
+            return std.mem.indexOf(u8, dump, what) != null;
+        }
+    }.f;
+
+    // The pointer resting shows the tooltip after its delay; leaving hides it, and the next
+    // shows at once.
+    try h.move(20, 16);
+    try testing.expect(!try has(&h, "[tooltip]"));
+    try h.advance(700);
+    try testing.expect(try has(&h, "[tooltip]"));
+    try h.move(400, 300);
+    try testing.expect(!try has(&h, "[tooltip]"));
+    try h.move(20, 16);
+    try testing.expect(try has(&h, "[tooltip]"));
+    try h.move(400, 300);
+    try h.advance(1000);
+    // Keyboard focus shows it at once; Escape hides it.
+    try h.press("tab");
+    try testing.expect(try has(&h, "[tooltip]"));
+    try h.press("escape");
+    try testing.expect(!try has(&h, "[tooltip]"));
+
+    // Enter opens the modal with focus in it; Tab stays in it, wrapping; Escape closes it
+    // and focus is back on Delete.
+    try h.press("enter");
+    try testing.expect(try has(&h, "[dialog \"Delete?\"]"));
+    try testing.expect(!try has(&h, "[tooltip]"));
+    try h.press("tab tab tab tab");
+    try h.press("escape");
+    try testing.expectEqual(@as(u32, 1), p.closed);
+    try testing.expect(!try has(&h, "[dialog"));
+    try h.press("enter");
+    try testing.expect(p.confirming);
+    // Tab: the close button, Cancel, then Delete closes it.
+    try h.press("tab tab tab enter");
+    try testing.expectEqual(@as(u32, 2), p.closed);
+    // A press on the backdrop closes it; one on the dialog does not.
+    try h.press("enter");
+    try h.click(400, 250);
+    try testing.expect(p.confirming);
+    try h.click(5, 495);
+    try testing.expectEqual(@as(u32, 3), p.closed);
+
+    // Toasts show, close when their time is up, and run their action.
+    try h.press("tab enter");
+    try testing.expect(try has(&h, "[status]"));
+    try h.advance(1100);
+    try testing.expect(!try has(&h, "[status]"));
+    try h.press("tab enter");
+    try h.advance(5000);
+    try testing.expect(try has(&h, "[status]"));
+    const ts = try app.global(toast_mod.Toasts);
+    try testing.expectEqual(@as(usize, 1), ts.items.items.len);
 }

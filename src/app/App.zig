@@ -775,6 +775,7 @@ fn stateDestroyer(comptime T: type) *const fn (*App, *anyopaque) void {
         fn f(a: *App, p: *anyopaque) void {
             const t: *T = @ptrCast(@alignCast(p));
             if (@hasDecl(T, "deinit")) t.deinit(a);
+            a.cancelWithin(@intFromPtr(t), @sizeOf(T));
             a.gpa.destroy(t);
         }
     }.f;
