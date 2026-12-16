@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("sdl3");
+const environ = @import("core").environ;
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
 const shaders = @import("shaders.zig");
@@ -150,6 +151,8 @@ pub fn pipelines(self: *Device, format: c.SDL_GPUTextureFormat) Error!*const Pip
 fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
     // SDL ranks devices by kind alone. Mesa's layer, asked for the desktop's device only,
     // leaves SDL that one to pick.
+    environ.lock();
+    defer environ.unlock();
     const ask_mesa = opts.gpu == .auto and builtin.os.tag == .linux and c.SDL_getenv_unsafe(default_device_env) == null;
     if (ask_mesa) _ = c.SDL_setenv_unsafe(default_device_env, "1", 1);
     defer if (ask_mesa) {

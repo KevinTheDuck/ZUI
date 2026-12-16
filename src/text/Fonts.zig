@@ -8,6 +8,7 @@ const c = @import("fonts");
 const Atlas = @import("scene").Atlas;
 const gamma = @import("gamma.zig");
 const png = @import("core").png;
+const environ = @import("core").environ;
 const system = @import("system.zig");
 const unicode_data = @import("unicode_data.zig");
 
@@ -410,6 +411,8 @@ const Prepared = struct {
 };
 
 fn openInto(gpa: std.mem.Allocator, out: *?system.Lookup, prepared: *[prepare_names.len * prepare_weights.len]?Prepared) void {
+    environ.lock();
+    defer environ.unlock();
     out.* = system.Lookup.open();
     const lookup = if (out.*) |*l| l else return;
     for (prepare_names, 0..) |name, i| for (prepare_weights, 0..) |w, j| {

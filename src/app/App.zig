@@ -122,6 +122,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .theme = opts.theme,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
+    app.fonts.openSystemSoon();
     return app;
 }
 

@@ -89,11 +89,8 @@ fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) v
 pub fn run(app: *App, root: anytype, opts: Options) !void {
     var p = try platform.Platform.init();
     defer p.deinit();
-    // Join any in-flight fontconfig startup before Device.create mutates environ on Linux.
-    app.fonts.finishOpening();
     const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
     defer device.destroy();
-    app.fonts.openSystemSoon();
     app.clipboard = platformClipboard(&p);
     defer app.clipboard = null;
     var hosts: std.ArrayList(*Host) = .empty;
