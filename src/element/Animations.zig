@@ -246,11 +246,16 @@ fn directed(dir: Animation.Direction, iteration: f32, p: f32) f32 {
 /// they depend on changed.
 fn resolve(self: *Animations, gpa: std.mem.Allocator, gen: u32, a: Animation, base: *const Computed, cx: Computed.Context) error{OutOfMemory}!*const Resolved {
     var h = std.hash.Wyhash.init(self.epoch);
-    h.update(std.mem.asBytes(&try self.idOf(gpa, a)));
-    h.update(std.mem.asBytes(base));
-    h.update(std.mem.asBytes(&cx.theme));
-    h.update(std.mem.asBytes(&cx.viewport));
-    h.update(std.mem.asBytes(&cx.root_font_size));
+    const id = try self.idOf(gpa, a);
+    const inh = base.inheritedHash();
+    const theme_addr = @intFromPtr(cx.theme);
+    const vp = [2]f32{ if (cx.viewport[0] == 0) 0 else cx.viewport[0], if (cx.viewport[1] == 0) 0 else cx.viewport[1] };
+    const rfs: f32 = if (cx.root_font_size == 0) 0 else cx.root_font_size;
+    h.update(std.mem.asBytes(&id));
+    h.update(std.mem.asBytes(&inh));
+    h.update(std.mem.asBytes(&theme_addr));
+    h.update(std.mem.asBytes(&vp));
+    h.update(std.mem.asBytes(&rfs));
     const got = try self.resolved.getOrPut(gpa, h.final());
     if (got.found_existing) {
         got.value_ptr.seen = gen;
@@ -398,9 +403,14 @@ test "keyframes computed once follow the box's style when it changes in place" {
     _ = try showAt(&a, al, &base, 0, 0, false);
     try testing.expectEqual(@as(f32, 5), (try showAt(&a, al, &base, 0, 50, false)).transform.y.px);
     try testing.expectEqual(@as(usize, 1), a.resolved.count());
+    // Changing a non-inherited property reuses the cached resolved keyframes.
+    base.opacity = 0.5;
+    try testing.expectEqual(@as(f32, 5), (try showAt(&a, al, &base, 0, 50, false)).transform.y.px);
+    try testing.expectEqual(@as(usize, 1), a.resolved.count());
     // The same box, restyled where it was: its em is now 20 px.
     base.font_size = 20;
     try testing.expectEqual(@as(f32, 20), (try showAt(&a, al, &base, 0, 200, false)).transform.y.px);
+    try testing.expectEqual(@as(usize, 2), a.resolved.count());
     // Another epoch computes them again.
     a.epoch +%= 1;
     try testing.expectEqual(@as(f32, 20), (try showAt(&a, al, &base, 0, 300, false)).transform.y.px);
