@@ -84,7 +84,7 @@ pub fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const
         .letter_spacing = c.letter_spacing,
         .white_space = c.white_space,
     };
-    const str = try applyTextTransform(env.arena, el.text, c.text_transform);
+    const str = try applyTextTransform(env.arena, el.data.text, c.text_transform);
     return env.texts.get(env.gpa, env.fonts, str, s, .{
         .width = width,
         .max_lines = c.line_clamp,

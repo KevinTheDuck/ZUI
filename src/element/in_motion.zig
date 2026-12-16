@@ -126,7 +126,7 @@ pub fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
 fn firstChildOrder(el: *const Element) ?u32 {
     var c = el.first;
     while (c) |e| : (c = e.next) {
-        const kid = if (e.kind == .view) e.resolved orelse continue else e;
+        const kid = if (e.kind == .view) e.data.view.resolved orelse continue else e;
         return kid.order;
     }
     return null;

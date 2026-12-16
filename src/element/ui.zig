@@ -286,7 +286,7 @@ pub fn scroll(cx: anytype, opts: Options) *Element {
 
 fn makeText(cx: anytype, opts: Options, s: []const u8) *Element {
     const e = make(cx, .text, opts);
-    if (e.kind != .none) e.text = s;
+    if (e.kind != .none) e.data = .{ .text = s };
     return e;
 }
 
@@ -306,17 +306,14 @@ pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
 /// An icon `size` px square unless its classes size it, drawn in the text color.
 pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Element {
     const e = make(cx, .icon, opts);
-    if (e.kind != .none) {
-        e.icon = what;
-        e.icon_size = size;
-    }
+    if (e.kind != .none) e.data = .{ .icon = .{ .what = what, .size = size } };
     return e;
 }
 
 /// Where view `id`'s tree goes. Apps use their view handles' builder rather than this.
 pub fn viewElement(cx: anytype, key: Element.Key, id: u64) *Element {
     const e = make(cx, .view, .{ .key = key });
-    if (e.kind != .none) e.view = id;
+    if (e.kind != .none) e.data = .{ .view = .{ .id = id } };
     return e;
 }
 
@@ -336,8 +333,8 @@ test "builders nest, skip none and survive a full arena" {
     var b: Build = .{ .arena = arena.allocator() };
     const root = div(&b, .{}).child(text(&b, .{}, "a")).child(none).child(textf(&b, .{}, "{d}", .{2}));
     var it = root.iterator();
-    try std.testing.expectEqualStrings("a", it.next().?.text);
-    try std.testing.expectEqualStrings("2", it.next().?.text);
+    try std.testing.expectEqualStrings("a", it.next().?.data.text);
+    try std.testing.expectEqualStrings("2", it.next().?.data.text);
     try std.testing.expectEqual(null, it.next());
     try std.testing.expect(!b.failed);
 
@@ -388,7 +385,7 @@ test "text copies transient strings into the frame arena" {
     var buf: [5]u8 = "hello".*;
     const el = text(&b, .{}, &buf);
     buf = "XXXXX".*;
-    try std.testing.expectEqualStrings("hello", el.text);
+    try std.testing.expectEqualStrings("hello", el.data.text);
 }
 
 test "optional child, add, children and semantic builders compose cleanly and survive OOM" {
@@ -423,7 +420,7 @@ test "optional child, add, children and semantic builders compose cleanly and su
     try std.testing.expectEqual(@as(f32, 1), sp.class[0].flex_grow.?);
     const btn = it.next().?;
     try std.testing.expectEqual(style.Cursor.pointer, btn.class[0].cursor.?);
-    try std.testing.expectEqualStrings("#7", btn.first.?.text);
+    try std.testing.expectEqualStrings("#7", btn.first.?.data.text);
     const sc = it.next().?;
     try std.testing.expectEqual(style.Overflow.auto, sc.class[0].overflow_y.?);
     try std.testing.expectEqual(@as(?*Element, null), it.next());
@@ -453,10 +450,10 @@ test "strings are text children; ui.fmt formats one" {
     const root = row(&b, .{}).children(.{ "Save", fmt(&b, "{d} items", .{12}), runtime, maybe });
     @memset(&buf, 'x');
     var it = root.iterator();
-    try std.testing.expectEqualStrings("Save", it.next().?.text);
-    try std.testing.expectEqualStrings("12 items", it.next().?.text);
+    try std.testing.expectEqualStrings("Save", it.next().?.data.text);
+    try std.testing.expectEqualStrings("12 items", it.next().?.data.text);
     // Copied: the buffer it came from changed since.
-    try std.testing.expectEqualStrings("n=3", it.next().?.text);
+    try std.testing.expectEqualStrings("n=3", it.next().?.data.text);
     try std.testing.expectEqual(null, it.next());
 }
 

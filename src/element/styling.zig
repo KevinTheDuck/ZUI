@@ -145,9 +145,9 @@ pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash:
     var replaced = false;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
-            const r = if (env.views) |v| try v.f(v.ctx, c.view) else null;
+            const r = if (env.views) |v| try v.f(v.ctx, c.data.view.id) else null;
             // A view that rendered again may reuse its old root's memory: unstyled, it is new.
-            if (r != c.resolved or (r != null and !r.?.styled)) {
+            if (r != c.data.view.resolved or (r != null and !r.?.styled)) {
                 if (!try restyleView(self, el, c, r, i, env, child_inh_hash)) return .rebuild;
                 replaced = true;
                 i += 1;
@@ -155,7 +155,7 @@ pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash:
             }
             const rr = r orelse continue;
             const view_was = self.view_now;
-            self.view_now = c.view;
+            self.view_now = c.data.view.id;
             defer self.view_now = view_was;
             switch (try syncRetained(self, rr, el, i, env, c.key, child_inh_hash, layout_dirty)) {
                 .ok => {},
@@ -176,7 +176,7 @@ pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash:
         var ids: std.ArrayList(layout.NodeId) = .empty;
         raw = el.first;
         while (raw) |c| : (raw = c.next) {
-            const kid = if (c.kind == .view) c.resolved orelse continue else c;
+            const kid = if (c.kind == .view) c.data.view.resolved orelse continue else c;
             try ids.append(env.arena, kid.node);
         }
         try self.tree.setChildren(el.node, ids.items);
@@ -190,17 +190,17 @@ pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash:
 /// False when only a full pass will do: the view's box appears, goes or changes key, which
 /// presence may have to play out, or its parent's children are arranged for presence.
 pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, index: u32, env: *const Env, inh_hash: u64) Error!bool {
-    const old = c.resolved orelse return false;
+    const old = c.data.view.resolved orelse return false;
     const new = r orelse return false;
     // The old root's memory may be the new root's, so its key is read from what was styled.
     const was = self.cached_styles.get(old) orelse return false;
     const new_key = if (c.key != .none) c.key else new.key;
     if (was.gid != Element.idOf(parent.gid, new_key, index)) return false;
     if (parent.shown != null or self.presence.parents.contains(parent.gid)) return false;
-    c.resolved = new;
+    c.data.view.resolved = new;
     const view_was = self.view_now;
     defer self.view_now = view_was;
-    self.view_now = c.view;
+    self.view_now = c.data.view.id;
     _ = try styleTree(self, new, parent, index, env, c.key, inh_hash, false);
     return true;
 }
@@ -213,7 +213,7 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     style.deep_hash.deep(&h, states);
     style.deep_hash.deep(&h, rfs);
     h.word(@as(u64, @intFromBool(parent == null)) | @as(u64, @intFromBool(el.kind == .icon)) << 1);
-    if (el.kind == .icon) style.deep_hash.deep(&h, el.icon_size);
+    if (el.kind == .icon) style.deep_hash.deep(&h, el.data.icon.size);
     var extra_buf: [2]*const style.Style = undefined;
     var extra_len: usize = 0;
     if (leaving_mode != 0) {
@@ -261,8 +261,8 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     });
     self.style_allocs += 1;
     if (el.kind == .icon) {
-        if (comp.width.auto) comp.width = .{ .px = el.icon_size };
-        if (comp.height.auto) comp.height = .{ .px = el.icon_size };
+        if (comp.width.auto) comp.width = .{ .px = el.data.icon.size };
+        if (comp.height.auto) comp.height = .{ .px = el.data.icon.size };
     }
     if (!isScroller(comp)) try self.shared_styles.put(self.gpa, key, comp);
     return comp;
@@ -362,10 +362,10 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     var i: u32 = 0;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
-            c.resolved = if (self.in_leaver) null else if (env.views) |v| try v.f(v.ctx, c.view) else null;
-            const r = c.resolved orelse continue;
+            c.data.view.resolved = if (self.in_leaver) null else if (env.views) |v| try v.f(v.ctx, c.data.view.id) else null;
+            const r = c.data.view.resolved orelse continue;
             const k = if (c.key != .none) c.key else r.key;
-            try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = c.view, .gid = Element.idOf(gid, k, i) });
+            try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = c.data.view.id, .gid = Element.idOf(gid, k, i) });
         } else {
             try list.append(env.arena, .{ .el = c, .index = i, .view = self.view_now, .gid = Element.idOf(gid, c.key, i) });
         }

@@ -113,7 +113,7 @@ fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Write
     if (el.computed.display == .none) return;
     try w.splatByteAll(' ', depth * 2);
     try w.writeAll(@tagName(el.kind));
-    if (el.kind == .text) try w.print(" \"{s}\"", .{el.text});
+    if (el.kind == .text) try w.print(" \"{s}\"", .{el.data.text});
     const b = el.bounds;
     try w.print(" {d} {d} {d}x{d}\n", .{ round(b.x), round(b.y), round(b.w), round(b.h) });
     var it = el.iterator();

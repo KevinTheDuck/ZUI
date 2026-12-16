@@ -67,15 +67,8 @@ disabled: bool = false,
 styled: bool = false,
 /// True while the element is styled inside a leaving subtree (inert to pointer and focus).
 leaving: bool = false,
-/// For a text element.
-text: []const u8 = "",
-/// For an icon element: what it draws, and its size when its style sets none, as an SVG's
-/// `width` and `height` attributes give it.
-icon: ?*const scene.Icon = null,
-icon_size: f32 = 0,
-/// For a view element: the view's id, and the root it resolved to this frame.
-view: u64 = 0,
-resolved: ?*Element = null,
+/// What an icon or view element carries, by `kind`.
+data: Data = .{ .none = {} },
 /// Makes the element focusable, under this name: `.focus = .of("search")`.
 focus: Key = .none,
 /// For a scroll container: a position the view keeps, to scroll from code. Without one the
@@ -134,6 +127,17 @@ pub fn eventsOf(self: *const Element) *const Handlers {
 pub fn focusKey(self: *const Element) Key {
     return if (self.leaving) .none else self.focus;
 }
+
+pub const Data = union {
+    none: void,
+    /// A text element's string.
+    text: []const u8,
+    /// What an icon draws, and its size when its style sets none, as an SVG's `width` and
+    /// `height` attributes give it.
+    icon: struct { what: *const scene.Icon, size: f32 },
+    /// A view's id, and the root it resolved to this frame.
+    view: struct { id: u64, resolved: ?*Element = null },
+};
 
 pub const Kind = enum {
     /// Nothing: what a failed allocation or `ui.none` gives; appending it does nothing.
@@ -274,13 +278,14 @@ pub const Iterator = struct {
         while (it.at) |e| {
             it.at = e.next;
             if (e.kind != .view) return e;
-            if (e.resolved) |r| return r;
+            if (e.data.view.resolved) |r| return r;
         }
         return null;
     }
 };
 
 test "Element stays compact with Computed and Handlers stored out of line" {
-    // 208 bytes, and its `build` for string children.
-    try std.testing.expect(@sizeOf(Element) <= 216);
+    // Debug builds check which `data` field is read with a hidden tag.
+    const tag: usize = if (std.debug.runtime_safety) 8 else 0;
+    try std.testing.expect(@sizeOf(Element) <= 192 + tag);
 }

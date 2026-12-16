@@ -1870,7 +1870,7 @@ test "frames where only motion changed style only the boxes in motion, and the c
     try testing.expectEqual(retained, h.window.frame.passes.get(.retained));
     try testing.expectEqual(full, h.window.frame.passes.get(.full));
     const label = Busy.boxOf(&h, &Busy.ink).first.?;
-    try testing.expectEqualStrings("label", label.text);
+    try testing.expectEqualStrings("label", label.data.text);
     try testing.expectApproxEqAbs(@as(f32, 0.5), label.computed.color.r, 0.02);
 }
 
@@ -1968,7 +1968,7 @@ const Board = struct {
     fn print(el: *const Element, out: *std.Io.Writer) !void {
         const c = el.computed;
         const b = el.bounds;
-        try out.print("{d} {t} {s} {d} {d} {d}x{d} {d} {d} {d} {t} {t}\n", .{ el.order, el.kind, if (el.kind == .text) el.text else "", b.x, b.y, b.w, b.h, c.color.r, c.font_size, c.opacity, c.display, c.overflow_y });
+        try out.print("{d} {t} {s} {d} {d} {d}x{d} {d} {d} {d} {t} {t}\n", .{ el.order, el.kind, if (el.kind == .text) el.data.text else "", b.x, b.y, b.w, b.h, c.color.r, c.font_size, c.opacity, c.display, c.overflow_y });
         if (c.display == .none) return;
         var it = el.iterator();
         while (it.next()) |child| try print(child, out);

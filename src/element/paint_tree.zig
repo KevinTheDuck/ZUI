@@ -323,7 +323,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     if (shown and c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
     if (shown) try paint_box.box(sc, gpa, env.arena, atlas, try svgTextIn(self, c, env), b, env.scale);
 
-    if (shown and el.kind == .text and el.text.len > 0) {
+    if (shown and el.kind == .text and el.data.text.len > 0) {
         const pl = c.padding.left.of(at.cb_width) + c.border.left;
         const pr = c.padding.right.of(at.cb_width) + c.border.right;
         const pt = c.padding.top.of(at.cb_width) + c.border.top;
@@ -364,7 +364,8 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         }
     }
 
-    if (shown and el.kind == .icon) if (el.icon) |ic| {
+    if (shown and el.kind == .icon) {
+        const ic = el.data.icon.what;
         const border = paint_box.borderWidths(c, env.scale);
         const pl = c.padding.left.of(at.cb_width) + border.left;
         const pt = c.padding.top.of(at.cb_width) + border.top;
@@ -379,7 +380,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
         };
-    };
+    }
 
     // A stacking context paints its layered boxes by level: negative ones under its content,
     // the rest over it.
