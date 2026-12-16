@@ -158,9 +158,16 @@ pub fn deinit(self: *Renderer) void {
     self.pool.entries.deinit(gpa);
     self.layer_slots.deinit(gpa);
     self.blur_slots.deinit(gpa);
-    self.device.atlas_pages.hold(self.held, 0);
+    self.releaseHeld();
     if (self.window) |w| c.SDL_ReleaseWindowFromGPUDevice(gpu, w);
     if (self.owns_device) self.device.destroy();
+}
+
+fn releaseHeld(self: *Renderer) void {
+    if (self.held != 0) {
+        self.device.atlas_pages.hold(self.held, 0);
+        self.held = 0;
+    }
 }
 
 pub fn driverName(self: *const Renderer) [*:0]const u8 {
@@ -177,8 +184,11 @@ pub fn isSoftware(self: *const Renderer) bool {
     return self.device.isSoftware();
 }
 
-/// The sprite atlas, shared by every renderer on the device.
+/// The sprite atlas, shared by every renderer on the device. Releases this renderer's
+/// previous-frame page holds so building the next frame can evict its own stale pages
+/// without disturbing pages held by other windows.
 pub fn atlas(self: *Renderer) scene_mod.Atlas {
+    self.releaseHeld();
     return self.device.atlas();
 }
 
@@ -797,4 +807,39 @@ test "odd-sized mono tile followed by poly tile renders cleanly on any GPU" {
     }.at;
     try std.testing.expectEqual([4]u8{ 255, 255, 255, 255 }, pixel(px, 0, 0));
     try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pixel(px, 12, 4));
+}
+
+test "single renderer can evict its own previous frame's full atlas pages on the next frame" {
+    const gpa = std.testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    var r = initHeadless(gpa, .{}) catch return error.SkipZigTest;
+    defer r.deinit();
+
+    const side = Atlas.page_size - 2;
+    const pixels = try gpa.alloc(u8, side * side);
+    defer gpa.free(pixels);
+    @memset(pixels, 255);
+    const bitmap: scene_mod.Atlas.Bitmap = .{ .width = side, .height = side, .pixels = pixels };
+
+    // Frame 1 fills all 8 mono pages and draws them.
+    var s1: Scene = .{};
+    defer s1.deinit(gpa);
+    const a1 = r.atlas();
+    for (0..8) |i| {
+        const tile = try a1.insert(.{ .kind = .mono, .id = 2000 + i }, bitmap);
+        try s1.addMonoSprite(gpa, .{ .x = 0, .y = 0, .w = 8, .h = 8 }, tile, .white);
+    }
+    try s1.finish(gpa);
+    try r.render(&s1, .{ 8, 8 }, .black);
+
+    // Frame 2 must be able to evict one of its own previous frame's pages instead of returning AtlasFull.
+    const a2 = r.atlas();
+    const next_tile = try a2.insert(.{ .kind = .mono, .id = 2008 }, bitmap);
+    var s2: Scene = .{};
+    defer s2.deinit(gpa);
+    try s2.addMonoSprite(gpa, .{ .x = 0, .y = 0, .w = 8, .h = 8 }, next_tile, .white);
+    try s2.finish(gpa);
+    try r.render(&s2, .{ 8, 8 }, .black);
+    try std.testing.expect(a2.get(.{ .kind = .mono, .id = 2008 }) != null);
 }

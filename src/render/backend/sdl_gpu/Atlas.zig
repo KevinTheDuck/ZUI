@@ -1,6 +1,6 @@
 //! Atlas pages on the GPU. Inserts are staged and uploaded in the next frame's copy pass. When
-//! a kind runs out of pages, the least recently used page that no recent frame drew and no
-//! window's last frame holds is cleared.
+//! a kind runs out of pages, the least recently used page not drawn in the current frame and
+//! not held by another window's last frame is cleared.
 
 const std = @import("std");
 const c = @import("sdl3");
@@ -153,7 +153,7 @@ fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
     }
     var victim: ?usize = null;
     for (self.pages.items, 0..) |page, j| {
-        if (page.kind != kind or page.holds > 0 or page.last_used + 1 >= self.frame) continue;
+        if (page.kind != kind or page.holds > 0 or page.last_used >= self.frame) continue;
         if (victim == null or page.last_used < self.pages.items[victim.?].last_used) victim = j;
     }
     const v = victim orelse return error.AtlasFull;
