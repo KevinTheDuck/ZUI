@@ -21,6 +21,8 @@ const Element = @import("Element.zig");
 const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
 const Overlay = @import("Overlay.zig");
+const TextInput = @import("TextInput.zig");
+const text_mod = @import("text");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
 pub const Build = struct {
@@ -77,6 +79,10 @@ pub const Options = struct {
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
     on_drop_file: ?events.Handler(events.DropFileEvent) = null,
     on_dismiss: ?events.Handler(events.DismissEvent) = null,
+    on_change: ?events.Handler(events.ChangeEvent) = null,
+    on_submit: ?events.Handler(events.SubmitEvent) = null,
+    /// For `ui.input`: shown while it is empty. Copied.
+    placeholder: []const u8 = "",
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
     on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
     /// Copied into the frame arena.
@@ -307,6 +313,25 @@ pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
 pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Element {
     const e = make(cx, .icon, opts);
     if (e.kind != .none) e.data = .{ .icon = .{ .what = what, .size = size } };
+    return e;
+}
+
+/// A line of text the user edits, kept in `field`, which must outlive the view (make it a
+/// field of the view): `ui.input(cx, .{ .placeholder = "Name" }, &self.name)`. It takes
+/// focus by itself, and edits with the keys bound in the `TextInput` key context.
+pub fn input(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
+    const e = makeWithBase(cx, .input, &TextInput.base, opts);
+    if (e.kind == .none) return e;
+    const b = buildOf(cx);
+    const spec = b.arena.create(TextInput) catch {
+        b.failed = true;
+        return @constCast(none);
+    };
+    spec.* = .{ .field = field, .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
+        b.failed = true;
+        return @constCast(none);
+    } };
+    e.data = .{ .input = spec };
     return e;
 }
 

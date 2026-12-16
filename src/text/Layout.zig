@@ -12,7 +12,7 @@ const Fonts = @import("Fonts.zig");
 const breaks = @import("breaks.zig");
 const gamma = @import("gamma.zig");
 const emoji = @import("emoji.zig");
-const unicode_data = @import("unicode_data.zig");
+const boundaries = @import("boundaries.zig");
 
 const Layout = @This();
 
@@ -572,63 +572,7 @@ fn runAt(self: *const Layout, index: u32) u32 {
 
 /// The word, run of spaces or punctuation mark around byte `index`, for double-click selection.
 pub fn wordAt(self: *const Layout, index: u32) [2]u32 {
-    const text = self.text.items;
-    if (text.len == 0) return .{ 0, 0 };
-    var i = @min(index, @as(u32, @intCast(text.len - 1)));
-    while (i > 0 and text[i] & 0xC0 == 0x80) i -= 1;
-    // At the end of a word, select that word rather than what follows.
-    if (index >= text.len) {
-        i = prevStart(text, @intCast(text.len));
-    } else if (i > 0 and wordClassCp(codepointAt(text, i).cp) != .word) {
-        const prev = prevStart(text, i);
-        if (wordClassCp(codepointAt(text, prev).cp) == .word) i = prev;
-    }
-    const cur = codepointAt(text, i);
-    const class = wordClassCp(cur.cp);
-    if (class == .punct) return .{ i, cur.next };
-    var a = i;
-    while (a > 0) {
-        const prev = prevStart(text, a);
-        if (wordClassCp(codepointAt(text, prev).cp) != class) break;
-        a = prev;
-    }
-    var b = cur.next;
-    while (b < text.len) {
-        const next_cp = codepointAt(text, b);
-        if (wordClassCp(next_cp.cp) != class) break;
-        b = next_cp.next;
-    }
-    return .{ a, b };
-}
-
-const WordClass = enum { word, space, punct };
-
-fn codepointAt(text: []const u8, pos: u32) struct { cp: u21, next: u32 } {
-    const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[pos]) catch 1, @as(u32, @intCast(text.len - pos)));
-    const cp = std.unicode.utf8Decode(text[pos..][0..n]) catch 0xFFFD;
-    return .{ .cp = cp, .next = pos + n };
-}
-
-fn prevStart(text: []const u8, pos: u32) u32 {
-    var p = pos - 1;
-    while (p > 0 and text[p] & 0xC0 == 0x80) p -= 1;
-    return p;
-}
-
-fn wordClassCp(cp: u21) WordClass {
-    switch (cp) {
-        ' ', '\t', '\n', '\r', 0x00A0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000 => return .space,
-        else => {},
-    }
-    if (cp < 0x80) {
-        const ch: u8 = @intCast(cp);
-        return if (std.ascii.isAlphanumeric(ch) or ch == '_') .word else .punct;
-    }
-    if (unicode_data.in(&unicode_data.emoji, cp) or unicode_data.in(&unicode_data.extended_pictographic, cp)) return .punct;
-    return switch (unicode_data.lineBreak(cp)) {
-        .op, .cl, .cp, .ex, .qu, .b2, .in, .is, .sy, .po, .pr, .hy, .ba, .bb => .punct,
-        else => .word,
-    };
+    return boundaries.wordAt(self.text.items, index);
 }
 
 /// Adds the glyphs to `scene` with the layout's top-left at `origin`, in each span's color or `color`.

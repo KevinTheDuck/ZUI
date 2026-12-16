@@ -9,6 +9,7 @@ const core = @import("core");
 const style = @import("style");
 const element = @import("element");
 const Keymap = @import("Keymap.zig");
+const editing = @import("editing.zig");
 const ev = core.event;
 const Frame = element.Frame;
 const Element = element.Element;
@@ -49,6 +50,23 @@ drag: ?Drag = null,
 reveal: bool = false,
 /// A scrollbar arrow or track held down, which scrolls on after a moment.
 held: ?Held = null,
+/// What inputs copy to and paste from; the app sets it.
+clipboard: ?editing.Clipboard = null,
+/// The latest time events or ticks brought.
+now_ms: i64 = 0,
+/// The focused input by global id (0 when focus is elsewhere), and when its caret last
+/// moved: it shows steadily then, blinks, and rests shown after a while.
+caret_gid: u64 = 0,
+caret_since: i64 = 0,
+/// Whether the caret showed in the last frame drawn.
+caret_drawn: bool = false,
+/// A press in an input, whose drag selects: by words after a double click.
+selecting: ?Selecting = null,
+
+const Selecting = struct { gid: u64, word: ?[2]u32 };
+
+const blink_ms = 500;
+const blink_for_ms = 10_000;
 
 const Held = struct {
     gid: u64,
@@ -105,7 +123,8 @@ fn statesOf(ctx: *anyopaque, el: *const Element) style.Style.States {
     return .{
         .hover = has(self.hovered.items, el.gid),
         .active = has(self.active.items, el.gid),
-        .focus_visible = self.focus_visible and fk != .none and fk == self.focused,
+        // Inputs show focus however it came, as `:focus-visible` matches them.
+        .focus_visible = fk != .none and fk == self.focused and (self.focus_visible or el.kind == .input),
     };
 }
 
@@ -115,9 +134,14 @@ fn has(list: []const u64, gid: u64) bool {
 
 pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effects {
     var fx: Effects = .{};
+    self.now_ms = now_ms;
     switch (e) {
         .mouse_moved => |p| {
             self.point(p.x, p.y);
+            if (self.selecting) |s| if (self.pressed == .left) {
+                self.dragSelect(frame, s, p.x, p.y);
+                fx.redraw = true;
+            };
             if (self.drag) |d| {
                 fx.redraw = dragThumb(frame, d, .{ p.x, p.y });
                 fx.cursor = .default;
@@ -164,6 +188,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     var menu = mouseEvent(b);
                     _ = bubble(frame, t, "on_context_menu", &menu);
                 }
+                if (b.button == .left) if (inputOf(frame, t)) |el| self.pressInput(el, b);
             }
         },
         .mouse_up => |b| {
@@ -196,6 +221,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
+            self.selecting = null;
         },
         .mouse_wheel => |w| {
             self.point(w.x, w.y);
@@ -224,12 +250,24 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.focusTarget(frame)) |target| {
                 var te: element.TextInputEvent = .{ .text = t.text };
                 fx.redraw = bubbleFocused(frame, target, "on_text_input", &te);
+                if (te.propagate) if (inputOf(frame, target)) |el| {
+                    const f = el.data.input.field;
+                    const v = f.version;
+                    try editing.insertLine(f, self.gpa, t.text, .insert);
+                    self.edited(el, .{ .handled = true, .changed = f.version != v });
+                    fx.redraw = true;
+                };
             }
         },
         .text_editing => |t| {
             if (self.focusTarget(frame)) |target| {
                 var te: element.TextEditingEvent = .{ .text = t.text, .start = t.start, .length = t.length };
                 fx.redraw = bubbleFocused(frame, target, "on_text_editing", &te);
+                if (te.propagate) if (inputOf(frame, target)) |el| {
+                    try el.data.input.field.compose(self.gpa, t.text, codepointsToBytes(t.text, t.start));
+                    self.caret_since = now_ms;
+                    fx.redraw = true;
+                };
             }
         },
         .drop_file => |d| {
@@ -243,6 +281,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
+            self.selecting = null;
             self.release(frame);
             self.clearPending();
         },
@@ -265,14 +304,16 @@ pub fn afterPaint(self: *Input, frame: *const Frame) Error!Effects {
     return .{ .redraw = hover or told, .cursor = self.cursor(frame) };
 }
 
-/// When a partial key sequence times out, runs what its keys do alone.
+/// When a partial key sequence times out, runs what its keys do alone; and blinks the caret.
 pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
+    self.now_ms = now_ms;
     if (self.tellFocus(frame)) return .{ .redraw = true, .cursor = self.cursor(frame) };
+    const blinked = self.caret_gid != 0 and self.caretOn(now_ms) != self.caret_drawn;
     if (self.held) |h| if (!h.started and now_ms >= h.since_ms + autoscroll_delay_ms) {
         _ = self.glideHeld(frame, now_ms);
         return .{ .redraw = true, .cursor = self.cursor(frame) };
     };
-    if (self.pending_len == 0 or now_ms < self.pending_deadline) return .{ .cursor = self.cursor(frame) };
+    if (self.pending_len == 0 or now_ms < self.pending_deadline) return .{ .redraw = blinked, .cursor = self.cursor(frame) };
     const a = self.pending_action;
     self.clearPending();
     if (a) |action| _ = self.dispatch(frame, action);
@@ -281,10 +322,36 @@ pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
 
 /// When `tick` next has something to do.
 pub fn deadline(self: *const Input) ?i64 {
-    const held: ?i64 = if (self.held) |h| (if (h.started) null else h.since_ms + autoscroll_delay_ms) else null;
-    const pending: ?i64 = if (self.pending_len > 0) self.pending_deadline else null;
-    if (held) |a| return if (pending) |b| @min(a, b) else a;
-    return pending;
+    var at: ?i64 = if (self.held) |h| (if (h.started) null else h.since_ms + autoscroll_delay_ms) else null;
+    if (self.pending_len > 0) at = earliest(at, self.pending_deadline);
+    if (self.caret_gid != 0) {
+        const t = self.now_ms - self.caret_since;
+        if (t < blink_for_ms) at = earliest(at, self.caret_since + (@divFloor(t, blink_ms) + 1) * blink_ms);
+    }
+    return at;
+}
+
+fn earliest(a: ?i64, b: i64) i64 {
+    return if (a) |x| @min(x, b) else b;
+}
+
+/// The focused input and whether its caret shows at `now_ms`, for the frame drawn then.
+pub fn caretAt(self: *Input, now_ms: i64) Frame.Caret {
+    if (self.caret_gid == 0) return .{};
+    self.caret_drawn = self.caretOn(now_ms);
+    return .{ .gid = self.caret_gid, .on = self.caret_drawn };
+}
+
+fn caretOn(self: *const Input, now_ms: i64) bool {
+    const t = now_ms - self.caret_since;
+    return t >= blink_for_ms or @mod(@divFloor(t, blink_ms), 2) == 0;
+}
+
+/// The focused input's caret in window coordinates, by the last paint, for the IME.
+pub fn caretRect(self: *const Input, frame: *const Frame) ?scene.Bounds {
+    if (self.caret_gid == 0) return null;
+    const i = hitOf(frame, self.caret_gid) orelse return null;
+    return element.TextInput.caretRect(frame.hits.items[i].el);
 }
 
 /// The keys of a sequence in progress, for a hint of what can follow.
@@ -304,9 +371,18 @@ pub fn blur(self: *Input) void {
     self.focus_visible = false;
 }
 
-/// Runs the action's handler nearest the focused element (or the root), bubbling up.
-pub fn dispatch(self: *const Input, frame: *const Frame, action: element.Action) bool {
+/// Runs the action's handler nearest the focused element (or the root), bubbling up. A
+/// focused input takes the editing actions first.
+pub fn dispatch(self: *Input, frame: *const Frame, action: element.Action) bool {
     var i = self.focusTarget(frame) orelse return false;
+    if (inputOf(frame, i)) |el| {
+        // An edit that cannot allocate is dropped, as a frame that cannot is.
+        const out = editing.apply(el.data.input.field, self.gpa, action, self.clipboard) catch return true;
+        if (out.handled) {
+            self.edited(el, out);
+            return true;
+        }
+    }
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (el.disabled) continue;
@@ -428,6 +504,16 @@ fn hitOf(frame: *const Frame, gid: u64) ?u32 {
 /// handler ran.
 fn tellFocus(self: *Input, frame: *const Frame) bool {
     var ran = false;
+    const caret_gid = if (self.focused == .none) 0 else if (focusedHit(frame, self.focused)) |el| (if (el.kind == .input and !el.disabled) el.gid else 0) else self.caret_gid;
+    if (caret_gid != self.caret_gid) {
+        // What an IME was composing in the input left goes with it.
+        if (self.caret_gid != 0) if (hitOf(frame, self.caret_gid)) |i| if (frame.hits.items[i].el.kind == .input) {
+            frame.hits.items[i].el.data.input.field.composing.clearRetainingCapacity();
+        };
+        self.caret_gid = caret_gid;
+        self.caret_since = self.now_ms;
+        ran = true;
+    }
     if (self.focus_told != .none and self.focus_told != self.focused) {
         if (focusedHit(frame, self.focus_told)) |el| if (el.eventsOf().on_blur) |h| {
             var e: element.FocusEvent = .{};
@@ -446,6 +532,67 @@ fn tellFocus(self: *Input, frame: *const Frame) bool {
         }
     }
     return ran;
+}
+
+/// The input at hit `i`, if it is one that takes edits.
+fn inputOf(frame: *const Frame, i: u32) ?*const Element {
+    const el = frame.hits.items[i].el;
+    return if (el.kind == .input and !el.disabled and !el.leaving) el else null;
+}
+
+/// After an edit or caret move in `el`: the caret shows steadily, and its handlers hear of it.
+fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
+    self.caret_since = self.now_ms;
+    const f = el.data.input.field;
+    if (out.changed) if (el.eventsOf().on_change) |h| {
+        var e: element.ChangeEvent = .{ .text = f.text() };
+        h.call(&e);
+    };
+    if (out.submit) if (el.eventsOf().on_submit) |h| {
+        var e: element.SubmitEvent = .{ .text = f.text() };
+        h.call(&e);
+    };
+}
+
+/// A press in an input puts the caret there, or selects the word on a double click and
+/// everything on a triple; Shift extends the selection.
+fn pressInput(self: *Input, el: *const Element, b: ev.Button) void {
+    const f = el.data.input.field;
+    const i = element.TextInput.indexAt(el, b.x, b.y);
+    var word: ?[2]u32 = null;
+    switch (b.clicks) {
+        0, 1 => f.moveTo(i, b.mods.shift),
+        2 => {
+            const w = f.wordAt(i);
+            f.select(w[0], w[1]);
+            word = w;
+        },
+        else => f.selectAll(),
+    }
+    self.selecting = .{ .gid = el.gid, .word = word };
+    self.caret_since = self.now_ms;
+}
+
+fn dragSelect(self: *Input, frame: *const Frame, s: Selecting, x: f32, y: f32) void {
+    const at = hitOf(frame, s.gid) orelse return;
+    const el = frame.hits.items[at].el;
+    if (el.kind != .input) return;
+    const f = el.data.input.field;
+    const i = element.TextInput.indexAt(el, x, y);
+    if (s.word) |w| {
+        const o = f.wordAt(i);
+        if (o[0] < w[0]) f.select(w[1], o[0]) else f.select(w[0], @max(w[1], o[1]));
+    } else f.moveTo(i, true);
+    self.caret_since = self.now_ms;
+}
+
+/// The byte offset of the `n`th codepoint of `s`, or its end for a negative `n`.
+fn codepointsToBytes(s: []const u8, n: i32) u32 {
+    if (n < 0) return @intCast(s.len);
+    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+    var k: i32 = 0;
+    while (k < n) : (k += 1) _ = it.nextCodepointSlice() orelse break;
+    return @intCast(it.i);
 }
 
 fn focusedHit(frame: *const Frame, key: Element.Key) ?*const Element {
@@ -471,9 +618,11 @@ fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
         const el = frame.hits.items[i].el;
         const fk = el.focusKey();
         if (fk != .none and !el.disabled) {
-            if (self.focused != fk or self.focus_visible) self.states_version +%= 1;
+            // Inputs show focus however it came, as `:focus-visible` matches them.
+            const visible = el.kind == .input;
+            if (self.focused != fk or self.focus_visible != visible) self.states_version +%= 1;
             self.focused = fk;
-            self.focus_visible = false;
+            self.focus_visible = visible;
             return;
         }
     }
@@ -749,11 +898,21 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         }
     }
 
+    // A key that types goes to the focused input as text, not to the app's bindings.
+    if (inputOf(frame, target) != null and types(k)) {
+        self.clearPending();
+        return ran;
+    }
     var buf: [32][]const u8 = undefined;
     var n: usize = 0;
     i = target;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
-        if (frame.hits.items[i].el.eventsOf().key_context) |name| if (n < buf.len) {
+        const el = frame.hits.items[i].el;
+        if (el.kind == .input and n < buf.len) {
+            buf[n] = editing.context;
+            n += 1;
+        }
+        if (el.eventsOf().key_context) |name| if (n < buf.len) {
             buf[n] = name;
             n += 1;
         };
@@ -762,6 +921,13 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     if (self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms)) return true;
     if (dismissTop(frame, k)) return true;
     return self.scrollKey(frame, k, now_ms) or ran;
+}
+
+/// Whether the key types a character: a printable key with no modifier but Shift.
+fn types(k: ev.Key) bool {
+    if (k.mods.ctrl or k.mods.alt or k.mods.super) return false;
+    const c = @backingInt(k.code);
+    return c >= 0x20 and c < 0x7f or c >= 0xa0 and c < 0x40000000;
 }
 
 /// Dismisses each overlay the press at `hit` is outside of, its anchor counting as inside:

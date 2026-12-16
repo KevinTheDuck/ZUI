@@ -46,6 +46,20 @@ pub fn click(self: *Headless, x: f32, y: f32) Error!void {
     try self.settle();
 }
 
+/// Presses the primary button at a point, as the `clicks`th click in a row, and moves to `to`
+/// with it held before releasing: a drag, or a click when `to` is the same point.
+pub fn pointer(self: *Headless, x: f32, y: f32, clicks: u8, mods: core.event.Mods, to: [2]f32) Error!void {
+    const down: core.event.Button = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = clicks, .mods = mods };
+    _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = mods } }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_down = down }, self.now_ms);
+    try self.settle();
+    var up = down;
+    up.x, up.y = to;
+    _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = to[0], .y = to[1], .mods = mods } }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_up = up }, self.now_ms);
+    try self.settle();
+}
+
 /// Turns the wheel at a point by `notches` (positive scrolls down); `advance` lets the smooth
 /// scroll run.
 pub fn wheel(self: *Headless, x: f32, y: f32, notches: f32) Error!void {

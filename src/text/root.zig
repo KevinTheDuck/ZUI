@@ -2,13 +2,16 @@ pub const Fonts = @import("Fonts.zig");
 pub const Layout = @import("Layout.zig");
 pub const Cache = @import("Cache.zig");
 pub const Selection = @import("Selection.zig");
+pub const Field = @import("Field.zig");
 
 test {
     _ = Fonts;
     _ = Layout;
     _ = Cache;
     _ = Selection;
+    _ = Field;
     _ = @import("breaks.zig");
+    _ = @import("boundaries.zig");
     _ = @import("gamma.zig");
     _ = @import("system.zig");
     _ = @import("emoji.zig");

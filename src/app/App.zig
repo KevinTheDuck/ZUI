@@ -63,11 +63,7 @@ globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
 watchers: core.SlotMap(Watcher) = .empty,
 clipboard: ?Clipboard = null,
 
-pub const Clipboard = struct {
-    ctx: *anyopaque,
-    get: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8,
-    set: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void,
-};
+pub const Clipboard = input.editing.Clipboard;
 
 /// Something the app made and frees: a store.
 const Owned = struct {
@@ -122,6 +118,8 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .theme = opts.theme,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
+    errdefer app.keymap.deinit();
+    input.editing.bindDefaults(&app.keymap) catch return error.OutOfMemory;
     app.fonts.openSystemSoon();
     return app;
 }
@@ -2939,4 +2937,116 @@ test "a handler with no event parameter binds to any event field" {
     try testing.expectEqual(@as(u32, 1), b.closed);
     try h.press("escape");
     try testing.expectEqual(@as(u32, 2), b.closed);
+}
+
+test "an input: focus, typing past the app's keys, editing keys, clipboard, undo, IME, pointer and caret" {
+    const Jump = struct {};
+    const Form = struct {
+        name: text.Field = .{},
+        changes: u32 = 0,
+        submitted: u32 = 0,
+        jumps: u32 = 0,
+
+        const fill: style.Style = .{ .width = .pct(100), .height = .pct(100) };
+        const box: style.Style = .{ .width = .px(200), .height = .px(30), .padding = .{ .left = .px(4) } };
+
+        fn changed(self: *@This()) void {
+            self.changes += 1;
+        }
+        fn submit(self: *@This(), e: *element.SubmitEvent) void {
+            if (std.mem.eql(u8, e.text, "x")) self.submitted += 1;
+        }
+        fn jump(self: *@This(), _: *const Jump) void {
+            self.jumps += 1;
+        }
+        pub fn deinit(self: *@This(), a: *App) void {
+            self.name.deinit(a.gpa);
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = fill, .actions = &.{.on0(cx, self, jump)} }).child(
+                ui.input(cx, .{ .style = box, .placeholder = "Name", .on_change = .on0(cx, self, changed), .on_submit = .on0(cx, self, submit) }, &self.name),
+            );
+        }
+    };
+    const Clip = struct {
+        held: std.ArrayList(u8) = .empty,
+        fn get(ctx: *anyopaque, a: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            return a.dupe(u8, b.held.items);
+        }
+        fn set(ctx: *anyopaque, a: std.mem.Allocator, s: []const u8) error{ Clipboard, OutOfMemory }!void {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            b.held.clearRetainingCapacity();
+            try b.held.appendSlice(a, s);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var board: Clip = .{};
+    defer board.held.deinit(testing.allocator);
+    app.clipboard = .{ .ctx = &board, .get = Clip.get, .set = Clip.set };
+    try app.keymap.bind("j", .of(Jump{}), "");
+    const v = try app.view(Form, .{});
+    const f = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+
+    try h.press("j");
+    try testing.expectEqual(@as(u32, 1), f.jumps);
+    try h.click(50, 15);
+    try testing.expect(h.window.input.caret_gid != 0);
+    try testing.expectEqual(@as(?bool, true), h.window.pending.text_input);
+    try testing.expect(h.window.pending.text_input_area != null);
+    // The key that types goes to the input as text, not to the app's binding.
+    try h.press("j");
+    try testing.expectEqual(@as(u32, 1), f.jumps);
+    try h.textInput("hello world");
+    try testing.expectEqualStrings("hello world", f.name.text());
+    try testing.expectEqual(@as(u32, 1), f.changes);
+    try h.press("ctrl-backspace");
+    try testing.expectEqualStrings("hello ", f.name.text());
+    try h.press("ctrl-a");
+    try h.textInput("x");
+    try testing.expectEqualStrings("x", f.name.text());
+    try h.press("ctrl-a ctrl-c end ctrl-v");
+    try testing.expectEqualStrings("xx", f.name.text());
+    try h.press("ctrl-z");
+    try testing.expectEqualStrings("x", f.name.text());
+    try h.press("enter");
+    try testing.expectEqual(@as(u32, 1), f.submitted);
+    try testing.expectEqual(@as(u32, 5), f.changes);
+
+    try h.textEditing("ni", 2, 0);
+    try testing.expectEqualStrings("x", f.name.text());
+    try testing.expectEqualStrings("ni", f.name.composing.items);
+    try h.textInput("\u{65E5}");
+    try testing.expectEqualStrings("x\u{65E5}", f.name.text());
+    try testing.expectEqual(@as(usize, 0), f.name.composing.items.len);
+
+    // A press at the text's start puts the caret there; a drag across selects it all.
+    try h.textInput(" two");
+    try h.pointer(4.5, 15, 1, .{}, .{ 4.5, 15 });
+    try testing.expectEqual([2]u32{ 0, 0 }, f.name.selection());
+    try h.pointer(4.5, 15, 1, .{}, .{ 290, 15 });
+    try testing.expectEqual([2]u32{ 0, @intCast(f.name.text().len) }, f.name.selection());
+    try h.pointer(4.5, 15, 2, .{}, .{ 4.5, 15 });
+    try testing.expectEqualStrings("x\u{65E5}", f.name.selected());
+    try h.pointer(4.5, 15, 1, .{ .shift = true }, .{ 4.5, 15 });
+    try testing.expectEqual(@as(u32, 0), f.name.head);
+
+    // The caret blinks after a moment still, and rests shown after a while.
+    try testing.expect(h.window.input.caret_drawn);
+    try h.advance(500);
+    try testing.expect(!h.window.input.caret_drawn);
+    try h.advance(500);
+    try testing.expect(h.window.input.caret_drawn);
+    try h.advance(10_000);
+    try testing.expect(h.window.input.caret_drawn);
+    try testing.expectEqual(@as(?i64, null), h.window.input.deadline());
+
+    // Focus leaving turns text input off.
+    try h.click(150, 150);
+    try testing.expectEqual(@as(u64, 0), h.window.input.caret_gid);
+    try testing.expectEqual(@as(?bool, false), h.window.pending.text_input);
 }

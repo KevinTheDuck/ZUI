@@ -118,6 +118,16 @@ pub const KeyEvent = struct {
 };
 
 /// Committed UTF-8 text from the keyboard or IME; `text` is only valid during the callback.
+/// An input's text changed; `text` is its value, valid during the callback.
+pub const ChangeEvent = struct {
+    text: []const u8,
+};
+
+/// Enter in an input; `text` is its value, valid during the callback.
+pub const SubmitEvent = struct {
+    text: []const u8,
+};
+
 pub const TextInputEvent = struct {
     text: []const u8,
     propagate: bool = true,

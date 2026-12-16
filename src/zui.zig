@@ -39,6 +39,12 @@ pub const ScrollEvent = element.ScrollEvent;
 pub const MotionEvent = element.MotionEvent;
 pub const DismissEvent = element.DismissEvent;
 pub const Overlay = element.Overlay;
+pub const ChangeEvent = element.ChangeEvent;
+pub const SubmitEvent = element.SubmitEvent;
+/// What `ui.input` edits: keep one in the view, `name: zui.TextField = .{}`.
+pub const TextField = text.Field;
+/// The editing actions inputs bind keys to, in the `TextInput` key context.
+pub const editing = input.editing;
 pub const app = @import("app");
 pub const App = app.App;
 pub const View = app.App.View;

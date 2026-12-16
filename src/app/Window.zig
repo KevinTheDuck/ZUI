@@ -50,6 +50,10 @@ inspector: Inspector,
 stats: Inspector.Stats = .{},
 /// A monotonic clock in nanoseconds, for the timings; none in tests.
 clock: ?*const fn () u64 = null,
+/// Whether the platform's text input is on for a focused input, and where its IME window
+/// was last put.
+ime_on: bool = false,
+ime_area: ?TextInputArea = null,
 
 pub const Error = Frame.Error;
 
@@ -198,6 +202,7 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
         },
         else => {},
     }
+    self.input.clipboard = self.app.clipboard;
     const fx = try self.input.handle(&self.frame, e, now_ms);
     try self.app.graph.flush();
     if (fx.redraw) self.dirty = true;
@@ -211,6 +216,7 @@ pub fn tick(self: *Window, now_ms: i64) Error!void {
     defer self.app.active_window = prev_window;
     self.now_ms = now_ms;
     self.app.runTimers(now_ms);
+    self.input.clipboard = self.app.clipboard;
     if (self.input.tick(&self.frame, now_ms).redraw) self.dirty = true;
     try self.app.graph.flush();
 }
@@ -265,6 +271,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .views = app.viewResolver(),
         .views_version = app.views_version,
         .root_view = @backingInt(self.root),
+        .caret = self.input.caretAt(self.now_ms),
     };
     const layouts = self.frame.layouts;
     {
@@ -306,7 +313,25 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     // What is under a still pointer may have moved.
     const fx = try self.input.afterPaint(&self.frame);
     if (fx.redraw) self.dirty = true;
+    self.syncIme();
     return fx;
+}
+
+/// Turns the platform's text input on while an input has focus, with the IME's window at
+/// its caret, and off after.
+fn syncIme(self: *Window) void {
+    const rect = self.input.caretRect(&self.frame);
+    if ((rect != null) != self.ime_on) {
+        self.ime_on = rect != null;
+        self.pending.text_input = self.ime_on;
+        self.ime_area = null;
+    }
+    const r = rect orelse return;
+    const area: TextInputArea = .{ .x = @intFromFloat(@floor(r.x)), .y = @intFromFloat(@floor(r.y)), .w = @max(1, @as(i32, @intFromFloat(@ceil(r.w)))), .h = @intFromFloat(@ceil(r.h)) };
+    if (self.ime_area == null or !std.meta.eql(self.ime_area.?, area)) {
+        self.ime_area = area;
+        self.pending.text_input_area = area;
+    }
 }
 
 const testing = std.testing;

@@ -97,6 +97,13 @@ stroke_dasharray: ?[]const f32 = null,
 /// `draw` and progress-ring animations use it.
 stroke_dashoffset: ?f32 = null,
 user_select: ?bool = null,
+/// An input's caret, as CSS `caret-color`; the text color when unset. Inherited.
+caret_color: ?v.ColorRef = null,
+/// An input's placeholder text, as `::placeholder { color }`; the text color at half its
+/// alpha when unset. Inherited.
+placeholder_color: ?v.ColorRef = null,
+/// Behind selected text in an input, as `::selection { background }`. Inherited.
+selection_color: ?v.ColorRef = null,
 transition: ?[]const v.Transition = null,
 transition_delay: ?v.Transition.Delay = null,
 animation: ?[]const Animation = null,

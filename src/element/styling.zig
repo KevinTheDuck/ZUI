@@ -12,6 +12,7 @@ const Frame = @import("Frame.zig");
 const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
 const text_boxes = @import("text_boxes.zig");
+const TextInput = @import("TextInput.zig");
 
 const isScroller = scrolling.isScroller;
 const motion = in_motion.motion;
@@ -353,7 +354,11 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         setGutter(comp, scrollOf(self, el));
         try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp, .seen = self.visit_gen });
     }
-    el.node = try self.tree.add(comp, if (el.kind == .text) text_boxes.measureOf(el) else null);
+    el.node = try self.tree.add(comp, switch (el.kind) {
+        .text => text_boxes.measureOf(el),
+        .input => TextInput.measureOf(el),
+        else => null,
+    });
     if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
 
     // The children, views resolved (none inside a leaving box, whose views may be gone).

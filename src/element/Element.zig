@@ -10,6 +10,7 @@ const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
 const ui = @import("ui.zig");
 const Overlay = @import("Overlay.zig");
+const TextInput = @import("TextInput.zig");
 
 const Element = @This();
 
@@ -47,6 +48,10 @@ pub const Handlers = struct {
     on_drop_file: ?events.Handler(events.DropFileEvent) = null,
     /// For an overlay: a press outside it and its anchor, or Escape.
     on_dismiss: ?events.Handler(events.DismissEvent) = null,
+    /// For an input: its text changed by typing, pasting, cutting, undo or the IME.
+    on_change: ?events.Handler(events.ChangeEvent) = null,
+    /// For an input: Enter.
+    on_submit: ?events.Handler(events.SubmitEvent) = null,
     /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
     /// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
@@ -123,9 +128,12 @@ pub fn eventsOf(self: *const Element) *const Handlers {
     return self.handlers orelse &empty_handlers;
 }
 
-/// The element's focus key, or `.none` while it is in a leaving subtree.
+/// The element's focus key, or `.none` while it is in a leaving subtree. An input without
+/// one is focused by its global id.
 pub fn focusKey(self: *const Element) Key {
-    return if (self.leaving) .none else self.focus;
+    if (self.leaving) return .none;
+    if (self.focus == .none and self.kind == .input) return @fromBackingInt(self.gid | 1);
+    return self.focus;
 }
 
 pub const Data = union {
@@ -137,6 +145,7 @@ pub const Data = union {
     icon: struct { what: *const scene.Icon, size: f32 },
     /// A view's id, and the root it resolved to this frame.
     view: struct { id: u64, resolved: ?*Element = null },
+    input: *const TextInput,
 };
 
 pub const Kind = enum {
@@ -146,6 +155,8 @@ pub const Kind = enum {
     text,
     /// An SVG-like icon drawn in its content box, in the text color.
     icon,
+    /// A line of editable text (see `TextInput`).
+    input,
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,

@@ -75,17 +75,22 @@ pub fn applyTextTransform(arena: std.mem.Allocator, src: []const u8, tt: style.T
 }
 
 pub fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {
+    const str = try applyTextTransform(env.arena, el.data.text, el.computed.text_transform);
+    return layoutString(el, env, str, width, el.computed.white_space);
+}
+
+/// `s` laid out in the element's font at `width`, wrapping as `white_space` says.
+pub fn layoutString(el: *const Element, env: *const Env, s: []const u8, width: ?f32, white_space: text.Layout.WhiteSpace) Error!*const text.Layout {
     const c = el.computed;
     const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
-    const s: text.Layout.Style = .{
+    const st: text.Layout.Style = .{
         .font = try env.fonts.fontStyled(fam, c.weight, c.font_style),
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,
-        .white_space = c.white_space,
+        .white_space = white_space,
     };
-    const str = try applyTextTransform(env.arena, el.data.text, c.text_transform);
-    return env.texts.get(env.gpa, env.fonts, str, s, .{
+    return env.texts.get(env.gpa, env.fonts, s, st, .{
         .width = width,
         .max_lines = c.line_clamp,
         .ellipsis = c.text_overflow == .ellipsis,

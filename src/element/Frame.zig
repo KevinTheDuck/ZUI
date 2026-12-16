@@ -203,7 +203,11 @@ pub const Env = struct {
     views_version: ?u64 = null,
     /// The view the root comes from, whose memory leaving boxes may hold.
     root_view: u64 = 0,
+    caret: Caret = .{},
 };
+
+/// The input that has focus, by global id (0 for none), and whether its caret shows now.
+pub const Caret = struct { gid: u64 = 0, on: bool = true };
 
 /// Resolves view elements to their views' roots, rendering the views that changed; null for
 /// a view that no longer exists.

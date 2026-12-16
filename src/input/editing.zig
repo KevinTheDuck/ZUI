@@ -1,0 +1,199 @@
+//! Editing in inputs: the actions keys are bound to in the `TextInput` key context, which a
+//! focused input adds to the path, and what each does to its field. Bind a key in that
+//! context to change one: `keymap.bind("ctrl-u", .of(editing.Delete{ .by = .line, .forward = false }), editing.context)`.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const text = @import("text");
+const element = @import("element");
+const Keymap = @import("Keymap.zig");
+
+const Field = text.Field;
+const Unit = Field.Unit;
+
+pub const context = "TextInput";
+
+/// Moves the caret, growing the selection with `select`.
+pub const Move = struct { by: Unit, forward: bool, select: bool = false };
+/// Deletes the selection, or from the caret.
+pub const Delete = struct { by: Unit, forward: bool };
+pub const SelectAll = struct {};
+pub const Copy = struct {};
+pub const Cut = struct {};
+pub const Paste = struct {};
+pub const Undo = struct {};
+pub const Redo = struct {};
+/// Enter: the input's `on_submit`.
+pub const Submit = struct {};
+
+const Binding = struct { []const u8, element.Action };
+
+fn moves(comptime keys: []const u8, comptime by: Unit, comptime forward: bool) [2]Binding {
+    return .{
+        .{ keys, .of(Move{ .by = by, .forward = forward }) },
+        .{ "shift-" ++ keys, .of(Move{ .by = by, .forward = forward, .select = true }) },
+    };
+}
+
+const shared = moves("left", .char, false) ++ moves("right", .char, true) ++
+    moves("home", .line, false) ++ moves("end", .line, true) ++
+    [_]Binding{
+        .{ "backspace", .of(Delete{ .by = .char, .forward = false }) },
+        .{ "shift-backspace", .of(Delete{ .by = .char, .forward = false }) },
+        .{ "delete", .of(Delete{ .by = .char, .forward = true }) },
+        .{ "primary-a", .of(SelectAll{}) },
+        .{ "primary-c", .of(Copy{}) },
+        .{ "primary-x", .of(Cut{}) },
+        .{ "primary-v", .of(Paste{}) },
+        .{ "primary-z", .of(Undo{}) },
+        .{ "primary-shift-z", .of(Redo{}) },
+        .{ "enter", .of(Submit{}) },
+    };
+
+/// Windows and Linux: Ctrl moves by words, Ctrl+Home and Ctrl+End to the ends.
+const pc = moves("ctrl-left", .word, false) ++ moves("ctrl-right", .word, true) ++
+    moves("ctrl-home", .all, false) ++ moves("ctrl-end", .all, true) ++
+    [_]Binding{
+        .{ "ctrl-backspace", .of(Delete{ .by = .word, .forward = false }) },
+        .{ "ctrl-delete", .of(Delete{ .by = .word, .forward = true }) },
+        .{ "ctrl-y", .of(Redo{}) },
+    };
+
+/// macOS: Option moves by words, Command to the line's ends, and the Emacs keys Cocoa has.
+const mac = moves("alt-left", .word, false) ++ moves("alt-right", .word, true) ++
+    moves("cmd-left", .line, false) ++ moves("cmd-right", .line, true) ++
+    moves("cmd-up", .all, false) ++ moves("cmd-down", .all, true) ++
+    [_]Binding{
+        .{ "alt-backspace", .of(Delete{ .by = .word, .forward = false }) },
+        .{ "alt-delete", .of(Delete{ .by = .word, .forward = true }) },
+        .{ "cmd-backspace", .of(Delete{ .by = .line, .forward = false }) },
+        .{ "ctrl-a", .of(Move{ .by = .line, .forward = false }) },
+        .{ "ctrl-e", .of(Move{ .by = .line, .forward = true }) },
+        .{ "ctrl-b", .of(Move{ .by = .char, .forward = false }) },
+        .{ "ctrl-f", .of(Move{ .by = .char, .forward = true }) },
+        .{ "ctrl-h", .of(Delete{ .by = .char, .forward = false }) },
+        .{ "ctrl-d", .of(Delete{ .by = .char, .forward = true }) },
+        .{ "ctrl-k", .of(Delete{ .by = .line, .forward = true }) },
+    };
+
+/// The platform's editing keys, in `context`. Bindings added later win over these.
+pub fn bindDefaults(km: *Keymap) error{ InvalidKey, OutOfMemory }!void {
+    const own = if (builtin.os.tag == .macos) &mac else &pc;
+    for (shared ++ own.*) |b| try km.bind(b[0], b[1], context);
+}
+
+/// Reads and writes the system clipboard.
+pub const Clipboard = struct {
+    ctx: *anyopaque,
+    get: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8,
+    set: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void,
+};
+
+pub const Outcome = struct {
+    /// The action is one of these.
+    handled: bool = false,
+    /// The value changed.
+    changed: bool = false,
+    submit: bool = false,
+};
+
+/// Applies an editing action to `f`.
+pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboard: ?Clipboard) error{OutOfMemory}!Outcome {
+    const before = f.version;
+    var out: Outcome = .{ .handled = true };
+    if (action.as(Move)) |m| {
+        f.move(m.by, m.forward, m.select);
+    } else if (action.as(Delete)) |d| {
+        try f.delete(gpa, d.by, d.forward);
+    } else if (action.as(SelectAll) != null) {
+        f.selectAll();
+    } else if (action.as(Copy) != null or action.as(Cut) != null) {
+        if (f.anchor == f.head) return out;
+        if (clipboard) |cb| cb.set(cb.ctx, gpa, f.selected()) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Clipboard => return out,
+        };
+        if (action.as(Cut) != null) try f.delete(gpa, .char, false);
+    } else if (action.as(Paste) != null) {
+        const cb = clipboard orelse return out;
+        const got = cb.get(cb.ctx, gpa) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Clipboard => return out,
+        };
+        defer gpa.free(got);
+        try insertLine(f, gpa, got, .other);
+    } else if (action.as(Undo) != null) {
+        out.changed = try f.undo(gpa);
+        return out;
+    } else if (action.as(Redo) != null) {
+        out.changed = try f.redo(gpa);
+        return out;
+    } else if (action.as(Submit) != null) {
+        out.submit = true;
+    } else return .{};
+    out.changed = f.version != before;
+    return out;
+}
+
+/// Puts `s` over the selection on one line, ending any composition: line breaks are left
+/// out, as a browser's `<input>` does. `.insert` joins typing into one undo step.
+pub fn insertLine(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.Edit) error{OutOfMemory}!void {
+    f.composing.clearRetainingCapacity();
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(gpa);
+    const line = if (std.mem.indexOfAny(u8, s, "\r\n") == null) s else blk: {
+        for (s) |c| if (c != '\r' and c != '\n') try buf.append(gpa, c);
+        break :blk buf.items;
+    };
+    const r = f.selection();
+    if (line.len == 0 and r[0] == r[1]) return;
+    try f.replace(gpa, r[0], r[1], line, if (r[0] == r[1]) edit else .other);
+}
+
+const testing = std.testing;
+
+test "editing actions: move, delete, select all, undo, and the clipboard" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "hello world");
+    const Board = struct {
+        held: std.ArrayList(u8) = .empty,
+        fn get(ctx: *anyopaque, a: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            return a.dupe(u8, b.held.items);
+        }
+        fn set(ctx: *anyopaque, a: std.mem.Allocator, s: []const u8) error{ Clipboard, OutOfMemory }!void {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            b.held.clearRetainingCapacity();
+            try b.held.appendSlice(a, s);
+        }
+    };
+    var board: Board = .{};
+    defer board.held.deinit(gpa);
+    const cb: Clipboard = .{ .ctx = &board, .get = Board.get, .set = Board.set };
+
+    _ = try apply(&f, gpa, .of(Move{ .by = .word, .forward = false, .select = true }), cb);
+    try testing.expectEqualStrings("world", f.selected());
+    try testing.expect((try apply(&f, gpa, .of(Cut{}), cb)).changed);
+    try testing.expectEqualStrings("hello ", f.text());
+    try testing.expectEqualStrings("world", board.held.items);
+    _ = try apply(&f, gpa, .of(Move{ .by = .line, .forward = false }), cb);
+    try board.held.appendSlice(gpa, "\n");
+    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb)).changed);
+    try testing.expectEqualStrings("worldhello ", f.text());
+    try testing.expect((try apply(&f, gpa, .of(Undo{}), cb)).changed);
+    try testing.expectEqualStrings("hello ", f.text());
+    _ = try apply(&f, gpa, .of(SelectAll{}), cb);
+    try testing.expect((try apply(&f, gpa, .of(Delete{ .by = .char, .forward = true }), cb)).changed);
+    try testing.expectEqualStrings("", f.text());
+    try testing.expect((try apply(&f, gpa, .of(Submit{}), cb)).submit);
+    try testing.expect(!(try apply(&f, gpa, .of(struct {}{}), cb)).handled);
+}
+
+test "the default bindings parse" {
+    var km: Keymap = .init(testing.allocator);
+    defer km.deinit();
+    try bindDefaults(&km);
+    try testing.expect(km.bindings.items.len > 20);
+}

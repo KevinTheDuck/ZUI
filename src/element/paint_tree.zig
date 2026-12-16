@@ -14,6 +14,7 @@ const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
 const svg_outlines = @import("svg_outlines.zig");
 const text_boxes = @import("text_boxes.zig");
+const TextInput = @import("TextInput.zig");
 
 const isScroller = scrolling.isScroller;
 const motionShows = in_motion.motionShows;
@@ -249,7 +250,7 @@ pub fn canFoldOpacity(el: *const Element) bool {
         .div => c.background.len <= 1 and (c.background.len == 0 or c.background[0] != .svg),
         .icon => c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
         .text => !c.text_decoration.through and c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
-        .none, .view => false,
+        .none, .view, .input => false,
     };
 }
 
@@ -363,6 +364,8 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             }
         }
     }
+
+    if (shown and el.kind == .input) try TextInput.paint(el, env, sc, gpa, atlas, at.cb_width);
 
     if (shown and el.kind == .icon) {
         const ic = el.data.icon.what;

@@ -104,6 +104,12 @@ pointer_events: bool = true,
 stroke_dasharray: []const f32 = &.{},
 stroke_dashoffset: f32 = 0,
 user_select: bool = true,
+/// Null: the text color.
+caret_color: ?Color = null,
+/// Null: the text color at half its alpha.
+placeholder_color: ?Color = null,
+/// Null: `default_selection`.
+selection_color: ?Color = null,
 scrollbar: Scrollbar = .{},
 
 text_overflow: v.TextOverflow = .clip,
@@ -217,6 +223,9 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.cursor = p.cursor;
         c.pointer_events = p.pointer_events;
         c.user_select = p.user_select;
+        c.caret_color = p.caret_color;
+        c.placeholder_color = p.placeholder_color;
+        c.selection_color = p.selection_color;
         c.visibility = p.visibility;
         c.stroke_dasharray = p.stroke_dasharray;
         c.stroke_dashoffset = p.stroke_dashoffset;
@@ -306,6 +315,9 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.outline_width, s.outline.width);
     set(&c.outline_offset, s.outline.offset);
     if (s.outline.color) |col| c.outline_color = resolveColor(col, c.color, cx.theme);
+    if (s.caret_color) |col| c.caret_color = resolveColor(col, c.color, cx.theme);
+    if (s.placeholder_color) |col| c.placeholder_color = resolveColor(col, c.color, cx.theme);
+    if (s.selection_color) |col| c.selection_color = resolveColor(col, c.color, cx.theme);
     set(&c.opacity, s.opacity);
     if (s.transform) |t| c.transform = resolveTransform(t, em, cx);
     if (s.transform_origin) |o| c.transform_origin = .{ length(o[0], em, cx), length(o[1], em, cx) };
@@ -622,6 +634,9 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         a.cursor == b.cursor and
         a.pointer_events == b.pointer_events and
         a.user_select == b.user_select and
+        optColorEql(a.caret_color, b.caret_color) and
+        optColorEql(a.placeholder_color, b.placeholder_color) and
+        optColorEql(a.selection_color, b.selection_color) and
         a.visibility == b.visibility and
         std.mem.eql(f32, a.stroke_dasharray, b.stroke_dasharray) and
         a.stroke_dashoffset == b.stroke_dashoffset and
@@ -657,6 +672,9 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @backingInt(c.visibility),
     });
     hashColor(&h, c.color);
+    hashOptColor(&h, c.caret_color);
+    hashOptColor(&h, c.placeholder_color);
+    hashOptColor(&h, c.selection_color);
     h.update(std.mem.asBytes(&@as(u64, c.stroke_dasharray.len)));
     for (c.stroke_dasharray) |d| h.update(std.mem.asBytes(&normF32(d)));
     h.update(std.mem.asBytes(&normF32(c.stroke_dashoffset)));
