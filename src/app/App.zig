@@ -60,7 +60,7 @@ opening: std.ArrayList(Opening) = .empty,
 /// Incremented whenever any view is created, marked dirty, re-rendered, or released.
 views_version: u64 = 0,
 globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
-watchers: core.SlotMap(Owned) = .empty,
+watchers: core.SlotMap(Watcher) = .empty,
 clipboard: ?Clipboard = null,
 
 pub const Clipboard = struct {
@@ -69,9 +69,15 @@ pub const Clipboard = struct {
     set: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void,
 };
 
-/// Something the app made and frees: a store or a watcher.
+/// Something the app made and frees: a store.
 const Owned = struct {
     ptr: *anyopaque,
+    destroy: *const fn (app: *App, ptr: *anyopaque) void,
+};
+
+const Watcher = struct {
+    ptr: *anyopaque,
+    ctx_addr: usize,
     destroy: *const fn (app: *App, ptr: *anyopaque) void,
 };
 
@@ -423,7 +429,11 @@ pub fn watch(app: *App, source: anytype, ctx: anytype, comptime f: fn (@TypeOf(c
     w.node = try app.graph.observer(w, W.run);
     errdefer app.graph.remove(w.node);
     w.last = try w.read(&app.graph);
-    return .{ .id = try app.watchers.insert(app.gpa, .{ .ptr = w, .destroy = W.destroy }) };
+    const ctx_addr: usize = switch (@typeInfo(@TypeOf(ctx))) {
+        .pointer => |p| if (p.size == .one) @intFromPtr(ctx) else 0,
+        else => 0,
+    };
+    return .{ .id = try app.watchers.insert(app.gpa, .{ .ptr = w, .ctx_addr = ctx_addr, .destroy = W.destroy }) };
 }
 
 fn Value(comptime S: type) type {
@@ -433,6 +443,15 @@ fn Value(comptime S: type) type {
 pub fn unwatch(app: *App, w: Watch) void {
     const o = app.watchers.remove(w.id) orelse return;
     o.destroy(app, o.ptr);
+}
+
+/// Drops watchers whose `ctx` lies in `[start, start + len)`: a view's state, when released.
+fn unwatchWithin(app: *App, start: usize, len: usize) void {
+    var it = app.watchers.iterator();
+    while (it.next()) |id| {
+        const w = app.watchers.get(id) orelse continue;
+        if (w.ctx_addr >= start and w.ctx_addr < start + @max(len, 1)) app.unwatch(.{ .id = id });
+    }
 }
 
 /// A handle to a view of type `T`; stale once the view is released.
@@ -812,6 +831,7 @@ pub fn releaseId(app: *App, id: core.Id) void {
     mounted.deinit(app.gpa);
     app.graph.remove(node.node);
     app.cancelWithin(@intFromPtr(node.ptr), node.size);
+    app.unwatchWithin(@intFromPtr(node.ptr), node.size);
     node.destroy(app, node.ptr);
     node.memory.retire(app.gpa);
     app.gpa.destroy(node);
@@ -2566,4 +2586,53 @@ test "EventCx exposes window, IME, theme reveal, and clipboard helpers without s
     try testing.expectEqual(@as(i32, 120), h.window.pending.text_input_area.?.w);
     try testing.expectEqual(@as(?input.Input.WindowAction, .close), h.window.pending.window_action);
     try testing.expectEqual(reveals_before + 1, app.reveals);
+}
+
+test "releasing a view automatically unwatches watchers targeting it or its fields" {
+    const FieldState = struct { hits: u32 = 0 };
+    const Observed = struct {
+        self_hits: u32 = 0,
+        field: FieldState = .{},
+
+        fn onSelf(self: *@This(), _: u32, _: u32) void {
+            self.self_hits += 1;
+        }
+        fn onField(f: *FieldState, _: u32, _: u32) void {
+            f.hits += 1;
+        }
+        pub fn render(_: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{});
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var source: reactive.Signal(u32) = .init(0);
+    defer source.deinit(&app.graph);
+
+    var external: FieldState = .{};
+    const v = try app.view(Observed, .{});
+    const ptr = v.get(app).?;
+
+    _ = try app.watch(&source, ptr, Observed.onSelf);
+    _ = try app.watch(&source, &ptr.field, Observed.onField);
+    const keep_watch = try app.watch(&source, &external, Observed.onField);
+    try testing.expectEqual(@as(u32, 3), app.watchers.len);
+
+    source.set(app, 1);
+    try app.graph.flush();
+    try testing.expectEqual(@as(u32, 1), ptr.self_hits);
+    try testing.expectEqual(@as(u32, 1), ptr.field.hits);
+    try testing.expectEqual(@as(u32, 1), external.hits);
+
+    // Releasing the view automatically removes watchers scoped to `v` or `&v.field`, while
+    // keeping unrelated watchers alive.
+    app.release(v);
+    try testing.expectEqual(@as(u32, 1), app.watchers.len);
+
+    source.set(app, 2);
+    try app.graph.flush();
+    try testing.expectEqual(@as(u32, 2), external.hits);
+    app.unwatch(keep_watch);
+    try testing.expectEqual(@as(u32, 0), app.watchers.len);
 }
