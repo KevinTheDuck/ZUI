@@ -257,14 +257,17 @@ pub const Opening = struct {
     title: [:0]u8,
 };
 
-/// Opens another window showing `root` (a view, as `run` takes) when the loop next runs,
-/// beside the others: closing it leaves them open, and the app ends with the last one.
-pub fn openWindow(app: *App, root: anytype, opts: WindowOptions) error{OutOfMemory}!void {
-    if (!app.canQueueWindow(root.id)) @panic("a View cannot be shown in two windows at once: create a separate View for each window");
+/// Opens another window when the loop next runs, beside the others, showing a new view of
+/// type `T` made from `value`: closing it leaves them open, and the app ends with the last
+/// one. Windows that show the same data share it through signals, each with its own view.
+pub fn openWindow(app: *App, comptime T: type, value: T, opts: WindowOptions) error{OutOfMemory}!View(T) {
+    const v = try app.view(T, value);
+    errdefer app.release(v);
     const title = try app.gpa.dupeSentinel(u8, opts.title, 0);
     errdefer app.gpa.free(title);
-    try app.opening.append(app.gpa, .{ .root = root.id, .opts = opts, .title = title });
+    try app.opening.append(app.gpa, .{ .root = v.id, .opts = opts, .title = title });
     app.wantFrame();
+    return v;
 }
 
 pub fn clipboardText(app: *const App, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
@@ -293,18 +296,12 @@ fn tryClaimView(app: *App, id: core.Id, wid: u64) bool {
     return true;
 }
 
+/// Claims `id` for window `wid`; a view another open window shows is a bug in the app.
 pub fn claimView(app: *App, id: core.Id, wid: u64) void {
-    if (!app.tryClaimView(id, wid)) {
-        @panic("a View cannot be shown in two windows at once: create a separate View for each window");
-    }
-}
-
-fn canQueueWindow(app: *App, id: core.Id) bool {
-    if (app.views.get(id)) |slot| {
-        if (slot.*.owner_window != 0) return false;
-    }
-    for (app.opening.items) |o| if (o.root == id) return false;
-    return true;
+    if (!app.tryClaimView(id, wid)) std.debug.panic(
+        "View({s}) is already shown in another window: give each window its own view and share state through signals",
+        .{app.views.get(id).?.*.name},
+    );
 }
 
 /// Releases window `wid`'s claim on every view it owned, marking their trees dirty so no
@@ -468,8 +465,9 @@ pub fn View(comptime T: type) type {
             return @ptrCast(@alignCast(n.*.ptr));
         }
 
-        /// Where the view goes in a parent's tree.
+        /// Where the view goes in a parent's tree. A view is shown in one window at a time.
         pub fn element(self: @This(), cx: *RenderCx) *Element {
+            if (cx.app.active_window) |w| cx.app.claimView(self.id, w.id);
             return ui.viewElement(cx, .none, @backingInt(self.id));
         }
 
@@ -560,8 +558,8 @@ pub const EventCx = struct {
         return self.app.global(T);
     }
 
-    pub fn openWindow(self: *const EventCx, root: anytype, opts: WindowOptions) error{OutOfMemory}!void {
-        return self.app.openWindow(root, opts);
+    pub fn openWindow(self: *const EventCx, comptime T: type, value: T, opts: WindowOptions) error{OutOfMemory}!View(T) {
+        return self.app.openWindow(T, value, opts);
     }
 
     pub fn closeWindow(self: *const EventCx) void {
@@ -766,6 +764,8 @@ const Memory = struct {
 const ViewNode = struct {
     app: *App,
     ptr: *anyopaque,
+    /// The view's type, for messages.
+    name: []const u8,
     /// The size of the view's state, so timers whose context lies in it go with it.
     size: usize,
     render: *const fn (ptr: *anyopaque, cx: *RenderCx) *Element,
@@ -800,6 +800,7 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     node.* = .{
         .app = app,
         .ptr = ptr,
+        .name = @typeName(T),
         .size = @sizeOf(T),
         .memory = memory,
         .render = struct {
@@ -2472,9 +2473,8 @@ test "every window draws what the app asks for, and openWindow queues a window f
     defer hc.deinit();
     try testing.expect(!hc.window.wantsFreeze());
 
-    const d = try app.view(Drawer, .{});
     var title_buf = "second".*;
-    try app.openWindow(d, .{ .title = &title_buf, .size = .{ 320, 240 } });
+    const d = try app.openWindow(Drawer, .{}, .{ .title = &title_buf, .size = .{ 320, 240 } });
     title_buf[0] = 'X';
     try testing.expectEqual(@as(usize, 1), app.opening.items.len);
     try testing.expectEqualStrings("second", app.opening.items[0].title);
@@ -2509,13 +2509,10 @@ test "views enforce single-window ownership and release cleanly when their windo
         try testing.expect(app.tryClaimView(child.id, h1.window.id));
         try testing.expect(!app.tryClaimView(parent.id, h1.window.id + 1));
         try testing.expect(!app.tryClaimView(child.id, h1.window.id + 1));
-        try testing.expect(!app.canQueueWindow(parent.id));
-        try testing.expect(!app.canQueueWindow(child.id));
 
-        const queued = try app.view(Child, .{});
-        try testing.expect(app.canQueueWindow(queued.id));
-        try app.openWindow(queued, .{ .title = "queued", .size = .{ 120, 80 } });
-        try testing.expect(!app.canQueueWindow(queued.id));
+        const queued = try app.openWindow(Child, .{}, .{ .title = "queued", .size = .{ 120, 80 } });
+        try testing.expectEqual(queued.id, app.opening.items[0].root);
+        try testing.expectEqualStrings(@typeName(Child), app.views.get(queued.id).?.*.name);
     }
 
     // Closing h1 released both root and child views and marked them dirty so a later window
