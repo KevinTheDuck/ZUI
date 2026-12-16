@@ -721,6 +721,39 @@ pub const RenderCx = struct {
         return ui.viewElement(cx, key, @backingInt(v.id));
     }
 
+    /// A `T` this view keeps across its renders, for a component's own state (whether its
+    /// menu is open): made from `T`'s field defaults on first use, and released, after its
+    /// `deinit(self, app)` if it has one, by a render that does not ask for it. `key` tells
+    /// apart those of one type; with `.none` they go by the order they are asked for.
+    /// Handlers bound to it re-render this view on `cx.notify()`.
+    pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
+        const Fallback = struct {
+            var value: T = .{};
+        };
+        const node = (cx.app.views.get(cx.view) orelse {
+            cx.build.failed = true;
+            return &Fallback.value;
+        }).*;
+        const k: Element.Key = if (key != .none) key else @fromBackingInt(@as(u64, 1) << 63 | node.state_calls);
+        node.state_calls += 1;
+        const sk: MountedKey = .{ .key = k, .type_id = typeId(T) };
+        if (node.states.getPtr(sk)) |entry| {
+            entry.gen = node.mount_gen;
+            return @ptrCast(@alignCast(entry.ptr));
+        }
+        const ptr = cx.app.gpa.create(T) catch {
+            cx.build.failed = true;
+            return &Fallback.value;
+        };
+        ptr.* = .{};
+        node.states.put(cx.app.gpa, sk, .{ .ptr = ptr, .destroy = stateDestroyer(T), .gen = node.mount_gen }) catch {
+            cx.app.gpa.destroy(ptr);
+            cx.build.failed = true;
+            return &Fallback.value;
+        };
+        return ptr;
+    }
+
     /// The size in logical pixels of the window rendering, for views that change with it
     /// beyond what `@media` rules do.
     pub fn windowSize(cx: *RenderCx) [2]f32 {
@@ -735,6 +768,17 @@ pub const RenderCx = struct {
 };
 
 const MountedKey = struct { key: Element.Key, type_id: usize };
+const StateEntry = struct { ptr: *anyopaque, destroy: *const fn (*App, *anyopaque) void, gen: u64 };
+
+fn stateDestroyer(comptime T: type) *const fn (*App, *anyopaque) void {
+    return struct {
+        fn f(a: *App, p: *anyopaque) void {
+            const t: *T = @ptrCast(@alignCast(p));
+            if (@hasDecl(T, "deinit")) t.deinit(a);
+            a.gpa.destroy(t);
+        }
+    }.f;
+}
 const MountedEntry = struct { id: core.Id, gen: u64 };
 
 /// Where a view's tree lives. A render reuses it, unless leaving boxes hold it: then it
@@ -777,6 +821,8 @@ const ViewNode = struct {
     owner_window: u64 = 0,
     mounted: std.AutoHashMapUnmanaged(MountedKey, MountedEntry) = .empty,
     mount_gen: u64 = 0,
+    states: std.AutoHashMapUnmanaged(MountedKey, StateEntry) = .empty,
+    state_calls: u64 = 0,
 
     fn run(ctx: *anyopaque, _: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
         const n: *ViewNode = @ptrCast(@alignCast(ctx));
@@ -838,6 +884,9 @@ pub fn releaseId(app: *App, id: core.Id) void {
     var mit = mounted.valueIterator();
     while (mit.next()) |e| app.releaseId(e.id);
     mounted.deinit(app.gpa);
+    var sit = node.states.valueIterator();
+    while (sit.next()) |e| e.destroy(app, e.ptr);
+    node.states.deinit(app.gpa);
     app.graph.remove(node.node);
     app.cancelWithin(@intFromPtr(node.ptr), node.size);
     app.unwatchWithin(@intFromPtr(node.ptr), node.size);
@@ -882,6 +931,7 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
             node.memory = fresh;
         } else _ = node.memory.arena.reset(.retain_capacity);
         node.mount_gen +%= 1;
+        node.state_calls = 0;
         var b: ui.Build = .{ .arena = node.memory.arena.allocator(), .stack_top = if (builtin.mode == .debug) @frameAddress() else 0 };
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id };
         const prev = app.graph.begin(node.node);
@@ -897,6 +947,14 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
                 const child_id = kv.value_ptr.id;
                 node.mounted.removeByPtr(kv.key_ptr);
                 app.releaseId(child_id);
+            }
+        }
+        var sit = node.states.iterator();
+        while (sit.next()) |kv| {
+            if (kv.value_ptr.gen != node.mount_gen) {
+                const e = kv.value_ptr.*;
+                node.states.removeByPtr(kv.key_ptr);
+                e.destroy(app, e.ptr);
             }
         }
         node.root = root;
@@ -3202,4 +3260,48 @@ test "roles: controls take focus, Enter and Space click them, arrows move in a g
     defer testing.allocator.free(dump);
     try testing.expect(std.mem.indexOf(u8, dump, "[radio_group \"Size\"]") != null);
     try testing.expect(std.mem.indexOf(u8, dump, "[checkbox \"Wrap\" on]") != null);
+}
+
+test "cx.state keeps a component's state across renders and releases it once not asked for" {
+    const Count = struct {
+        n: u32 = 0,
+        var released: u32 = 0;
+        pub fn deinit(_: *@This(), _: *App) void {
+            released += 1;
+        }
+    };
+    const Panel = struct {
+        show: bool = true,
+        seen: [3]u32 = .{ 0, 0, 0 },
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const a = cx.state(Count, .none);
+            const b = cx.state(Count, .of("b"));
+            a.n += 1;
+            b.n += 10;
+            self.seen[0] = a.n;
+            self.seen[1] = b.n;
+            if (self.show) {
+                const c = cx.state(Count, .none);
+                c.n += 100;
+                self.seen[2] = c.n;
+            }
+            return ui.div(cx, .{});
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Panel, .{});
+    const p = v.get(app).?;
+    _ = try app.rootOf(v.id);
+    app.views.get(v.id).?.*.dirty = true;
+    _ = try app.rootOf(v.id);
+    try testing.expectEqual([3]u32{ 2, 20, 200 }, p.seen);
+    p.show = false;
+    app.views.get(v.id).?.*.dirty = true;
+    _ = try app.rootOf(v.id);
+    try testing.expectEqual(@as(u32, 1), Count.released);
+    try testing.expectEqual([3]u32{ 3, 30, 200 }, p.seen);
+    app.release(v);
+    try testing.expectEqual(@as(u32, 3), Count.released);
 }

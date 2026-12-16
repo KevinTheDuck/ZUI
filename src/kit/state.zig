@@ -67,12 +67,9 @@ pub fn State(comptime T: type) type {
     };
 }
 
-/// `base`'s parts, then the app's `class`, in the view's arena.
+/// `base`'s parts, then the app's `class`, for a builder, which copies them.
 pub fn classes(cx: *RenderCx, base: []const *const style.Style, class: []const *const style.Style) []const *const style.Style {
-    if (class.len == 0) return cx.build.arena.dupe(*const style.Style, base) catch {
-        cx.build.failed = true;
-        return base;
-    };
+    if (class.len == 0) return base;
     const out = cx.build.arena.alloc(*const style.Style, base.len + class.len) catch {
         cx.build.failed = true;
         return base;

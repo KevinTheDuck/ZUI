@@ -83,7 +83,7 @@ pub const Role = enum {
     /// what acts.
     pub fn activatedBy(r: Role, key: enum { enter, space }) bool {
         return switch (r) {
-            .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio => true,
+            .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio, .combo_box => true,
             .link => key == .enter,
             .checkbox, .@"switch", .radio => key == .space,
             else => false,

@@ -23,6 +23,9 @@ pub const Options = struct {
     size: Look.Size = .md,
     /// Makes it a toggle button, pressed or not.
     pressed: ?bool = null,
+    /// Whether what it opens (a menu, a disclosure) is open.
+    expanded: ?bool = null,
+    on_key_down: ?element.Handler(element.KeyEvent) = null,
     disabled: bool = false,
     on_click: ?element.Handler(element.MouseEvent) = null,
     key: Element.Key = .none,
@@ -53,8 +56,9 @@ pub fn button(cx: *RenderCx, opts: Options) *Element {
         .style = opts.style,
         .disabled = opts.disabled,
         .selected = opts.pressed orelse false,
-        .a11y = .{ .role = .button, .label = opts.label, .toggled = if (opts.pressed) |p| (if (p) .on else .off) else null },
+        .a11y = .{ .role = .button, .label = opts.label, .toggled = if (opts.pressed) |p| (if (p) .on else .off) else null, .expanded = opts.expanded },
         .on_click = opts.on_click,
+        .on_key_down = opts.on_key_down,
     });
     if (opts.icon) |i| b.add(ui.icon(cx, .{}, i, switch (opts.size) {
         .sm => 14,

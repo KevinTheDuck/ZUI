@@ -46,6 +46,15 @@ pub fn click(self: *Headless, x: f32, y: f32) Error!void {
     try self.settle();
 }
 
+/// Clicks the secondary button at a point, as a context menu opens.
+pub fn rightClick(self: *Headless, x: f32, y: f32) Error!void {
+    const b: core.event.Button = .{ .window = 0, .x = x, .y = y, .button = .right, .clicks = 1, .mods = .{} };
+    _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_down = b }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_up = b }, self.now_ms);
+    try self.settle();
+}
+
 /// Presses the primary button at a point, as the `clicks`th click in a row, and moves to `to`
 /// with it held before releasing: a drag, or a click when `to` is the same point.
 pub fn pointer(self: *Headless, x: f32, y: f32, clicks: u8, mods: core.event.Mods, to: [2]f32) Error!void {

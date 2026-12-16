@@ -92,7 +92,7 @@ const radio_row: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .column_
 const round: style.Style = .{ .radius = .all(.px(8)) };
 
 /// `given`, or for an enum with none given, its fields.
-fn optionsOf(comptime T: type, given: []const Option(T)) []const Option(T) {
+pub fn optionsOf(comptime T: type, given: []const Option(T)) []const Option(T) {
     if (given.len > 0 or @typeInfo(T) != .@"enum") return given;
     return comptime blk: {
         const names = @typeInfo(T).@"enum".field_names;
