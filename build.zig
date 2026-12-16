@@ -125,6 +125,7 @@ fn addStyledExample(
     step.dependOn(&install.step);
     step.dependOn(&b.addInstallFile(report, name ++ "/css-report.txt").step);
     const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
     run.step.dependOn(&install.step);
     b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
 }
@@ -263,6 +264,7 @@ fn addExample(
     const install = b.addInstallArtifact(exe, .{});
     b.step(name, "Build the " ++ name ++ " example").dependOn(&install.step);
     const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
     run.step.dependOn(&install.step);
     b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
 }
