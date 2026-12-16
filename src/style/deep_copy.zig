@@ -19,7 +19,7 @@ pub fn copy(arena: std.mem.Allocator, v: anytype) error{OutOfMemory}!@TypeOf(v) 
         },
         .pointer => |p| switch (p.size) {
             .one => {
-                if (p.child == scene.Svg or !needsCopy(p.child)) return v;
+                if (p.child == scene.Svg) return v;
                 switch (@typeInfo(p.child)) {
                     .@"fn", .@"opaque" => return v,
                     else => {},
@@ -107,4 +107,17 @@ test "a style built on the stack survives the stack: everything it points to is 
     try std.testing.expect(@import("deep_hash.zig").of(s) != @import("deep_hash.zig").of(c));
     try std.testing.expectEqual(@as(?f32, 0.5), c.hover.?.opacity);
     try std.testing.expectEqual(@as(?f32, 1), c.animation.?[0].keyframes[1].style.opacity);
+}
+
+test "pointers to plain structs are copied out of the caller's stack" {
+    const Plain = struct { x: u32, y: f32 };
+    const Holder = struct { ptr: *const Plain };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    var local: Plain = .{ .x = 7, .y = 2.5 };
+    const copied = try copy(arena.allocator(), Holder{ .ptr = &local });
+    try std.testing.expect(copied.ptr != &local);
+    local = .{ .x = 99, .y = 9.0 };
+    try std.testing.expectEqual(Plain{ .x = 7, .y = 2.5 }, copied.ptr.*);
 }
