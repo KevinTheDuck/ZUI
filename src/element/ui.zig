@@ -320,14 +320,25 @@ pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Ele
 /// field of the view): `ui.input(cx, .{ .placeholder = "Name" }, &self.name)`. It takes
 /// focus by itself, and edits with the keys bound in the `TextInput` key context.
 pub fn input(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
-    const e = makeWithBase(cx, .input, &TextInput.base, opts);
+    return makeInput(cx, opts, field, false);
+}
+
+/// Lines of text the user edits, as `input`: they wrap, Enter starts a new one (Ctrl+Enter,
+/// Command+Enter on macOS, submits), and the box scrolls up and down. Two lines tall unless
+/// styled, or fitting its text with `field_sizing = .content`.
+pub fn textArea(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
+    return makeInput(cx, opts, field, true);
+}
+
+fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool) *Element {
+    const e = makeWithBase(cx, .input, if (multiline) &TextInput.area_base else &TextInput.base, opts);
     if (e.kind == .none) return e;
     const b = buildOf(cx);
     const spec = b.arena.create(TextInput) catch {
         b.failed = true;
         return @constCast(none);
     };
-    spec.* = .{ .field = field, .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
+    spec.* = .{ .field = field, .multiline = multiline, .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
         b.failed = true;
         return @constCast(none);
     } };

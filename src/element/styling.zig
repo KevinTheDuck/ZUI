@@ -119,6 +119,10 @@ pub fn syncRetained(
     el.computed = shown.computed;
     el.node = slot.node;
     self.tree.setStyle(slot.node, shown.computed);
+    if (el.kind == .input and TextInput.resized(el)) {
+        self.tree.markDirty(slot.node);
+        layout_dirty.* = true;
+    }
     if (shown.relayout) {
         self.tree.markDirty(slot.node);
         layout_dirty.* = true;

@@ -113,6 +113,7 @@ selection_color: ?Color = null,
 scrollbar: Scrollbar = .{},
 
 text_overflow: v.TextOverflow = .clip,
+field_sizing: v.FieldSizing = .fixed,
 line_clamp: u8 = 0,
 
 pub fn Sides(comptime T: type) type {
@@ -258,6 +259,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.stroke_dashoffset, s.stroke_dashoffset);
     set(&c.user_select, s.user_select);
     set(&c.text_overflow, s.text_overflow);
+    set(&c.field_sizing, s.field_sizing);
     set(&c.line_clamp, s.line_clamp);
 
     set(&c.display, s.display);
@@ -566,6 +568,7 @@ fn hashOptColor(h: *std.hash.Wyhash, c: ?Color) void {
 /// Whether two computed styles produce the exact same layout (and containing-block behavior).
 pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
     return a.display == b.display and
+        a.field_sizing == b.field_sizing and
         a.position == b.position and
         a.box_sizing == b.box_sizing and
         sidesLenEql(a.inset, b.inset) and

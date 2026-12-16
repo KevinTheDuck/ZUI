@@ -3050,3 +3050,85 @@ test "an input: focus, typing past the app's keys, editing keys, clipboard, undo
     try testing.expectEqual(@as(u64, 0), h.window.input.caret_gid);
     try testing.expectEqual(@as(?bool, false), h.window.pending.text_input);
 }
+
+test "a text area: lines, Up and Down, Home and End by row, scrolling, wrapping and growing" {
+    const Notes = struct {
+        body: text.Field = .{},
+        grows: text.Field = .{},
+        submitted: u32 = 0,
+
+        const col: style.Style = .{ .display = .flex, .flex_direction = .column, .align_items = .start };
+        const fixed: style.Style = .{ .width = .px(200) };
+        const grow: style.Style = .{ .width = .px(200), .field_sizing = .content, .max_height = .px(200) };
+
+        fn submit(self: *@This()) void {
+            self.submitted += 1;
+        }
+        pub fn deinit(self: *@This(), a: *App) void {
+            self.body.deinit(a.gpa);
+            self.grows.deinit(a.gpa);
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = col }).children(.{
+                ui.textArea(cx, .{ .style = fixed, .on_submit = .on0(cx, self, submit) }, &self.body),
+                ui.textArea(cx, .{ .style = grow }, &self.grows),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Notes, .{});
+    const n = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 400, 400 });
+    defer h.deinit();
+    try h.settle();
+
+    try h.click(20, 5);
+    try h.textInput("line one");
+    try h.press("enter");
+    try h.textInput("line two");
+    try testing.expectEqualStrings("line one\nline two", n.body.text());
+    try testing.expectEqual(@as(u32, 0), n.submitted);
+    try h.press("ctrl-enter");
+    try testing.expectEqual(@as(u32, 1), n.submitted);
+
+    // Up keeps near the same x on the line above; Down comes back.
+    try h.press("up");
+    try testing.expect(n.body.head >= 6 and n.body.head <= 8);
+    try h.press("down");
+    try testing.expectEqual(@as(u32, 17), n.body.head);
+    try h.press("home");
+    try testing.expectEqual(@as(u32, 9), n.body.head);
+    try h.press("shift-end");
+    try testing.expectEqualStrings("line two", n.body.selected());
+    try h.press("up up");
+    try testing.expectEqual(@as(u32, 0), n.body.head);
+
+    // Two lines show; typing on scrolls the caret into view, and the wheel scrolls back.
+    try h.press("ctrl-end enter");
+    const before = h.window.input.caretRect(&h.window.frame).?;
+    try h.textInput("three");
+    try h.press("enter");
+    try h.textInput("four");
+    try testing.expect(n.body.view.scroll[1] > 0);
+    try testing.expect(h.window.input.caretRect(&h.window.frame).?.y >= before.y);
+    const scrolled = n.body.view.scroll[1];
+    try h.wheel(20, 10, -1);
+    try testing.expect(n.body.view.scroll[1] < scrolled);
+
+    // A long line wraps in the box; one sized by its content grows with its lines.
+    try n.body.set(app.gpa, "a long line of words that cannot fit in two hundred pixels");
+    h.window.dirty = true;
+    try h.settle();
+    try testing.expect(n.body.view.extent[1] > n.body.view.size[1] / 2 + 1);
+    try testing.expect(n.body.view.extent[0] <= 201);
+    const grows_y = n.grows.view.origin[1] + 4;
+    try h.click(20, grows_y);
+    const one = n.grows.view.size[1];
+    try h.textInput("a");
+    try h.press("enter");
+    try h.textInput("b");
+    try h.press("enter");
+    try h.textInput("c");
+    try testing.expect(n.grows.view.size[1] > one * 2.5);
+}

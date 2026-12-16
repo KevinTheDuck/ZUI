@@ -21,12 +21,31 @@ redos: std.ArrayList(Snapshot) = .empty,
 /// The last edit, which typing or deleting on from where it ended joins into one undo step.
 last: Edit = .none,
 last_end: u32 = 0,
-/// Changes whenever the value does.
+/// Changes whenever what shows does: the value or the composition.
 version: u32 = 0,
-/// How far the text is scrolled to keep the caret in view, and where its top-left was, in
-/// window coordinates: kept as it paints, for the pointer and the IME.
-scroll: [2]f32 = .{ 0, 0 },
-origin: [2]f32 = .{ 0, 0 },
+/// How it was last shown, kept as it paints.
+view: View = .{},
+
+pub const View = struct {
+    /// How far the text is scrolled in its box.
+    scroll: [2]f32 = .{ 0, 0 },
+    /// The text's top-left in window coordinates, scrolled: for the pointer and the IME.
+    origin: [2]f32 = .{ 0, 0 },
+    /// The text's size and the box it shows in, for scrolling.
+    extent: [2]f32 = .{ 0, 0 },
+    size: [2]f32 = .{ 0, 0 },
+    /// The caret moved or the text changed: the next paint scrolls the caret into view.
+    reveal: bool = false,
+    /// Where Up and Down keep the caret across lines, from where a run of them started.
+    goal_x: ?f32 = null,
+    /// The version its box was last measured at, for one sized by its content.
+    measured: u32 = 0,
+};
+
+fn moved(self: *Field) void {
+    self.view.reveal = true;
+    self.view.goal_x = null;
+}
 
 const Snapshot = struct { value: []u8, anchor: u32, head: u32 };
 /// What an edit was, for joining typing or deleting runs into one undo step.
@@ -67,6 +86,7 @@ pub fn set(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemor
     self.composing.clearRetainingCapacity();
     self.clearHistory(gpa);
     self.version +%= 1;
+    self.moved();
 }
 
 fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
@@ -93,6 +113,7 @@ pub fn select(self: *Field, a: u32, b: u32) void {
     self.anchor = @min(a, len);
     self.head = @min(b, len);
     self.last = .none;
+    self.moved();
 }
 
 /// The word, run of spaces or punctuation mark around byte `index`.
@@ -109,6 +130,7 @@ pub fn moveTo(self: *Field, index: u32, extend: bool) void {
     self.head = @min(index, @as(u32, @intCast(self.value.items.len)));
     if (!extend) self.anchor = self.head;
     self.last = .none;
+    self.moved();
 }
 
 /// Where the caret goes moving `by` from `from`, back or forward.
@@ -151,6 +173,14 @@ pub fn delete(self: *Field, gpa: std.mem.Allocator, by: Unit, forward: bool) err
     try self.replace(gpa, r[0], r[1], "", .delete);
 }
 
+/// Deletes the selection, or from the caret to `index`.
+pub fn deleteTo(self: *Field, gpa: std.mem.Allocator, index: u32) error{OutOfMemory}!void {
+    var r = self.selection();
+    if (r[0] == r[1]) r = .{ @min(self.head, index), @max(self.head, index) };
+    if (r[0] == r[1]) return;
+    try self.replace(gpa, r[0], r[1], "", .delete);
+}
+
 /// Replaces `[a, b)` with `s`, the caret after it, as one undo step unless it goes on
 /// typing or deleting from where the last edit ended.
 pub fn replace(self: *Field, gpa: std.mem.Allocator, a: u32, b: u32, s: []const u8, edit: Edit) error{OutOfMemory}!void {
@@ -163,6 +193,7 @@ pub fn replace(self: *Field, gpa: std.mem.Allocator, a: u32, b: u32, s: []const 
     self.last_end = if (edit == .delete) a else self.head;
     self.clearRedos(gpa);
     self.version +%= 1;
+    self.moved();
 }
 
 fn remember(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!void {
@@ -197,6 +228,7 @@ fn swapWith(self: *Field, gpa: std.mem.Allocator, from: *std.ArrayList(Snapshot)
     self.head = snap.head;
     self.last = .none;
     self.version +%= 1;
+    self.moved();
     return true;
 }
 
@@ -207,6 +239,8 @@ pub fn compose(self: *Field, gpa: std.mem.Allocator, s: []const u8, cursor: u32)
     try self.composing.resize(gpa, s.len);
     @memcpy(self.composing.items, s);
     self.composing_cursor = @min(cursor, @as(u32, @intCast(s.len)));
+    self.version +%= 1;
+    self.moved();
 }
 
 /// Commits `s`, which the IME or the keyboard typed, ending any composition.

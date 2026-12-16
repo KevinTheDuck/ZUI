@@ -1,6 +1,6 @@
 //! Editing in inputs: the actions keys are bound to in the `TextInput` key context, which a
-//! focused input adds to the path, and what each does to its field. Bind a key in that
-//! context to change one: `keymap.bind("ctrl-u", .of(editing.Delete{ .by = .line, .forward = false }), editing.context)`.
+//! focused input adds to the path (and a text area `TextArea` inside it), and what each does
+//! to its field. Bind a key in that context to change one: `keymap.bind("ctrl-u", .of(editing.Delete{ .by = .line, .forward = false }), editing.context)`.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -12,11 +12,17 @@ const Field = text.Field;
 const Unit = Field.Unit;
 
 pub const context = "TextInput";
+pub const area_context = "TextArea";
 
 /// Moves the caret, growing the selection with `select`.
 pub const Move = struct { by: Unit, forward: bool, select: bool = false };
+/// Moves the caret a laid-out line or a page up or down, keeping it near the same x. On one
+/// line, it goes to the start or end.
+pub const MoveVertically = struct { down: bool, page: bool = false, select: bool = false };
 /// Deletes the selection, or from the caret.
 pub const Delete = struct { by: Unit, forward: bool };
+/// A line break, in a text area.
+pub const Newline = struct {};
 pub const SelectAll = struct {};
 pub const Copy = struct {};
 pub const Cut = struct {};
@@ -35,7 +41,15 @@ fn moves(comptime keys: []const u8, comptime by: Unit, comptime forward: bool) [
     };
 }
 
+fn vertical(comptime keys: []const u8, comptime down: bool, comptime page: bool) [2]Binding {
+    return .{
+        .{ keys, .of(MoveVertically{ .down = down, .page = page }) },
+        .{ "shift-" ++ keys, .of(MoveVertically{ .down = down, .page = page, .select = true }) },
+    };
+}
+
 const shared = moves("left", .char, false) ++ moves("right", .char, true) ++
+    vertical("up", false, false) ++ vertical("down", true, false) ++
     moves("home", .line, false) ++ moves("end", .line, true) ++
     [_]Binding{
         .{ "backspace", .of(Delete{ .by = .char, .forward = false }) },
@@ -74,12 +88,24 @@ const mac = moves("alt-left", .word, false) ++ moves("alt-right", .word, true) +
         .{ "ctrl-h", .of(Delete{ .by = .char, .forward = false }) },
         .{ "ctrl-d", .of(Delete{ .by = .char, .forward = true }) },
         .{ "ctrl-k", .of(Delete{ .by = .line, .forward = true }) },
+        .{ "ctrl-p", .of(MoveVertically{ .down = false }) },
+        .{ "ctrl-n", .of(MoveVertically{ .down = true }) },
+    };
+
+/// In a text area, after the rest: Enter breaks the line, and the primary modifier with it
+/// submits.
+const area = vertical("pageup", false, true) ++ vertical("pagedown", true, true) ++
+    [_]Binding{
+        .{ "enter", .of(Newline{}) },
+        .{ "shift-enter", .of(Newline{}) },
+        .{ "primary-enter", .of(Submit{}) },
     };
 
 /// The platform's editing keys, in `context`. Bindings added later win over these.
 pub fn bindDefaults(km: *Keymap) error{ InvalidKey, OutOfMemory }!void {
     const own = if (builtin.os.tag == .macos) &mac else &pc;
     for (shared ++ own.*) |b| try km.bind(b[0], b[1], context);
+    for (area) |b| try km.bind(b[0], b[1], area_context);
 }
 
 /// Reads and writes the system clipboard.
@@ -97,8 +123,9 @@ pub const Outcome = struct {
     submit: bool = false,
 };
 
-/// Applies an editing action to `f`.
-pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboard: ?Clipboard) error{OutOfMemory}!Outcome {
+/// Applies an editing action to `f`, a text area's when `multiline`. Moves by laid-out
+/// lines are the input's to make (see `Input`).
+pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboard: ?Clipboard, multiline: bool) error{OutOfMemory}!Outcome {
     const before = f.version;
     var out: Outcome = .{ .handled = true };
     if (action.as(Move)) |m| {
@@ -121,7 +148,7 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
             error.Clipboard => return out,
         };
         defer gpa.free(got);
-        try insertLine(f, gpa, got, .other);
+        try insertText(f, gpa, got, .other, multiline);
     } else if (action.as(Undo) != null) {
         out.changed = try f.undo(gpa);
         return out;
@@ -130,19 +157,28 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
         return out;
     } else if (action.as(Submit) != null) {
         out.submit = true;
+    } else if (action.as(Newline) != null) {
+        if (!multiline) return .{};
+        try insertText(f, gpa, "\n", .other, true);
     } else return .{};
     out.changed = f.version != before;
     return out;
 }
 
-/// Puts `s` over the selection on one line, ending any composition: line breaks are left
-/// out, as a browser's `<input>` does. `.insert` joins typing into one undo step.
-pub fn insertLine(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.Edit) error{OutOfMemory}!void {
+/// Puts `s` over the selection, ending any composition. On one line, line breaks are left
+/// out, as a browser's `<input>` does; in a text area they become `\n`. `.insert` joins
+/// typing into one undo step.
+pub fn insertText(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.Edit, multiline: bool) error{OutOfMemory}!void {
     f.composing.clearRetainingCapacity();
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(gpa);
-    const line = if (std.mem.indexOfAny(u8, s, "\r\n") == null) s else blk: {
-        for (s) |c| if (c != '\r' and c != '\n') try buf.append(gpa, c);
+    const line = if (std.mem.indexOfScalar(u8, s, '\r') == null and (multiline or std.mem.indexOfScalar(u8, s, '\n') == null)) s else blk: {
+        for (s, 0..) |c, i| {
+            if (c == '\r' and i + 1 < s.len and s[i + 1] == '\n') continue;
+            if (c == '\r' or c == '\n') {
+                if (multiline) try buf.append(gpa, '\n');
+            } else try buf.append(gpa, c);
+        }
         break :blk buf.items;
     };
     const r = f.selection();
@@ -173,22 +209,26 @@ test "editing actions: move, delete, select all, undo, and the clipboard" {
     defer board.held.deinit(gpa);
     const cb: Clipboard = .{ .ctx = &board, .get = Board.get, .set = Board.set };
 
-    _ = try apply(&f, gpa, .of(Move{ .by = .word, .forward = false, .select = true }), cb);
+    _ = try apply(&f, gpa, .of(Move{ .by = .word, .forward = false, .select = true }), cb, false);
     try testing.expectEqualStrings("world", f.selected());
-    try testing.expect((try apply(&f, gpa, .of(Cut{}), cb)).changed);
+    try testing.expect((try apply(&f, gpa, .of(Cut{}), cb, false)).changed);
     try testing.expectEqualStrings("hello ", f.text());
     try testing.expectEqualStrings("world", board.held.items);
-    _ = try apply(&f, gpa, .of(Move{ .by = .line, .forward = false }), cb);
+    _ = try apply(&f, gpa, .of(Move{ .by = .line, .forward = false }), cb, false);
     try board.held.appendSlice(gpa, "\n");
-    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb)).changed);
+    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb, false)).changed);
     try testing.expectEqualStrings("worldhello ", f.text());
-    try testing.expect((try apply(&f, gpa, .of(Undo{}), cb)).changed);
+    try testing.expect((try apply(&f, gpa, .of(Undo{}), cb, false)).changed);
     try testing.expectEqualStrings("hello ", f.text());
-    _ = try apply(&f, gpa, .of(SelectAll{}), cb);
-    try testing.expect((try apply(&f, gpa, .of(Delete{ .by = .char, .forward = true }), cb)).changed);
+    _ = try apply(&f, gpa, .of(SelectAll{}), cb, false);
+    try testing.expect((try apply(&f, gpa, .of(Delete{ .by = .char, .forward = true }), cb, false)).changed);
     try testing.expectEqualStrings("", f.text());
-    try testing.expect((try apply(&f, gpa, .of(Submit{}), cb)).submit);
-    try testing.expect(!(try apply(&f, gpa, .of(struct {}{}), cb)).handled);
+    try testing.expect((try apply(&f, gpa, .of(Submit{}), cb, false)).submit);
+    try testing.expect(!(try apply(&f, gpa, .of(struct {}{}), cb, false)).handled);
+    try testing.expect(!(try apply(&f, gpa, .of(Newline{}), cb, false)).handled);
+    try testing.expect((try apply(&f, gpa, .of(Newline{}), cb, true)).changed);
+    try insertText(&f, gpa, "a\r\nb\rc", .other, true);
+    try testing.expectEqualStrings("\na\nb\nc", f.text());
 }
 
 test "the default bindings parse" {

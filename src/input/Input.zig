@@ -232,6 +232,11 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             const hit = frame.hitTest(w.x, w.y);
             var we: element.WheelEvent = .{ .x = w.x, .y = w.y, .dx = d[0], .dy = d[1], .mods = w.mods };
             if (hit) |t| fx.redraw = bubble(frame, t, "on_wheel", &we) or fx.redraw;
+            // A text area scrolls its own lines first, then what holds it.
+            if (we.scroll) if (hit) |t| if (inputOf(frame, t)) |el| if (el.data.input.multiline and element.TextInput.scrollBy(el, d[1])) {
+                fx.redraw = true;
+                we.scroll = false;
+            };
             if (we.scroll) fx.redraw = (if (hit) |t|
                 self.scrollFrom(frame, t, d, .wheel, now_ms)
             else
@@ -253,7 +258,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 if (te.propagate) if (inputOf(frame, target)) |el| {
                     const f = el.data.input.field;
                     const v = f.version;
-                    try editing.insertLine(f, self.gpa, t.text, .insert);
+                    try editing.insertText(f, self.gpa, t.text, .insert, el.data.input.multiline);
                     self.edited(el, .{ .handled = true, .changed = f.version != v });
                     fx.redraw = true;
                 };
@@ -266,6 +271,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 if (te.propagate) if (inputOf(frame, target)) |el| {
                     try el.data.input.field.compose(self.gpa, t.text, codepointsToBytes(t.text, t.start));
                     self.caret_since = now_ms;
+                    self.states_version +%= 1;
                     fx.redraw = true;
                 };
             }
@@ -377,7 +383,8 @@ pub fn dispatch(self: *Input, frame: *const Frame, action: element.Action) bool 
     var i = self.focusTarget(frame) orelse return false;
     if (inputOf(frame, i)) |el| {
         // An edit that cannot allocate is dropped, as a frame that cannot is.
-        const out = editing.apply(el.data.input.field, self.gpa, action, self.clipboard) catch return true;
+        const out = (lineAction(el, self.gpa, action) catch return true) orelse
+            editing.apply(el.data.input.field, self.gpa, action, self.clipboard, el.data.input.multiline) catch return true;
         if (out.handled) {
             self.edited(el, out);
             return true;
@@ -540,9 +547,36 @@ fn inputOf(frame: *const Frame, i: u32) ?*const Element {
     return if (el.kind == .input and !el.disabled and !el.leaving) el else null;
 }
 
+/// The actions that go by laid-out lines: Up and Down, and in a text area Home, End and
+/// deleting to them. Null for the rest.
+fn lineAction(el: *const Element, gpa: std.mem.Allocator, action: element.Action) error{OutOfMemory}!?editing.Outcome {
+    const f = el.data.input.field;
+    const TI = element.TextInput;
+    if (action.as(editing.MoveVertically)) |m| {
+        const x = f.view.goal_x orelse TI.caretX(el, f.head);
+        const rows = if (m.page) TI.pageRows(el) else 1;
+        f.moveTo(TI.rowIndex(el, f.head, x, if (m.down) rows else -rows), m.select);
+        f.view.goal_x = x;
+        return .{ .handled = true };
+    }
+    if (!el.data.input.multiline) return null;
+    if (action.as(editing.Move)) |m| if (m.by == .line) {
+        f.moveTo(TI.rowEdge(el, f.head, m.forward), m.select);
+        return .{ .handled = true };
+    };
+    if (action.as(editing.Delete)) |d| if (d.by == .line) {
+        const v = f.version;
+        try f.deleteTo(gpa, TI.rowEdge(el, f.head, d.forward));
+        return .{ .handled = true, .changed = f.version != v };
+    };
+    return null;
+}
+
 /// After an edit or caret move in `el`: the caret shows steadily, and its handlers hear of it.
 fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
     self.caret_since = self.now_ms;
+    // An input sized by its content is laid out again.
+    if (out.changed) self.states_version +%= 1;
     const f = el.data.input.field;
     if (out.changed) if (el.eventsOf().on_change) |h| {
         var e: element.ChangeEvent = .{ .text = f.text() };
@@ -908,6 +942,10 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     i = target;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
+        if (el.kind == .input and el.data.input.multiline and n < buf.len) {
+            buf[n] = editing.area_context;
+            n += 1;
+        }
         if (el.kind == .input and n < buf.len) {
             buf[n] = editing.context;
             n += 1;

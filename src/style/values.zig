@@ -453,6 +453,11 @@ pub const Align = enum { auto, start, end, center, stretch, baseline };
 pub const Justify = enum { start, end, center, space_between, space_around, space_evenly, stretch };
 pub const TextAlign = enum { start, left, center, right, end };
 pub const TextOverflow = enum { clip, ellipsis };
+
+/// How an input sizes, as CSS `field-sizing`: `fixed` whatever it holds (a line 20
+/// characters wide, a text area two lines tall), or `content` to fit its text, within its
+/// min and max sizes.
+pub const FieldSizing = enum { fixed, content };
 pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
 pub const FontStyle = text.Fonts.Slant;
 pub const TextDecoration = packed struct(u8) {
