@@ -9,6 +9,7 @@ const text_mod = @import("text");
 const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
 const ui = @import("ui.zig");
+const Overlay = @import("Overlay.zig");
 
 const Element = @This();
 
@@ -44,6 +45,8 @@ pub const Handlers = struct {
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
     /// File path dropped onto this element or a descendant.
     on_drop_file: ?events.Handler(events.DropFileEvent) = null,
+    /// For an overlay: a press outside it and its anchor, or Escape.
+    on_dismiss: ?events.Handler(events.DismissEvent) = null,
     /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
     /// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
@@ -85,6 +88,8 @@ window_region: WindowRegion = .none,
 leave: ?*const style_mod.Style = null,
 /// How the element's children enter while others leave.
 presence: Presence = .sync,
+/// Puts the element in the window's top layer (see `Overlay`).
+overlay: ?*const Overlay = null,
 handlers: ?*const Handlers = null,
 /// What built it, while its view renders: string children become text elements there.
 build: ?*ui.Build = null,
@@ -276,6 +281,6 @@ pub const Iterator = struct {
 };
 
 test "Element stays compact with Computed and Handlers stored out of line" {
-    // 200 bytes, and its `build` for string children.
-    try std.testing.expect(@sizeOf(Element) <= 208);
+    // 208 bytes, and its `build` for string children.
+    try std.testing.expect(@sizeOf(Element) <= 216);
 }

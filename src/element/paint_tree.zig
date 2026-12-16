@@ -40,7 +40,21 @@ pub const Place = struct {
 pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas) Error!void {
     self.hits.clearRetainingCapacity();
     self.adopted.clearRetainingCapacity();
-    try paintElement(self, root, env, sc, atlas, .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] }, true);
+    self.overlays.clearRetainingCapacity();
+    self.overlay_hits.clearRetainingCapacity();
+    const top: Place = .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] };
+    try paintElement(self, root, env, sc, atlas, top, true);
+    // The top layer: overlays over everything, in tree order, those inside one after it.
+    var i: usize = 0;
+    while (i < self.overlays.items.len) : (i += 1) {
+        const o, const parent = self.overlays.items[i];
+        const index: u32 = @intCast(self.hits.items.len);
+        var at = top;
+        // Its parent's entry, which keys, focus and actions go on to (see `pointerParent`).
+        if (parent.hit < index and self.hits.items[parent.hit].el == parent) at.parent = parent.hit;
+        try paintElement(self, o, env, sc, atlas, at, true);
+        if (self.hits.items.len > index) try self.overlay_hits.append(self.gpa, index);
+    }
     for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
     try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, viewportBounds(self), .{}, env.scale);
     // Motion out of sight waits: time moves it all the same once it shows again.
@@ -131,7 +145,7 @@ pub fn collectLayers(
     const stacks = stacksItems(c);
     var it = el.iterator();
     while (it.next()) |child| {
-        if (child.computed.display == .none) continue;
+        if (child.computed.display == .none or child.overlay != null) continue;
         const context = isContext(child, stacks);
         const level = stackLevel(child, stacks, context);
         const child_cb = switch (child.computed.position) {
@@ -174,7 +188,7 @@ pub fn paintLayered(self: *Frame, l: Layered, env: *const Env, sc: *Scene, atlas
 /// unless an interactive box comes first.
 pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
     var i = hitTest(self, x, y) orelse return .none;
-    while (i != no_parent) : (i = self.hits.items[i].parent) {
+    while (i != no_parent) : (i = pointerParent(self, i)) {
         const el = self.hits.items[i].el;
         if (el.window_region != .none) return el.window_region;
         const h = el.eventsOf();
@@ -182,6 +196,14 @@ pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
         if (interactive) return .none;
     }
     return .none;
+}
+
+/// The box a pointer event at hit entry `i` bubbles to next. An overlay is where it stops:
+/// it sits apart from its parent on screen, so a press in a menu is not a press on its
+/// button. Keys, focus and actions go on to its parent.
+pub fn pointerParent(self: *const Frame, i: u32) u32 {
+    const h = self.hits.items[i];
+    return if (h.el.overlay != null) no_parent else h.parent;
 }
 
 /// The index of the topmost box under the point that takes pointer events.
@@ -248,7 +270,7 @@ pub fn subtreeBounds(el: *const Element, scale: f32) scene.Bounds {
     if (!clips_children) {
         var it = el.iterator();
         while (it.next()) |child| {
-            if (child.computed.display == .none) continue;
+            if (child.computed.display == .none or child.overlay != null) continue;
             var cb = subtreeBounds(child, scale);
             if (!child.computed.transform.isIdentity()) {
                 cb = localTransformOf(child).mapBounds(cb);
@@ -390,6 +412,10 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     const stacks = stacksItems(c);
     var it = el.iterator();
     while (it.next()) |child| {
+        if (child.overlay != null) {
+            if (child.computed.display != .none) try self.overlays.append(self.gpa, .{ child, el });
+            continue;
+        }
         if (stackLevel(child, stacks, isContext(child, stacks)) == 0) try paintElement(self, child, env, sc, atlas, here, false);
     }
     if (clip != null) sc.popClip();

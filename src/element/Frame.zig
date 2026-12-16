@@ -61,6 +61,7 @@ const dropSvgText = svg_outlines.dropSvgText;
 pub const paint = paint_tree.paint;
 pub const windowRegion = paint_tree.windowRegion;
 pub const hitTest = paint_tree.hitTest;
+pub const pointerParent = paint_tree.pointerParent;
 const roundedContains = paint_tree.roundedContains;
 
 const Frame = @This();
@@ -120,6 +121,10 @@ root_font_size: f32 = 16,
 viewport_size: [2]f32 = .{ 0, 0 },
 /// Hit entries painted out of tree order, whose parent entry is known once the frame is done.
 adopted: std.ArrayList(struct { u32, *const Element }) = .empty,
+/// The overlays the last paint reached, in tree order, painted in it after the rest; and
+/// their hit entries, for dismissing them.
+overlays: std.ArrayList(struct { *Element, *const Element }) = .empty,
+overlay_hits: std.ArrayList(u32) = .empty,
 last_root: ?*const Element = null,
 last_theme: ?*const style.Theme = null,
 last_theme_version: u64 = 0,
@@ -224,6 +229,8 @@ pub fn deinit(self: *Frame) void {
     self.scrolls.deinit(self.gpa);
     self.scrollers.deinit(self.gpa);
     self.adopted.deinit(self.gpa);
+    self.overlays.deinit(self.gpa);
+    self.overlay_hits.deinit(self.gpa);
     self.cached_styles.deinit(self.gpa);
     self.shared_styles.deinit(self.gpa);
     self.class_hashes.deinit(self.gpa);
@@ -368,7 +375,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     };
     const o = self.viewport.offset;
     const off: [2]f32 = .{ @round(o[0] * env.scale) / env.scale, @round(o[1] * env.scale) / env.scale };
-    self.place(root, .{ -off[0], -off[1] }, off, env.scale);
+    self.place(root, .{ -off[0], -off[1] }, off, .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] }, env.scale);
 
     self.last_root = root;
     self.last_theme = env.theme;
@@ -422,8 +429,8 @@ fn handlersOf(self: *const Frame, gid: u64) ?*const Element.Handlers {
 
 /// Makes bounds absolute. A scroll container moves its content by its offset, snapped to
 /// device pixels; `scrolled` is the sum of the containers' offsets so far, which a fixed box
-/// takes back.
-fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, scale: f32) void {
+/// takes back. An overlay goes against its anchor, `parent` being its parent's border box.
+fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, parent: scene.Bounds, scale: f32) void {
     if (el.computed.display == .none) {
         el.bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         return;
@@ -434,6 +441,18 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, scale: f3
         el.bounds.x += scrolled[0];
         el.bounds.y += scrolled[1];
     }
+    if (el.overlay) |o| {
+        const anchor: ?scene.Bounds = switch (o.anchor) {
+            .parent => parent,
+            .point => |p| .{ .x = p[0], .y = p[1], .w = 0, .h = 0 },
+            .window => null,
+        };
+        if (anchor) |a| {
+            const at = o.position(a, .{ r.w, r.h }, self.viewport_size);
+            el.bounds.x = at[0];
+            el.bounds.y = at[1];
+        }
+    }
     var off: [2]f32 = .{ 0, 0 };
     if (isScroller(el.computed)) {
         const o = self.scrollOf(el).offset;
@@ -442,7 +461,7 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, scale: f3
     const traps_fixed = !el.computed.transform.isIdentity() or el.computed.backdrop_blur > 0;
     const child_scrolled: [2]f32 = if (traps_fixed) off else .{ scrolled[0] + off[0], scrolled[1] + off[1] };
     var it = el.iterator();
-    while (it.next()) |c| self.place(c, .{ el.bounds.x - off[0], el.bounds.y - off[1] }, child_scrolled, scale);
+    while (it.next()) |c| self.place(c, .{ el.bounds.x - off[0], el.bounds.y - off[1] }, child_scrolled, el.bounds, scale);
 }
 
 const testing = std.testing;

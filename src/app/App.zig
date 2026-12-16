@@ -2773,3 +2773,126 @@ test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint fo
     try testing.expect(!st.focused);
     try testing.expectEqual(@as(?bool, false), h.window.pending.text_input);
 }
+
+test "an overlay sits beside its anchor above everything, outside its clip, and dismisses on a press outside or Escape" {
+    const Pop = struct {
+        open: bool = true,
+        sub_open: bool = true,
+        dismissed: u32 = 0,
+        sub_dismissed: u32 = 0,
+        reason: ?element.DismissEvent.Reason = null,
+        inside: u32 = 0,
+
+        const fill: style.Style = .{ .width = .pct(100), .height = .pct(100) };
+        const clip: style.Style = .{ .position = .absolute, .inset = .{ .left = .px(20), .top = .px(250) }, .width = .px(100), .height = .px(40), .overflow = .hidden };
+        const button: style.Style = .{ .width = .px(60), .height = .px(20) };
+        const menu: style.Style = .{ .width = .px(120), .height = .px(80) };
+        const sub: style.Style = .{ .width = .px(60), .height = .px(40) };
+        const cover: style.Style = .{ .position = .absolute, .z = 10, .inset = .{ .left = .px(0), .top = .px(150) }, .width = .px(400), .height = .px(90) };
+
+        fn toggle(self: *@This(), cx: *EventCx) void {
+            self.open = !self.open;
+            cx.notify();
+        }
+        fn dismiss(self: *@This(), cx: *EventCx, e: *element.DismissEvent) void {
+            self.dismissed += 1;
+            self.reason = e.reason;
+            self.open = false;
+            cx.notify();
+        }
+        fn dismissSub(self: *@This(), cx: *EventCx, e: *element.DismissEvent) void {
+            self.sub_dismissed += 1;
+            self.reason = e.reason;
+            self.sub_open = false;
+            cx.notify();
+        }
+        fn press(self: *@This(), _: *element.MouseEvent) void {
+            self.inside += 1;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = fill }).children(.{
+                ui.div(cx, .{ .style = clip }).child(ui.div(cx, .{ .style = button, .on_click = cx.on0(self, toggle) }).child(if (self.open)
+                    ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .gap = 4, .margin = 8 }, .style = menu, .on_dismiss = cx.on0(self, dismiss), .on_mouse_down = cx.on0(self, press) })
+                        .child(if (self.sub_open) ui.div(cx, .{ .key = .of("sub"), .overlay = .{ .side = .right }, .style = sub, .on_dismiss = cx.on0(self, dismissSub) }) else null)
+                else
+                    null)),
+                ui.div(cx, .{ .style = cover }),
+            });
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Pop, .{});
+    const s = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+
+    // No room below the button at y 250: above it, outside the clip box and over the cover.
+    const frame = &h.window.frame;
+    try testing.expectEqual(@as(usize, 2), frame.overlay_hits.items.len);
+    const menu_hit = frame.hits.items[frame.overlay_hits.items[0]];
+    try testing.expectEqual(@import("scene").Bounds{ .x = 20, .y = 166, .w = 120, .h = 80 }, menu_hit.el.bounds);
+    try testing.expectEqual(@as(?@import("scene").Bounds, null), menu_hit.clip);
+    try testing.expectEqual(@import("scene").Bounds{ .x = 140, .y = 166, .w = 60, .h = 40 }, frame.hits.items[frame.overlay_hits.items[1]].el.bounds);
+    try testing.expectEqual(menu_hit.el, frame.hits.items[frame.hitTest(50, 200).?].el);
+
+    // A press in the submenu is inside both, and the menu is the submenu's anchor: neither
+    // press closes anything. The submenu's press stays in it; the menu hears its own.
+    try h.click(150, 180);
+    try testing.expectEqual(@as(u32, 0), s.inside);
+    try h.click(50, 200);
+    try testing.expectEqual(@as(u32, 0), s.dismissed);
+    try testing.expectEqual(@as(u32, 0), s.sub_dismissed);
+    try testing.expectEqual(@as(u32, 1), s.inside);
+
+    // Escape goes to the topmost; a press outside closes the rest.
+    try h.press("escape");
+    try testing.expectEqual(@as(u32, 1), s.sub_dismissed);
+    try testing.expectEqual(@as(usize, 1), h.window.frame.overlay_hits.items.len);
+    try testing.expectEqual(element.DismissEvent.Reason.escape, s.reason.?);
+    try testing.expectEqual(@as(u32, 0), s.dismissed);
+    try h.click(300, 50);
+    try testing.expectEqual(@as(u32, 1), s.dismissed);
+    try testing.expectEqual(element.DismissEvent.Reason.outside_press, s.reason.?);
+    try testing.expectEqual(@as(usize, 0), h.window.frame.overlay_hits.items.len);
+
+    // A click in the menu stays in it: the button under it in the tree does not hear it.
+    try h.click(30, 255);
+    try testing.expect(s.open);
+    try h.click(50, 200);
+    try testing.expect(s.open);
+    try h.click(300, 50);
+    try testing.expect(!s.open);
+
+    // The anchor is not outside: its own click toggles the menu, once.
+    try h.click(30, 255);
+    try testing.expect(s.open);
+    try h.click(30, 255);
+    try testing.expect(!s.open);
+    try testing.expectEqual(@as(u32, 2), s.dismissed);
+}
+
+test "an overlay at a point flips at the window's edges; one on the window goes where its insets say" {
+    const Layers = struct {
+        const fill: style.Style = .{ .width = .pct(100), .height = .pct(100), .overflow = .hidden };
+        const menu: style.Style = .{ .width = .px(120), .height = .px(60) };
+        const toast: style.Style = .{ .inset = .{ .right = .px(16), .bottom = .px(16) }, .width = .px(100), .height = .px(30) };
+
+        pub fn render(_: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = fill }).children(.{
+                ui.div(cx, .{ .overlay = .{ .anchor = .{ .point = .{ 390, 290 } } }, .style = menu }),
+                ui.div(cx, .{ .overlay = .{ .anchor = .window }, .style = toast }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var h: Headless = .init(app, try app.view(Layers, .{}), .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const f = &h.window.frame;
+    try testing.expectEqual(@import("scene").Bounds{ .x = 270, .y = 230, .w = 120, .h = 60 }, f.hits.items[f.overlay_hits.items[0]].el.bounds);
+    try testing.expectEqual(@import("scene").Bounds{ .x = 284, .y = 254, .w = 100, .h = 30 }, f.hits.items[f.overlay_hits.items[1]].el.bounds);
+}

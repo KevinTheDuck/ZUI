@@ -20,6 +20,7 @@ const scene = @import("scene");
 const Element = @import("Element.zig");
 const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
+const Overlay = @import("Overlay.zig");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
 pub const Build = struct {
@@ -52,6 +53,9 @@ pub const Options = struct {
     leave: ?*const style.Style = null,
     /// How the children enter while others leave: `.out_in` waits for them.
     presence: Element.Presence = .sync,
+    /// Puts the element in the window's top layer, beside its parent by default:
+    /// `.overlay = .{ .gap = 4 }`. Copied.
+    overlay: ?Overlay = null,
     // Handlers, as `Element.Handlers` describes them.
     key_context: ?[]const u8 = null,
     on_click: ?events.Handler(events.MouseEvent) = null,
@@ -72,6 +76,7 @@ pub const Options = struct {
     on_text_input: ?events.Handler(events.TextInputEvent) = null,
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
     on_drop_file: ?events.Handler(events.DropFileEvent) = null,
+    on_dismiss: ?events.Handler(events.DismissEvent) = null,
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
     on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
     /// Copied into the frame arena.
@@ -106,7 +111,8 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         b.failed = true;
         return @constCast(none);
     };
-    const extra_count: usize = @as(usize, @intFromBool(base_class != null)) + @as(usize, @intFromBool(opts.cls != null));
+    const overlay_class: ?*const style.Style = if (opts.overlay != null) &Overlay.base else null;
+    const extra_count: usize = @as(usize, @intFromBool(overlay_class != null)) + @as(usize, @intFromBool(base_class != null)) + @as(usize, @intFromBool(opts.cls != null));
     const class: []const *const style.Style = if (extra_count == 0 and opts.class.len == 0)
         &.{}
     else if (extra_count == 0)
@@ -120,6 +126,10 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
             return @constCast(none);
         };
         var idx: usize = 0;
+        if (overlay_class) |o| {
+            buf[idx] = o;
+            idx += 1;
+        }
         if (base_class) |base| {
             buf[idx] = base;
             idx += 1;
@@ -141,6 +151,14 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
             b.failed = true;
             return @constCast(none);
         };
+        break :blk p;
+    } else null;
+    const overlay: ?*const Overlay = if (opts.overlay) |o| blk: {
+        const p = b.arena.create(Overlay) catch {
+            b.failed = true;
+            return @constCast(none);
+        };
+        p.* = o;
         break :blk p;
     } else null;
     const handlers: ?*const Element.Handlers = if (hasHandlers(opts)) blk: {
@@ -168,6 +186,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         .window_region = opts.window_region,
         .leave = opts.leave,
         .presence = opts.presence,
+        .overlay = overlay,
         .handlers = handlers,
         .build = b,
     };

@@ -140,6 +140,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .mouse_down => |b| {
             self.point(b.x, b.y);
+            if (dismissOutside(frame, frame.hitTest(b.x, b.y))) fx.redraw = true;
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
                 fx.redraw = true;
                 return fx;
@@ -182,7 +183,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 // press and the release were in.
                 if (self.pressed == b.button and b.button == .left) {
                     var i = hit;
-                    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+                    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
                             var click = mouseEvent(b);
                             _ = bubble(frame, i, "on_click", &click);
@@ -328,7 +329,8 @@ fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anyt
     var path: [256]u32 = undefined;
     var n: usize = 0;
     var i = target;
-    while (i != Frame.no_parent and n < path.len) : (i = frame.hits.items[i].parent) {
+    const pointer = @TypeOf(e) == *element.MouseEvent;
+    while (i != Frame.no_parent and n < path.len) : (i = if (pointer) frame.pointerParent(i) else frame.hits.items[i].parent) {
         path[n] = i;
         n += 1;
     }
@@ -367,7 +369,7 @@ fn bubbleFocused(frame: *const Frame, start: u32, comptime field: []const u8, e:
 fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytype) bool {
     var ran = false;
     var i = start;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const h = frame.hits.items[i];
         if (h.el.disabled) continue;
         if (@field(h.el.eventsOf(), field)) |handler| {
@@ -387,7 +389,7 @@ fn rehover(self: *Input, frame: *const Frame) Error!bool {
     self.scratch.clearRetainingCapacity();
     if (self.pointer) |p| if (frame.hitTest(p[0], p[1])) |hit| {
         var i = hit;
-        while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
             try self.scratch.append(self.gpa, frame.hits.items[i].el.gid);
         }
     };
@@ -490,7 +492,7 @@ fn focusTarget(self: *const Input, frame: *const Frame) ?u32 {
 /// The window button the clicked box is or is in.
 fn windowButton(frame: *const Frame, start: u32) ?WindowAction {
     var i = start;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const el = frame.hits.items[i].el;
         if (el.disabled) continue;
         switch (el.window_region) {
@@ -508,7 +510,7 @@ fn windowButton(frame: *const Frame, start: u32) ?WindowAction {
 /// by `d`, as a wheel or key scroll goes to the nearest box that can take it.
 fn scrollFrom(self: *const Input, frame: *Frame, start: u32, d: [2]f32, kind: element.Scroll.Kind, now_ms: i64) bool {
     var i = start;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const el = frame.hits.items[i].el;
         if (!Frame.isScroller(el.computed)) continue;
         const dx = if (userScrolls(el.computed.overflow_x)) d[0] else 0;
@@ -732,7 +734,7 @@ fn pageOf(frame: *Frame, start: u32) f32 {
 }
 
 fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
-    const target = self.focusTarget(frame) orelse return false;
+    const target = self.focusTarget(frame) orelse return dismissTop(frame, k);
     var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
     var ran = capture(frame, target, "on_key_down_capture", &ke);
     if (!ke.propagate) return true;
@@ -758,7 +760,50 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     }
     std.mem.reverse([]const u8, buf[0..n]);
     if (self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms)) return true;
+    if (dismissTop(frame, k)) return true;
     return self.scrollKey(frame, k, now_ms) or ran;
+}
+
+/// Dismisses each overlay the press at `hit` is outside of, its anchor counting as inside:
+/// pressing a menu's button closes it through the button's own handler, not twice.
+fn dismissOutside(frame: *const Frame, hit: ?u32) bool {
+    var ran = false;
+    for (frame.overlay_hits.items) |o| {
+        const el = frame.hits.items[o].el;
+        if (el.disabled or el.leaving) continue;
+        const h = el.eventsOf().on_dismiss orelse continue;
+        if (hit) |t| {
+            if (within(frame, t, o)) continue;
+            const anchor = frame.hits.items[o].parent;
+            if (el.overlay.?.anchor == .parent and anchor != Frame.no_parent and within(frame, t, anchor)) continue;
+        }
+        var e: element.DismissEvent = .{ .reason = .outside_press };
+        h.call(&e);
+        ran = true;
+    }
+    return ran;
+}
+
+/// Escape that nothing handled dismisses the topmost overlay that can be.
+fn dismissTop(frame: *const Frame, k: ev.Key) bool {
+    if (k.code != .escape or @as(u8, @bitCast(k.mods)) != 0) return false;
+    var i = frame.overlay_hits.items.len;
+    while (i > 0) {
+        i -= 1;
+        const el = frame.hits.items[frame.overlay_hits.items[i]].el;
+        if (el.disabled or el.leaving) continue;
+        const h = el.eventsOf().on_dismiss orelse continue;
+        var e: element.DismissEvent = .{ .reason = .escape };
+        h.call(&e);
+        return true;
+    }
+    return false;
+}
+
+fn within(frame: *const Frame, start: u32, target: u32) bool {
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) if (i == target) return true;
+    return false;
 }
 
 fn keystroke(self: *Input, frame: *Frame, path: []const []const u8, ks: Keystroke, now_ms: i64) bool {

@@ -78,6 +78,14 @@ pub const ScrollEvent = struct {
     offset: [2]f32,
 };
 
+/// What closes an overlay: a press outside it and its anchor, or Escape that nothing inside
+/// handled, for the topmost one.
+pub const DismissEvent = struct {
+    reason: Reason,
+
+    pub const Reason = enum { outside_press, escape };
+};
+
 /// A transition or animation on the element ended, as `transitionend` and `animationend`.
 pub const MotionEvent = struct {
     /// For an animation, which of the element's animations, in `animation` order.
