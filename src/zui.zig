@@ -2,7 +2,7 @@
 //!
 //! Three contexts, by where code runs:
 //! - `*RenderCx` in `render`: build elements (`ui.div(cx, ...)`), read signals (`.get(cx)`),
-//!   bind handlers (`cx.on(self, f, args)`), mount child views (`cx.mount`).
+//!   bind handlers (`.on(cx, self, f, args)`), mount child views (`cx.mount`).
 //! - `*EventCx` in handlers bound with `cx.on`: change signals (`.set(cx, v)`), move focus,
 //!   `notify` the view.
 //! - `*App` anywhere else (timers, threads that call `zui.app.wake`, setup): signals take it too.
@@ -102,14 +102,14 @@ const Todos = struct {
                 .key = .of(i),
                 .class = ui.classes(cx, .{ &row, .{ done >> @intCast(i) & 1 == 1, &finished } }),
                 .leave = &leaving,
-                .on_click = cx.on(self, finish, .{i}),
+                .on_click = .on(cx, self, finish, .{i}),
             }).child(ui.fmt(cx, "item {d}", .{i})));
         }
         return ui.div(cx, .{}).children(.{
             ui.fmt(cx, "{d} done", .{@popCount(done)}),
             list,
-            ui.div(cx, .{ .class = &.{&button}, .on_click = cx.on(self, add, .{}) }).child("add"),
-            ui.div(cx, .{ .class = &.{&button}, .on_click = cx.on(self, drop, .{}) }).child("drop"),
+            ui.div(cx, .{ .class = &.{&button}, .on_click = .on(cx, self, add, .{}) }).child("add"),
+            ui.div(cx, .{ .class = &.{&button}, .on_click = .on(cx, self, drop, .{}) }).child("drop"),
         });
     }
 

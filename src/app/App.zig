@@ -599,36 +599,47 @@ pub const EventCx = struct {
     }
 };
 
-/// What a handler bound with `cx.on` takes: `(self, *EventCx, args...)` for a click,
-/// `(self, [*EventCx,] *Event, args...)` for an event, `(self, [*EventCx,] *const Action, args...)`
-/// for an action.
-fn OnSpec(comptime f: anytype, comptime Args: type) type {
-    const pt = @typeInfo(@TypeOf(f)).@"fn".param_types;
+/// How `f` takes what a handler gives it: `(ptr, [*EventCx,] [event,] args...)`, the event
+/// as `P` (`*MouseEvent`, `*const Save`).
+fn Binding(comptime f: anytype, comptime P: type, comptime Args: type) type {
+    const F = @TypeOf(f);
+    const pt = @typeInfo(F).@"fn".param_types;
     const args_len = @typeInfo(Args).@"struct".field_names.len;
-    if (pt.len < 2 + args_len) @compileError("cx.on handler has too few parameters: " ++ @typeName(@TypeOf(f)));
-    const has_cx = pt[1].? == *EventCx;
-    if (has_cx and pt.len == 2 + args_len) return struct {
-        const with_cx = true;
-        const action = false;
-        const E = element.MouseEvent;
-        const no_event = true;
-        const Out = element.Handler(E);
-    };
-    const ev_idx: usize = if (has_cx) 2 else 1;
-    if (pt.len != ev_idx + 1 + args_len) @compileError("cx.on handler signature mismatch: " ++ @typeName(@TypeOf(f)));
-    const P = pt[ev_idx].?;
-    const pi = switch (@typeInfo(P)) {
-        .pointer => |p| if (p.size == .one) p else @compileError("cx.on expected an event or action pointer, got " ++ @typeName(P)),
-        else => @compileError("cx.on expected an event or action pointer, got " ++ @typeName(P)),
-    };
+    const with_cx = pt.len > 1 and pt[1] == *EventCx;
+    const at: usize = if (with_cx) 2 else 1;
+    if (pt.len < at + args_len or pt.len > at + args_len + 1)
+        @compileError("handler " ++ @typeName(F) ++ " does not take (ptr, [*EventCx,] [event,] args...) for these args");
+    const with_event = pt.len == at + args_len + 1;
+    if (with_event and pt[at] != P)
+        @compileError("handler " ++ @typeName(F) ++ " takes " ++ @typeName(pt[at].?) ++ " where it is given " ++ @typeName(P));
     return struct {
-        const with_cx = has_cx;
-        /// Actions come as `*const T`; events as `*E`, which handlers may stop.
-        const action = pi.attrs.@"const";
-        const E = pi.child;
-        const no_event = false;
-        const Out = if (action) element.ActionHandler else element.Handler(E);
+        fn Bound(comptime Ptr: type) type {
+            return struct {
+                ptr: Ptr,
+                app: *App,
+                view: core.Id,
+                args: Args,
+
+                fn call(self: *const @This(), e: P) void {
+                    if (with_cx) {
+                        var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
+                        if (with_event) @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args) else @call(.auto, f, .{ self.ptr, &evcx } ++ self.args);
+                    } else if (with_event) @call(.auto, f, .{ self.ptr, e } ++ self.args) else @call(.auto, f, .{self.ptr} ++ self.args);
+                }
+            };
+        }
     };
+}
+
+/// The action type a handler takes: its `*const T` parameter.
+fn ActionOf(comptime f: anytype) type {
+    const pt = @typeInfo(@TypeOf(f)).@"fn".param_types;
+    const at: usize = if (pt.len > 1 and pt[1] == *EventCx) 2 else 1;
+    if (pt.len > at) switch (@typeInfo(pt[at].?)) {
+        .pointer => |p| if (p.size == .one and p.attrs.@"const") return p.child,
+        else => {},
+    };
+    @compileError("action handler " ++ @typeName(@TypeOf(f)) ++ " takes no `*const Action` after (ptr, [*EventCx])");
 }
 
 /// What `render` gets: the app, its graph (so signals read here are recorded) and the view's
@@ -639,49 +650,40 @@ pub const RenderCx = struct {
     build: *ui.Build,
     view: core.Id,
 
-    /// Zero-argument shorthand for `cx.on(ptr, f, .{})`.
-    pub fn on0(cx: *RenderCx, ptr: anytype, comptime f: anytype) OnSpec(f, @TypeOf(.{})).Out {
-        return cx.on(ptr, f, .{});
+    /// What `Handler(E).on` calls: a handler for event `E` that calls `f` on `ptr` with
+    /// `args`, copied into the view's arena.
+    pub fn bindHandler(cx: *RenderCx, comptime E: type, ptr: anytype, comptime f: anytype, args: anytype) element.Handler(E) {
+        const Bound = Binding(f, *E, @TypeOf(args)).Bound(@TypeOf(ptr));
+        const S = struct {
+            fn call(ctx: *anyopaque, e: *E) void {
+                Bound.call(@ptrCast(@alignCast(ctx)), e);
+            }
+            fn ignore(_: *anyopaque, _: *E) void {}
+        };
+        const b = cx.build.arena.create(Bound) catch {
+            cx.build.failed = true;
+            return .{ .ctx = undefined, .f = S.ignore };
+        };
+        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
+        return .{ .ctx = b, .f = S.call };
     }
 
-    /// A handler that calls `f` on `ptr` with `args` (copied into the view's arena), and an
-    /// `*EventCx` when `f` takes one: `.on_click = cx.on(self, Rail.select, .{i})`. Works for
-    /// every event (`*MouseEvent`, `*WheelEvent`, `*FocusEvent`...) and for actions
-    /// (`*const Save`). `ptr` must outlive the view, as the view's own `self` does.
-    pub fn on(cx: *RenderCx, ptr: anytype, comptime f: anytype, args: anytype) OnSpec(f, @TypeOf(args)).Out {
-        const Spec = OnSpec(f, @TypeOf(args));
-        const Bound = struct {
-            ptr: @TypeOf(ptr),
-            app: *App,
-            view: core.Id,
-            args: @TypeOf(args),
-
-            fn callWith(self: *const @This(), e: anytype) void {
-                if (Spec.with_cx) {
-                    var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
-                    if (Spec.no_event) @call(.auto, f, .{ self.ptr, &evcx } ++ self.args) else @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args);
-                } else @call(.auto, f, .{ self.ptr, e } ++ self.args);
+    /// What `ActionHandler.on` calls: a handler for the action type `f` takes.
+    pub fn bindAction(cx: *RenderCx, ptr: anytype, comptime f: anytype, args: anytype) element.ActionHandler {
+        const T = ActionOf(f);
+        const Bound = Binding(f, *const T, @TypeOf(args)).Bound(@TypeOf(ptr));
+        const S = struct {
+            fn call(ctx: *anyopaque, data: *const anyopaque) void {
+                Bound.call(@ptrCast(@alignCast(ctx)), @ptrCast(@alignCast(data)));
             }
-
-            fn callEvent(ctx: *anyopaque, e: *Spec.E) void {
-                callWith(@ptrCast(@alignCast(ctx)), e);
-            }
-
-            fn callAction(ctx: *anyopaque, data: *const anyopaque) void {
-                const payload: *const Spec.E = @ptrCast(@alignCast(data));
-                callWith(@ptrCast(@alignCast(ctx)), payload);
-            }
-
-            fn ignoreEvent(_: *anyopaque, _: *Spec.E) void {}
-            fn ignoreAction(_: *anyopaque, _: *const anyopaque) void {}
+            fn ignore(_: *anyopaque, _: *const anyopaque) void {}
         };
-
-        const bound = cx.build.arena.create(Bound) catch {
+        const b = cx.build.arena.create(Bound) catch {
             cx.build.failed = true;
-            return if (Spec.action) .{ .id = .of(Spec.E), .ctx = undefined, .f = Bound.ignoreAction } else .{ .ctx = undefined, .f = Bound.ignoreEvent };
+            return .{ .id = .of(T), .ctx = undefined, .f = S.ignore };
         };
-        bound.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
-        return if (Spec.action) .{ .id = .of(Spec.E), .ctx = bound, .f = Bound.callAction } else .{ .ctx = bound, .f = Bound.callEvent };
+        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
+        return .{ .id = .of(T), .ctx = b, .f = S.call };
     }
 
     /// Keyed child view mounting scoped to this parent view's renders: creates `T` on first
@@ -1622,20 +1624,20 @@ const Listener = struct {
             ui.div(cx, .{
                 .class = &.{&box},
                 .focus = .of("outer"),
-                .on_mouse_enter = cx.on(self, enter, .{"outer"}),
-                .on_mouse_leave = cx.on(self, leave, .{"outer"}),
-                .on_click = cx.on(self, click, .{}),
-                .on_context_menu = cx.on(self, menu, .{}),
-                .on_focus = cx.on(self, focus, .{"outer"}),
-                .on_blur = cx.on(self, blur, .{"outer"}),
+                .on_mouse_enter = .on(cx, self, enter, .{"outer"}),
+                .on_mouse_leave = .on(cx, self, leave, .{"outer"}),
+                .on_click = .on(cx, self, click, .{}),
+                .on_context_menu = .on(cx, self, menu, .{}),
+                .on_focus = .on(cx, self, focus, .{"outer"}),
+                .on_blur = .on(cx, self, blur, .{"outer"}),
             }).child(ui.div(cx, .{
                 .class = &.{&inner},
                 .focus = .of("inner"),
-                .on_mouse_enter = cx.on(self, enter, .{"inner"}),
-                .on_mouse_leave = cx.on(self, leave, .{"inner"}),
-                .on_focus = cx.on(self, focus, .{"inner"}),
+                .on_mouse_enter = .on(cx, self, enter, .{"inner"}),
+                .on_mouse_leave = .on(cx, self, leave, .{"inner"}),
+                .on_focus = .on(cx, self, focus, .{"inner"}),
             })),
-            ui.div(cx, .{ .class = &.{&list}, .scroll = &self.scroll, .on_wheel = cx.on(self, wheel, .{}) }).child(ui.div(cx, .{ .class = &.{&tall} })),
+            ui.div(cx, .{ .class = &.{&list}, .scroll = &self.scroll, .on_wheel = .on(cx, self, wheel, .{}) }).child(ui.div(cx, .{ .class = &.{&tall} })),
         });
     }
 };
@@ -1722,9 +1724,9 @@ const Ends = struct {
 
     pub fn render(self: *Ends, cx: *RenderCx) *Element {
         return ui.div(cx, .{}).children(.{
-            ui.div(cx, .{ .class = &.{&panel}, .style = if (self.open.get(cx)) .{ .opacity = 1 } else null, .on_transition_end = cx.on(self, transitioned, .{}) }),
-            ui.div(cx, .{ .class = &.{&badge}, .on_animation_end = cx.on(self, animated, .{}) }),
-            ui.div(cx, .{ .class = &.{&list}, .scroll = &self.scroll, .on_scroll = cx.on(self, scrolled, .{}) }).child(ui.div(cx, .{ .class = &.{&tall} })),
+            ui.div(cx, .{ .class = &.{&panel}, .style = if (self.open.get(cx)) .{ .opacity = 1 } else null, .on_transition_end = .on(cx, self, transitioned, .{}) }),
+            ui.div(cx, .{ .class = &.{&badge}, .on_animation_end = .on(cx, self, animated, .{}) }),
+            ui.div(cx, .{ .class = &.{&list}, .scroll = &self.scroll, .on_scroll = .on(cx, self, scrolled, .{}) }).child(ui.div(cx, .{ .class = &.{&tall} })),
         });
     }
 };
@@ -1777,8 +1779,8 @@ const Hidden = struct {
 
     pub fn render(self: *Hidden, cx: *RenderCx) *Element {
         return ui.div(cx, .{}).children(.{
-            ui.div(cx, .{ .class = &.{&box}, .on_click = cx.on(self, click, .{}) }).child(ui.div(cx, .{ .class = &.{&again}, .on_click = cx.on(self, click, .{}) })),
-            ui.div(cx, .{ .class = &.{&corner}, .on_click = cx.on(self, click, .{}) }),
+            ui.div(cx, .{ .class = &.{&box}, .on_click = .on(cx, self, click, .{}) }).child(ui.div(cx, .{ .class = &.{&again}, .on_click = .on(cx, self, click, .{}) })),
+            ui.div(cx, .{ .class = &.{&corner}, .on_click = .on(cx, self, click, .{}) }),
         });
     }
 };
@@ -2326,13 +2328,13 @@ test "EventCx and cx.on bind clicks, bound args, and actions with notify and foc
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
             return ui.div(cx, .{
                 .key_context = "Widget",
-                .on_key_down = cx.on0(self, onKey),
-                .actions = &.{cx.on0(self, onPing)},
+                .on_key_down = .on0(cx, self, onKey),
+                .actions = &.{.on0(cx, self, onPing)},
             })
                 .child(ui.div(cx, .{
                     .focus = .of("btn"),
                     .style = .{ .width = .px(50 + @as(f32, @floatFromInt(self.count))), .height = .px(20) },
-                    .on_click = cx.on(self, onClick, .{@as(u32, 3)}),
+                    .on_click = .on(cx, self, onClick, .{@as(u32, 3)}),
                 }))
                 .child(ui.div(cx, .{ .focus = .of("other"), .style = .{ .width = .px(20), .height = .px(20) } }));
         }
@@ -2566,7 +2568,7 @@ test "EventCx exposes window, IME, theme reveal, and clipboard helpers without s
         }
 
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
-            return ui.div(cx, .{ .focus = .of("box"), .style = .{ .width = .px(80), .height = .px(40) }, .on_click = cx.on(self, trigger, .{}) });
+            return ui.div(cx, .{ .focus = .of("box"), .style = .{ .width = .px(80), .height = .px(40) }, .on_click = .on(cx, self, trigger, .{}) });
         }
     };
 
@@ -2724,12 +2726,12 @@ test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint fo
             return ui.div(cx, .{
                 .focus = .of("field"),
                 .style = .{ .width = .px(120), .height = .px(40) },
-                .on_focus = cx.on0(self, onFocus),
-                .on_blur = cx.on0(self, onBlur),
-                .on_key_up = cx.on0(self, onKeyUp),
-                .on_text_input = cx.on0(self, onTextInput),
-                .on_text_editing = cx.on0(self, onTextEditing),
-                .on_drop_file = cx.on0(self, onDropFile),
+                .on_focus = .on0(cx, self, onFocus),
+                .on_blur = .on0(cx, self, onBlur),
+                .on_key_up = .on0(cx, self, onKeyUp),
+                .on_text_input = .on0(cx, self, onTextInput),
+                .on_text_editing = .on0(cx, self, onTextEditing),
+                .on_drop_file = .on0(cx, self, onDropFile),
             });
         }
     };
@@ -2811,9 +2813,9 @@ test "an overlay sits beside its anchor above everything, outside its clip, and 
         }
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
             return ui.div(cx, .{ .style = fill }).children(.{
-                ui.div(cx, .{ .style = clip }).child(ui.div(cx, .{ .style = button, .on_click = cx.on0(self, toggle) }).child(if (self.open)
-                    ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .gap = 4, .margin = 8 }, .style = menu, .on_dismiss = cx.on0(self, dismiss), .on_mouse_down = cx.on0(self, press) })
-                        .child(if (self.sub_open) ui.div(cx, .{ .key = .of("sub"), .overlay = .{ .side = .right }, .style = sub, .on_dismiss = cx.on0(self, dismissSub) }) else null)
+                ui.div(cx, .{ .style = clip }).child(ui.div(cx, .{ .style = button, .on_click = .on0(cx, self, toggle) }).child(if (self.open)
+                    ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .gap = 4, .margin = 8 }, .style = menu, .on_dismiss = .on0(cx, self, dismiss), .on_mouse_down = .on0(cx, self, press) })
+                        .child(if (self.sub_open) ui.div(cx, .{ .key = .of("sub"), .overlay = .{ .side = .right }, .style = sub, .on_dismiss = .on0(cx, self, dismissSub) }) else null)
                 else
                     null)),
                 ui.div(cx, .{ .style = cover }),
@@ -2895,4 +2897,46 @@ test "an overlay at a point flips at the window's edges; one on the window goes 
     const f = &h.window.frame;
     try testing.expectEqual(@import("scene").Bounds{ .x = 270, .y = 230, .w = 120, .h = 60 }, f.hits.items[f.overlay_hits.items[0]].el.bounds);
     try testing.expectEqual(@import("scene").Bounds{ .x = 284, .y = 254, .w = 100, .h = 30 }, f.hits.items[f.overlay_hits.items[1]].el.bounds);
+}
+
+test "a handler with no event parameter binds to any event field" {
+    const Box = struct {
+        closed: u32 = 0,
+        focused: u32 = 0,
+        picked: u32 = 0,
+
+        const fill: style.Style = .{ .width = .pct(100), .height = .pct(100) };
+        const small: style.Style = .{ .width = .px(40), .height = .px(40) };
+        const corner: style.Style = .{ .inset = .{ .right = .px(0), .bottom = .px(0) }, .width = .px(40), .height = .px(40) };
+
+        fn close(self: *@This(), cx: *EventCx) void {
+            self.closed += 1;
+            cx.notify();
+        }
+        fn focus(self: *@This()) void {
+            self.focused += 1;
+        }
+        fn pick(self: *@This(), _: *EventCx, n: u32) void {
+            self.picked = n;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = fill }).children(.{
+                ui.div(cx, .{ .style = small, .focus = .of("f"), .on_focus = .on0(cx, self, focus), .on_click = .on(cx, self, pick, .{@as(u32, 7)}) }),
+                ui.div(cx, .{ .overlay = .{ .anchor = .window }, .style = corner, .on_dismiss = .on0(cx, self, close) }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Box, .{});
+    const b = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    try h.click(20, 20);
+    try testing.expectEqual(@as(u32, 1), b.focused);
+    try testing.expectEqual(@as(u32, 7), b.picked);
+    try testing.expectEqual(@as(u32, 1), b.closed);
+    try h.press("escape");
+    try testing.expectEqual(@as(u32, 2), b.closed);
 }

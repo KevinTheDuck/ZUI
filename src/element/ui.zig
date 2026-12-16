@@ -7,7 +7,7 @@
 //! - `.class` and `.leave` styles are not: make them `const`s at file scope, or fields of
 //!   something that outlives the view. Debug builds stop with a message when one is on
 //!   `render`'s stack.
-//! - Handlers' arguments are copied; the pointer they are bound to (`cx.on(self, ...)`) must
+//! - Handlers' arguments are copied; the pointer they are bound to (`.on(cx, self, ...)`) must
 //!   outlive the view, as a view's own `self` does.
 //! - Icons, SVG documents and `.scroll` positions are not copied: keep them in consts or in
 //!   the view.

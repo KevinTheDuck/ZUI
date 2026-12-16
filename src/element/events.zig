@@ -20,6 +20,19 @@ pub fn Handler(comptime E: type) type {
             }.call };
         }
 
+        /// A view's method bound for this event: `.on_click = .on(cx, self, View.save, .{})`.
+        /// `f` takes `ptr`, then `*EventCx` if it wants one, then the event if it wants it,
+        /// then `args`'s fields, which are copied. `ptr` must outlive the view, as its own
+        /// `self` does.
+        pub fn on(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) @This() {
+            return cx.bindHandler(E, ptr, f, args);
+        }
+
+        /// `on` with no `args`: `.on_dismiss = .on0(cx, self, View.close)`.
+        pub fn on0(cx: anytype, ptr: anytype, comptime f: anytype) @This() {
+            return cx.bindHandler(E, ptr, f, .{});
+        }
+
         pub fn call(self: @This(), e: *E) void {
             self.f(self.ctx, e);
         }
@@ -181,6 +194,16 @@ pub const ActionHandler = struct {
                 f(@as(P, @ptrCast(@alignCast(ctx))), @ptrCast(@alignCast(data)));
             }
         }.call };
+    }
+
+    /// A view's method bound for the action type it takes (`*const Save`), as `Handler.on`
+    /// binds: `.actions = &.{.on0(cx, self, View.save)}`.
+    pub fn on(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) ActionHandler {
+        return cx.bindAction(ptr, f, args);
+    }
+
+    pub fn on0(cx: anytype, ptr: anytype, comptime f: anytype) ActionHandler {
+        return cx.bindAction(ptr, f, .{});
     }
 
     pub fn call(self: ActionHandler, a: Action) void {
