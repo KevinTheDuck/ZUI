@@ -94,6 +94,8 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
     defer device.destroy();
     app.fonts.openSystemSoon();
+    app.clipboard = platformClipboard(&p);
+    defer app.clipboard = null;
     var hosts: std.ArrayList(*Host) = .empty;
     defer {
         for (hosts.items) |h| h.close();
@@ -136,8 +138,35 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             } else continue;
             if (!try hosts.items[at].handle(&p, e)) hosts.orderedRemove(at).close();
         }
-        for (hosts.items) |h| try h.frame(&p);
+        var hi: usize = 0;
+        while (hi < hosts.items.len) {
+            if (!try hosts.items[hi].frame(&p)) {
+                hosts.orderedRemove(hi).close();
+            } else {
+                hi += 1;
+            }
+        }
     }
+}
+
+fn platformClipboard(p: *platform.Platform) App.Clipboard {
+    const Wrap = struct {
+        fn get(ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            const plat: *platform.Platform = @ptrCast(@alignCast(ctx));
+            return plat.clipboardText(gpa) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Clipboard,
+            };
+        }
+        fn set(ctx: *anyopaque, gpa: std.mem.Allocator, text_val: []const u8) error{ Clipboard, OutOfMemory }!void {
+            const plat: *platform.Platform = @ptrCast(@alignCast(ctx));
+            return plat.setClipboardText(gpa, text_val) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Clipboard,
+            };
+        }
+    };
+    return .{ .ctx = p, .get = Wrap.get, .set = Wrap.set };
 }
 
 /// A window the loop runs: the system's window, its renderer on the shared device and the
@@ -221,28 +250,63 @@ const Host = struct {
         if (fx.window) |action| switch (action) {
             .minimize => h.pw.minimize(),
             .toggle_maximize => h.pw.toggleMaximize(),
-            .close => return !allowClose(h.app, w, h.opts),
+            .close => if (allowClose(h.app, w, h.opts)) return false,
         };
+        return h.applyPending();
+    }
+
+    fn applyPending(h: *Host) bool {
+        const w = &h.window;
+        if (w.pending.title) |t| {
+            h.pw.setTitle(t);
+            h.app.gpa.free(t);
+            w.pending.title = null;
+        }
+        if (w.pending.text_input) |on| {
+            if (on) h.pw.startTextInput() else h.pw.stopTextInput();
+            w.pending.text_input = null;
+        }
+        if (w.pending.text_input_area) |area| {
+            h.pw.setTextInputArea(area.x, area.y, area.w, area.h, area.cursor);
+            w.pending.text_input_area = null;
+        }
+        if (w.pending.window_action) |action| {
+            w.pending.window_action = null;
+            switch (action) {
+                .minimize => h.pw.minimize(),
+                .toggle_maximize => h.pw.toggleMaximize(),
+                .close => return !allowClose(h.app, w, h.opts),
+            }
+        }
         return true;
     }
 
     /// Runs the window's timers and draws a frame if it needs one and its pacing allows.
-    fn frame(h: *Host, p: *platform.Platform) !void {
+    /// Returns `false` when a pending close action requested shutting down this window.
+    fn frame(h: *Host, p: *platform.Platform) !bool {
         const w = &h.window;
         w.tick(p.now()) catch |err| try h.failures.note("a timer", err);
-        if (!w.needsFrame()) return;
+        if (!h.applyPending()) return false;
+        if (!w.needsFrame()) return true;
         const hz = h.pw.refreshHz();
-        if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return;
+        if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return true;
         platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
-        if (w.wantsFreeze()) h.renderer.freeze(&w.scene, h.pw.sizePx(), h.opts.background) catch |err| return h.failures.note("a freeze", err);
-        const fx = w.draw(h.renderer.atlas()) catch |err| return h.failures.note("a frame", err);
+        if (w.wantsFreeze()) h.renderer.freeze(&w.scene, h.pw.sizePx(), h.opts.background) catch |err| {
+            try h.failures.note("a freeze", err);
+            return true;
+        };
+        const fx = w.draw(h.renderer.atlas()) catch |err| {
+            try h.failures.note("a frame", err);
+            return true;
+        };
         const start = platform.Platform.ticksNs();
         {
             const z = trace.zone(@src(), "render");
             defer z.end();
             h.renderer.draw(&w.scene, h.opts.background) catch |err| {
                 w.dirty = true;
-                return h.failures.note("rendering", err);
+                try h.failures.note("rendering", err);
+                return true;
             };
         }
         h.failures.n = 0;
@@ -250,6 +314,7 @@ const Host = struct {
         h.pacer.last_ns = platform.Platform.ticksNs();
         trace.frame();
         p.setCursor(fx.cursor);
+        return true;
     }
 };
 

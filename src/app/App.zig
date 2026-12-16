@@ -61,6 +61,13 @@ opening: std.ArrayList(Opening) = .empty,
 views_version: u64 = 0,
 globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
 watchers: core.SlotMap(Owned) = .empty,
+clipboard: ?Clipboard = null,
+
+pub const Clipboard = struct {
+    ctx: *anyopaque,
+    get: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8,
+    set: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void,
+};
 
 /// Something the app made and frees: a store or a watcher.
 const Owned = struct {
@@ -250,6 +257,16 @@ pub fn openWindow(app: *App, root: anytype, opts: WindowOptions) error{OutOfMemo
     errdefer app.gpa.free(title);
     try app.opening.append(app.gpa, .{ .root = root.id, .opts = opts, .title = title });
     app.wantFrame();
+}
+
+pub fn clipboardText(app: *const App, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+    const cb = app.clipboard orelse return error.Clipboard;
+    return cb.get(cb.ctx, gpa);
+}
+
+pub fn setClipboardText(app: *const App, text_val: []const u8) error{ Clipboard, OutOfMemory }!void {
+    const cb = app.clipboard orelse return error.Clipboard;
+    return cb.set(cb.ctx, app.gpa, text_val);
 }
 
 pub fn nextWindowId(app: *App) u64 {
@@ -484,7 +501,8 @@ pub const EventCx = struct {
         self.focus(.none);
     }
 
-    pub fn reveal(self: *const EventCx) void {
+    /// Scrolls the currently focused element into view on the next frame.
+    pub fn scrollToFocus(self: *const EventCx) void {
         if (self.window) |w| {
             w.input.reveal = true;
             w.dirty = true;
@@ -497,6 +515,67 @@ pub const EventCx = struct {
             w.input.reveal = true;
             w.dirty = true;
         }
+    }
+
+    /// Starts a circular viewport reveal transition over the current frame.
+    pub fn reveal(self: *const EventCx, r: Reveal) void {
+        self.app.reveal(r);
+    }
+
+    pub fn setTheme(self: *const EventCx, theme: *const style.Theme) void {
+        self.app.setTheme(theme);
+    }
+
+    pub fn after(self: *const EventCx, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
+        return self.app.after(ms, ctx, f);
+    }
+
+    pub fn createView(self: *const EventCx, comptime T: type, value: T) error{OutOfMemory}!View(T) {
+        return self.app.view(T, value);
+    }
+
+    pub fn global(self: *const EventCx, comptime T: type) GlobalError(T)!*T {
+        return self.app.global(T);
+    }
+
+    pub fn openWindow(self: *const EventCx, root: anytype, opts: WindowOptions) error{OutOfMemory}!void {
+        return self.app.openWindow(root, opts);
+    }
+
+    pub fn closeWindow(self: *const EventCx) void {
+        if (self.window) |w| w.requestWindowAction(.close);
+    }
+
+    pub fn minimizeWindow(self: *const EventCx) void {
+        if (self.window) |w| w.requestWindowAction(.minimize);
+    }
+
+    pub fn toggleMaximize(self: *const EventCx) void {
+        if (self.window) |w| w.requestWindowAction(.toggle_maximize);
+    }
+
+    pub fn setWindowTitle(self: *const EventCx, title: []const u8) error{OutOfMemory}!void {
+        if (self.window) |w| try w.setTitle(title);
+    }
+
+    pub fn startTextInput(self: *const EventCx) void {
+        if (self.window) |w| w.startTextInput();
+    }
+
+    pub fn stopTextInput(self: *const EventCx) void {
+        if (self.window) |w| w.stopTextInput();
+    }
+
+    pub fn setTextInputArea(self: *const EventCx, area: Window.TextInputArea) void {
+        if (self.window) |w| w.setTextInputArea(area);
+    }
+
+    pub fn clipboardText(self: *const EventCx, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+        return self.app.clipboardText(gpa);
+    }
+
+    pub fn setClipboardText(self: *const EventCx, text_val: []const u8) error{ Clipboard, OutOfMemory }!void {
+        return self.app.setClipboardText(text_val);
     }
 };
 
@@ -2422,4 +2501,69 @@ test "views enforce single-window ownership and release cleanly when their windo
     const child_el = h2.window.frame.hits.items[1].el;
     try testing.expectEqual(@as(f32, 140), child_el.bounds.w);
     try testing.expectEqual(@as(f32, 0.75), child_el.computed.opacity);
+}
+
+test "EventCx exposes window, IME, theme reveal, and clipboard helpers without storing *App" {
+    const MockClip = struct {
+        buf: []u8 = &.{},
+        gpa: std.mem.Allocator,
+
+        fn get(ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return gpa.dupe(u8, self.buf);
+        }
+        fn set(ctx: *anyopaque, gpa: std.mem.Allocator, val: []const u8) error{ Clipboard, OutOfMemory }!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.buf.len > 0) self.gpa.free(self.buf);
+            self.buf = try gpa.dupe(u8, val);
+        }
+    };
+    const V = struct {
+        pasted: ?[]u8 = null,
+        clicks: u32 = 0,
+
+        pub fn deinit(self: *@This(), a: *App) void {
+            if (self.pasted) |p| a.gpa.free(p);
+        }
+
+        fn trigger(self: *@This(), cx: *EventCx) void {
+            self.clicks += 1;
+            cx.setWindowTitle("Updated Title") catch {};
+            cx.startTextInput();
+            cx.setTextInputArea(.{ .x = 10, .y = 20, .w = 120, .h = 24, .cursor = 4 });
+            cx.stopTextInput();
+            cx.scrollToFocus();
+            cx.reveal(.{});
+            cx.setClipboardText("copied-text") catch {};
+            if (self.pasted) |p| testing.allocator.free(p);
+            self.pasted = cx.clipboardText(testing.allocator) catch null;
+            cx.closeWindow();
+        }
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .focus = .of("box"), .style = .{ .width = .px(80), .height = .px(40) }, .on_click = cx.on(self, trigger, .{}) });
+        }
+    };
+
+    var clip: MockClip = .{ .gpa = testing.allocator };
+    defer if (clip.buf.len > 0) testing.allocator.free(clip.buf);
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    app.clipboard = .{ .ctx = &clip, .get = MockClip.get, .set = MockClip.set };
+
+    const v = try app.view(V, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    const reveals_before = app.reveals;
+
+    try h.click(20, 20);
+    const state = v.get(app).?;
+    try testing.expectEqual(@as(u32, 1), state.clicks);
+    try testing.expectEqualStrings("copied-text", state.pasted.?);
+    try testing.expectEqualStrings("Updated Title", h.window.pending.title.?);
+    try testing.expectEqual(@as(?bool, false), h.window.pending.text_input);
+    try testing.expectEqual(@as(i32, 120), h.window.pending.text_input_area.?.w);
+    try testing.expectEqual(@as(?input.Input.WindowAction, .close), h.window.pending.window_action);
+    try testing.expectEqual(reveals_before + 1, app.reveals);
 }

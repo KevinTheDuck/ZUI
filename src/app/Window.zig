@@ -44,6 +44,7 @@ inspector_hotkey: ?input_mod.Keystroke = .{ .code = core.event.KeyCode.function(
 scale: f32,
 dirty: bool = true,
 visible: bool = true,
+pending: PendingPlatform = .{},
 inspector: Inspector,
 /// The last frame's timings and counts, for the inspector.
 stats: Inspector.Stats = .{},
@@ -74,6 +75,15 @@ pub fn init(app: *App, root: anytype, size: [2]f32, scale: f32) Window {
 /// A reveal under way: the frame before it, frozen, shows outside a growing circle.
 const Revealing = struct { from: [2]f32, timing: anim.Timing };
 
+pub const TextInputArea = struct { x: i32, y: i32, w: i32, h: i32, cursor: i32 = 0 };
+
+pub const PendingPlatform = struct {
+    window_action: ?input_mod.Input.WindowAction = null,
+    title: ?[:0]u8 = null,
+    text_input: ?bool = null,
+    text_input_area: ?TextInputArea = null,
+};
+
 /// Whether the renderer should freeze the frame shown now, before the next draw: a reveal
 /// was asked for, which grows over it.
 pub fn wantsFreeze(self: *const Window) bool {
@@ -95,6 +105,7 @@ fn revealClip(self: *Window) ?scene_mod.Bounds {
 
 pub fn deinit(self: *Window) void {
     if (self.app.active_window == self) self.app.active_window = null;
+    if (self.pending.title) |t| self.app.gpa.free(t);
     self.app.releaseWindowViews(self.id);
     self.size_signal.deinit(&self.app.graph);
     self.maximized.deinit(&self.app.graph);
@@ -103,6 +114,28 @@ pub fn deinit(self: *Window) void {
     self.input.deinit();
     self.frame.deinit();
     self.arena.deinit();
+}
+
+pub fn requestWindowAction(self: *Window, action: input_mod.Input.WindowAction) void {
+    self.pending.window_action = action;
+}
+
+pub fn setTitle(self: *Window, title: []const u8) error{OutOfMemory}!void {
+    const owned = try self.app.gpa.dupeSentinel(u8, title, 0);
+    if (self.pending.title) |prev| self.app.gpa.free(prev);
+    self.pending.title = owned;
+}
+
+pub fn startTextInput(self: *Window) void {
+    self.pending.text_input = true;
+}
+
+pub fn stopTextInput(self: *Window) void {
+    self.pending.text_input = false;
+}
+
+pub fn setTextInputArea(self: *Window, area: TextInputArea) void {
+    self.pending.text_input_area = area;
 }
 
 fn ticks(self: *const Window) u64 {
