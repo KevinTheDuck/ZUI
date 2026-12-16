@@ -395,7 +395,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     if (clip != null) sc.popClip();
     for (layers.items[next..]) |l| try paintLayered(self, l, env, sc, atlas, base);
     if (shown and isScroller(c)) try paintBars(scrollOf(self, el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
-    try paint_box.outline(sc, gpa, c, b, env.scale);
+    if (shown) try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
 }
 

@@ -1076,3 +1076,63 @@ test "boxes styled alike share one computed style; scroll containers keep their 
     // The root's style is the old root's too: nothing new is computed.
     try testing.expectEqual(allocs, frame.style_allocs);
 }
+
+test "visibility hidden paints no outline" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = outfit,
+        .viewport = .{ 200, 200 },
+    };
+    const ui = @import("ui.zig");
+    const null_atlas: scene.Atlas = .{ .ptr = undefined, .vtable = &.{
+        .get = struct {
+            fn f(_: *anyopaque, _: scene.Atlas.Key) ?scene.Atlas.Tile {
+                return null;
+            }
+        }.f,
+        .insert = struct {
+            fn f(_: *anyopaque, _: scene.Atlas.Key, _: scene.Atlas.Bitmap) scene.Atlas.Error!scene.Atlas.Tile {
+                return error.AtlasFull;
+            }
+        }.f,
+    } };
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const hidden = ui.div(&b, .{ .style = .{
+        .width = .px(50),
+        .height = .px(50),
+        .visibility = .hidden,
+        .outline = .{ .width = 2, .color = .hex("#ff0000") },
+    } });
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    var sc: scene.Scene = .{};
+    defer sc.deinit(gpa);
+    try frame.layoutTree(hidden, &env);
+    try frame.paint(hidden, &env, &sc, null_atlas);
+    try testing.expectEqual(@as(usize, 0), sc.quads.items.len);
+
+    // Control: visible box with the same outline emits outline quads.
+    const visible = ui.div(&b, .{ .style = .{
+        .width = .px(50),
+        .height = .px(50),
+        .visibility = .visible,
+        .outline = .{ .width = 2, .color = .hex("#ff0000") },
+    } });
+    sc.clear();
+    try frame.layoutTree(visible, &env);
+    try frame.paint(visible, &env, &sc, null_atlas);
+    try testing.expect(sc.quads.items.len > 0);
+}
