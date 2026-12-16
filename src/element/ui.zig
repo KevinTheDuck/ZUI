@@ -66,6 +66,10 @@ pub const Options = struct {
     on_transition_end: ?events.Handler(events.MotionEvent) = null,
     on_animation_end: ?events.Handler(events.MotionEvent) = null,
     on_key_down: ?events.Handler(events.KeyEvent) = null,
+    on_key_up: ?events.Handler(events.KeyEvent) = null,
+    on_text_input: ?events.Handler(events.TextInputEvent) = null,
+    on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
+    on_drop_file: ?events.Handler(events.DropFileEvent) = null,
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
     on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
     /// Copied into the frame arena.

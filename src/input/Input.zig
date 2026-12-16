@@ -213,6 +213,30 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         .key_down => |k| {
             if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
         },
+        .key_up => |k| {
+            if (!Keystroke.isModifier(k.code)) if (self.focusTarget(frame)) |target| {
+                var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
+                fx.redraw = bubbleFocused(frame, target, "on_key_up", &ke);
+            };
+        },
+        .text_input => |t| {
+            if (self.focusTarget(frame)) |target| {
+                var te: element.TextInputEvent = .{ .text = t.text };
+                fx.redraw = bubbleFocused(frame, target, "on_text_input", &te);
+            }
+        },
+        .text_editing => |t| {
+            if (self.focusTarget(frame)) |target| {
+                var te: element.TextEditingEvent = .{ .text = t.text, .start = t.start, .length = t.length };
+                fx.redraw = bubbleFocused(frame, target, "on_text_editing", &te);
+            }
+        },
+        .drop_file => |d| {
+            if (frame.hitTest(d.x, d.y)) |target| {
+                var de: element.DropFileEvent = .{ .x = d.x, .y = d.y, .path = d.path };
+                fx.redraw = bubble(frame, target, "on_drop_file", &de);
+            }
+        },
         .focus_lost => {
             fx.redraw = self.active.items.len > 0 or self.pending_len > 0;
             if (self.active.items.len > 0) self.states_version +%= 1;
@@ -321,6 +345,21 @@ fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anyt
         handler.call(e);
         ran = true;
         if (!e.propagate) break;
+    }
+    return ran;
+}
+
+fn bubbleFocused(frame: *const Frame, start: u32, comptime field: []const u8, e: anytype) bool {
+    var ran = false;
+    var i = start;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (el.disabled) continue;
+        if (@field(el.eventsOf(), field)) |handler| {
+            handler.call(e);
+            ran = true;
+            if (!e.propagate) break;
+        }
     }
     return ran;
 }
@@ -1433,4 +1472,131 @@ test "wheel, key and track scrolls ease over the frames that follow" {
     _ = try input.handle(&h.frame, move(195, 42.5), 600);
     try testing.expectEqual(@as(f32, 150), h.offset());
     try testing.expect(h.state().motion == null);
+}
+
+test "key_up, text_input, text_editing and drop_file dispatch and bubble with stop" {
+    const gpa = testing.allocator;
+    var keymap = Keymap.init(gpa);
+    defer keymap.deinit();
+    var input: Input = .init(gpa, &keymap);
+    defer input.deinit();
+
+    const State = struct {
+        child_key_up: u32 = 0,
+        parent_key_up: u32 = 0,
+        text_calls: u32 = 0,
+        last_text_len: usize = 0,
+        edit_calls: u32 = 0,
+        edit_start: i32 = -1,
+        drop_calls: u32 = 0,
+        drop_local: [2]f32 = .{ 0, 0 },
+        last_path_len: usize = 0,
+        stop_text: bool = false,
+
+        fn onChildKeyUp(s: *@This(), e: *element.KeyEvent) void {
+            s.child_key_up += 1;
+            if (e.code == ev.KeyCode.char('a')) e.stop();
+        }
+        fn onParentKeyUp(s: *@This(), _: *element.KeyEvent) void {
+            s.parent_key_up += 1;
+        }
+        fn onText(s: *@This(), e: *element.TextInputEvent) void {
+            s.text_calls += 1;
+            s.last_text_len = e.text.len;
+            if (s.stop_text) e.stop();
+        }
+        fn onEdit(s: *@This(), e: *element.TextEditingEvent) void {
+            s.edit_calls += 1;
+            s.edit_start = e.start;
+            e.stop();
+        }
+        fn onDrop(s: *@This(), e: *element.DropFileEvent) void {
+            s.drop_calls += 1;
+            s.drop_local = e.local;
+            s.last_path_len = e.path.len;
+        }
+    };
+
+    var st: State = .{};
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    const theme: style.Theme = .{};
+
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const box = ui.div(&b, .{
+        .focus = .of("field"),
+        .style = .{ .width = .px(100), .height = .px(40) },
+        .on_key_up = .of(&st, State.onChildKeyUp),
+        .on_text_input = .of(&st, State.onText),
+        .on_text_editing = .of(&st, State.onEdit),
+        .on_drop_file = .of(&st, State.onDrop),
+    });
+    const root = ui.div(&b, .{
+        .style = .{ .padding = .all(.px(20)) },
+        .on_key_up = .of(&st, State.onParentKeyUp),
+        .on_text_input = .of(&st, State.onText),
+    }).child(box);
+
+    try frame.layoutTree(root, &.{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 200, 200 },
+        .states = input.states(),
+    });
+    var sc: scene.Scene = .{};
+    defer sc.deinit(gpa);
+    try frame.paint(root, &.{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .theme = &theme,
+        .fonts = &fonts,
+        .texts = &texts,
+        .default_family = undefined,
+        .viewport = .{ 200, 200 },
+    }, &sc, null_test_atlas);
+
+    input.focus(.of("field"));
+
+    // key_up: modifier key ignored; 'a' stopped on child, 'b' bubbles to parent.
+    const lshift: ev.KeyCode = @fromBackingInt(0x400000e1);
+    _ = try input.handle(&frame, .{ .key_up = .{ .window = 0, .code = lshift, .mods = .{}, .repeat = false } }, 0);
+    try testing.expectEqual(@as(u32, 0), st.child_key_up);
+    _ = try input.handle(&frame, .{ .key_up = .{ .window = 0, .code = ev.KeyCode.char('a'), .mods = .{}, .repeat = false } }, 1);
+    try testing.expectEqual(@as(u32, 1), st.child_key_up);
+    try testing.expectEqual(@as(u32, 0), st.parent_key_up);
+    _ = try input.handle(&frame, .{ .key_up = .{ .window = 0, .code = ev.KeyCode.char('b'), .mods = .{}, .repeat = false } }, 2);
+    try testing.expectEqual(@as(u32, 2), st.child_key_up);
+    try testing.expectEqual(@as(u32, 1), st.parent_key_up);
+
+    // text_input bubbles unless stopped.
+    _ = try input.handle(&frame, .{ .text_input = .{ .window = 0, .text = "hi" } }, 3);
+    try testing.expectEqual(@as(u32, 2), st.text_calls);
+    try testing.expectEqual(@as(usize, 2), st.last_text_len);
+    st.stop_text = true;
+    _ = try input.handle(&frame, .{ .text_input = .{ .window = 0, .text = "zui" } }, 4);
+    try testing.expectEqual(@as(u32, 3), st.text_calls);
+    try testing.expectEqual(@as(usize, 3), st.last_text_len);
+
+    // text_editing dispatches to focused element.
+    _ = try input.handle(&frame, .{ .text_editing = .{ .window = 0, .text = "nihon", .start = 2, .length = 3 } }, 5);
+    try testing.expectEqual(@as(u32, 1), st.edit_calls);
+    try testing.expectEqual(@as(i32, 2), st.edit_start);
+
+    // drop_file hit-tests coordinates and sets local coordinates relative to element.
+    const drop_fx = try input.handle(&frame, .{ .drop_file = .{ .window = 0, .x = 35, .y = 30, .path = "/tmp/doc.txt" } }, 6);
+    try testing.expect(drop_fx.redraw);
+    try testing.expectEqual(@as(u32, 1), st.drop_calls);
+    try testing.expectEqual(@as(usize, 12), st.last_path_len);
+    try testing.expectApproxEqAbs(@as(f32, 15), st.drop_local[0], 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 10), st.drop_local[1], 0.01);
 }

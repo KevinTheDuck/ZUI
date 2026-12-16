@@ -96,6 +96,41 @@ pub const KeyEvent = struct {
     }
 };
 
+/// Committed UTF-8 text from the keyboard or IME; `text` is only valid during the callback.
+pub const TextInputEvent = struct {
+    text: []const u8,
+    propagate: bool = true,
+
+    pub fn stop(self: *TextInputEvent) void {
+        self.propagate = false;
+    }
+};
+
+/// Active IME composition string; `text` is only valid during the callback.
+pub const TextEditingEvent = struct {
+    text: []const u8,
+    start: i32,
+    length: i32,
+    propagate: bool = true,
+
+    pub fn stop(self: *TextEditingEvent) void {
+        self.propagate = false;
+    }
+};
+
+/// A file path dropped onto an element; `path` is only valid during the callback.
+pub const DropFileEvent = struct {
+    x: f32,
+    y: f32,
+    local: [2]f32 = .{ 0, 0 },
+    path: []const u8,
+    propagate: bool = true,
+
+    pub fn stop(self: *DropFileEvent) void {
+        self.propagate = false;
+    }
+};
+
 pub const ActionId = enum(u64) {
     _,
 

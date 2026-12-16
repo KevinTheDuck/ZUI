@@ -38,6 +38,12 @@ pub const Handlers = struct {
     on_animation_end: ?events.Handler(events.MotionEvent) = null,
     /// Keys while the element or a descendant has focus, before the keymap sees them.
     on_key_down: ?events.Handler(events.KeyEvent) = null,
+    on_key_up: ?events.Handler(events.KeyEvent) = null,
+    /// Committed UTF-8 text and active IME composition while the element or a descendant has focus.
+    on_text_input: ?events.Handler(events.TextInputEvent) = null,
+    on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
+    /// File path dropped onto this element or a descendant.
+    on_drop_file: ?events.Handler(events.DropFileEvent) = null,
     /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
     /// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,

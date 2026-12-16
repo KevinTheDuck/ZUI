@@ -63,6 +63,31 @@ pub fn press(self: *Headless, keys: []const u8) Error!void {
     }
 }
 
+/// Releases a single keystroke name (e.g. "a", "ctrl-s").
+pub fn keyUp(self: *Headless, name: []const u8) Error!void {
+    const ks = try input.Keystroke.parse(name);
+    _ = try self.window.handle(.{ .key_up = .{ .window = 0, .code = ks.code, .mods = ks.mods, .repeat = false } }, self.now_ms);
+    try self.settle();
+}
+
+/// Sends a committed UTF-8 text input event to the focused element.
+pub fn textInput(self: *Headless, s: []const u8) Error!void {
+    _ = try self.window.handle(.{ .text_input = .{ .window = 0, .text = s } }, self.now_ms);
+    try self.settle();
+}
+
+/// Sends an IME composition editing event to the focused element.
+pub fn textEditing(self: *Headless, s: []const u8, start: i32, length: i32) Error!void {
+    _ = try self.window.handle(.{ .text_editing = .{ .window = 0, .text = s, .start = start, .length = length } }, self.now_ms);
+    try self.settle();
+}
+
+/// Drops a file path onto `(x, y)` in logical window coordinates.
+pub fn dropFile(self: *Headless, x: f32, y: f32, path: []const u8) Error!void {
+    _ = try self.window.handle(.{ .drop_file = .{ .window = 0, .x = x, .y = y, .path = path } }, self.now_ms);
+    try self.settle();
+}
+
 /// Lets time pass, for key sequences that time out and smooth scrolls.
 pub fn advance(self: *Headless, ms: i64) Error!void {
     self.now_ms += ms;
