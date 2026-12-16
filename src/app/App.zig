@@ -638,6 +638,11 @@ pub const RenderCx = struct {
     build: *ui.Build,
     view: core.Id,
 
+    /// Zero-argument shorthand for `cx.on(ptr, f, .{})`.
+    pub fn on0(cx: *RenderCx, ptr: anytype, comptime f: anytype) OnSpec(f, @TypeOf(.{})).Out {
+        return cx.on(ptr, f, .{});
+    }
+
     /// A handler that calls `f` on `ptr` with `args` (copied into the view's arena), and an
     /// `*EventCx` when `f` takes one: `.on_click = cx.on(self, Rail.select, .{i})`. Works for
     /// every event (`*MouseEvent`, `*WheelEvent`, `*FocusEvent`...) and for actions
@@ -2317,8 +2322,8 @@ test "EventCx and cx.on bind clicks, bound args, and actions with notify and foc
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
             return ui.div(cx, .{
                 .key_context = "Widget",
-                .on_key_down = cx.on(self, onKey, .{}),
-                .actions = &.{cx.on(self, onPing, .{})},
+                .on_key_down = cx.on0(self, onKey),
+                .actions = &.{cx.on0(self, onPing)},
             })
                 .child(ui.div(cx, .{
                     .focus = .of("btn"),

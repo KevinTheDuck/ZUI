@@ -32,6 +32,8 @@ pub const Build = struct {
 
 pub const Options = struct {
     key: Element.Key = .none,
+    /// Single shared class shorthand (applied before `.class`); must outlive the frame.
+    cls: ?*const style.Style = null,
     /// Shared styles, applied in order; each pointed Style must outlive the frame (usually consts).
     class: []const *const style.Style = &.{},
     /// This element's own style, copied into the view's arena with everything it points to
@@ -96,6 +98,7 @@ fn hasHandlers(opts: Options) bool {
 fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style, opts: Options) *Element {
     const b = buildOf(cx);
     if (builtin.mode == .debug and b.stack_top != 0) {
+        if (opts.cls) |cl| if (onRenderStack(b, cl)) stackPanic("a `.cls` style", cl);
         for (opts.class) |cl| if (onRenderStack(b, cl)) stackPanic("a class", cl);
         if (opts.leave) |l| if (onRenderStack(b, l)) stackPanic("a `.leave` style", l);
     }
@@ -103,26 +106,31 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         b.failed = true;
         return @constCast(none);
     };
-    const class: []const *const style.Style = if (base_class) |base| blk: {
-        if (opts.class.len == 0) {
-            const p = b.arena.create(*const style.Style) catch {
-                b.failed = true;
-                return @constCast(none);
-            };
-            p.* = base;
-            break :blk p[0..1];
+    const extra_count: usize = @as(usize, @intFromBool(base_class != null)) + @as(usize, @intFromBool(opts.cls != null));
+    const class: []const *const style.Style = if (extra_count == 0 and opts.class.len == 0)
+        &.{}
+    else if (extra_count == 0)
+        b.arena.dupe(*const style.Style, opts.class) catch {
+            b.failed = true;
+            return @constCast(none);
         }
-        const buf = b.arena.alloc(*const style.Style, opts.class.len + 1) catch {
+    else blk: {
+        const buf = b.arena.alloc(*const style.Style, extra_count + opts.class.len) catch {
             b.failed = true;
             return @constCast(none);
         };
-        buf[0] = base;
-        @memcpy(buf[1..], opts.class);
+        var idx: usize = 0;
+        if (base_class) |base| {
+            buf[idx] = base;
+            idx += 1;
+        }
+        if (opts.cls) |single| {
+            buf[idx] = single;
+            idx += 1;
+        }
+        if (opts.class.len > 0) @memcpy(buf[idx..], opts.class);
         break :blk buf;
-    } else if (opts.class.len > 0) b.arena.dupe(*const style.Style, opts.class) catch {
-        b.failed = true;
-        return @constCast(none);
-    } else &.{};
+    };
     const own: ?*const style.Style = if (opts.style) |s| blk: {
         const p = b.arena.create(style.Style) catch {
             b.failed = true;
@@ -467,4 +475,22 @@ test "debug builds tell classes on render's stack from ones that outlive it" {
     try std.testing.expect(!onRenderStack(&b, &file_class));
     const heap = try arena.allocator().create(style.Style);
     try std.testing.expect(!onRenderStack(&b, heap));
+}
+
+test "ui.Options.cls provides a single-class shorthand compatible with semantic builders and .class" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var b: Build = .{ .arena = arena.allocator() };
+    const card: style.Style = .{ .name = "card" };
+    const extra: style.Style = .{ .name = "extra" };
+
+    const a = div(&b, .{ .cls = &card });
+    try std.testing.expectEqual(@as(usize, 1), a.class.len);
+    try std.testing.expectEqual(&card, a.class[0]);
+
+    const r = row(&b, .{ .cls = &card, .class = &.{&extra} });
+    try std.testing.expectEqual(@as(usize, 3), r.class.len);
+    try std.testing.expectEqualStrings("row", r.class[0].name.?);
+    try std.testing.expectEqual(&card, r.class[1]);
+    try std.testing.expectEqual(&extra, r.class[2]);
 }

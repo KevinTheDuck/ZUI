@@ -8,8 +8,8 @@
 //! - `*App` anywhere else (timers, threads that call `zui.app.wake`, setup): signals take it too.
 //! `ui` builders also take a bare `*ui.Build`, for trees built outside a view (tests).
 //!
-//! Signals take any of them. A runtime update is `s.set(cx, s.peek() + n)`; `update` and
-//! `mutate` take comptime functions, for updates that need no runtime values.
+//! Signals take any of them. Updates can use `s.set(cx, v)`, `s.updateWith(cx, arg, f)`,
+//! `s.mutateWith(cx, arg, f)`, `s.toggle(cx)`, or comptime `update`/`mutate`.
 pub const core = @import("core");
 pub const anim = @import("anim");
 pub const reactive = @import("reactive");

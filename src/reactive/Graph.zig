@@ -423,10 +423,27 @@ pub fn Signal(comptime T: type) type {
             self.set(cx, f(self.value));
         }
 
+        /// Replaces the value by applying `f` to the current value and runtime `arg`.
+        pub fn updateWith(self: *Self, cx: anytype, arg: anytype, comptime f: fn (T, @TypeOf(arg)) T) void {
+            self.set(cx, f(self.value, arg));
+        }
+
         /// Mutates the value in place via `f` and notifies readers.
         pub fn mutate(self: *Self, cx: anytype, comptime f: fn (*T) void) void {
             f(&self.value);
             self.notify(cx);
+        }
+
+        /// Mutates the value in place via `f` with runtime `arg` and notifies readers.
+        pub fn mutateWith(self: *Self, cx: anytype, arg: anytype, comptime f: fn (*T, @TypeOf(arg)) void) void {
+            f(&self.value, arg);
+            self.notify(cx);
+        }
+
+        /// Flips a boolean signal and notifies readers.
+        pub fn toggle(self: *Self, cx: anytype) void {
+            comptime if (T != bool) @compileError("Signal.toggle requires Signal(bool)");
+            self.set(cx, !self.value);
         }
 
         pub fn deinit(self: *Self, g: *Graph) void {
@@ -814,4 +831,50 @@ test "many readers of one signal and many reads by one reader keep one edge each
     for (&signals) |*s| g.remove(s.node);
     for (ids[0..50] ++ ids[150..]) |id| g.remove(id);
     try testing.expectEqual(0, g.nodes.len);
+}
+
+test "Signal updateWith, mutateWith, and toggle update readers with runtime arguments" {
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+
+    const ToggleProbe = struct {
+        count: Signal(i32) = .init(10),
+        open: Signal(bool) = .init(false),
+        sum: i32 = 0,
+        last_open: bool = false,
+
+        fn observe(s: *@This(), graph: *Graph) void {
+            s.sum = s.count.get(graph);
+            s.last_open = s.open.get(graph);
+        }
+        fn addN(cur: i32, delta: i32) i32 {
+            return cur + delta;
+        }
+        fn scalePtr(cur: *i32, factor: i32) void {
+            cur.* *= factor;
+        }
+    };
+
+    var st: ToggleProbe = .{};
+    const obs = try g.effect(ToggleProbe, &st, ToggleProbe.observe);
+    defer {
+        g.remove(obs);
+        st.count.deinit(&g);
+        st.open.deinit(&g);
+    }
+    try g.flush();
+    try testing.expectEqual(@as(i32, 10), st.sum);
+    try testing.expect(!st.last_open);
+
+    const delta: i32 = 5;
+    st.count.updateWith(&g, delta, ToggleProbe.addN);
+    st.open.toggle(&g);
+    try g.flush();
+    try testing.expectEqual(@as(i32, 15), st.sum);
+    try testing.expect(st.last_open);
+
+    const factor: i32 = 3;
+    st.count.mutateWith(&g, factor, ToggleProbe.scalePtr);
+    try g.flush();
+    try testing.expectEqual(@as(i32, 45), st.sum);
 }
