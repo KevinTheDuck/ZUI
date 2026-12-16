@@ -623,6 +623,8 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         a.pointer_events == b.pointer_events and
         a.user_select == b.user_select and
         a.visibility == b.visibility and
+        std.mem.eql(f32, a.stroke_dasharray, b.stroke_dasharray) and
+        a.stroke_dashoffset == b.stroke_dashoffset and
         scrollbarEql(a.scrollbar, b.scrollbar);
 }
 
@@ -775,6 +777,16 @@ test "inheritedHash and inheritedEqual track all inherited fields" {
 
     b = a;
     b.scrollbar.arrow_pressed = .white;
+    try testing.expect(!inheritedEqual(&a, &b));
+    try testing.expect(inheritedHash(&a) != inheritedHash(&b));
+
+    b = a;
+    b.stroke_dasharray = &.{ 4, 2 };
+    try testing.expect(!inheritedEqual(&a, &b));
+    try testing.expect(inheritedHash(&a) != inheritedHash(&b));
+
+    b = a;
+    b.stroke_dashoffset = 3.5;
     try testing.expect(!inheritedEqual(&a, &b));
     try testing.expect(inheritedHash(&a) != inheritedHash(&b));
 }
