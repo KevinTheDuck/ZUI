@@ -193,10 +193,11 @@ pub fn cancel(app: *App, id: TimerId) void {
 /// Drops the callbacks whose context lies in `[start, start + len)`: a view's state, when the
 /// view is released, so none runs on freed memory.
 fn cancelWithin(app: *App, start: usize, len: usize) void {
+    if (len == 0) return;
     var i: usize = 0;
     while (i < app.timers.items.len) {
         const at = @intFromPtr(app.timers.items[i].ctx);
-        if (at >= start and at < start + @max(len, 1)) _ = app.timers.orderedRemove(i) else i += 1;
+        if (at >= start and at - start < len) _ = app.timers.orderedRemove(i) else i += 1;
     }
 }
 
@@ -447,10 +448,11 @@ pub fn unwatch(app: *App, w: Watch) void {
 
 /// Drops watchers whose `ctx` lies in `[start, start + len)`: a view's state, when released.
 fn unwatchWithin(app: *App, start: usize, len: usize) void {
+    if (len == 0) return;
     var it = app.watchers.iterator();
     while (it.next()) |id| {
         const w = app.watchers.get(id) orelse continue;
-        if (w.ctx_addr >= start and w.ctx_addr < start + @max(len, 1)) app.unwatch(.{ .id = id });
+        if (w.ctx_addr >= start and w.ctx_addr - start < len) app.unwatch(.{ .id = id });
     }
 }
 
@@ -2640,4 +2642,37 @@ test "releasing a view automatically unwatches watchers targeting it or its fiel
     try testing.expectEqual(@as(u32, 2), external.hits);
     app.unwatch(keep_watch);
     try testing.expectEqual(@as(u32, 0), app.watchers.len);
+}
+
+test "releasing a zero-sized view does not overflow or cancel another zero-sized view's timers or watchers" {
+    const Empty = struct {
+        pub fn render(_: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{});
+        }
+        fn noopTimer(_: *@This()) void {}
+        fn noopWatch(_: *@This(), _: u32, _: u32) void {}
+    };
+    comptime std.debug.assert(@sizeOf(Empty) == 0);
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var source: reactive.Signal(u32) = .init(0);
+    defer source.deinit(&app.graph);
+
+    const v1 = try app.view(Empty, .{});
+    const v2 = try app.view(Empty, .{});
+    const p2 = v2.get(app).?;
+
+    const tid = try app.after(50, p2, Empty.noopTimer);
+    const wid = try app.watch(&source, p2, Empty.noopWatch);
+
+    // Zero-sized allocations share Zig's sentinel pointer address; releasing v1 must not
+    // overflow `start + len` or touch v2's timer/watcher.
+    app.release(v1);
+    try testing.expectEqual(@as(usize, 1), app.timers.items.len);
+    try testing.expectEqual(@as(u32, 1), app.watchers.len);
+
+    app.cancel(tid);
+    app.unwatch(wid);
+    app.release(v2);
 }
