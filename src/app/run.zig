@@ -108,6 +108,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         while (app.opening.items.len > 0) {
             const o = app.opening.orderedRemove(0);
             defer app.gpa.free(o.title);
+            if (app.views.get(o.root) == null) continue;
             try hosts.ensureUnusedCapacity(app.gpa, 1);
             hosts.appendAssumeCapacity(try Host.open(app, device, o.root, o.opts, o.title, true));
         }
@@ -130,7 +131,14 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         while (next) |e| : (next = p.pollEvent()) {
             if (e == .quit) return;
             const id = e.window() orelse {
-                for (hosts.items) |h| _ = try h.handle(&p, e);
+                var hi: usize = 0;
+                while (hi < hosts.items.len) {
+                    if (!try hosts.items[hi].handle(&p, e)) {
+                        hosts.orderedRemove(hi).close();
+                    } else {
+                        hi += 1;
+                    }
+                }
                 continue;
             };
             const at = for (hosts.items, 0..) |h, n| {
@@ -314,7 +322,7 @@ const Host = struct {
         h.pacer.last_ns = platform.Platform.ticksNs();
         trace.frame();
         p.setCursor(fx.cursor);
-        return true;
+        return h.applyPending();
     }
 };
 

@@ -2676,3 +2676,102 @@ test "releasing a zero-sized view does not overflow or cancel another zero-sized
     app.unwatch(wid);
     app.release(v2);
 }
+
+test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint focus queues IME" {
+    const Field = struct {
+        focused: bool = false,
+        key_ups: u32 = 0,
+        last_key: ?core.event.KeyCode = null,
+        text_calls: u32 = 0,
+        last_text: [16]u8 = undefined,
+        last_text_len: usize = 0,
+        edit_calls: u32 = 0,
+        edit_start: i32 = -1,
+        edit_length: i32 = -1,
+        drop_calls: u32 = 0,
+        drop_path: [32]u8 = undefined,
+        drop_path_len: usize = 0,
+
+        fn onFocus(self: *@This(), cx: *EventCx, _: *element.FocusEvent) void {
+            self.focused = true;
+            cx.startTextInput();
+            cx.setTextInputArea(.{ .x = 0, .y = 0, .w = 120, .h = 32, .cursor = 2 });
+        }
+        fn onBlur(self: *@This(), cx: *EventCx, _: *element.FocusEvent) void {
+            self.focused = false;
+            cx.stopTextInput();
+        }
+        fn onKeyUp(self: *@This(), e: *element.KeyEvent) void {
+            self.key_ups += 1;
+            self.last_key = e.code;
+        }
+        fn onTextInput(self: *@This(), e: *element.TextInputEvent) void {
+            self.text_calls += 1;
+            const n = @min(e.text.len, self.last_text.len);
+            @memcpy(self.last_text[0..n], e.text[0..n]);
+            self.last_text_len = n;
+        }
+        fn onTextEditing(self: *@This(), e: *element.TextEditingEvent) void {
+            self.edit_calls += 1;
+            self.edit_start = e.start;
+            self.edit_length = e.length;
+        }
+        fn onDropFile(self: *@This(), e: *element.DropFileEvent) void {
+            self.drop_calls += 1;
+            const n = @min(e.path.len, self.drop_path.len);
+            @memcpy(self.drop_path[0..n], e.path[0..n]);
+            self.drop_path_len = n;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{
+                .focus = .of("field"),
+                .style = .{ .width = .px(120), .height = .px(40) },
+                .on_focus = cx.on0(self, onFocus),
+                .on_blur = cx.on0(self, onBlur),
+                .on_key_up = cx.on0(self, onKeyUp),
+                .on_text_input = cx.on0(self, onTextInput),
+                .on_text_editing = cx.on0(self, onTextEditing),
+                .on_drop_file = cx.on0(self, onDropFile),
+            });
+        }
+    };
+
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Field, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+
+    // Post-paint focus in `Window.draw()` runs `on_focus`, queueing IME startup & area.
+    h.window.input.focus(.of("field"));
+    h.window.dirty = true;
+    try h.settle();
+    const st = v.get(app).?;
+    try testing.expect(st.focused);
+    try testing.expectEqual(@as(?bool, true), h.window.pending.text_input);
+    try testing.expectEqual(@as(i32, 120), h.window.pending.text_input_area.?.w);
+
+    try h.textInput("hello");
+    try testing.expectEqual(@as(u32, 1), st.text_calls);
+    try testing.expectEqualStrings("hello", st.last_text[0..st.last_text_len]);
+
+    try h.textEditing("ni", 0, 2);
+    try testing.expectEqual(@as(u32, 1), st.edit_calls);
+    try testing.expectEqual(@as(i32, 0), st.edit_start);
+    try testing.expectEqual(@as(i32, 2), st.edit_length);
+
+    try h.keyUp("a");
+    try testing.expectEqual(@as(u32, 1), st.key_ups);
+    try testing.expectEqual(@as(?core.event.KeyCode, core.event.KeyCode.char('a')), st.last_key);
+
+    try h.dropFile(20, 20, "/tmp/demo.txt");
+    try testing.expectEqual(@as(u32, 1), st.drop_calls);
+    try testing.expectEqualStrings("/tmp/demo.txt", st.drop_path[0..st.drop_path_len]);
+
+    h.window.input.blur();
+    h.window.dirty = true;
+    try h.settle();
+    try testing.expect(!st.focused);
+    try testing.expectEqual(@as(?bool, false), h.window.pending.text_input);
+}
