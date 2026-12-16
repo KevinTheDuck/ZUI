@@ -29,7 +29,12 @@ pub const Options = struct {
     /// Maximum logical window size, or `null` for unconstrained.
     max_size: ?[2]u32 = null,
     /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
-    on_close_requested: ?*const fn (*App) bool = null,
+    on_close_requested: ?*const fn (*App, *const Window) bool = null,
+    /// Called right after the window closes, before `release_on_close` frees its root view.
+    on_closed: ?*const fn (*App, core.Id) void = null,
+    /// Releases the window's root view when the window closes. Defaults to `true` for windows
+    /// opened via `App.openWindow` and `false` for the initial window passed to `run`.
+    release_on_close: ?bool = null,
     /// Which GPU draws on a machine with two: the one the desktop draws with unless the app
     /// asks. All windows draw with the first window's.
     gpu: render.Device.Gpu = .auto,
@@ -69,8 +74,13 @@ pub fn wake() void {
     platform.Platform.wake();
 }
 
-fn allowClose(app: *App, opts: Options) bool {
-    return if (opts.on_close_requested) |f| f(app) else true;
+fn allowClose(app: *App, window: *const Window, opts: Options) bool {
+    return if (opts.on_close_requested) |f| f(app, window) else true;
+}
+
+fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) void {
+    if (opts.on_closed) |f| f(app, root);
+    if (opts.release_on_close orelse default_release) app.releaseId(root);
 }
 
 /// Opens a window showing `root` and runs until the last window closes: events are handled as
@@ -90,14 +100,14 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         hosts.deinit(app.gpa);
     }
     try hosts.ensureUnusedCapacity(app.gpa, 1);
-    hosts.appendAssumeCapacity(try Host.open(app, device, root.id, opts, opts.title));
+    hosts.appendAssumeCapacity(try Host.open(app, device, root.id, opts, opts.title, false));
 
     while (hosts.items.len > 0) {
         while (app.opening.items.len > 0) {
             const o = app.opening.orderedRemove(0);
             defer app.gpa.free(o.title);
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            hosts.appendAssumeCapacity(try Host.open(app, device, o.root, o.opts, o.title));
+            hosts.appendAssumeCapacity(try Host.open(app, device, o.root, o.opts, o.title, true));
         }
 
         var deadline = app.nextTimer();
@@ -140,10 +150,11 @@ const Host = struct {
     opts: Options,
     hits: Hits,
     hit_test: platform.Window.HitTest,
+    default_release: bool,
     pacer: Pacer = .{},
     failures: Failures = .{},
 
-    fn open(app: *App, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8) !*Host {
+    fn open(app: *App, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
         const h = try app.gpa.create(Host);
         errdefer app.gpa.destroy(h);
         const pw = try platform.Window.open(.{ .title = title, .width = opts.size[0], .height = opts.size[1], .decorated = opts.decorated });
@@ -156,6 +167,7 @@ const Host = struct {
             .renderer = try render.Renderer.initShared(device, pw),
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
             .opts = opts,
+            .default_release = default_release,
             .hits = undefined,
             .hit_test = undefined,
         };
@@ -174,18 +186,23 @@ const Host = struct {
     }
 
     fn close(h: *Host) void {
+        const app = h.app;
+        const root = h.window.root;
+        const opts = h.opts;
+        const default_release = h.default_release;
         h.pw.setHitTest(null);
         h.window.deinit();
         h.renderer.deinit();
         h.pw.close();
-        h.app.gpa.destroy(h);
+        app.gpa.destroy(h);
+        finishClose(app, root, opts, default_release);
     }
 
     /// Handles an event for this window; false when the window is to close.
     fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
         const w = &h.window;
         switch (e) {
-            .close_requested => return !allowClose(h.app, h.opts),
+            .close_requested => return !allowClose(h.app, w, h.opts),
             .resized, .scale_changed => {
                 w.resize(logicalSize(h.pw), h.pw.scale());
                 if (h.pw.isMaximized() != w.maximized.peek()) w.setMaximized(h.pw.isMaximized());
@@ -204,7 +221,7 @@ const Host = struct {
         if (fx.window) |action| switch (action) {
             .minimize => h.pw.minimize(),
             .toggle_maximize => h.pw.toggleMaximize(),
-            .close => return !allowClose(h.app, h.opts),
+            .close => return !allowClose(h.app, w, h.opts),
         };
         return true;
     }
@@ -301,22 +318,86 @@ fn logicalSize(pw: platform.Window) [2]f32 {
     return .{ @as(f32, @floatFromInt(px[0])) / s, @as(f32, @floatFromInt(px[1])) / s };
 }
 
-test "allowClose honors on_close_requested callback with app state" {
-    const State = struct { allow: bool = false };
+test "allowClose honors on_close_requested callback with app state and window identity" {
+    const Dummy = struct {
+        pub fn render(_: *@This(), cx: *App.RenderCx) *@import("element").Element {
+            return @import("element").ui.div(cx, .{});
+        }
+    };
+    const State = struct {
+        allow: bool = false,
+        seen_root: core.Id = .none,
+    };
+    const app = try App.create(std.testing.allocator, .{});
+    defer app.destroy();
+    const st = try app.global(State);
+    const v = try app.view(Dummy, .{});
+    var w: Window = .init(app, v, .{ 100, 100 }, 1);
+    defer w.deinit();
+
+    const cb = struct {
+        fn f(a: *App, win: *const Window) bool {
+            const s = a.global(State) catch return true;
+            s.seen_root = win.root;
+            return s.allow;
+        }
+    }.f;
+
+    try std.testing.expect(allowClose(app, &w, .{}));
+    try std.testing.expect(!allowClose(app, &w, .{ .on_close_requested = cb }));
+    try std.testing.expectEqual(v.id, st.seen_root);
+    st.allow = true;
+    try std.testing.expect(allowClose(app, &w, .{ .on_close_requested = cb }));
+}
+
+test "finishClose runs on_closed before optionally releasing the root view" {
+    const Dummy = struct {
+        pub fn render(_: *@This(), cx: *App.RenderCx) *@import("element").Element {
+            return @import("element").ui.div(cx, .{});
+        }
+    };
+    const State = struct {
+        calls: u32 = 0,
+        last_root: core.Id = .none,
+        alive_in_hook: bool = false,
+    };
     const app = try App.create(std.testing.allocator, .{});
     defer app.destroy();
     const st = try app.global(State);
 
-    const cb = struct {
-        fn f(a: *App) bool {
-            return (a.global(State) catch return true).allow;
+    const onClosed = struct {
+        fn f(a: *App, root: core.Id) void {
+            const s = a.global(State) catch return;
+            s.calls += 1;
+            s.last_root = root;
+            s.alive_in_hook = a.views.get(root) != null;
         }
     }.f;
 
-    try std.testing.expect(allowClose(app, .{}));
-    try std.testing.expect(!allowClose(app, .{ .on_close_requested = cb }));
-    st.allow = true;
-    try std.testing.expect(allowClose(app, .{ .on_close_requested = cb }));
+    // Main `run` window defaults to preserving its root view.
+    const primary = try app.view(Dummy, .{});
+    finishClose(app, primary.id, .{ .on_closed = onClosed }, false);
+    try std.testing.expectEqual(@as(u32, 1), st.calls);
+    try std.testing.expectEqual(primary.id, st.last_root);
+    try std.testing.expect(st.alive_in_hook);
+    try std.testing.expect(primary.get(app) != null);
+    app.release(primary);
+
+    // Secondary `openWindow` defaults to releasing its root view after running `on_closed`.
+    const secondary = try app.view(Dummy, .{});
+    finishClose(app, secondary.id, .{ .on_closed = onClosed }, true);
+    try std.testing.expectEqual(@as(u32, 2), st.calls);
+    try std.testing.expectEqual(secondary.id, st.last_root);
+    try std.testing.expect(st.alive_in_hook);
+    try std.testing.expect(secondary.get(app) == null);
+    try std.testing.expectEqual(@as(u32, 0), app.views.len);
+
+    // Explicit `release_on_close = false` keeps even secondary views alive.
+    const kept = try app.view(Dummy, .{});
+    finishClose(app, kept.id, .{ .on_closed = onClosed, .release_on_close = false }, true);
+    try std.testing.expectEqual(@as(u32, 3), st.calls);
+    try std.testing.expect(kept.get(app) != null);
+    app.release(kept);
 }
 
 test "frames after a pause are spaced a refresh apart, not drawn back to back" {

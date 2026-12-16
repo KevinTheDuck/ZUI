@@ -724,7 +724,7 @@ pub fn release(app: *App, v: anytype) void {
     app.releaseId(v.id);
 }
 
-fn releaseId(app: *App, id: core.Id) void {
+pub fn releaseId(app: *App, id: core.Id) void {
     const node = app.views.remove(id) orelse return;
     var mounted = node.mounted;
     node.mounted = .empty;
