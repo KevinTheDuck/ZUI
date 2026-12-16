@@ -137,6 +137,7 @@ pub fn init(gpa: std.mem.Allocator) Error!Fonts {
 }
 
 pub fn deinit(self: *Fonts) void {
+    self.finishOpening();
     for (self.fonts.items) |f| {
         c.hb_font_destroy(f.hb);
         _ = c.FT_Done_Face(f.ft);
@@ -149,7 +150,6 @@ pub fn deinit(self: *Fonts) void {
         if (f.path) |p| self.gpa.free(p);
         freeFallbacks(self.gpa, f.fallbacks);
     }
-    if (self.opening) |t| t.join();
     for (&self.prepared) |*slot| if (slot.*) |p| {
         p.probe.deinit();
         p.match.deinit(self.gpa);
@@ -378,6 +378,14 @@ pub fn emojiFont(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
     return if (self.has(f, cp)) f else null;
 }
 
+/// Joins the background system-font startup thread if running.
+pub fn finishOpening(self: *Fonts) void {
+    if (self.opening) |t| {
+        t.join();
+        self.opening = null;
+    }
+}
+
 /// Starts opening the system's font lookup on a thread, as setting it up (fontconfig loads its
 /// configuration and font list) takes longer than a frame: the first text to need a system font
 /// then finds it ready. `self` must not move until then.
@@ -454,10 +462,7 @@ fn takePrepared(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyId {
 
 fn systemLookup(self: *Fonts) ?*system.Lookup {
     if (!self.use_system) return null;
-    if (self.opening) |t| {
-        t.join();
-        self.opening = null;
-    }
+    self.finishOpening();
     if (!self.lookup_tried) {
         self.lookup_tried = true;
         self.lookup = system.Lookup.open();
@@ -1393,4 +1398,17 @@ test "glyphs with no pixels are remembered, not loaded again" {
     // Glyphs with pixels go to the atlas as before.
     try std.testing.expect(try fonts.glyph(mem.atlas(), f, shaped.items[1].id, 16, 0, 0) != null);
     try std.testing.expectEqual(@as(u32, 1), fonts.blank.count());
+}
+
+test "openSystemSoon followed immediately by finishOpening and deinit joins cleanly" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    fonts.openSystemSoon();
+    fonts.finishOpening();
+    try std.testing.expectEqual(@as(?std.Thread, null), fonts.opening);
+    fonts.deinit();
+
+    var fonts2 = try Fonts.init(gpa);
+    fonts2.openSystemSoon();
+    fonts2.deinit();
 }

@@ -79,8 +79,11 @@ fn allowClose(app: *App, opts: Options) bool {
 pub fn run(app: *App, root: anytype, opts: Options) !void {
     var p = try platform.Platform.init();
     defer p.deinit();
+    // Join any in-flight fontconfig startup before Device.create mutates environ on Linux.
+    app.fonts.finishOpening();
     const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
     defer device.destroy();
+    app.fonts.openSystemSoon();
     var hosts: std.ArrayList(*Host) = .empty;
     defer {
         for (hosts.items) |h| h.close();
