@@ -234,15 +234,18 @@ const Host = struct {
         const hz = h.pw.refreshHz();
         if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return;
         platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
-        if (w.wantsFreeze()) try h.renderer.freeze(&w.scene, h.pw.sizePx(), h.opts.background);
+        if (w.wantsFreeze()) h.renderer.freeze(&w.scene, h.pw.sizePx(), h.opts.background) catch |err| return h.failures.note("a freeze", err);
         const fx = w.draw(h.renderer.atlas()) catch |err| return h.failures.note("a frame", err);
-        h.failures.n = 0;
         const start = platform.Platform.ticksNs();
         {
             const z = trace.zone(@src(), "render");
             defer z.end();
-            try h.renderer.draw(&w.scene, h.opts.background);
+            h.renderer.draw(&w.scene, h.opts.background) catch |err| {
+                w.dirty = true;
+                return h.failures.note("rendering", err);
+            };
         }
+        h.failures.n = 0;
         w.stats.render_ns = platform.Platform.ticksNs() - start;
         h.pacer.last_ns = platform.Platform.ticksNs();
         trace.frame();
@@ -296,7 +299,7 @@ const Failures = struct {
     fn note(self: *Failures, what: []const u8, err: anyerror) anyerror!void {
         self.n += 1;
         self.retrying = true;
-        std.log.err("{s} failed ({s}); trying again", .{ what, @errorName(err) });
+        if (!@import("builtin").is_test) std.log.err("{s} failed ({s}); trying again", .{ what, @errorName(err) });
         if (self.n >= limit) return err;
     }
 
@@ -413,4 +416,15 @@ test "frames after a pause are spaced a refresh apart, not drawn back to back" {
     try std.testing.expectEqual(@as(u64, 0), pacer.left(12_000_000, hz));
     // A display that does not say its rate: the swapchain alone paces.
     try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_001, 0));
+}
+
+test "Failures backs off and only fails after reaching limit" {
+    var f: Failures = .{};
+    for (1..Failures.limit) |n| {
+        try f.note("rendering", error.Frame);
+        try std.testing.expectEqual(@as(u32, @intCast(n)), f.n);
+        try std.testing.expect(f.backingOff());
+        try std.testing.expect(!f.backingOff());
+    }
+    try std.testing.expectError(error.Frame, f.note("rendering", error.Frame));
 }
