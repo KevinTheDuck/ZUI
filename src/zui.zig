@@ -47,6 +47,8 @@ pub const TextField = text.Field;
 pub const editing = input.editing;
 pub const app = @import("app");
 pub const App = app.App;
+/// Components: buttons, checkboxes, switches, radio groups, segmented controls.
+pub const kit = @import("kit");
 pub const View = app.App.View;
 pub const RenderCx = app.App.RenderCx;
 pub const EventCx = app.App.EventCx;

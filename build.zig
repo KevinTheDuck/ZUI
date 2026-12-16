@@ -23,6 +23,7 @@ const features = [_]Feature{
     .{ .name = "element", .deps = &.{ "trace", "core", "anim", "scene", "text", "style", "layout" }, .fonts = true },
     .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
     .{ .name = "app", .deps = &.{ "trace", "core", "anim", "reactive", "scene", "platform", "render", "text", "style", "element", "input" }, .fonts = true },
+    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "style", "element", "app" } },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
