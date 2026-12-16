@@ -22,6 +22,7 @@ const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
 const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
+const A11y = @import("A11y.zig");
 const text_mod = @import("text");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
@@ -83,6 +84,9 @@ pub const Options = struct {
     on_submit: ?events.Handler(events.SubmitEvent) = null,
     /// For `ui.input`: shown while it is empty. Copied.
     placeholder: []const u8 = "",
+    /// Its role, name and state for assistive technology, which also give controls their
+    /// keyboard behavior: `.a11y = .{ .role = .checkbox, .toggled = .on }`. Copied.
+    a11y: ?A11y = null,
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
     on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
     /// Copied into the frame arena.
@@ -159,6 +163,20 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         };
         break :blk p;
     } else null;
+    const a11y: ?*const A11y = if (opts.a11y) |a| blk: {
+        const p = b.arena.create(A11y) catch {
+            b.failed = true;
+            return @constCast(none);
+        };
+        p.* = a;
+        inline for (.{ "label", "description" }) |f| if (@field(a, f)) |s| {
+            @field(p, f) = b.arena.dupe(u8, s) catch {
+                b.failed = true;
+                return @constCast(none);
+            };
+        };
+        break :blk p;
+    } else null;
     const overlay: ?*const Overlay = if (opts.overlay) |o| blk: {
         const p = b.arena.create(Overlay) catch {
             b.failed = true;
@@ -193,6 +211,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         .leave = opts.leave,
         .presence = opts.presence,
         .overlay = overlay,
+        .a11y = a11y,
         .handlers = handlers,
         .build = b,
     };
@@ -254,6 +273,15 @@ fn make(cx: anytype, kind: Element.Kind, opts: Options) *Element {
     return makeWithBase(cx, kind, null, opts);
 }
 
+/// `opts` with `role` unless it gives one.
+fn withRole(opts: Options, role: A11y.Role) Options {
+    var o = opts;
+    var a = o.a11y orelse A11y{};
+    if (a.role == .generic) a.role = role;
+    o.a11y = a;
+    return o;
+}
+
 const semantic_row: style.Style = .{ .name = "row", .display = .flex, .flex_direction = .row };
 const semantic_col: style.Style = .{ .name = "col", .display = .flex, .flex_direction = .column };
 const semantic_spacer: style.Style = .{ .name = "spacer", .flex_grow = 1 };
@@ -280,9 +308,10 @@ pub fn spacer(cx: anytype) *Element {
     return makeWithBase(cx, .div, &semantic_spacer, .{});
 }
 
-/// Centered inline-flex container with a pointer cursor.
+/// Centered inline-flex container with a pointer cursor, and a button to assistive technology
+/// and the keyboard: it takes focus, and Enter or Space clicks it.
 pub fn button(cx: anytype, opts: Options) *Element {
-    return makeWithBase(cx, .div, &semantic_button, opts);
+    return makeWithBase(cx, .div, &semantic_button, withRole(opts, .button));
 }
 
 /// Vertical scroll container (`overflow-y: auto`).
@@ -331,7 +360,7 @@ pub fn textArea(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
 }
 
 fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool) *Element {
-    const e = makeWithBase(cx, .input, if (multiline) &TextInput.area_base else &TextInput.base, opts);
+    const e = makeWithBase(cx, .input, if (multiline) &TextInput.area_base else &TextInput.base, withRole(opts, if (multiline) .multiline_text_input else .text_input));
     if (e.kind == .none) return e;
     const b = buildOf(cx);
     const spec = b.arena.create(TextInput) catch {

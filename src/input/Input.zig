@@ -932,6 +932,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         }
     }
 
+    if (self.controlKey(frame, target, k)) return true;
     // A key that types goes to the focused input as text, not to the app's bindings.
     if (inputOf(frame, target) != null and types(k)) {
         self.clearPending();
@@ -959,6 +960,105 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     if (self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms)) return true;
     if (dismissTop(frame, k)) return true;
     return self.scrollKey(frame, k, now_ms) or ran;
+}
+
+/// What a key does to the focused control by its role: Enter or Space clicks it, and arrows,
+/// Home and End move to another item of its group (picking it in a tab list or radio group).
+fn controlKey(self: *Input, frame: *Frame, target: u32, k: ev.Key) bool {
+    if (@as(u8, @bitCast(k.mods)) != 0) return false;
+    const el = frame.hits.items[target].el;
+    if (el.disabled) return false;
+    const role = el.role();
+    if (k.code == .enter or k.code == ev.KeyCode.char(' ')) {
+        if (!role.activatedBy(if (k.code == .enter) .enter else .space)) return false;
+        activate(frame, target);
+        return true;
+    }
+    const g = role.itemsIn() orelse return false;
+    const box = groupOf(frame, target, g) orelse return false;
+    const axis = if (frame.hits.items[box].el.role() == .menu_bar) .horizontal else g.axis;
+    const Step = enum { prev, next, first, last };
+    const step: Step = switch (k.code) {
+        .left => if (axis != .vertical) .prev else return false,
+        .right => if (axis != .vertical) .next else return false,
+        .up => if (axis != .horizontal) .prev else return false,
+        .down => if (axis != .horizontal) .next else return false,
+        .home => .first,
+        .end => .last,
+        else => return false,
+    };
+    var items: [256]u32 = undefined;
+    const n = groupItems(frame, box, g, &items);
+    if (n == 0) return false;
+    const at = std.mem.indexOfScalar(u32, items[0..n], target) orelse 0;
+    const to = items[
+        switch (step) {
+            .prev => (at + n - 1) % n,
+            .next => (at + 1) % n,
+            .first => 0,
+            .last => n - 1,
+        }
+    ];
+    const next = frame.hits.items[to].el;
+    if (self.focused != next.focusKey() or !self.focus_visible) self.states_version +%= 1;
+    self.focused = next.focusKey();
+    self.focus_visible = true;
+    _ = frame.scrollIntoView(to, .center_if_needed, null, 0);
+    if (g.select) activate(frame, to);
+    return true;
+}
+
+/// Clicks the box at hit `i`, as a key that activates it does.
+fn activate(frame: *const Frame, i: u32) void {
+    const b = frame.hits.items[i].el.bounds;
+    var me: element.MouseEvent = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
+    _ = bubble(frame, i, "on_click", &me);
+}
+
+/// The nearest box around hit `i` that groups items like it.
+fn groupOf(frame: *const Frame, i: u32, g: element.A11y.Role.Group) ?u32 {
+    var p = frame.hits.items[i].parent;
+    while (p != Frame.no_parent) : (p = frame.hits.items[p].parent) {
+        if (g.holds(frame.hits.items[p].el.role())) return p;
+    }
+    return null;
+}
+
+/// The enabled items of the group at hit `box`, in tree order.
+fn groupItems(frame: *const Frame, box: u32, g: element.A11y.Role.Group, out: []u32) usize {
+    var n: usize = 0;
+    for (frame.hits.items, 0..) |h, j| {
+        if (n == out.len) break;
+        if (h.el.disabled or h.el.focusKey() == .none) continue;
+        const ig = h.el.role().itemsIn() orelse continue;
+        if (ig.roles.ptr != g.roles.ptr or groupOf(frame, @intCast(j), ig) != box) continue;
+        out[n] = @intCast(j);
+        n += 1;
+    }
+    std.mem.sortUnstable(u32, out[0..n], frame, struct {
+        fn less(f: *const Frame, a: u32, b: u32) bool {
+            return f.hits.items[a].el.order < f.hits.items[b].el.order;
+        }
+    }.less);
+    return n;
+}
+
+/// Whether Tab stops at hit `i`: once in a group of items, at the one last focused, else the
+/// one picked, else the first.
+fn tabStop(self: *const Input, frame: *const Frame, i: u32) bool {
+    const g = frame.hits.items[i].el.role().itemsIn() orelse return true;
+    const box = groupOf(frame, i, g) orelse return true;
+    var items: [256]u32 = undefined;
+    const n = groupItems(frame, box, g, &items);
+    if (n == 0) return true;
+    var picked: ?u32 = null;
+    for (items[0..n]) |j| {
+        const el = frame.hits.items[j].el;
+        if (self.focused != .none and el.focusKey() == self.focused) return j == i;
+        const on = el.selected or (if (el.a11y) |a| a.toggled == .on else false);
+        if (on and picked == null) picked = j;
+    }
+    return i == (picked orelse items[0]);
 }
 
 /// Whether the key types a character: a printable key with no modifier but Shift.
@@ -1066,6 +1166,7 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
     for (frame.hits.items, 0..) |h, i| {
         const el = h.el;
         if (el.focusKey() == .none or el.disabled) continue;
+        if (el.focusKey() != self.focused and !self.tabStop(frame, @intCast(i))) continue;
         // The first in the direction of travel, for wrapping around.
         if (first == null or (if (back) el.order > first.?.order else el.order < first.?.order)) {
             first = el;

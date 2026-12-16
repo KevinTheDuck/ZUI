@@ -3132,3 +3132,74 @@ test "a text area: lines, Up and Down, Home and End by row, scrolling, wrapping 
     try h.textInput("c");
     try testing.expect(n.grows.view.size[1] > one * 2.5);
 }
+
+test "roles: controls take focus, Enter and Space click them, arrows move in a group, Tab stops once in it" {
+    const Controls = struct {
+        saved: u32 = 0,
+        size: u32 = 1,
+        wrap: bool = false,
+        after: u32 = 0,
+
+        const row: style.Style = .{ .display = .flex, .gap = .px(4) };
+        const cell: style.Style = .{ .width = .px(40), .height = .px(20) };
+
+        fn save(self: *@This()) void {
+            self.saved += 1;
+        }
+        fn pick(self: *@This(), cx: *EventCx, i: u32) void {
+            self.size = i;
+            cx.notify();
+        }
+        fn toggleWrap(self: *@This(), cx: *EventCx) void {
+            self.wrap = !self.wrap;
+            cx.notify();
+        }
+        fn last(self: *@This()) void {
+            self.after += 1;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const sizes = ui.div(cx, .{ .style = row, .a11y = .{ .role = .radio_group, .label = "Size" } });
+            for (0..3) |i| sizes.add(ui.div(cx, .{ .style = cell, .selected = self.size == i, .a11y = .{ .role = .radio }, .on_click = .on(cx, self, pick, .{@as(u32, @intCast(i))}) }));
+            return ui.div(cx, .{ .style = row }).children(.{
+                ui.button(cx, .{ .style = cell, .on_click = .on0(cx, self, save) }),
+                sizes,
+                ui.div(cx, .{ .style = cell, .a11y = .{ .role = .checkbox, .label = "Wrap", .toggled = if (self.wrap) .on else .off }, .on_click = .on0(cx, self, toggleWrap) }),
+                ui.button(cx, .{ .style = cell, .on_click = .on0(cx, self, last) }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Controls, .{});
+    const p = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 400, 100 });
+    defer h.deinit();
+    try h.settle();
+
+    try h.press("tab enter space");
+    try testing.expectEqual(@as(u32, 2), p.saved);
+    // Tab goes to the picked radio, not the first; arrows pick the next, wrapping.
+    try h.press("tab space");
+    try testing.expectEqual(@as(u32, 1), p.size);
+    try h.press("right");
+    try testing.expectEqual(@as(u32, 2), p.size);
+    try h.press("right");
+    try testing.expectEqual(@as(u32, 0), p.size);
+    try h.press("end");
+    try testing.expectEqual(@as(u32, 2), p.size);
+    // Out of the group in one Tab; Space checks, Enter does not.
+    try h.press("tab space");
+    try testing.expect(p.wrap);
+    try h.press("enter");
+    try testing.expect(p.wrap);
+    try h.press("tab enter");
+    try testing.expectEqual(@as(u32, 1), p.after);
+    try h.press("shift-tab shift-tab");
+    try h.press("space");
+    try testing.expectEqual(@as(u32, 2), p.size);
+
+    const dump = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(dump);
+    try testing.expect(std.mem.indexOf(u8, dump, "[radio_group \"Size\"]") != null);
+    try testing.expect(std.mem.indexOf(u8, dump, "[checkbox \"Wrap\" on]") != null);
+}

@@ -4,6 +4,7 @@ pub const Scroll = @import("Scroll.zig");
 pub const Presence = @import("Presence.zig");
 pub const Overlay = @import("Overlay.zig");
 pub const TextInput = @import("TextInput.zig");
+pub const A11y = @import("A11y.zig");
 pub const WindowRegion = Element.WindowRegion;
 pub const ui = @import("ui.zig");
 pub const paint = @import("paint.zig");
@@ -40,6 +41,7 @@ test {
     _ = Scroll;
     _ = Overlay;
     _ = TextInput;
+    _ = A11y;
     _ = ui;
     _ = paint;
     _ = events;

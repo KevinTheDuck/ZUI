@@ -109,8 +109,8 @@ pub fn advance(self: *Headless, ms: i64) Error!void {
     try self.settle();
 }
 
-/// The laid-out tree, one box per line, indented by depth: kind, text, then x, y, width and
-/// height in logical pixels.
+/// The laid-out tree, one box per line, indented by depth: kind, text, role and accessible
+/// name in brackets, then x, y, width and height in logical pixels.
 pub fn dump(self: *Headless, w: *std.Io.Writer) (Error || std.Io.Writer.Error)!void {
     const root = try self.window.app.rootOf(self.window.root) orelse return;
     try dumpElement(root, 0, w);
@@ -128,6 +128,12 @@ fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Write
     try w.splatByteAll(' ', depth * 2);
     try w.writeAll(@tagName(el.kind));
     if (el.kind == .text) try w.print(" \"{s}\"", .{el.data.text});
+    if (el.a11y) |a| {
+        try w.print(" [{t}", .{a.role});
+        if (a.label) |l| try w.print(" \"{s}\"", .{l});
+        if (a.toggled) |t| try w.print(" {t}", .{t});
+        try w.writeAll("]");
+    }
     const b = el.bounds;
     try w.print(" {d} {d} {d}x{d}\n", .{ round(b.x), round(b.y), round(b.w), round(b.h) });
     var it = el.iterator();

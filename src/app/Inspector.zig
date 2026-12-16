@@ -153,6 +153,7 @@ fn describe(arena: std.mem.Allocator, lines: *std.ArrayList([]const u8), el: *co
         else => try lines.append(arena, try std.fmt.allocPrint(arena, "background {s}", .{@tagName(f)})),
     };
     if (el.kind == .text) try lines.append(arena, try std.fmt.allocPrint(arena, "\"{s}\"", .{el.data.text[0..@min(el.data.text.len, 60)]}));
+    if (el.a11y) |a| try lines.append(arena, try std.fmt.allocPrint(arena, "role {t}{s}{s}", .{ a.role, if (a.label != null) " · " else "", a.label orelse "" }));
 }
 
 const Hex = struct {

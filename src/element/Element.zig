@@ -11,6 +11,7 @@ const Scroll = @import("Scroll.zig");
 const ui = @import("ui.zig");
 const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
+const A11y = @import("A11y.zig");
 
 const Element = @This();
 
@@ -88,6 +89,8 @@ leave: ?*const style_mod.Style = null,
 presence: Presence = .sync,
 /// Puts the element in the window's top layer (see `Overlay`).
 overlay: ?*const Overlay = null,
+/// Its role, name and state for assistive technology (see `A11y`).
+a11y: ?*const A11y = null,
 handlers: ?*const Handlers = null,
 /// What built it, while its view renders: string children become text elements there.
 build: ?*ui.Build = null,
@@ -128,12 +131,16 @@ pub fn eventsOf(self: *const Element) *const Handlers {
     return self.handlers orelse &empty_handlers;
 }
 
-/// The element's focus key, or `.none` while it is in a leaving subtree. An input without
-/// one is focused by its global id.
+/// The element's focus key, or `.none` while it is in a leaving subtree. An input, or a
+/// control by its role, without one is focused by its global id.
 pub fn focusKey(self: *const Element) Key {
     if (self.leaving) return .none;
-    if (self.focus == .none and self.kind == .input) return @fromBackingInt(self.gid | 1);
+    if (self.focus == .none and (self.kind == .input or self.role().focusable())) return @fromBackingInt(self.gid | 1);
     return self.focus;
+}
+
+pub fn role(self: *const Element) A11y.Role {
+    return if (self.a11y) |a| a.role else .generic;
 }
 
 pub const Data = union {
@@ -298,5 +305,5 @@ pub const Iterator = struct {
 test "Element stays compact with Computed and Handlers stored out of line" {
     // Debug builds check which `data` field is read with a hidden tag.
     const tag: usize = if (std.debug.runtime_safety) 8 else 0;
-    try std.testing.expect(@sizeOf(Element) <= 192 + tag);
+    try std.testing.expect(@sizeOf(Element) <= 200 + tag);
 }
