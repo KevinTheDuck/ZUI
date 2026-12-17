@@ -3063,14 +3063,14 @@ test "an input: focus, typing past the app's keys, editing keys, clipboard, undo
     try h.textInput("hello world");
     try testing.expectEqualStrings("hello world", f.name.text());
     try testing.expectEqual(@as(u32, 1), f.changes);
-    try h.press("ctrl-backspace");
+    try h.press(if (builtin.os.tag == .macos) "alt-backspace" else "ctrl-backspace");
     try testing.expectEqualStrings("hello ", f.name.text());
-    try h.press("ctrl-a");
+    try h.press("primary-a");
     try h.textInput("x");
     try testing.expectEqualStrings("x", f.name.text());
-    try h.press("ctrl-a ctrl-c end ctrl-v");
+    try h.press("primary-a primary-c end primary-v");
     try testing.expectEqualStrings("xx", f.name.text());
-    try h.press("ctrl-z");
+    try h.press("primary-z");
     try testing.expectEqualStrings("x", f.name.text());
     try h.press("enter");
     try testing.expectEqual(@as(u32, 1), f.submitted);
@@ -3148,7 +3148,7 @@ test "a text area: lines, Up and Down, Home and End by row, scrolling, wrapping 
     try h.textInput("line two");
     try testing.expectEqualStrings("line one\nline two", n.body.text());
     try testing.expectEqual(@as(u32, 0), n.submitted);
-    try h.press("ctrl-enter");
+    try h.press("primary-enter");
     try testing.expectEqual(@as(u32, 1), n.submitted);
 
     // Up keeps near the same x on the line above; Down comes back.
@@ -3164,7 +3164,7 @@ test "a text area: lines, Up and Down, Home and End by row, scrolling, wrapping 
     try testing.expectEqual(@as(u32, 0), n.body.head);
 
     // Two lines show; typing on scrolls the caret into view, and the wheel scrolls back.
-    try h.press("ctrl-end enter");
+    try h.press(if (builtin.os.tag == .macos) "cmd-down enter" else "ctrl-end enter");
     const before = h.window.input.caretRect(&h.window.frame).?;
     try h.textInput("three");
     try h.press("enter");
