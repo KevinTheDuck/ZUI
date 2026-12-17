@@ -23,6 +23,8 @@ const tooltip_mod = @import("tooltip.zig");
 const modal_mod = @import("modal.zig");
 const toast_mod = @import("toast.zig");
 const palette_mod = @import("palette.zig");
+const field_mod = @import("field.zig");
+const slider_mod = @import("slider.zig");
 pub const fuzzy = @import("fuzzy.zig");
 
 pub const ButtonOptions = button_mod.Options;
@@ -54,6 +56,10 @@ pub const Command = palette_mod.Command;
 pub const CommandRun = palette_mod.Run;
 pub const CommandPaletteOptions = palette_mod.Options;
 pub const commandPalette = palette_mod.commandPalette;
+pub const TextFieldOptions = field_mod.Options;
+pub const textField = field_mod.textField;
+pub const SliderOptions = slider_mod.Options;
+pub const slider = slider_mod.slider;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -81,6 +87,8 @@ test {
     _ = modal_mod;
     _ = toast_mod;
     _ = palette_mod;
+    _ = field_mod;
+    _ = slider_mod;
     _ = fuzzy;
     _ = @import("popup.zig");
 }
@@ -496,4 +504,124 @@ test "command palette: shortcuts and commands from where focus was, fuzzy filter
     try h.press("tab primary-shift-p");
     try testing.expect(!try has(&h, "Toggle bold"));
     try testing.expect(try has(&h, "[option \"Save file\""));
+}
+
+test "text fields and sliders: label focus, clear, error, focus within; press, drag, keys, steps" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const core = @import("core");
+    const Form = struct {
+        name: @import("text").Field = .{},
+        changes: u32 = 0,
+        last: [16]u8 = undefined,
+        last_len: usize = 0,
+        volume: f32 = 50,
+        zoom: Signal(f32) = .init(100),
+
+        fn changed(self: *@This(), e: *element.ChangeEvent) void {
+            self.changes += 1;
+            @memcpy(self.last[0..e.text.len], e.text);
+            self.last_len = e.text.len;
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column, .gap = .px(10), .padding = .all(.px(10)) } }).children(.{
+                textField(cx, .{
+                    .label = "Name",
+                    .clearable = true,
+                    .@"error" = if (self.name.text().len > 4) "Too long" else null,
+                    .focus = .of("name"),
+                    .on_change = .on(cx, self, changed, .{}),
+                    .style = .{ .width = .px(300) },
+                }, &self.name),
+                slider(cx, .{ .bind = &self.volume, .label = "Volume", .focus = .of("volume") }),
+                slider(cx, .{ .signal = &self.zoom, .min = 50, .max = 200, .step = 25, .label = "Zoom", .focus = .of("zoom") }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Form, .{});
+    const form = v.get(app).?;
+    defer form.name.deinit(testing.allocator);
+    var h: app_mod.Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+
+    const has = struct {
+        fn f(hh: *app_mod.Headless, what: []const u8) !bool {
+            const d = try hh.dumpAlloc(testing.allocator);
+            defer testing.allocator.free(d);
+            return std.mem.indexOf(u8, d, what) != null;
+        }
+    }.f;
+    const boxOf = struct {
+        fn f(hh: *app_mod.Headless) *const element.Element {
+            const hits = hh.window.frame.hits.items;
+            for (hits) |x| if (x.el.kind == .input) return hits[x.parent].el;
+            unreachable;
+        }
+    }.f;
+
+    // A click on the label puts focus in the input; the box shows it, as :focus-within.
+    try testing.expect(!try has(&h, "\"Clear\""));
+    const idle = boxOf(&h).computed.border_color.top;
+    try h.click(20, 16);
+    try testing.expectEqual(element.Element.Key.of("name"), h.window.input.focused);
+    try h.advance(300);
+    try testing.expectEqual(core.Color.hex("#7aa7ff"), boxOf(&h).computed.border_color.top);
+    try testing.expect(!std.meta.eql(idle, boxOf(&h).computed.border_color.top));
+
+    // Typing shows the clear button; too much text marks an error under the box.
+    try h.textInput("Ada");
+    try testing.expect(try has(&h, "[button \"Clear\"]"));
+    try testing.expect(!try has(&h, "Too long"));
+    try h.textInput(" Lovelace");
+    try testing.expect(try has(&h, "Too long"));
+    try testing.expect(try has(&h, "[text_input \"Name\""));
+    // Clearing empties it, tells on_change, and keeps focus in it.
+    const before = form.changes;
+    const clear = blk: {
+        for (h.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.label) |lab| if (std.mem.eql(u8, lab, "Clear")) break :blk x.bounds;
+        unreachable;
+    };
+    try h.click(clear.x + clear.w / 2, clear.y + clear.h / 2);
+    try testing.expectEqualStrings("", form.name.text());
+    try testing.expectEqual(before + 1, form.changes);
+    try testing.expectEqual(@as(usize, 0), form.last_len);
+    try testing.expectEqual(element.Element.Key.of("name"), h.window.input.focused);
+    try testing.expect(!try has(&h, "\"Clear\""));
+
+    // A press on a slider's track sets it there and focuses its thumb; dragging follows the
+    // pointer past the end, where it stops at the max.
+    const track = blk: {
+        for (h.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.role == .slider) break :blk h.window.frame.hits.items[x.parent].bounds;
+        unreachable;
+    };
+    const y = track.y + track.h / 2;
+    try h.pointer(track.x + 8, y, 1, .{}, .{ track.x + 8, y });
+    try testing.expectEqual(@as(f32, 0), form.volume);
+    try testing.expectEqual(element.Element.Key.of("volume"), h.window.input.focused);
+    try h.pointer(track.x + 8 + (track.w - 16) / 4, y, 1, .{}, .{ track.x + track.w + 50, y });
+    try testing.expectEqual(@as(f32, 100), form.volume);
+    // Keys step a hundredth, Page Down a tenth, Home and End go to the ends.
+    try h.press("left left");
+    try testing.expectApproxEqAbs(@as(f32, 98), form.volume, 1e-3);
+    try h.press("pagedown");
+    try testing.expectApproxEqAbs(@as(f32, 88), form.volume, 1e-3);
+    try h.press("home");
+    try testing.expectEqual(@as(f32, 0), form.volume);
+    // A moving pointer with no button held changes nothing.
+    try h.move(track.x + track.w / 2, y);
+    try testing.expectEqual(@as(f32, 0), form.volume);
+
+    // With a step, values snap: 50, 75, ... 200, and keys move by it.
+    try h.press("tab");
+    try testing.expectEqual(element.Element.Key.of("zoom"), h.window.input.focused);
+    try h.press("right");
+    try testing.expectEqual(@as(f32, 125), form.zoom.peek());
+    try h.press("end left left");
+    try testing.expectEqual(@as(f32, 150), form.zoom.peek());
+    try testing.expect(try has(&h, "[slider \"Zoom\""));
 }

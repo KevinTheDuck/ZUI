@@ -51,6 +51,8 @@ reveal: bool = false,
 /// A box to scroll into view once laid out, as `revealFocus` does for focus, without focusing
 /// it: the active item of a list that focus stays outside of.
 reveal_key: Element.Key = .none,
+/// The focused box and its ancestors, by gid: what `focus_within` matches.
+focus_path: std.ArrayList(u64) = .empty,
 /// What the focused box offered when the last frame was laid out.
 scope: Scope = .{},
 /// A scrollbar arrow or track held down, which scrolls on after a moment.
@@ -114,6 +116,7 @@ pub fn init(gpa: std.mem.Allocator, keymap: *const Keymap) Input {
 pub fn deinit(self: *Input) void {
     self.hovered.deinit(self.gpa);
     self.active.deinit(self.gpa);
+    self.focus_path.deinit(self.gpa);
     self.scratch.deinit(self.gpa);
 }
 
@@ -128,6 +131,7 @@ fn statesOf(ctx: *anyopaque, el: *const Element) style.Style.States {
     return .{
         .hover = has(self.hovered.items, el.gid),
         .active = has(self.active.items, el.gid),
+        .focus_within = has(self.focus_path.items, el.gid),
         // Inputs show focus however it came, as `:focus-visible` matches them.
         .focus_visible = fk != .none and fk == self.focused and (self.focus_visible or el.kind == .input),
     };
@@ -159,7 +163,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             }
             fx.redraw = try self.rehover(frame);
             const target = if (self.pressed != null) self.find(frame, self.active.items) else frame.hitTest(p.x, p.y);
-            var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods };
+            var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods, .held = self.pressed };
             if (target) |t| fx.redraw = bubble(frame, t, "on_mouse_move", &me) or fx.redraw;
         },
         .mouse_left => {
@@ -436,6 +440,7 @@ fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anyt
         if (@TypeOf(e) == *element.MouseEvent) {
             const p = h.local(e.x, e.y);
             e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+            e.size = .{ h.bounds.w, h.bounds.h };
         }
         handler.call(e);
         ran = true;
@@ -468,6 +473,7 @@ fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytyp
         if (@field(h.el.eventsOf(), field)) |handler| {
             const p = h.local(e.x, e.y);
             e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+            if (@hasField(@TypeOf(e.*), "size")) e.size = .{ h.bounds.w, h.bounds.h };
             handler.call(e);
             ran = true;
             if (!e.propagate) break;
@@ -508,7 +514,7 @@ fn tellHover(self: *const Input, frame: *const Frame, gid: u64, comptime field: 
     const handler = @field(h.el.eventsOf(), field) orelse return;
     const at = self.pointer orelse self.last_pointer;
     const p = h.local(at[0], at[1]);
-    var e: element.MouseEvent = .{ .x = at[0], .y = at[1], .local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y } };
+    var e: element.MouseEvent = .{ .x = at[0], .y = at[1], .local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y }, .size = .{ h.bounds.w, h.bounds.h } };
     handler.call(&e);
 }
 
@@ -1037,6 +1043,24 @@ pub const Scope = struct {
         return std.mem.indexOfScalar(element.ActionId, self.actions[0..self.actions_len], id) != null;
     }
 };
+
+/// Notes the focused box and its ancestors in `frame`, for `focus_within`; whether they
+/// changed. The window calls it before views render, while the last frame's boxes are still
+/// theirs, and again once a frame is laid out, for a box that just came.
+pub fn notePath(self: *Input, frame: *const Frame) error{OutOfMemory}!bool {
+    self.scratch.clearRetainingCapacity();
+    if (self.focused != .none) {
+        for (frame.hits.items, 0..) |h, at| if (h.el.focusKey() == self.focused) {
+            var i: u32 = @intCast(at);
+            while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) try self.scratch.append(self.gpa, frame.hits.items[i].el.gid);
+            break;
+        };
+    }
+    if (std.mem.eql(u64, self.scratch.items, self.focus_path.items)) return false;
+    std.mem.swap(std.ArrayList(u64), &self.scratch, &self.focus_path);
+    self.states_version +%= 1;
+    return true;
+}
 
 /// Notes what the focused box offers, once a frame is laid out.
 pub fn keepScope(self: *Input, frame: *const Frame) void {

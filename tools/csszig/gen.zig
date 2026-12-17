@@ -5,7 +5,7 @@
 //!   attribute rule (`.app[data-theme='light']`) an overlay, which `compose` applies in cascade
 //!   order for the attributes given, then computes tokens defined from others (`max()`, `calc()`);
 //! - each class, or compound of classes, becomes a `Style` in `cls`, its `:hover`,
-//!   `:focus-visible`, `:active` and `:disabled` rules folded in as variants;
+//!   `:focus-visible`, `:focus-within`, `:active` and `:disabled` rules folded in as variants;
 //! - each `@keyframes` becomes a `Keyframe` array in `kf`, which `animation` points into;
 //! - everything else lands in the report, with where and why.
 
@@ -66,7 +66,7 @@ const Rooted = struct {
     fields: Fields = .empty,
 };
 
-const State = enum { base, hover, focus_visible, active, disabled };
+const State = enum { base, hover, focus_within, focus_visible, active, disabled };
 
 /// Field paths ("padding.top") and their Zig values, in the order they were set.
 const Fields = std.StringArrayHashMapUnmanaged([]const u8);
@@ -334,7 +334,7 @@ fn classify(g: *Gen, sel: []const u8) error{OutOfMemory}!Selector {
             while (i < sel.len and (std.ascii.isAlphanumeric(sel[i]) or sel[i] == '-')) i += 1;
             const p = sel[start..i];
             if (state != .base) return .{ .other = "two pseudo-classes" };
-            state = if (std.mem.eql(u8, p, "hover")) .hover else if (std.mem.eql(u8, p, "focus-visible")) .focus_visible else if (std.mem.eql(u8, p, "active")) .active else if (std.mem.eql(u8, p, "disabled")) .disabled else return .{ .other = try std.fmt.allocPrint(g.arena, ":{s}", .{p}) };
+            state = if (std.mem.eql(u8, p, "hover")) .hover else if (std.mem.eql(u8, p, "focus-visible")) .focus_visible else if (std.mem.eql(u8, p, "focus-within")) .focus_within else if (std.mem.eql(u8, p, "active")) .active else if (std.mem.eql(u8, p, "disabled")) .disabled else return .{ .other = try std.fmt.allocPrint(g.arena, ":{s}", .{p}) };
         } else if (std.ascii.isWhitespace(ch) or ch == '>' or ch == '+' or ch == '~') {
             return .{ .other = "descendant or sibling selector" };
         } else return .{ .other = "selector" };

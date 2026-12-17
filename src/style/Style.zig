@@ -116,6 +116,8 @@ animation_delay: ?Animation.Delay = null,
 media: []const Media = &.{},
 
 hover: ?*const Style = null,
+/// `:focus-within`: focus is on the box or inside it, however it came there.
+focus_within: ?*const Style = null,
 focus_visible: ?*const Style = null,
 selected: ?*const Style = null,
 active: ?*const Style = null,
@@ -125,7 +127,6 @@ pub fn bg(comptime c: v.ColorRef) []const v.Paint {
     return &.{.{ .solid = c }};
 }
 
-/// The states an element can be in; variants apply in this order, so `disabled` wins.
 /// One frame of a CSS `@keyframes`: the properties it sets, `at` 0 to 1. A property that no
 /// frame sets at 0 or 1 starts or ends at the box's own value there, as in CSS.
 pub const Keyframe = struct {
@@ -156,16 +157,18 @@ pub const Animation = struct {
     pub const Delay = struct { ms: f32 = 0, per_index_ms: f32 = 0 };
 };
 
+/// The states an element can be in; variants apply in this order, so `disabled` wins.
 pub const States = packed struct(u8) {
     hover: bool = false,
+    focus_within: bool = false,
     focus_visible: bool = false,
     selected: bool = false,
     active: bool = false,
     disabled: bool = false,
-    _: u3 = 0,
+    _: u2 = 0,
 };
 
-const variants = [_][]const u8{ "hover", "focus_visible", "selected", "active", "disabled" };
+const variants = [_][]const u8{ "hover", "focus_within", "focus_visible", "selected", "active", "disabled" };
 
 /// A viewport condition, as `@media (max-width: 1280px) and (min-width: 900px)` gives it.
 pub const Media = struct {

@@ -241,6 +241,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         if (!app.reduced_motion and r.ms > 0 and self.drawn)
             self.revealing = .{ .from = r.from orelse self.input.pointer orelse .{ self.size[0] / 2, self.size[1] / 2 }, .timing = .{ .start_ms = self.now_ms, .ms = r.ms, .ease = r.ease } };
     }
+    _ = try self.input.notePath(&self.frame);
     _ = self.arena.reset(.retain_capacity);
     self.scene.clear();
     self.scene.scale = self.scale;
@@ -310,6 +311,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     app.texts.endFrame(app.gpa);
     if (self.input.revealFocus(&self.frame)) self.dirty = true;
     self.input.keepScope(&self.frame);
+    if (try self.input.notePath(&self.frame)) self.dirty = true;
     if (self.frame.tellEvents()) self.dirty = true;
     // What is under a still pointer may have moved.
     const fx = try self.input.afterPaint(&self.frame);

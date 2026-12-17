@@ -37,6 +37,20 @@ pub fn State(comptime T: type) type {
             return null;
         }
 
+        /// Changes the value, from a handler: writes `bind` or sets `signal`, then calls
+        /// `on_change`.
+        pub fn write(self: Self, cx: *EventCx, to: T) void {
+            if (self.bind) |b| {
+                b.* = to;
+                cx.notify();
+            }
+            if (self.signal) |s| s.set(cx, to);
+            if (self.on_change) |h| {
+                var e: Change(T) = .{ .value = to };
+                h.call(&e);
+            }
+        }
+
         /// A click handler that changes the value to `to`, or null if nothing would hear it.
         pub fn setTo(self: Self, cx: *RenderCx, to: T) ?element.Handler(element.MouseEvent) {
             if (self.bind == null and self.signal == null and self.on_change == null) return null;
@@ -53,15 +67,7 @@ pub fn State(comptime T: type) type {
             to: T,
 
             fn run(self: *const Set, cx: *EventCx) void {
-                if (self.state.bind) |b| {
-                    b.* = self.to;
-                    cx.notify();
-                }
-                if (self.state.signal) |s| s.set(cx, self.to);
-                if (self.state.on_change) |h| {
-                    var e: Change(T) = .{ .value = self.to };
-                    h.call(&e);
-                }
+                self.state.write(cx, self.to);
             }
         };
     };

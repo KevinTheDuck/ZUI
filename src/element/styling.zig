@@ -51,6 +51,7 @@ pub fn statesOf(el: *const Element, env: *const Env) style.Style.States {
         s.hover = got.hover;
         s.active = got.active;
         s.focus_visible = got.focus_visible;
+        s.focus_within = got.focus_within;
     }
     return s;
 }

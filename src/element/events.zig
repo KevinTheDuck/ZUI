@@ -45,6 +45,11 @@ pub const MouseEvent = struct {
     y: f32,
     /// From the top-left of the element the handler is on, before its transforms.
     local: [2]f32 = .{ 0, 0 },
+    /// The size of the element the handler is on: `local[0] / size[0]` is how far across.
+    size: [2]f32 = .{ 0, 0 },
+    /// On a move, the button held down, as `buttons`: while it is, moves go to the box it
+    /// pressed, wherever the pointer is, which is how a slider's thumb is dragged.
+    held: ?ev.MouseButton = null,
     button: ev.MouseButton = .left,
     /// 1 for a single click, 2 for a double click, and so on.
     clicks: u8 = 1,
