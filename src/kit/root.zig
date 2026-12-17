@@ -34,6 +34,7 @@ const code_mod = @import("code.zig");
 const markdown_mod = @import("markdown.zig");
 const svg_view_mod = @import("svg_view.zig");
 pub const fuzzy = @import("fuzzy.zig");
+pub const icons = @import("icons.zig");
 
 pub const ButtonOptions = button_mod.Options;
 pub const button = button_mod.button;
@@ -134,6 +135,7 @@ test {
     _ = markdown_mod;
     _ = svg_view_mod;
     _ = fuzzy;
+    _ = icons;
     _ = @import("popup.zig");
 }
 
