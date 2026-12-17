@@ -30,6 +30,9 @@ const split_mod = @import("split.zig");
 const scroll_mod = @import("scroll.zig");
 const list_mod = @import("list.zig");
 const image_mod = @import("image.zig");
+const code_mod = @import("code.zig");
+const markdown_mod = @import("markdown.zig");
+const svg_view_mod = @import("svg_view.zig");
 pub const fuzzy = @import("fuzzy.zig");
 
 pub const ButtonOptions = button_mod.Options;
@@ -85,6 +88,14 @@ pub const image = image_mod.image;
 pub const AvatarOptions = image_mod.AvatarOptions;
 pub const AvatarSize = image_mod.AvatarSize;
 pub const avatar = image_mod.avatar;
+pub const CodeBlockOptions = code_mod.Options;
+pub const codeBlock = code_mod.codeBlock;
+pub const MarkdownOptions = markdown_mod.Options;
+pub const MarkdownLink = markdown_mod.Link;
+pub const MarkdownCode = markdown_mod.CodeHook;
+pub const markdown = markdown_mod.markdown;
+pub const SvgViewOptions = svg_view_mod.Options;
+pub const svgView = svg_view_mod.svgView;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -119,6 +130,9 @@ test {
     _ = scroll_mod;
     _ = list_mod;
     _ = image_mod;
+    _ = code_mod;
+    _ = markdown_mod;
+    _ = svg_view_mod;
     _ = fuzzy;
     _ = @import("popup.zig");
 }
@@ -1239,4 +1253,115 @@ test "sticky headers stay at the top of what scrolls, until their section ends" 
     v.notify(app);
     try h.settle();
     try testing.expectEqual(@as(f32, 0), S.heads(&h)[1]);
+}
+
+test "markdown: blocks become elements, links send their href, code is colored, and a new source parses again" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const Lesson = struct {
+        source: []const u8 = "Read [the guide](docs/guide.md) now.\n\n```zig\nconst x = 1;\n```\n\n- [x] done\n",
+        href: [32]u8 = undefined,
+        href_len: usize = 0,
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return markdown(cx, .{ .source = self.source, .on_link = .on(cx, self, linked, .{}), .style = .{ .width = .px(400) } });
+        }
+        fn linked(self: *@This(), _: *App.EventCx, l: *MarkdownLink) void {
+            @memcpy(self.href[0..l.href.len], l.href);
+            self.href_len = l.href.len;
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Lesson, .{});
+    var h: app_mod.Headless = .init(app, v, .{ 500, 400 });
+    defer h.deinit();
+    try h.settle();
+
+    var riches: usize = 0;
+    var para: ?*const element.Element = null;
+    var colored = false;
+    for (h.window.frame.hits.items) |hit| if (hit.el.kind == .rich) {
+        riches += 1;
+        if (para == null) para = hit.el;
+        for (hit.el.data.rich.spans) |sp| colored = colored or (std.mem.eql(u8, sp.text, "const") and sp.color != null);
+    };
+    // The paragraph, the code, and the item's text.
+    try testing.expectEqual(@as(usize, 3), riches);
+    try testing.expect(colored);
+
+    const el = para.?;
+    const lines = el.lines.?;
+    const y = el.bounds.y + lines.lines.items[0].baseline - 4;
+    try h.click(el.bounds.x + (lines.caret(5)[0] + lines.caret(14)[0]) / 2, y);
+    const p = v.get(app).?;
+    try testing.expectEqualStrings("docs/guide.md", p.href[0..p.href_len]);
+
+    p.source = "# Changed";
+    v.notify(app);
+    try h.settle();
+    var heading = false;
+    for (h.window.frame.hits.items) |hit| if (hit.el.kind == .rich) {
+        heading = heading or std.mem.eql(u8, hit.el.data.rich.spans[0].text, "Changed");
+    };
+    try testing.expect(heading);
+}
+
+test "svg view: fits its width, zooms by its buttons and by Ctrl and the wheel around the pointer, and pans by dragging" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const scene = @import("scene");
+    const ui = element.ui;
+    const doc: scene.Svg = .{ .size = .{ 400, 200 }, .view = .{ 0, 0, 400, 200 }, .parts = &.{.{ .d = "M0 0h400v200h-400z", .fill = .black }} };
+    const Diagram = struct {
+        pub fn render(_: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .width = .px(200) } }).child(svgView(cx, .{ .doc = &doc }));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Diagram, .{});
+    var h: app_mod.Headless = .init(app, v, .{ 300, 300 });
+    defer h.deinit();
+    try h.settle();
+    const S = struct {
+        fn canvas(hh: *app_mod.Headless) scene.Bounds {
+            for (hh.window.frame.hits.items) |x| if (x.el.computed.background.len == 1 and x.el.computed.background[0] == .svg) return x.el.bounds;
+            unreachable;
+        }
+        fn pan(hh: *app_mod.Headless) *element.Scroll {
+            for (hh.window.frame.hits.items) |x| if (x.el.scroll) |s| return s;
+            unreachable;
+        }
+        fn button(hh: *app_mod.Headless, label: []const u8) [2]f32 {
+            for (hh.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.label) |l| if (std.mem.eql(u8, l, label)) return .{ x.el.bounds.x + x.el.bounds.w / 2, x.el.bounds.y + x.el.bounds.h / 2 };
+            unreachable;
+        }
+    };
+    // Fitted: half its size, as tall as that.
+    try testing.expectApproxEqAbs(@as(f32, 200), S.canvas(&h).w, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 100), S.canvas(&h).h, 0.01);
+
+    const in = S.button(&h, "Zoom in");
+    try h.click(in[0], in[1]);
+    try testing.expectApproxEqAbs(@as(f32, 250), S.canvas(&h).w, 0.01);
+    // The box keeps the height it had fitted; the middle stays in the middle.
+    const pan = S.pan(&h);
+    try testing.expectApproxEqAbs(@as(f32, 100), pan.client[1], 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 25), pan.offset[0], 0.01);
+
+    // Ctrl and the wheel zoom in around the pointer: what is under it stays there.
+    const at = [2]f32{ 150, 80 };
+    const before = (pan.offset[0] + at[0]) / S.canvas(&h).w;
+    _ = try h.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = at[0], .y = at[1], .dx = 0, .dy = -240, .mods = .{ .ctrl = true } } }, h.now_ms);
+    try h.settle();
+    try testing.expect(S.canvas(&h).w > 250);
+    try testing.expectApproxEqAbs(before, (pan.offset[0] + at[0]) / S.canvas(&h).w, 1e-3);
+
+    // Dragging pans.
+    const from = pan.offset;
+    try h.pointer(100, 50, 1, .{}, .{ 80, 40 });
+    try testing.expectApproxEqAbs(from[0] + 20, pan.offset[0], 0.01);
+    try testing.expectApproxEqAbs(@min(from[1] + 10, pan.max[1]), pan.offset[1], 0.01);
 }

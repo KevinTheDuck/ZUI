@@ -29,6 +29,10 @@
             .url = "https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz",
             .hash = "N-V-__8AAGkrewARcKiSyLfJKsaW0ZoqHh4hzi4mTGwekxjk",
         },
+        .md4c = .{
+            .url = "https://github.com/mity/md4c/archive/refs/tags/release-0.5.2.tar.gz",
+            .hash = "N-V-__8AABchEAAlECji-MmwhoTDo_4aoyB1HkgVStV-vfho",
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "tools", "README.md" },
 }

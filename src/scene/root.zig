@@ -28,5 +28,7 @@ test {
     _ = Path;
     _ = stroke;
     _ = svg;
+    _ = @import("svg_document.zig");
+    _ = @import("svg_css.zig");
     _ = @import("raster.zig");
 }

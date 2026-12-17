@@ -20,6 +20,10 @@ pub const text = @import("text");
 pub const style = @import("style");
 pub const layout = @import("layout");
 pub const image = @import("image");
+/// Markdown parsed into blocks and styled spans; `kit.markdown` shows it.
+pub const markdown = @import("markdown");
+/// Code in tokens for coloring.
+pub const syntax = @import("syntax");
 pub const Image = image.Image;
 pub const ImageSource = image.Source;
 /// Tracy zones, frame marks and messages, compiled away unless built with `-Dtracy=true`.
@@ -44,6 +48,9 @@ pub const DismissEvent = element.DismissEvent;
 pub const Overlay = element.Overlay;
 pub const ChangeEvent = element.ChangeEvent;
 pub const SubmitEvent = element.SubmitEvent;
+pub const LinkEvent = element.LinkEvent;
+/// A piece of `ui.rich` text.
+pub const Span = element.Span;
 /// What `ui.input` edits: keep one in the view, `name: zui.TextField = .{}`.
 pub const TextField = text.Field;
 /// The editing actions inputs bind keys to, in the `TextInput` key context.

@@ -1,0 +1,162 @@
+//! Rich text: one paragraph of spans, each in its own weight, font, size, color, background
+//! and decoration, laid out and wrapped together, with links the pointer clicks.
+
+const std = @import("std");
+const core = @import("core");
+const text = @import("text");
+const style = @import("style");
+const scene = @import("scene");
+const Element = @import("Element.zig");
+const Frame = @import("Frame.zig");
+
+const Color = core.Color;
+const Env = Frame.Env;
+const Error = Frame.Error;
+
+/// A piece of a paragraph. Unset fields take the box's own style; `size` is in its ems.
+pub const Span = struct {
+    text: []const u8,
+    weight: ?u16 = null,
+    font_style: ?style.FontStyle = null,
+    /// A family stack or theme font: `.{ .stack = &.{"monospace"} }` for code.
+    font: ?style.FontRef = null,
+    /// A multiple of the box's font size.
+    size: ?f32 = null,
+    color: ?style.ColorRef = null,
+    /// Painted behind its glyphs with rounded ends, as inline code and highlights are.
+    background: ?style.ColorRef = null,
+    decoration: ?style.TextDecoration = null,
+    /// Makes it a link: clicking it sends this to the nearest `on_link` around the box,
+    /// and the pointer shows a hand over it.
+    link: ?u32 = null,
+};
+
+/// What a rich text element holds; `origin` is where paint put its first line.
+pub const Rich = struct {
+    spans: []const Span,
+    origin: [2]f32 = .{ 0, 0 },
+};
+
+/// The element's spans laid out at `width`, through the text cache.
+pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {
+    const c = el.computed;
+    const rich = el.data.rich;
+    const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
+    const st: text.Layout.Style = .{
+        .font = try env.fonts.fontStyled(fam, c.weight, c.font_style),
+        .size = c.font_size,
+        .line_height = c.line_height,
+        .letter_spacing = c.letter_spacing,
+        .white_space = c.white_space,
+    };
+    const spans = try env.arena.alloc(text.Layout.Span, rich.spans.len);
+    for (rich.spans, spans) |sp, *out| {
+        out.* = .{ .text = sp.text };
+        if (sp.weight != null or sp.font_style != null or sp.font != null) {
+            const weight = sp.weight orelse c.weight;
+            const stack = if (sp.font) |f| switch (f) {
+                .token => |t| env.theme.font(t),
+                .stack => |s| s,
+            } else c.font;
+            const f = try env.fonts.resolveFamily(stack, weight, env.default_family);
+            out.font = try env.fonts.fontStyled(f, weight, sp.font_style orelse c.font_style);
+        }
+        if (sp.size) |k| out.size = k * c.font_size;
+        if (sp.color) |col| out.color = style.Computed.resolveColor(col, c.color, env.theme);
+    }
+    return env.texts.getSpans(env.gpa, env.fonts, spans, st, .{
+        .width = width,
+        .max_lines = c.line_clamp,
+        .ellipsis = c.text_overflow == .ellipsis,
+        .scale = env.scale,
+    });
+}
+
+/// Span `i`'s piece of the laid-out text: its run, past the paragraph's own first one.
+fn range(lines: *const text.Layout, i: usize) ?[2]u32 {
+    if (i + 1 >= lines.runs.items.len) return null;
+    const r = lines.runs.items[i + 1];
+    return if (r.text_end > r.text_start) .{ r.text_start, r.text_end } else null;
+}
+
+/// Backgrounds behind the spans that have one, before the text paints, at `origin`.
+pub fn paintBackgrounds(el: *const Element, env: *const Env, sc: *scene.Scene, lines: *const text.Layout, origin: [2]f32) Error!void {
+    const c = el.computed;
+    var rects: std.ArrayList(scene.Bounds) = .empty;
+    for (el.data.rich.spans, 0..) |sp, i| {
+        const col = sp.background orelse continue;
+        const r = range(lines, i) orelse continue;
+        const fill = style.Computed.resolveColor(col, c.color, env.theme);
+        const em = (sp.size orelse 1) * c.font_size;
+        const pad = 0.2 * em;
+        rects.clearRetainingCapacity();
+        try lines.selectionRects(r[0], r[1], false, &rects, env.arena);
+        for (rects.items) |b| {
+            const box = snap(.{ .x = origin[0] + b.x - pad, .y = origin[1] + b.y, .w = b.w + 2 * pad, .h = b.h }, env.scale);
+            try sc.addQuad(env.gpa, box, .{ .background = fill, .corner_radii = .all(0.25 * em) });
+        }
+    }
+}
+
+/// Lines under, through or over the spans that ask for them, after the text paints.
+pub fn paintDecorations(el: *const Element, env: *const Env, sc: *scene.Scene, lines: *const text.Layout, origin: [2]f32) Error!void {
+    const c = el.computed;
+    const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
+    var rects: std.ArrayList(scene.Bounds) = .empty;
+    for (el.data.rich.spans, 0..) |sp, i| {
+        const deco = sp.decoration orelse continue;
+        if (!deco.any()) continue;
+        const r = range(lines, i) orelse continue;
+        const em = (sp.size orelse 1) * c.font_size;
+        const color = if (sp.color) |col| style.Computed.resolveColor(col, c.color, env.theme) else c.color;
+        rects.clearRetainingCapacity();
+        try lines.selectionRects(r[0], r[1], false, &rects, env.arena);
+        for (rects.items) |b| {
+            const line = lineAt(lines, b.y) orelse continue;
+            const base_y = origin[1] + line.baseline;
+            const x = @round((origin[0] + b.x) * env.scale) / env.scale;
+            const w = @round(b.w * env.scale) / env.scale;
+            const at = [_]struct { bool, f32 }{
+                .{ deco.under, base_y + @max(1, 0.12 * em) },
+                .{ deco.through, base_y - 0.3 * em },
+                .{ deco.over, base_y - 0.85 * em },
+            };
+            for (at) |a| if (a[0]) {
+                const y = @round(a[1] * env.scale) / env.scale;
+                try sc.addQuad(env.gpa, .{ .x = x, .y = y, .w = w, .h = thick }, .{ .background = color });
+            };
+        }
+    }
+}
+
+fn lineAt(lines: *const text.Layout, top: f32) ?text.Layout.Line {
+    for (lines.lines.items) |l| if (l.top == top) return l;
+    return null;
+}
+
+fn snap(b: scene.Bounds, scale: f32) scene.Bounds {
+    const x0 = @round(b.x * scale) / scale;
+    const y0 = @round(b.y * scale) / scale;
+    const x1 = @round((b.x + b.w) * scale) / scale;
+    const y1 = @round((b.y + b.h) * scale) / scale;
+    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+}
+
+/// The link under the point, in window coordinates, as the element last painted.
+pub fn linkAt(el: *const Element, gpa: std.mem.Allocator, x: f32, y: f32) ?u32 {
+    if (el.kind != .rich) return null;
+    const lines = el.lines orelse return null;
+    const rich = el.data.rich;
+    const px = x - rich.origin[0];
+    const py = y - rich.origin[1];
+    var rects: std.ArrayList(scene.Bounds) = .empty;
+    defer rects.deinit(gpa);
+    for (rich.spans, 0..) |sp, i| {
+        const id = sp.link orelse continue;
+        const r = range(lines, i) orelse continue;
+        rects.clearRetainingCapacity();
+        lines.selectionRects(r[0], r[1], false, &rects, gpa) catch return null;
+        for (rects.items) |b| if (px >= b.x and px < b.x + b.w and py >= b.y and py < b.y + b.h) return id;
+    }
+    return null;
+}

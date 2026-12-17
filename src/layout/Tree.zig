@@ -403,11 +403,15 @@ fn leaf(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Erro
     if (s.writing_mode != .horizontal_tb and inner_avail[1] != .definite) if (cb[1]) |h| {
         inner_avail[1] = .{ .definite = @max(0, h - along(pb, 1)) };
     };
-    const m = try measure.?.f(measure.?.ctx, t.cx, inner_known, inner_avail);
-    return .{
-        size[0] orelse finish(s, 0, m[0], pb, cb),
-        size[1] orelse finish(s, 1, m[1], pb, cb),
-    };
+    var m = try measure.?.f(measure.?.ctx, t.cx, inner_known, inner_avail);
+    const w = size[0] orelse finish(s, 0, m[0], pb, cb);
+    // A width its min or max changed is the one its height follows: an image keeps its
+    // aspect, text wraps there.
+    if (size[0] == null and size[1] == null and @abs(w - (m[0] + along(pb, 0))) > 0.01) {
+        inner_known[0] = @max(0, w - along(pb, 0));
+        m = try measure.?.f(measure.?.ctx, t.cx, inner_known, inner_avail);
+    }
+    return .{ w, size[1] orelse finish(s, 1, m[1], pb, cb) };
 }
 
 fn inFlow(s: *const Computed) bool {
@@ -1514,6 +1518,26 @@ const Words = struct {
 fn expectRect(t: *const Tree, id: NodeId, x: f32, y: f32, w: f32, h: f32) !void {
     const r = t.rect(id);
     try testing.expectEqualDeep(Rect{ .x = x, .y = y, .w = w, .h = h }, r);
+}
+
+test "a leaf's max-width sets the width its height is measured at" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    // A 400x200 picture in a 100 wide column keeps its aspect.
+    const Picture = struct {
+        fn measure(_: *anyopaque, _: ?*const anyopaque, known: [2]?f32, _: [2]Avail) Error![2]f32 {
+            if (known[0]) |w| return .{ w, w / 2 };
+            return .{ 400, 200 };
+        }
+    };
+    var dummy: u8 = 0;
+    const root_s: Computed = .{ .display = .flex, .flex_direction = .column, .align_items = .start };
+    const pic_s: Computed = .{ .max_width = .{ .pct = 100, .rel = true } };
+    const root = try t.add(&root_s, null);
+    const pic = try t.add(&pic_s, .{ .ctx = &dummy, .f = Picture.measure });
+    try t.setChildren(root, &.{pic});
+    try t.compute(root, .{ 100, 300 }, null);
+    try expectRect(&t, pic, 0, 0, 100, 50);
 }
 
 test "flex row: grow, fixed basis, gap, padding and centered cross" {

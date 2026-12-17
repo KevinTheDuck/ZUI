@@ -501,7 +501,6 @@ fn url(cx: *Ctx, args: Value) Error![]const u8 {
     const doc = svg.parseDocument(cx.arena, text) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.InvalidSvg => cx.fail("SVG data URL that does not parse", .{}),
-        error.UnsupportedSvg => cx.fail("SVG data URL with transforms, styles or other unsupported features", .{}),
     };
     var parts: std.ArrayList([]const u8) = .empty;
     for (doc.parts) |part| {
@@ -512,7 +511,20 @@ fn url(cx: *Ctx, args: Value) Error![]const u8 {
         if (part.stroke) |c| {
             try fields.append(cx.arena, try cx.print(".stroke = {s}", .{try color8(cx, c)}));
             const st = part.style;
-            try fields.append(cx.arena, try cx.print(".style = .{{ .width = {d}, .cap = .{t}, .join = .{t}, .miter_limit = {d} }}", .{ st.width, st.cap, st.join, st.miter_limit }));
+            var dash: std.ArrayList(u8) = .empty;
+            if (st.dash.len > 0) {
+                try dash.appendSlice(cx.arena, ", .dash = &.{ ");
+                for (st.dash, 0..) |x, i| try dash.print(cx.arena, "{s}{d}", .{ if (i > 0) ", " else "", x });
+                try dash.print(cx.arena, " }}, .dash_offset = {d}", .{st.dash_offset});
+            }
+            try fields.append(cx.arena, try cx.print(".style = .{{ .width = {d}, .cap = .{t}, .join = .{t}, .miter_limit = {d}{s} }}", .{ st.width, st.cap, st.join, st.miter_limit, dash.items }));
+        }
+        if (part.text) |t| {
+            const m = t.transform;
+            try fields.append(cx.arena, try cx.print(
+                ".text = .{{ .x = {?d}, .y = {?d}, .dx = {d}, .dy = {d}, .content = \"{f}\", .family = \"{f}\", .size = {d}, .weight = {d}, .italic = {}, .anchor = .{t}, .baseline = .{t}, .transform = .{{ .a = {d}, .b = {d}, .c = {d}, .d = {d}, .tx = {d}, .ty = {d} }}, .first = {} }}",
+                .{ t.x, t.y, t.dx, t.dy, std.zig.fmtString(t.content), std.zig.fmtString(t.family), t.size, t.weight, t.italic, t.anchor, t.baseline, m.a, m.b, m.c, m.d, m.tx, m.ty, t.first },
+            ));
         }
         try parts.append(cx.arena, try cx.print(".{{ {s} }}", .{try std.mem.join(cx.arena, ", ", fields.items)}));
     }

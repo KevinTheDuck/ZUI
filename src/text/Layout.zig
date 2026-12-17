@@ -39,6 +39,13 @@ pub const WhiteSpace = enum {
     pre,
     /// Keep spaces and newlines, wrap.
     pre_wrap,
+    /// Collapse spaces, keep newlines, wrap.
+    pre_line,
+
+    /// Whether lines break where they run out of room.
+    pub fn wraps(w: WhiteSpace) bool {
+        return w == .normal or w == .pre_wrap or w == .pre_line;
+    }
 };
 
 pub const LineHeight = union(enum) {
@@ -229,7 +236,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     defer opportunities.deinit(gpa);
     try breaks.find(gpa, self.text.items, &opportunities);
 
-    const wrap = opts.width != null and (style.white_space == .normal or style.white_space == .pre_wrap);
+    const wrap = opts.width != null and style.white_space.wraps();
     const limit = (opts.width orelse std.math.inf(f32)) + 1.0 / 128.0;
     var start: u32 = 0;
     var fit: ?u32 = null;
@@ -368,8 +375,13 @@ const Normalizer = struct {
 
     fn append(self: *Normalizer, gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u8)) !void {
         switch (self.mode) {
-            .normal, .nowrap => for (text) |ch| {
-                if (isSpace(ch)) {
+            .normal, .nowrap, .pre_line => for (text) |ch| {
+                if (ch == '\n' and self.mode == .pre_line) {
+                    // Spaces around a kept newline go.
+                    if (out.items.len > 0 and out.items[out.items.len - 1] == ' ') _ = out.pop();
+                    try out.append(gpa, '\n');
+                    self.space = true;
+                } else if (isSpace(ch)) {
                     if (!self.space) try out.append(gpa, ' ');
                     self.space = true;
                 } else {
@@ -391,7 +403,7 @@ const Normalizer = struct {
     }
 
     fn finish(self: *Normalizer, out: *std.ArrayList(u8)) void {
-        if ((self.mode == .normal or self.mode == .nowrap) and out.items.len > 0 and out.items[out.items.len - 1] == ' ') _ = out.pop();
+        if ((self.mode == .normal or self.mode == .nowrap or self.mode == .pre_line) and out.items.len > 0 and out.items[out.items.len - 1] == ' ') _ = out.pop();
     }
 };
 
@@ -686,6 +698,16 @@ fn testFonts() !struct { Fonts, Fonts.FontId } {
     const fam = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
     const font = try fonts.font(fam, 400);
     return .{ fonts, font };
+}
+
+test "pre-line keeps newlines and collapses the spaces around them" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "one   two \n  three", .{ .font = font, .size = 16, .white_space = .pre_line }, .{ .width = 1000 });
+    try testing.expectEqualStrings("one two\nthree", layout.text.items);
+    try testing.expectEqual(@as(usize, 2), layout.lines.items.len);
 }
 
 test "wraps greedily and hangs trailing spaces" {

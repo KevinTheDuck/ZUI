@@ -23,6 +23,8 @@ const Scroll = @import("Scroll.zig");
 const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
 const A11y = @import("A11y.zig");
+const rich_text = @import("rich_text.zig");
+pub const Span = rich_text.Span;
 const text_mod = @import("text");
 const image_mod = @import("image");
 
@@ -87,6 +89,8 @@ pub const Options = struct {
     on_dismiss: ?events.Handler(events.DismissEvent) = null,
     on_change: ?events.Handler(events.ChangeEvent) = null,
     on_submit: ?events.Handler(events.SubmitEvent) = null,
+    /// A click on a link span of rich text inside it.
+    on_link: ?events.Handler(events.LinkEvent) = null,
     /// For `ui.input`: shown while it is empty. Copied.
     placeholder: []const u8 = "",
     /// Its role, name and state for assistive technology, which also give controls their
@@ -342,6 +346,27 @@ pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
         };
     } else "";
     return makeText(cx, opts, copy);
+}
+
+/// A paragraph of styled spans, wrapped together: bold or code inside a sentence, links.
+/// The spans and their text are copied into the frame arena.
+pub fn rich(cx: anytype, opts: Options, spans: []const rich_text.Span) *Element {
+    const b = buildOf(cx);
+    const copy = copySpans(b.arena, spans) catch {
+        b.failed = true;
+        return @constCast(none);
+    };
+    const e = make(cx, .rich, opts);
+    if (e.kind != .none) e.data = .{ .rich = copy };
+    return e;
+}
+
+fn copySpans(arena: std.mem.Allocator, spans: []const rich_text.Span) error{OutOfMemory}!*rich_text.Rich {
+    const out = try arena.dupe(rich_text.Span, spans);
+    for (out) |*sp| sp.text = try arena.dupe(u8, sp.text);
+    const r = try arena.create(rich_text.Rich);
+    r.* = .{ .spans = out };
+    return r;
 }
 
 /// An icon `size` px square unless its classes size it, drawn in the text color.

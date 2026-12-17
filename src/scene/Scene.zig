@@ -684,7 +684,15 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
                 const ix = fit_tile.at[0];
                 const iy = fit_tile.at[1];
                 const m = fit_tile.m;
-                const key_id = svgGroupMaskKey(g.hash, m);
+                // A tile larger than a page draws only where it shows, in pieces of a coarse
+                // grid that small pans reuse: a zoomed-in diagram never outgrows the atlas.
+                const window: ?[4]f32 = if (tile.w * s > big_svg or tile.h * s > big_svg) .{
+                    @floor((vis_area.x * s - ix) / svg_piece) * svg_piece,
+                    @floor((vis_area.y * s - iy) / svg_piece) * svg_piece,
+                    @ceil(((vis_area.x + vis_area.w) * s - ix) / svg_piece) * svg_piece,
+                    @ceil(((vis_area.y + vis_area.h) * s - iy) / svg_piece) * svg_piece,
+                } else null;
+                const key_id = if (window) |win| svgPieceKey(g.hash, m, win) else svgGroupMaskKey(g.hash, m);
                 const resolved: ?Atlas.Tile = if (last_key == key_id)
                     last_tile
                 else blk: {
@@ -717,7 +725,7 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
                             const st: PathStyle = if (is_stroke) .{ .stroke = part.style } else .{ .fill = part.rule };
                             try ops_scratch.append(arena, .{ .path = path_ptr, .style = st });
                         }
-                        break :miss try rasterizeMask(gpa, atlas, key, ops_scratch.items, m);
+                        break :miss try rasterizeMaskIn(gpa, atlas, key, ops_scratch.items, m, window);
                     };
                     last_key = key_id;
                     last_tile = hit;
@@ -867,6 +875,18 @@ fn iconMaskKey(icon: *const Icon, m: Transform, dash: Dash) u64 {
         h.update(std.mem.asBytes(&[_]u8{ @intFromBool(part.fill), @intFromBool(part.cut) }));
         h.update(std.mem.asBytes(&part.stroke));
     }
+    return h.final();
+}
+
+/// Device pixels past which an SVG tile is drawn in pieces, and their size.
+const big_svg = 2048;
+const svg_piece = 512;
+
+fn svgPieceKey(group_hash: u64, m: Transform, window: [4]f32) u64 {
+    var h = std.hash.Wyhash.init(0x5760_0003);
+    h.update(std.mem.asBytes(&group_hash));
+    hashMatrix(&h, m);
+    h.update(std.mem.asBytes(&window));
     return h.final();
 }
 
@@ -1024,6 +1044,11 @@ fn outlineOf(gpa: std.mem.Allocator, op: MaskOp, m: Transform, tolerance: f32, l
 /// Coverage of the ops together: drawn layers add up as overlapping shapes do, cut layers
 /// take away. The tile covers the drawn layers.
 fn rasterizeMask(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform) !?Atlas.Tile {
+    return rasterizeMaskIn(gpa, atlas, key, ops, m, null);
+}
+
+/// The mask of `ops` at `m`, only within `window` (left, top, right, bottom) when given.
+fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform, window: ?[4]f32) !?Atlas.Tile {
     const tolerance = 0.25;
     const outlines = try gpa.alloc(Path.Polylines, ops.len);
     defer gpa.free(outlines);
@@ -1038,7 +1063,8 @@ fn rasterizeMask(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []co
         const b = o.bounds() orelse continue;
         bounds = if (bounds) |a| .{ @min(a[0], b[0]), @min(a[1], b[1]), @max(a[2], b[2]), @max(a[3], b[3]) } else b;
     }
-    const b = bounds orelse return null;
+    var b = bounds orelse return null;
+    if (window) |win| b = .{ @max(b[0], win[0]), @max(b[1], win[1]), @min(b[2], win[2]), @min(b[3], win[3]) };
     const x0 = @floor(b[0]);
     const y0 = @floor(b[1]);
     const fw = @ceil(b[2]) - x0;
@@ -1519,4 +1545,44 @@ test "a moving transform reuses the still tile's quarter-pixel masks and places 
     scene.popTransform();
     try std.testing.expectEqual(@as(u32, 4), mem_atlas.inserts);
     try std.testing.expect(@abs(scene.mono_sprites.items[0].bounds.y - moving_y) <= 0.125);
+}
+
+test "an SVG tile larger than a page rasterizes only where it shows" {
+    const gpa = std.testing.allocator;
+    const MemAtlas = struct {
+        map: std.AutoHashMapUnmanaged(u64, Atlas.Tile) = .empty,
+        alloc: std.mem.Allocator,
+        largest: [2]u32 = .{ 0, 0 },
+
+        fn get(ptr: *anyopaque, k: Atlas.Key) ?Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.map.get(k.id);
+        }
+        fn insert(ptr: *anyopaque, k: Atlas.Key, bm: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.largest = .{ @max(self.largest[0], bm.width), @max(self.largest[1], bm.height) };
+            const t: Atlas.Tile = .{ .kind = k.kind, .texture = 0, .uv = .{ 0, 0, 1, 1 }, .size = .{ bm.width, bm.height }, .origin = bm.origin };
+            try self.map.put(self.alloc, k.id, t);
+            return t;
+        }
+    };
+    var mem_atlas: MemAtlas = .{ .alloc = gpa };
+    defer mem_atlas.map.deinit(gpa);
+    const atlas: Atlas = .{ .ptr = &mem_atlas, .vtable = &.{ .get = MemAtlas.get, .insert = MemAtlas.insert } };
+    var svg_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer svg_arena.deinit();
+    const doc = try svg.parseDocument(svg_arena.allocator(), "<svg width='100' height='100'><rect width='100' height='100' fill='#fff'/></svg>");
+
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    // 6000 px square, seen through 300 px of it: too large for any page whole.
+    try scene.pushClip(gpa, .{ .x = 0, .y = 0, .w = 300, .h = 300 }, .{});
+    try scene.addSvg(gpa, atlas, &doc, .{ .x = -1000, .y = -1000, .w = 6000, .h = 6000 });
+    scene.popClip();
+    try scene.finish(gpa);
+    try std.testing.expectEqual(@as(usize, 1), scene.mono_sprites.items.len);
+    try std.testing.expect(mem_atlas.largest[0] <= 1024 and mem_atlas.largest[1] <= 1024);
+    // It covers what shows.
+    const b = scene.mono_sprites.items[0].bounds;
+    try std.testing.expect(b.x <= 0 and b.y <= 0 and b.x + b.w >= 300 and b.y + b.h >= 300);
 }

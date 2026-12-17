@@ -254,7 +254,7 @@ fn normalizeStyle(s: Layout.Style) Layout.Style {
 /// Text that neither wraps nor ends in an ellipsis lays out the same at any width: a box that
 /// grows or shrinks around it, as in a layout transition, keeps its layout.
 fn normalizeOpts(o: Layout.Options, style: Layout.Style) Layout.Options {
-    const wraps = style.white_space == .normal or style.white_space == .pre_wrap;
+    const wraps = style.white_space.wraps();
     return .{
         .width = if (o.width) |w| (if (wraps or o.ellipsis) normF32(w) else null) else null,
         .max_lines = o.max_lines,

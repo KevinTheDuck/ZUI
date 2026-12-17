@@ -14,6 +14,7 @@ const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
 const svg_outlines = @import("svg_outlines.zig");
 const text_boxes = @import("text_boxes.zig");
+const rich_text = @import("rich_text.zig");
 const TextInput = @import("TextInput.zig");
 const image_boxes = @import("image_boxes.zig");
 
@@ -251,7 +252,8 @@ pub fn canFoldOpacity(el: *const Element) bool {
         .div => c.background.len <= 1 and (c.background.len == 0 or c.background[0] != .svg),
         .icon, .image => c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
         .text => !c.text_decoration.through and c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
-        .none, .view, .input => false,
+        // Span backgrounds and decorations overlap its glyphs.
+        .none, .view, .input, .rich => false,
     };
 }
 
@@ -332,7 +334,12 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     if (shown and c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
     if (shown) try paint_box.box(sc, gpa, env.arena, atlas, try svgTextIn(self, c, env), b, env.scale);
 
-    if (shown and el.kind == .text and el.data.text.len > 0) {
+    const has_text = switch (el.kind) {
+        .text => el.data.text.len > 0,
+        .rich => el.data.rich.spans.len > 0,
+        else => false,
+    };
+    if (shown and has_text) {
         const pl = c.padding.left.of(at.cb_width) + c.border.left;
         const pr = c.padding.right.of(at.cb_width) + c.border.right;
         const pt = c.padding.top.of(at.cb_width) + c.border.top;
@@ -352,6 +359,11 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             else => 0,
         };
         const at_text = origin;
+        if (el.kind == .rich) {
+            // Where a turned box's lines are, the pointer finds no links.
+            el.data.rich.origin = if (turned != null) .{ std.math.inf(f32), 0 } else origin;
+            try rich_text.paintBackgrounds(el, env, sc, lines, origin);
+        }
         var k = c.text_shadows.len;
         while (k > 0) {
             k -= 1;
@@ -359,6 +371,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             try lines.drawShadow(env.fonts, sc, gpa, atlas, at_text, .{ .offset = .{ ts.x, ts.y }, .blur = ts.blur, .color = ts.color }, width, @"align");
         }
         try lines.drawAligned(env.fonts, sc, gpa, atlas, at_text, c.color, width, @"align");
+        if (el.kind == .rich) try rich_text.paintDecorations(el, env, sc, lines, origin);
         if (c.text_decoration.any() and lines.lines.items.len > 0) {
             const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
             const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);

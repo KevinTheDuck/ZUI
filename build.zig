@@ -8,6 +8,8 @@ const Feature = struct {
     fonts: bool = false,
     /// Links stb_image and libwebp, which it decodes images with.
     codecs: bool = false,
+    /// Links md4c, which it parses Markdown with.
+    md4c: bool = false,
 };
 
 /// Ordered: a feature may only depend on features listed before it.
@@ -18,6 +20,8 @@ const features = [_]Feature{
     .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
     .{ .name = "image", .deps = &.{"core"}, .codecs = true },
+    .{ .name = "markdown", .md4c = true },
+    .{ .name = "syntax" },
     .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
     .{ .name = "render", .deps = &.{ "trace", "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
@@ -26,7 +30,7 @@ const features = [_]Feature{
     .{ .name = "element", .deps = &.{ "trace", "core", "anim", "scene", "text", "style", "layout", "image" }, .fonts = true },
     .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
     .{ .name = "app", .deps = &.{ "trace", "core", "anim", "reactive", "scene", "platform", "render", "text", "style", "element", "input", "image" }, .fonts = true },
-    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "text", "style", "element", "input", "app", "image" } },
+    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "text", "style", "element", "input", "app", "image", "markdown", "syntax" } },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
@@ -38,6 +42,7 @@ pub fn build(b: *std.Build) void {
     const sdl = b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3");
     const fonts = addFontLibraries(b, target, optimize);
     const codecs = addCodecs(b, target, optimize);
+    const md4c = addMd4c(b, target, optimize);
     const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
     const tracy = b.option(bool, "tracy", "Profile with Tracy (fetches its client)") orelse false;
     const trace_options = b.addOptions();
@@ -65,6 +70,7 @@ pub fn build(b: *std.Build) void {
             };
         }
         if (f.codecs) mod.linkLibrary(codecs);
+        if (f.md4c) mod.linkLibrary(md4c);
         if (f.fonts) {
             mod.addImport("fonts", fonts);
             mod.addImport("bundled_fonts", bundled_fonts);
@@ -282,6 +288,14 @@ fn addCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     }
     mod.addCSourceFile(.{ .file = b.path("src/image/c/webp.c"), .flags = &.{"-fno-sanitize=undefined"} });
     return b.addLibrary(.{ .name = "zui_codecs", .linkage = .static, .root_module = mod });
+}
+
+/// md4c, a CommonMark parser with GitHub's extensions, and its HTML entity table.
+fn addMd4c(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    const src = b.dependency("md4c", .{}).path("src");
+    mod.addCSourceFiles(.{ .root = src, .files = &.{ "md4c.c", "entity.c" }, .flags = &.{"-fno-sanitize=undefined"} });
+    return b.addLibrary(.{ .name = "zui_md4c", .linkage = .static, .root_module = mod });
 }
 
 fn indexOf(name: []const u8, before: usize) usize {

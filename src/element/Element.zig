@@ -13,6 +13,7 @@ const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
 const image = @import("image");
 const A11y = @import("A11y.zig");
+const rich_text = @import("rich_text.zig");
 
 const Element = @This();
 
@@ -58,6 +59,8 @@ pub const Handlers = struct {
     on_change: ?events.Handler(events.ChangeEvent) = null,
     /// For an input: Enter.
     on_submit: ?events.Handler(events.SubmitEvent) = null,
+    /// A click on a link in rich text inside it (see `ui.rich`).
+    on_link: ?events.Handler(events.LinkEvent) = null,
     /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
     /// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
@@ -160,6 +163,8 @@ pub const Data = union {
     /// A view's id, and the root it resolved to this frame.
     view: struct { id: u64, resolved: ?*Element = null },
     input: *const TextInput,
+    /// A rich text element's spans, and where it painted them.
+    rich: *rich_text.Rich,
     /// An image element's image, as the app has it, and the width-to-height its box keeps
     /// when set (0 takes the image's own once it loads).
     image: struct { entry: *const image.Entry, ratio: f32 = 0 },
@@ -176,6 +181,8 @@ pub const Kind = enum {
     input,
     /// A raster image drawn in its content box (see `image_boxes`).
     image,
+    /// A paragraph of styled spans (see `rich_text`).
+    rich,
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,

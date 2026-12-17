@@ -220,6 +220,11 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     var i = hit;
                     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
+                            const el = frame.hits.items[i].el;
+                            if (element.rich_text.linkAt(el, self.gpa, b.x, b.y)) |id| {
+                                var link: element.LinkEvent = .{ .link = id, .x = b.x, .y = b.y };
+                                _ = bubble(frame, i, "on_link", &link);
+                            }
                             var click = mouseEvent(b);
                             _ = bubble(frame, i, "on_click", &click);
                             fx.window = windowButton(frame, i);
@@ -683,7 +688,10 @@ fn find(_: *const Input, frame: *const Frame, path: []const u64) ?u32 {
 
 fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
     const at = if (self.pressed != null) self.find(frame, self.active.items) else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
-    return if (at) |i| frame.hits.items[i].el.computed.cursor else .default;
+    const i = at orelse return .default;
+    const el = frame.hits.items[i].el;
+    if (self.pressed == null) if (self.pointer) |p| if (element.rich_text.linkAt(el, self.gpa, p[0], p[1]) != null) return .pointer;
+    return el.computed.cursor;
 }
 
 /// A press focuses the nearest focusable box around it, or takes focus away.

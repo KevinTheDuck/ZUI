@@ -91,6 +91,7 @@ pub fn turn(mode: style.WritingMode, x: f32, y: f32, w: f32, h: f32) ?@import("s
 }
 
 pub fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {
+    if (el.kind == .rich) return @import("rich_text.zig").layout(el, env, width);
     const str = try applyTextTransform(env.arena, el.data.text, el.computed.text_transform);
     return layoutString(el, env, str, width, el.computed.white_space);
 }

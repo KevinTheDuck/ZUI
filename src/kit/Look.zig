@@ -140,6 +140,13 @@ slider: Style,
 slider_track: Style,
 slider_fill: Style,
 slider_thumb: Style,
+/// Markdown's blocks and inline styles (`kit.markdown`).
+prose: Prose,
+/// A block of code (`kit.codeBlock`), and the colors of its tokens.
+code: Code,
+syntax: Syntax,
+/// An SVG image to zoom into (`kit.svgView`).
+svg_view: SvgView,
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
@@ -153,12 +160,110 @@ success_icon: *const scene.Icon = &success,
 warning_icon: *const scene.Icon = &warning,
 error_icon: *const scene.Icon = &failure,
 search_icon: *const scene.Icon = &magnifier,
+copy_icon: *const scene.Icon = &copy,
+zoom_in_icon: *const scene.Icon = &plus,
+zoom_out_icon: *const scene.Icon = &minus,
 
 pub const Variant = enum { primary, secondary, ghost, danger };
 pub const Size = enum { sm, md, lg };
 pub const Variants = struct { primary: Style, secondary: Style, ghost: Style, danger: Style };
 pub const Sizes = struct { sm: Style, md: Style, lg: Style };
 pub const AvatarSizes = struct { sm: Style, md: Style, lg: Style, xl: Style };
+
+/// What each kind of token in code is drawn in; plain text takes the block's color.
+pub const Syntax = struct {
+    keyword: ColorRef = .hex("#7fbfff"),
+    type: ColorRef = .hex("#7fe3c4"),
+    string: ColorRef = .hex("#f2e58a"),
+    number: ColorRef = .hex("#ffb27a"),
+    comment: ColorRef = .hex("#7f7f7f"),
+    function: ?ColorRef = null,
+    attribute: ColorRef = .hex("#ff9bea"),
+    preprocessor: ColorRef = .hex("#ff9bea"),
+
+    pub const light: Syntax = .{
+        .keyword = .hex("#1a5fb4"),
+        .type = .hex("#0d7356"),
+        .string = .hex("#7d5f00"),
+        .number = .hex("#b0500a"),
+        .comment = .hex("#767676"),
+        .attribute = .hex("#a3218f"),
+        .preprocessor = .hex("#a3218f"),
+    };
+};
+
+pub const Prose = struct {
+    /// The column of blocks, with the space between them.
+    root: Style,
+    paragraph: Style,
+    /// `#` to `######`.
+    headings: [6]Style,
+    quote: Style,
+    callout: Style,
+    /// What a callout of each kind adds: note, tip, important, warning, caution.
+    callouts: [5]Style,
+    callout_head: Style,
+    callout_heads: [5]Style,
+    list: Style,
+    /// A tight list's: its items closer together.
+    list_tight: Style,
+    item: Style,
+    /// The bullet, number or task box before an item.
+    marker: Style,
+    task: Style,
+    task_done: Style,
+    item_body: Style,
+    /// Around a table, scrolling across when it is wider.
+    table_wrap: Style,
+    table: Style,
+    head_cell: Style,
+    cell: Style,
+    /// What a cell adds in an even body row, in the last column, and in the last row.
+    cell_even: Style,
+    cell_last_column: Style,
+    cell_last_row: Style,
+    rule: Style,
+    image: Style,
+    /// Inline styles.
+    strong: Inline = .{ .weight = 600 },
+    em: Inline = .{ .italic = true },
+    code: Inline,
+    link: Inline,
+    strike: Inline = .{ .decoration = .line_through },
+
+    pub const Inline = struct {
+        weight: ?u16 = null,
+        italic: bool = false,
+        font: ?style.FontRef = null,
+        /// A multiple of the text's size.
+        size: ?f32 = null,
+        color: ?ColorRef = null,
+        background: ?ColorRef = null,
+        decoration: ?style.TextDecoration = null,
+    };
+};
+
+pub const SvgView = struct {
+    root: Style,
+    /// What scrolls; once zoomed, and while dragged.
+    pan: Style,
+    pan_zoomed: Style,
+    pan_dragging: Style,
+    canvas: Style,
+    controls: Style,
+    percent: Style,
+};
+
+pub const Code = struct {
+    block: Style,
+    /// The bar over the code: its language and a copy button.
+    head: Style,
+    lang: Style,
+    copy: Style,
+    /// What scrolls across, and the code in it.
+    body: Style,
+    text: Style,
+};
 
 pub const Palette = struct {
     text: ColorRef,
@@ -182,6 +287,13 @@ pub const Palette = struct {
     focus: ColorRef,
     shadow: ColorRef = .of(.rgba8(0, 0, 0, 0.3)),
     radius: f32 = 6,
+    /// Callouts' notes, and their important ones.
+    info: ColorRef = .hex("#6db5ff"),
+    important: ColorRef = .hex("#c56bdc"),
+    /// Behind blocks of code; the track's color when null.
+    code_background: ?ColorRef = null,
+    syntax: Syntax = .{},
+    code_font: style.FontRef = .{ .stack = &.{ "JetBrains Mono", "monospace" } },
 };
 
 pub const dark: Look = .make(.{
@@ -214,7 +326,155 @@ pub const light: Look = .make(.{
     .on_danger = .hex("#ffffff"),
     .focus = .hex("#2f63d1"),
     .shadow = .of(.rgba8(0, 0, 0, 0.15)),
+    .info = .hex("#1a66b8"),
+    .important = .hex("#a3218f"),
+    .code_background = .hex("#fafaf8"),
+    .syntax = .light,
 });
+
+fn proseLook(comptime p: Palette) Prose {
+    const r = p.radius;
+    const panel: ColorRef = .mixed(p.text, 5, p.surface);
+    const heading: Style = .{ .color = p.text, .weight = 600, .line_height = .{ .factor = 1.3 }, .margin = .{ .top = .px(12) } };
+    const tints = [5]ColorRef{ p.info, p.success, p.important, p.warning, p.danger };
+    var callouts: [5]Style = undefined;
+    var heads: [5]Style = undefined;
+    for (tints, 0..) |t, i| {
+        callouts[i] = .{ .border = .{ .color = .{ .left = t } }, .background = &.{.color(ColorRef.mixed(t, 8, panel))} };
+        heads[i] = .{ .color = t };
+    }
+    return .{
+        .root = .{
+            .name = "kit-markdown",
+            .display = .flex,
+            .flex_direction = .column,
+            .gap = .px(14),
+            .min_width = .px(0),
+            .color = .mixed(p.text, 88, p.muted),
+            .line_height = .{ .factor = 1.65 },
+            // Hard line breaks, which the parser leaves as newlines.
+            .white_space = .pre_line,
+        },
+        .paragraph = .{},
+        .headings = .{
+            over(heading, .{ .font_size = .em(1.6), .margin = .{ .top = .px(16) } }),
+            over(heading, .{ .font_size = .em(1.3), .padding = .{ .bottom = .px(6) }, .border = .{ .width = .{ .bottom = 1 }, .color = .all(p.border) } }),
+            over(heading, .{ .font_size = .em(1.14) }),
+            over(heading, .{ .font_size = .em(1.02) }),
+            over(heading, .{ .font_size = .em(1) }),
+            over(heading, .{ .font_size = .em(0.9), .color = p.muted }),
+        },
+        .quote = .{
+            .display = .flex,
+            .flex_direction = .column,
+            .gap = .px(10),
+            .padding = .xy(.px(14), .px(10)),
+            .border = .{ .width = .{ .left = 3 }, .color = .all(p.border) },
+            .radius = .{ .top_right = .px(r), .bottom_right = .px(r) },
+            .background = &.{.color(panel)},
+            .color = p.muted,
+        },
+        .callout = .{
+            .display = .flex,
+            .flex_direction = .column,
+            .gap = .px(6),
+            .padding = .xy(.px(15), .px(11)),
+            .border = .{ .width = .{ .top = 1, .right = 1, .bottom = 1, .left = 3 }, .color = .all(p.border) },
+            .radius = .all(.px(r + 2)),
+        },
+        .callouts = callouts,
+        .callout_head = .{ .font_size = .em(0.78), .weight = 600, .letter_spacing = .em(0.06), .text_transform = .uppercase },
+        .callout_heads = heads,
+        .list = .{ .display = .flex, .flex_direction = .column, .gap = .px(10) },
+        .list_tight = .{ .gap = .px(4) },
+        .item = .{ .display = .flex, .flex_direction = .row, .gap = .px(8) },
+        .marker = .{ .flex_shrink = 0, .min_width = .px(14), .text_align = .end, .color = p.muted, .user_select = false },
+        .task = .{
+            .display = .flex,
+            .align_items = .center,
+            .justify_content = .center,
+            .flex_shrink = 0,
+            .width = .px(15),
+            .height = .px(15),
+            .margin = .{ .top = .em(0.3) },
+            .radius = .all(.px(4)),
+            .border = .all(1, p.border),
+            .background = &.{.color(p.surface)},
+            .color = p.on_accent,
+        },
+        .task_done = .{ .background = &.{.color(p.accent)}, .border = .all(1, p.accent) },
+        .item_body = .{ .display = .flex, .flex_direction = .column, .gap = .px(8), .flex_grow = 1, .min_width = .px(0) },
+        .table_wrap = .{
+            .display = .flex,
+            .overflow_x = .auto,
+            .overflow_y = .hidden,
+            .border = .all(1, p.border),
+            .radius = .all(.px(r + 2)),
+            .background = &.{.color(p.surface)},
+            .scrollbar = bars(p, true),
+        },
+        .table = .{ .display = .grid, .flex_grow = 1, .font_size = .em(0.92) },
+        .head_cell = .{ .background = &.{.color(panel)}, .color = p.text, .weight = 600 },
+        .cell = .{
+            .padding = .xy(.px(12), .px(8)),
+            .border = .{ .width = .{ .right = 1, .bottom = 1 }, .color = .all(p.border) },
+        },
+        .cell_even = .{ .background = &.{.color(ColorRef.mixed(panel, 65, .transparent))} },
+        .cell_last_column = .{ .border = .{ .width = .{ .right = 0 } } },
+        .cell_last_row = .{ .border = .{ .width = .{ .bottom = 0 } } },
+        .rule = .{ .height = .px(1), .background = &.{.color(p.border)}, .margin = .xy(.px(0), .px(6)) },
+        .image = .{ .max_width = .pct(100), .radius = .all(.px(r + 2)), .align_self = .start },
+        .strong = .{ .weight = 600, .color = p.text },
+        .code = .{ .font = p.code_font, .size = 0.88, .background = panel, .color = p.text },
+        .link = .{ .color = p.accent, .decoration = .underline },
+    };
+}
+
+fn over(comptime base: Style, comptime extra: Style) Style {
+    var s = base;
+    s.merge(&extra);
+    return s;
+}
+
+fn codeLook(comptime p: Palette) Code {
+    const r = p.radius;
+    return .{
+        .block = .{
+            .name = "kit-code",
+            .position = .relative,
+            .display = .flex,
+            .flex_direction = .column,
+            .min_width = .px(0),
+            .radius = .all(.px(r + 2)),
+            .border = .all(1, p.border),
+            .background = &.{.color(p.code_background orelse p.track)},
+            .overflow_x = .hidden,
+            .overflow_y = .hidden,
+        },
+        .head = .{
+            .display = .flex,
+            .align_items = .center,
+            .gap = .px(8),
+            .height = .px(32),
+            .padding = .{ .left = .px(14), .right = .px(6) },
+            .border = .{ .width = .{ .bottom = 1 }, .color = .all(p.border) },
+            .color = p.muted,
+            .font_size = .px(12),
+        },
+        .lang = .{ .flex_grow = 1, .font = p.code_font },
+        .copy = .{},
+        .body = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .hidden, .scrollbar = bars(p, true) },
+        .text = .{
+            .flex_shrink = 0,
+            .padding = .xy(.px(16), .px(12)),
+            .font = p.code_font,
+            .font_size = .px(13),
+            .line_height = .{ .factor = 1.6 },
+            .white_space = .pre,
+            .color = p.text,
+        },
+    };
+}
 
 /// Thin bars over the content: a rounded thumb with room around it, brighter while held.
 fn bars(comptime p: Palette, comptime auto_hide: bool) style.Scrollbar {
@@ -616,6 +876,29 @@ pub fn make(comptime p: Palette) Look {
             .{ .background = &.{.hex("#c2546f")} },
             .{ .background = &.{.hex("#5c6b7a")} },
         },
+        .prose = proseLook(p),
+        .code = codeLook(p),
+        .syntax = p.syntax,
+        .svg_view = .{
+            .root = .{ .name = "kit-svg-view", .position = .relative, .display = .flex, .flex_direction = .column, .min_width = .px(0) },
+            .pan = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .auto, .min_width = .px(0), .scrollbar = bars(p, true) },
+            .pan_zoomed = .{ .cursor = .grab },
+            .pan_dragging = .{ .cursor = .grabbing, .user_select = false },
+            .canvas = .{ .flex_shrink = 0, .margin = .all(.auto) },
+            .controls = .{
+                .position = .absolute,
+                .inset = .{ .top = .px(8), .right = .px(8) },
+                .display = .flex,
+                .align_items = .center,
+                .gap = .px(2),
+                .padding = .all(.px(2)),
+                .radius = .all(.px(p.radius + 2)),
+                .background = &.{.color(ColorRef.mixed(p.popover, 92, .transparent))},
+                .border = .all(1, p.border),
+                .shadow = .{ .list = &.{.{ .y = 2, .blur = 8, .color = p.shadow }} },
+            },
+            .percent = .{ .min_width = .px(52), .font_size = .px(12) },
+        },
         .scroll_view = .{ .name = "kit-scroll", .display = .flex, .min_width = .px(0), .min_height = .px(0) },
         .scroll_vertical = .{ .flex_direction = .column, .overflow_y = .auto, .overflow_x = .hidden },
         .scroll_horizontal = .{ .flex_direction = .row, .overflow_x = .auto, .overflow_y = .hidden },
@@ -761,6 +1044,12 @@ fn fill(comptime bg: ColorRef, comptime fg: ColorRef, comptime border: ColorRef)
     };
 }
 
+const copy: scene.Icon = .{ .view = 16, .parts = &.{
+    .{ .d = "M5.5 5.5h7v7h-7z", .stroke = 1.3 },
+    .{ .d = "M10.5 5.5V3.5h-7v7h2", .stroke = 1.3 },
+} };
+const plus: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M8 3.5v9M3.5 8h9", .stroke = 1.5 }} };
+const minus: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M3.5 8h9", .stroke = 1.5 }} };
 const check_mark: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M3.5 8.5 6.5 11.5 12.5 4.5", .stroke = 2 }} };
 const chevron_down: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 6l4 4 4-4", .stroke = 1.5 }} };
 const chevron_right: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M6 4l4 4-4 4", .stroke = 1.5 }} };

@@ -2316,6 +2316,54 @@ test "vertical text swaps its box's sides, and wraps at the height it has" {
     try testing.expect(turned[1].w >= 2 * flat[0].h - 0.5);
 }
 
+const Prose = struct {
+    clicked: ?u32 = null,
+    const para: style.Style = .{ .width = .px(300), .font_size = .px(16) };
+
+    pub fn render(self: *Prose, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .on_link = .on(cx, self, link, .{}) }).children(.{
+            ui.rich(cx, .{ .class = &.{&para} }, &.{
+                .{ .text = "Read " },
+                .{ .text = "the guide", .link = 7, .decoration = .underline, .color = .of(.hex("#2255ff")) },
+                .{ .text = " or run " },
+                .{ .text = "zig build", .font = .{ .stack = &.{"monospace"} }, .background = .of(.hex("#eeeeee")) },
+                .{ .text = " and then keep reading until this wraps onto a second line.", .weight = 700 },
+            }),
+        });
+    }
+
+    fn link(self: *Prose, e: *element.LinkEvent) void {
+        self.clicked = e.link;
+    }
+};
+
+test "rich text wraps its spans together, paints their backgrounds, and clicks its links" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Prose, .{});
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const el = for (h.window.frame.hits.items) |hit| {
+        if (hit.el.kind == .rich) break hit.el;
+    } else return error.TestExpectedRich;
+    const lines = el.lines.?;
+    try testing.expect(lines.lines.items.len >= 2);
+    // A background quad behind the code span, under the text.
+    var gray = false;
+    for (h.window.scene.quads.items) |q| gray = gray or (q.background.r > 0.9 and q.background.r < 0.95 and q.bounds.h > 10);
+    try testing.expect(gray);
+
+    // The link is after "Read ", on the first line.
+    const read_w = lines.caret(5)[0];
+    const guide_end = lines.caret(14)[0];
+    const y = el.bounds.y + lines.lines.items[0].baseline - 4;
+    try h.click(el.bounds.x + read_w / 2, y);
+    try testing.expectEqual(@as(?u32, null), v.get(app).?.clicked);
+    try h.click(el.bounds.x + (read_w + guide_end) / 2, y);
+    try testing.expectEqual(@as(?u32, 7), v.get(app).?.clicked);
+}
+
 const Rerender = struct {
     n: reactive.Signal(u32) = .init(0),
     const cell: style.Style = .{ .width = .px(10), .height = .px(10) };

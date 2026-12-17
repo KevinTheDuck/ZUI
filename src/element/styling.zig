@@ -375,7 +375,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp, .seen = self.visit_gen });
     }
     el.node = try self.tree.add(comp, switch (el.kind) {
-        .text => text_boxes.measureOf(el),
+        .text, .rich => text_boxes.measureOf(el),
         .input => TextInput.measureOf(el),
         .image => image_boxes.measureOf(el),
         else => null,

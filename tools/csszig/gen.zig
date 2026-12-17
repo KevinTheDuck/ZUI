@@ -866,7 +866,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         .{ "start", ".start" }, .{ "left", ".left" }, .{ "center", ".center" }, .{ "right", ".right" }, .{ "end", ".end" },
     }));
     if (is(name, "white-space")) return set(cx, out, "white_space", try keyword(cx, v, &.{
-        .{ "normal", ".normal" }, .{ "nowrap", ".nowrap" }, .{ "pre", ".pre" }, .{ "pre-wrap", ".pre_wrap" },
+        .{ "normal", ".normal" }, .{ "nowrap", ".nowrap" }, .{ "pre", ".pre" }, .{ "pre-wrap", ".pre_wrap" }, .{ "pre-line", ".pre_line" },
     }));
     if (is(name, "object-fit")) return set(cx, out, "object_fit", try keyword(cx, v, &.{ .{ "fill", ".fill" }, .{ "contain", ".contain" }, .{ "cover", ".cover" }, .{ "none", ".none" }, .{ "scale-down", ".scale_down" } }));
     if (is(name, "object-position")) {

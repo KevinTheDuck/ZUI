@@ -129,6 +129,21 @@ pub const ChangeEvent = struct {
     text: []const u8,
 };
 
+/// A click on a link span of rich text: the span's `link`, and where the pointer was.
+pub const LinkEvent = struct {
+    link: u32,
+    /// In window coordinates.
+    x: f32 = 0,
+    y: f32 = 0,
+    /// In the handler's box, before its transforms.
+    local: [2]f32 = .{ 0, 0 },
+    propagate: bool = true,
+
+    pub fn stop(self: *LinkEvent) void {
+        self.propagate = false;
+    }
+};
+
 /// Enter in an input; `text` is its value, valid during the callback.
 pub const SubmitEvent = struct {
     text: []const u8,
