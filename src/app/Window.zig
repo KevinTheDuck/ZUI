@@ -263,40 +263,55 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     _ = self.arena.reset(.retain_capacity);
     self.scene.clear();
     self.scene.scale = self.scale;
-    const root = blk: {
-        const zv = trace.zone(@src(), "views");
-        defer zv.end();
-        break :blk try app.rootOf(self.root) orelse {
-            self.frame.hits.clearRetainingCapacity();
-            try self.scene.finish(app.gpa);
-            return .{};
-        };
-    };
-    const t1 = self.ticks();
-    const env: Frame.Env = .{
-        .gpa = app.gpa,
-        .arena = self.arena.allocator(),
-        .theme = app.theme,
-        .theme_version = app.theme_version,
-        .reduced_motion = app.reduced_motion,
-        .fonts = &app.fonts,
-        .texts = &app.texts,
-        .default_family = app.default_family,
-        .viewport = self.size,
-        .scale = self.scale,
-        .now_ms = self.now_ms,
-        .states = self.input.states(),
-        .states_version = self.input.states_version,
-        .views = app.viewResolver(),
-        .views_version = app.views_version,
-        .root_view = @backingInt(self.root),
-        .caret = self.input.caretAt(self.now_ms),
-    };
     const layouts = self.frame.layouts;
-    {
+    var root: *element.Element = undefined;
+    var env: Frame.Env = undefined;
+    var t1: u64 = undefined;
+    // A list scrolled past the rows it built renders again for others, and the frame lays out
+    // again, before anything paints.
+    var tries: u8 = 0;
+    while (true) : (tries += 1) {
+        // A view whose tree is another view, as one that returns a list, shows that one's.
+        var root_view = self.root;
+        root = blk: {
+            const zv = trace.zone(@src(), "views");
+            defer zv.end();
+            var r: ?*element.Element = try app.rootOf(root_view);
+            while (r) |e| {
+                if (e.kind != .view) break;
+                root_view = @fromBackingInt(e.data.view.id);
+                r = try app.rootOf(root_view);
+            }
+            break :blk r orelse {
+                self.frame.hits.clearRetainingCapacity();
+                try self.scene.finish(app.gpa);
+                return .{};
+            };
+        };
+        t1 = self.ticks();
+        env = .{
+            .gpa = app.gpa,
+            .arena = self.arena.allocator(),
+            .theme = app.theme,
+            .theme_version = app.theme_version,
+            .reduced_motion = app.reduced_motion,
+            .fonts = &app.fonts,
+            .texts = &app.texts,
+            .default_family = app.default_family,
+            .viewport = self.size,
+            .scale = self.scale,
+            .now_ms = self.now_ms,
+            .states = self.input.states(),
+            .states_version = self.input.states_version,
+            .views = app.viewResolver(),
+            .views_version = app.views_version,
+            .root_view = @backingInt(root_view),
+            .caret = self.input.caretAt(self.now_ms),
+        };
         const zl = trace.zone(@src(), "layout");
         defer zl.end();
         try self.frame.layoutTree(root, &env);
+        if (!self.frame.again or tries == 2) break;
     }
     const t2 = self.ticks();
     {

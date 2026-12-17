@@ -28,6 +28,7 @@ const slider_mod = @import("slider.zig");
 const tabs_mod = @import("tabs.zig");
 const split_mod = @import("split.zig");
 const scroll_mod = @import("scroll.zig");
+const list_mod = @import("list.zig");
 const image_mod = @import("image.zig");
 pub const fuzzy = @import("fuzzy.zig");
 
@@ -72,6 +73,13 @@ pub const SplitOptions = split_mod.Options;
 pub const splitPane = split_mod.splitPane;
 pub const ScrollViewOptions = scroll_mod.Options;
 pub const scrollView = scroll_mod.scrollView;
+pub const ScrollBars = scroll_mod.Bars;
+pub const List = list_mod.List;
+pub const ListOptions = list_mod.Options;
+pub const Row = list_mod.Row;
+pub const ListEvent = list_mod.Event;
+pub const ListAlign = list_mod.Align;
+pub const list = list_mod.list;
 pub const ImageOptions = image_mod.Options;
 pub const image = image_mod.image;
 pub const AvatarOptions = image_mod.AvatarOptions;
@@ -109,6 +117,7 @@ test {
     _ = tabs_mod;
     _ = split_mod;
     _ = scroll_mod;
+    _ = list_mod;
     _ = image_mod;
     _ = fuzzy;
     _ = @import("popup.zig");
@@ -669,16 +678,16 @@ test "tabs and split panes: pick, arrows, close, panel; drag, keys, limits, grou
             cx.notify();
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
-            var list: [3]Tab(Section) = undefined;
+            var open: [3]Tab(Section) = undefined;
             var n: usize = 0;
             for (std.enums.values(Section)) |s| if (self.open[@backingInt(s)]) {
-                list[n] = .{ .value = s, .text = @tagName(s) };
+                open[n] = .{ .value = s, .text = @tagName(s) };
                 n += 1;
             };
             return splitPane(cx, .{ .bind = &self.sidebar, .min = 100, .max = 300, .min_end = 200, .label = "Sidebar", .style = .{ .height = .pct(100) } }, ui.text(cx, .{}, "side"), tabs(cx, Section, .{
                 .bind = &self.section,
                 .label = "Settings",
-                .tabs = list[0..n],
+                .tabs = open[0..n],
                 .on_close = .on(cx, self, close, .{}),
             }, switch (self.section) {
                 .general => ui.text(cx, .{}, "General panel"),
@@ -998,4 +1007,182 @@ test "an animated image asks for a frame when its next one is due, unless motion
     app.setReducedMotion(true);
     try h.advance(1);
     try testing.expectEqual(@as(?i64, null), h.window.deadline());
+}
+
+test "lists build only the rows in view, scroll to any, keep rows still as heights come in, and pick by keys" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Files = struct {
+        count: usize = 100_000,
+        /// Rows of their own heights, 20 to 40 tall, from `shift`.
+        varied: bool = false,
+        shift: usize = 0,
+        list: List = .{},
+        picked: ?usize = null,
+        opened: ?usize = null,
+        pressed: ?usize = null,
+        renders: usize = 0,
+
+        fn row(self: *@This(), cx: *App.RenderCx, r: Row) *element.Element {
+            const item = r.index -% self.shift;
+            const h: f32 = if (self.varied) 20 + @as(f32, @floatFromInt(item % 3)) * 10 else 20;
+            return ui.div(cx, .{ .style = .{ .height = .px(h) }, .on_mouse_down = .on(cx, self, press, .{item}) });
+        }
+        fn press(self: *@This(), cx: *App.EventCx, _: *element.MouseEvent, item: usize) void {
+            self.pressed = item;
+            cx.notify();
+        }
+        fn chose(self: *@This(), e: *ListEvent) void {
+            self.picked = e.index;
+        }
+        fn open(self: *@This(), e: *ListEvent) void {
+            self.opened = e.index;
+        }
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.list.deinit(app);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            self.renders += 1;
+            return ui.div(cx, .{}).children(.{list(cx, .{
+                .count = self.count,
+                .row_height = if (self.varied) null else 20,
+                .estimate = 20,
+                .list = &self.list,
+                .on_select = .on(cx, self, chose, .{}),
+                .on_activate = .on(cx, self, open, .{}),
+                .style = .{ .width = .px(200), .height = .px(200) },
+            }, self, row)});
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Files, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+
+    const S = struct {
+        /// Row `i`'s top in the window, if it was built.
+        fn top(hh: *app_mod.Headless, i: usize) ?f32 {
+            for (hh.window.frame.hits.items) |x| if (x.el.key == element.Element.Key.of(i) and x.el.role() == .option) return x.el.bounds.y;
+            return null;
+        }
+    };
+    // A hundred thousand rows build the ten in view and some past them: before its first
+    // layout the list takes the window's height for its own.
+    const rows = &p.list.rows.?;
+    try testing.expectEqual(@as(u32, 0), rows.first);
+    try testing.expect(rows.end >= 15 and rows.end <= 25);
+    try testing.expectEqual(@as(f32, 2_000_000 - 200), p.list.scroll.max[1]);
+    try testing.expectEqual(@as(?f32, 0), S.top(&h, 0));
+
+    // The wheel brings others in: the frame renders the list again before it paints.
+    const host_renders = p.renders;
+    for (0..4) |_| try h.wheel(100, 100, 3);
+    try h.advance(400);
+    const off = p.list.scroll.offset[1];
+    try testing.expect(off > 400);
+    const first_shown: usize = @intFromFloat(@floor(off / 20));
+    try testing.expect(S.top(&h, first_shown) != null);
+    try testing.expect(S.top(&h, first_shown + 9) != null);
+    try testing.expectEqual(host_renders, p.renders);
+
+    // From code, to any row.
+    p.list.scrollTo(50_000, .start);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 1_000_000), p.list.scroll.offset[1]);
+    try testing.expectEqual(@as(?f32, 0), S.top(&h, 50_000));
+
+    // A click picks a row; arrows move on and keep it in view; Enter opens it.
+    try h.click(100, 30);
+    try testing.expectEqual(@as(?usize, 50_001), p.picked);
+    try testing.expectEqual(@as(?usize, 50_001), p.pressed);
+    try h.press("down");
+    try testing.expectEqual(@as(?usize, 50_002), p.list.active);
+    try h.press("end");
+    try h.settle();
+    try testing.expectEqual(@as(?usize, 99_999), p.picked);
+    try testing.expectEqual(@as(f32, 2_000_000 - 200), p.list.scroll.offset[1]);
+    try testing.expectEqual(@as(?f32, 180), S.top(&h, 99_999));
+    try h.press("enter");
+    try testing.expectEqual(@as(?usize, 99_999), p.opened);
+    try h.press("home");
+    try h.settle();
+    try testing.expectEqual(@as(f32, 0), p.list.scroll.offset[1]);
+
+    // Rows of their own heights, taken as 20 until they show, land where asked all the same.
+    p.varied = true;
+    p.count = 2000;
+    v.notify(app);
+    try h.settle();
+    p.list.scrollTo(900, .start);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(?f32, 0), S.top(&h, 900));
+    // Scrolling up through rows not measured yet keeps the ones in view moving as the wheel
+    // says, not jumping as rows above come in taller.
+    try h.wheel(100, 100, -1);
+    try h.advance(400);
+    const y = S.top(&h, 900).?;
+    try testing.expectApproxEqAbs(@as(f32, 120), y, 0.5);
+    // Ten come in above: the rows in view stay put.
+    p.shift = 10;
+    p.count += 10;
+    try p.list.splice(0, 0, 10);
+    v.notify(app);
+    try h.settle();
+    try testing.expectApproxEqAbs(@as(f32, 120), S.top(&h, 910).?, 0.5);
+}
+
+test "a list stays at its end as rows come, and rows keep their own state as they scroll" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Log = struct {
+        count: usize = 50,
+        list: List = .{},
+        const Seen = struct { index: ?usize = null };
+
+        fn row(_: *@This(), cx: *App.RenderCx, r: Row) *element.Element {
+            const seen = cx.state(Seen, .none);
+            if (seen.index == null) seen.index = r.index;
+            // A row that got another's state would show it.
+            std.debug.assert(seen.index == r.index);
+            return ui.div(cx, .{ .style = .{ .height = .px(20) } });
+        }
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.list.deinit(app);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return list(cx, .{ .count = self.count, .row_height = 20, .list = &self.list, .stick_to_end = true, .style = .{ .height = .px(100) } }, self, row);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Log, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 300, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(@as(f32, 900), p.list.scroll.offset[1]);
+    for (0..5) |_| {
+        p.count += 7;
+        v.notify(app);
+        try h.settle();
+    }
+    try testing.expectEqual(@as(f32, 85 * 20 - 100), p.list.scroll.offset[1]);
+    try testing.expectEqual(@as(u32, 85), p.list.rows.?.end);
+    // Scrolled back up, it stays put as rows come.
+    p.list.scrollTo(10, .start);
+    v.notify(app);
+    try h.settle();
+    p.count += 7;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 200), p.list.scroll.offset[1]);
 }

@@ -16,6 +16,7 @@ const layout = @import("layout");
 const Element = @import("Element.zig");
 const events = @import("events.zig");
 const Scroll = @import("Scroll.zig");
+const Virtual = @import("Virtual.zig");
 const Transitions = @import("Transitions.zig");
 const Animations = @import("Animations.zig");
 const Presence = @import("Presence.zig");
@@ -95,6 +96,9 @@ animating: bool = false,
 /// When a frame is next due though nothing animates, as bars that hide when idle start to
 /// fade; null when none is.
 wake_ms: ?i64 = null,
+/// A list scrolled past the rows it built, whose view the frame asked to render again: lay
+/// out again before painting.
+again: bool = false,
 /// The boxes whose transitions or animations run, which keep frames coming only while one
 /// of them shows; and whether one moves a layout value, which may move boxes that show.
 moving: std.ArrayList(*const Element) = .empty,
@@ -221,6 +225,8 @@ pub const Views = struct {
     f: *const fn (ctx: *anyopaque, id: u64) Error!?*Element,
     /// Keeps the memory of a view's current tree past its next render, for boxes that leave.
     hold: ?*const fn (ctx: *anyopaque, id: u64) ?Presence.Hold = null,
+    /// Asks a view to render again before the next layout.
+    invalidate: ?*const fn (ctx: *anyopaque, id: u64) void = null,
 };
 
 /// The interaction states (hover, active, focus) of an element, by its global id and focus.
@@ -274,6 +280,29 @@ pub const Pass = enum {
 
 /// Keeps bars that hide when idle showing while their content moves, and frames coming while
 /// they fade.
+/// Measures the rows a list built, from where each next one starts, and keeps the row at the
+/// top of the box where it was if rows above it turned out taller or shorter than taken.
+fn measureRows(self: *Frame, el: *const Element, v: *Virtual, s: *Scroll) void {
+    // A spacer, the rows, a spacer: anything else is a tree the view has not built for these.
+    var n: u32 = 0;
+    var raw = el.first;
+    while (raw) |c| : (raw = c.next) n += 1;
+    if (n != v.end - v.first + 2) return;
+    var i: u32 = 0;
+    var prev_y: f32 = 0;
+    raw = el.first;
+    while (raw) |c| : (raw = c.next) {
+        const kid = if (c.kind == .view) c.data.view.resolved orelse return else c;
+        const y = self.tree.rect(kid.node).y;
+        // Each row is as tall as from its top to the next one's, margins and all.
+        if (i == 0) v.lead = y - el.computed.border.top else if (i >= 2) _ = v.measure(v.first + i - 2, y - prev_y);
+        prev_y = y;
+        i += 1;
+    }
+    const moved = v.reanchor(s.offset[1] - v.lead);
+    if (moved != 0) s.shift(moved);
+}
+
 fn timeBars(self: *Frame, s: *Scroll, now_ms: i64) void {
     // Where it starts is not a scroll, as when it starts at the end.
     const moved = s.told != null and (s.offset[0] != s.seen[0] or s.offset[1] != s.seen[1]);
@@ -296,6 +325,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.next_order = 0;
     self.animating = false;
     self.wake_ms = null;
+    self.again = false;
     std.mem.swap(std.ArrayList(*const Element), &self.moving, &self.was_moving);
     std.mem.swap(std.ArrayList(MotionSite), &self.moving_sites, &self.was_moving_sites);
     self.moving.clearRetainingCapacity();
@@ -393,6 +423,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             if (c.overflow_x.scrolls()) @max(0, content[0] - s.client[0]) else 0,
             if (c.overflow_y.scrolls()) @max(0, content[1] - s.client[1]) else 0,
         };
+        if (s.virtual) |v| self.measureRows(el, v, s);
         if (s.stick_end and s.motion == null and s.glide == null and s.pressed == null) {
             for (0..2) |i| if (at_end[i]) {
                 s.offset[i] = s.max[i];
@@ -402,6 +433,12 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         if (s.step(env.now_ms)) self.animating = true;
         s.clamp();
         if (c.scrollbar.auto_hide) self.timeBars(s, env.now_ms);
+        if (s.virtual) |v| if (!v.covers(s.offset[1] - v.lead, s.client[1])) {
+            if (env.views) |vs| if (vs.invalidate) |f| {
+                f(vs.ctx, v.view);
+                self.again = true;
+            };
+        };
     }
     var it = self.scrolls.iterator();
     while (it.next()) |e| if (e.value_ptr.seen != self.visit_gen) {

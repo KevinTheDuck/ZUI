@@ -695,6 +695,12 @@ pub const RenderCx = struct {
     graph: *reactive.Graph,
     build: *ui.Build,
     view: core.Id,
+    /// The view its handlers notify: itself, or for a list, the view that shows it.
+    owner: core.Id,
+    /// While nonzero, `state` with no key goes by the order of the calls since `scope` was
+    /// set, apart from other scopes: rows of a list keep their own as rows come and go.
+    scope: u64 = 0,
+    scope_calls: u64 = 0,
 
     /// What `Handler(E).on` calls: a handler for event `E` that calls `f` on `ptr` with
     /// `args`, copied into the view's arena.
@@ -710,7 +716,7 @@ pub const RenderCx = struct {
             cx.build.failed = true;
             return .{ .ctx = undefined, .f = S.ignore };
         };
-        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
+        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.owner, .args = args };
         return .{ .ctx = b, .f = S.call };
     }
 
@@ -728,8 +734,23 @@ pub const RenderCx = struct {
             cx.build.failed = true;
             return .{ .id = .of(T), .ctx = undefined, .f = S.ignore };
         };
-        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.view, .args = args };
+        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.owner, .args = args };
         return .{ .id = .of(T), .ctx = b, .f = S.call };
+    }
+
+    /// As `mount`, for a child whose handlers act for this view (see `ViewNode.host`).
+    pub fn mountHosted(cx: *RenderCx, key: Element.Key, comptime T: type, value: T) *Element {
+        const el = cx.mount(key, T, value);
+        if (el.kind == .view) if (cx.app.views.get(@fromBackingInt(el.data.view.id))) |n| {
+            n.*.host = cx.owner;
+        };
+        return el;
+    }
+
+    /// How many times this view has rendered: a child given it as a prop renders with it.
+    pub fn renders(cx: *const RenderCx) u64 {
+        const n = cx.app.views.get(cx.view) orelse return 0;
+        return n.*.mount_gen;
     }
 
     /// Keyed child view mounting scoped to this parent view's renders: creates `T` on first
@@ -788,8 +809,14 @@ pub const RenderCx = struct {
             cx.build.failed = true;
             return &Fallback.value;
         }).*;
-        const k: Element.Key = if (key != .none) key else @fromBackingInt(@as(u64, 1) << 63 | node.state_calls);
-        node.state_calls += 1;
+        const k: Element.Key = if (key != .none) key else if (cx.scope != 0) blk: {
+            const h = std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&cx.scope_calls));
+            cx.scope_calls += 1;
+            break :blk @fromBackingInt(h | 1 << 63);
+        } else blk: {
+            node.state_calls += 1;
+            break :blk @fromBackingInt(@as(u64, 1) << 63 | (node.state_calls - 1));
+        };
         const sk: MountedKey = .{ .key = k, .type_id = typeId(T) };
         if (node.states.getPtr(sk)) |entry| {
             entry.gen = node.mount_gen;
@@ -878,6 +905,9 @@ const ViewNode = struct {
     mount_gen: u64 = 0,
     states: std.AutoHashMapUnmanaged(MountedKey, StateEntry) = .empty,
     state_calls: u64 = 0,
+    /// The view whose handlers its own stand for: a list's rows act for the view that shows
+    /// the list, which renders the list again in turn.
+    host: ?core.Id = null,
 
     fn run(ctx: *anyopaque, _: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
         const n: *ViewNode = @ptrCast(@alignCast(ctx));
@@ -953,7 +983,14 @@ pub fn releaseId(app: *App, id: core.Id) void {
 
 /// The frame's hook for view elements.
 pub fn viewResolver(app: *App) element.Frame.Views {
-    return .{ .ctx = app, .f = resolve, .hold = hold };
+    return .{ .ctx = app, .f = resolve, .hold = hold, .invalidate = invalidate };
+}
+
+fn invalidate(ctx: *anyopaque, id: u64) void {
+    const app: *App = @ptrCast(@alignCast(ctx));
+    const n = (app.views.get(@fromBackingInt(id)) orelse return).*;
+    n.dirty = true;
+    app.views_version +%= 1;
 }
 
 fn hold(ctx: *anyopaque, id: u64) ?element.Presence.Hold {
@@ -988,7 +1025,7 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
         node.mount_gen +%= 1;
         node.state_calls = 0;
         var b: ui.Build = .{ .arena = node.memory.arena.allocator(), .stack_top = if (builtin.mode == .debug) @frameAddress() else 0 };
-        var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id };
+        var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id, .owner = node.host orelse id };
         const prev = app.graph.begin(node.node);
         const root = node.render(node.ptr, &cx);
         try app.graph.end(prev);

@@ -6,6 +6,7 @@ const std = @import("std");
 const anim = @import("anim");
 const scene = @import("scene");
 const style = @import("style");
+const Virtual = @import("Virtual.zig");
 
 const Scroll = @This();
 
@@ -33,6 +34,9 @@ stick_end: bool = false,
 awake_ms: i64 = -hold_ms - fade_ms,
 /// The offset at the last layout, to see it move.
 seen: [2]f32 = .{ 0, 0 },
+/// For a list that builds only the rows in view: the box's children are a spacer, the rows
+/// from `first` to `end`, and a spacer (see `Virtual`).
+virtual: ?*Virtual = null,
 
 pub const hold_ms = 800;
 pub const fade_ms = 200;
@@ -102,6 +106,22 @@ pub fn to(self: *Scroll, x: f32, y: f32) void {
     self.glide = null;
     self.offset = .{ x, y };
     self.clamp();
+}
+
+/// Moves the content and any scroll under way by `dy`, as content above what shows grew or
+/// shrank, so what shows stays still.
+pub fn shift(self: *Scroll, dy: f32) void {
+    self.offset[1] += dy;
+    self.seen[1] += dy;
+    if (self.told) |*t| t[1] += dy;
+    if (self.motion) |*m| {
+        m.from[1] += dy;
+        m.to[1] += dy;
+    }
+    if (self.glide) |*g| if (g.axis == 1) {
+        g.from += dy;
+        g.to += dy;
+    };
 }
 
 /// Where the content is headed: the end of a smooth scroll, or where it is.

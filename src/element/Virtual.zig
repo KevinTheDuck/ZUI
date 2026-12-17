@@ -1,0 +1,245 @@
+//! A list that builds only the rows in view: the heights of its rows, the ones it built, and
+//! the row its view is anchored to. The view builds rows `first` to `end` between two spacers
+//! standing for the rest; layout measures those rows, keeps the anchor row where it was when
+//! rows above it turn out taller or shorter than guessed, and asks the view for other rows
+//! once the box scrolls past the ones it has.
+//!
+//! Heights sit in a Fenwick tree, so the row at an offset and the offset of a row take
+//! O(log n) for any number of rows.
+
+const std = @import("std");
+
+const Virtual = @This();
+
+gpa: std.mem.Allocator,
+/// How many rows the list has.
+count: u32 = 0,
+/// How tall a row not yet measured is taken to be.
+estimate: f32 = 32,
+/// Every row is `estimate` tall: none are measured and nothing is kept per row.
+uniform: bool = false,
+/// How far past the box rows are built, as a share of its height on each side.
+overscan: f32 = 0.5,
+/// Each row's height once measured; null until then.
+measured: std.ArrayList(?f32) = .empty,
+/// The Fenwick tree over each row's height, measured or estimated.
+sums: std.ArrayList(f64) = .empty,
+/// The rows the view built at its last render.
+first: u32 = 0,
+end: u32 = 0,
+/// The view that builds the rows, to render again for others.
+view: u64 = 0,
+/// The row at the top of the box at the last layout, and its offset then.
+anchor: ?Anchor = null,
+/// How far the rows start into the scrolled content, past the box's padding.
+lead: f32 = 0,
+
+pub const Anchor = struct { index: u32, top: f64 };
+
+pub fn init(gpa: std.mem.Allocator) Virtual {
+    return .{ .gpa = gpa };
+}
+
+pub fn deinit(self: *Virtual) void {
+    self.measured.deinit(self.gpa);
+    self.sums.deinit(self.gpa);
+}
+
+/// Sets how many rows there are, as rows added or taken away at the end.
+pub fn setCount(self: *Virtual, n: u32) error{OutOfMemory}!void {
+    if (n == self.count) return;
+    if (n > self.count) return self.splice(self.count, 0, n - self.count);
+    return self.splice(n, self.count - n, 0);
+}
+
+/// Replaces `removed` rows from `at` with `added` new ones, which are not measured yet. The
+/// anchor row keeps its place on screen, as a chat keeps its messages still when older ones
+/// load above them.
+pub fn splice(self: *Virtual, at: u32, removed: u32, added: u32) error{OutOfMemory}!void {
+    std.debug.assert(at + removed <= self.count);
+    self.count = self.count - removed + added;
+    if (self.anchor) |*a| {
+        if (a.index >= at + removed) {
+            a.index = a.index - removed + added;
+        } else if (a.index >= at) {
+            self.anchor = null;
+        }
+    }
+    if (self.uniform) return;
+    const fresh = try self.gpa.alloc(?f32, added);
+    defer self.gpa.free(fresh);
+    @memset(fresh, null);
+    try self.measured.replaceRange(self.gpa, at, removed, fresh);
+    try self.rebuild();
+}
+
+/// Forgets every measured height, as after the rows' width or font changed.
+pub fn forget(self: *Virtual) error{OutOfMemory}!void {
+    @memset(self.measured.items, null);
+    try self.rebuild();
+}
+
+fn rebuild(self: *Virtual) error{OutOfMemory}!void {
+    try self.sums.resize(self.gpa, self.count);
+    for (self.sums.items, self.measured.items) |*s, m| s.* = m orelse self.estimate;
+    // Each node adds itself to its parent: O(n).
+    for (0..self.count) |i| {
+        const p = i | (i + 1);
+        if (p < self.count) self.sums.items[p] += self.sums.items[i];
+    }
+}
+
+/// The height of row `i`.
+pub fn height(self: *const Virtual, i: u32) f32 {
+    if (self.uniform) return self.estimate;
+    return self.measured.items[i] orelse self.estimate;
+}
+
+/// The offset of row `i`'s top: the sum of the heights of the rows above it.
+pub fn top(self: *const Virtual, i: u32) f64 {
+    if (self.uniform) return @as(f64, @floatFromInt(i)) * self.estimate;
+    var sum: f64 = 0;
+    var k = i;
+    while (k > 0) {
+        sum += self.sums.items[k - 1];
+        k &= k - 1;
+    }
+    return sum;
+}
+
+pub fn total(self: *const Virtual) f64 {
+    return self.top(self.count);
+}
+
+/// The row at offset `y`: the last whose top is at or above it.
+pub fn indexAt(self: *const Virtual, y: f64) u32 {
+    if (self.count == 0) return 0;
+    if (self.uniform) {
+        if (self.estimate <= 0) return 0;
+        const i: u32 = @intFromFloat(std.math.clamp(@floor(y / self.estimate), 0, @as(f64, @floatFromInt(self.count - 1))));
+        return i;
+    }
+    // Walks down the tree from its highest power of two, as Fenwick search does.
+    var pos: u32 = 0;
+    var left = y;
+    var step: u32 = std.math.floorPowerOfTwo(u32, self.count);
+    while (step > 0) : (step >>= 1) {
+        const next = pos + step;
+        if (next <= self.count and self.sums.items[next - 1] <= left) {
+            pos = next;
+            left -= self.sums.items[next - 1];
+        }
+    }
+    return @min(pos, self.count - 1);
+}
+
+/// Records row `i`'s height as laid out; whether it differs from what was taken.
+pub fn measure(self: *Virtual, i: u32, h: f32) bool {
+    if (self.uniform or i >= self.count) return false;
+    const was = self.height(i);
+    const known = self.measured.items[i] != null;
+    self.measured.items[i] = h;
+    if (known and @abs(was - h) < 0.01) return false;
+    var k = i;
+    const d: f64 = h - was;
+    while (k < self.count) : (k |= k + 1) self.sums.items[k] += d;
+    return @abs(d) >= 0.01;
+}
+
+/// The rows to build for a box `client` tall scrolled to `offset`: those in it and
+/// `overscan` of its height past each side.
+pub fn rangeFor(self: *const Virtual, offset: f32, client: f32) [2]u32 {
+    if (self.count == 0) return .{ 0, 0 };
+    const pad = client * self.overscan;
+    const a = self.indexAt(@max(0, offset - pad));
+    const b = self.indexAt(offset + client + pad);
+    return .{ a, b + 1 };
+}
+
+/// Whether the rows built cover the box at `offset`.
+pub fn covers(self: *const Virtual, offset: f32, client: f32) bool {
+    if (self.count == 0) return self.first == 0 and self.end == 0;
+    const a = self.indexAt(@max(0, offset));
+    const b = self.indexAt(offset + @max(client, 1) - 0.01);
+    return a >= self.first and b < self.end;
+}
+
+/// How far the anchor row moved since the last layout, as the heights above it changed; then
+/// anchors to the row at `offset` less that.
+pub fn reanchor(self: *Virtual, offset: f32) f32 {
+    var moved: f32 = 0;
+    if (self.anchor) |a| if (a.index < self.count) {
+        moved = @floatCast(self.top(a.index) - a.top);
+    };
+    const at = @max(0, offset + moved);
+    const i = self.indexAt(at);
+    self.anchor = if (self.count > 0) .{ .index = i, .top = self.top(i) } else null;
+    return moved;
+}
+
+const testing = std.testing;
+
+test "heights sum to offsets, and an offset finds its row" {
+    var v: Virtual = .init(testing.allocator);
+    defer v.deinit();
+    v.estimate = 10;
+    try v.setCount(5);
+    try testing.expectEqual(@as(f64, 50), v.total());
+    try testing.expect(v.measure(1, 30));
+    try testing.expect(!v.measure(1, 30));
+    try testing.expectEqual(@as(f64, 10), v.top(1));
+    try testing.expectEqual(@as(f64, 40), v.top(2));
+    try testing.expectEqual(@as(u32, 0), v.indexAt(9.9));
+    try testing.expectEqual(@as(u32, 1), v.indexAt(10));
+    try testing.expectEqual(@as(u32, 1), v.indexAt(39));
+    try testing.expectEqual(@as(u32, 2), v.indexAt(40));
+    try testing.expectEqual(@as(u32, 4), v.indexAt(1000));
+    try testing.expectEqual(@as(f64, 70), v.total());
+}
+
+test "a million rows find their place quickly, uniform or measured" {
+    var v: Virtual = .init(testing.allocator);
+    defer v.deinit();
+    v.estimate = 20;
+    try v.setCount(1_000_000);
+    try testing.expectEqual(@as(u32, 500_000), v.indexAt(10_000_000));
+    _ = v.measure(0, 120);
+    try testing.expectEqual(@as(u32, 499_995), v.indexAt(10_000_000));
+    var u: Virtual = .{ .gpa = testing.allocator, .uniform = true, .estimate = 20 };
+    defer u.deinit();
+    try u.setCount(1_000_000);
+    try testing.expectEqual(@as(u32, 500_000), u.indexAt(10_000_000));
+    try testing.expectEqual(@as(f64, 20_000_000), u.total());
+}
+
+test "rows built cover the box with some to spare" {
+    var v: Virtual = .{ .gpa = testing.allocator, .uniform = true, .estimate = 10 };
+    defer v.deinit();
+    try v.setCount(100);
+    const r = v.rangeFor(200, 100);
+    try testing.expectEqual([2]u32{ 15, 36 }, r);
+    v.first = r[0];
+    v.end = r[1];
+    try testing.expect(v.covers(200, 100));
+    try testing.expect(v.covers(250, 100));
+    try testing.expect(!v.covers(300, 100));
+    try testing.expect(!v.covers(140, 100));
+}
+
+test "the anchor row stays put as rows above it are measured, or added above it" {
+    var v: Virtual = .init(testing.allocator);
+    defer v.deinit();
+    v.estimate = 10;
+    try v.setCount(10);
+    try testing.expectEqual(@as(f32, 0), v.reanchor(55));
+    try testing.expectEqual(@as(u32, 5), v.anchor.?.index);
+    // Row 3 is 30 tall, not 10: row 5 is 20 further down.
+    _ = v.measure(3, 30);
+    try testing.expectEqual(@as(f32, 20), v.reanchor(55));
+    try testing.expectEqual(@as(u32, 5), v.anchor.?.index);
+    // Four rows come in above: it moves down by their 40.
+    try v.splice(0, 0, 4);
+    try testing.expectEqual(@as(u32, 9), v.anchor.?.index);
+    try testing.expectEqual(@as(f32, 40), v.reanchor(75));
+    try testing.expectEqual(@as(u32, 9), v.anchor.?.index);
+}

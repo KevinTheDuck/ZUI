@@ -1,6 +1,7 @@
 pub const Element = @import("Element.zig");
 pub const Frame = @import("Frame.zig");
 pub const Scroll = @import("Scroll.zig");
+pub const Virtual = @import("Virtual.zig");
 pub const Presence = @import("Presence.zig");
 pub const Overlay = @import("Overlay.zig");
 pub const TextInput = @import("TextInput.zig");
@@ -33,6 +34,7 @@ test {
     _ = @import("styling.zig");
     _ = @import("in_motion.zig");
     _ = @import("scrolling.zig");
+    _ = @import("Virtual.zig");
     _ = @import("text_boxes.zig");
     _ = @import("image_boxes.zig");
     _ = @import("svg_outlines.zig");
