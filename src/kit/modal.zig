@@ -37,7 +37,9 @@ pub const Options = struct {
     style: ?style.Style = null,
 };
 
-const Dialog = struct {
+/// Focus for what is modal, kept with `cx.state`: it goes in as it first renders, and back
+/// to where it was once the state is gone.
+pub const Dialog = struct {
     opened: bool = false,
     /// What had focus before it opened.
     restore: Element.Key = .none,
@@ -45,6 +47,16 @@ const Dialog = struct {
     pub fn deinit(self: *Dialog, app: *App) void {
         if (!self.opened) return;
         if (app.active_window) |w| w.input.focus(self.restore);
+    }
+
+    /// On its first render: notes what has focus and moves it to `to`. Whether it was.
+    pub fn enter(self: *Dialog, cx: *RenderCx, to: Element.Key) bool {
+        if (self.opened) return false;
+        const w = cx.app.active_window orelse return false;
+        self.opened = true;
+        self.restore = w.input.focused;
+        w.input.focus(to);
+        return true;
     }
 
     fn key(self: *const Dialog) Element.Key {
@@ -72,11 +84,7 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
     const l = kit.look(cx);
     const d = cx.state(Dialog, opts.key);
     const dialog_key = d.key();
-    if (!d.opened) if (cx.app.active_window) |w| {
-        d.opened = true;
-        d.restore = w.input.focused;
-        w.input.focus(if (opts.initial_focus != .none) opts.initial_focus else dialog_key);
-    };
+    _ = d.enter(cx, if (opts.initial_focus != .none) opts.initial_focus else dialog_key);
     const close = cx.build.arena.create(Close) catch {
         cx.build.failed = true;
         return @constCast(ui.none);

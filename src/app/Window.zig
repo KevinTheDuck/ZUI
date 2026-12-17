@@ -309,6 +309,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     };
     app.texts.endFrame(app.gpa);
     if (self.input.revealFocus(&self.frame)) self.dirty = true;
+    self.input.keepScope(&self.frame);
     if (self.frame.tellEvents()) self.dirty = true;
     // What is under a still pointer may have moved.
     const fx = try self.input.afterPaint(&self.frame);

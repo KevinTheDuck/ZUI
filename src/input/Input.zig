@@ -48,6 +48,11 @@ scratch: std.ArrayList(u64) = .empty,
 drag: ?Drag = null,
 /// Focus moved from code: the next frame scrolls the focused box into view.
 reveal: bool = false,
+/// A box to scroll into view once laid out, as `revealFocus` does for focus, without focusing
+/// it: the active item of a list that focus stays outside of.
+reveal_key: Element.Key = .none,
+/// What the focused box offered when the last frame was laid out.
+scope: Scope = .{},
 /// A scrollbar arrow or track held down, which scrolls on after a moment.
 held: ?Held = null,
 /// What inputs copy to and paste from; the app sets it.
@@ -380,7 +385,12 @@ pub fn blur(self: *Input) void {
 /// Runs the action's handler nearest the focused element (or the root), bubbling up. A
 /// focused input takes the editing actions first.
 pub fn dispatch(self: *Input, frame: *const Frame, action: element.Action) bool {
-    var i = self.focusTarget(frame) orelse return false;
+    return self.dispatchFrom(frame, self.focusTarget(frame) orelse return false, action);
+}
+
+/// Runs the action's handler nearest the box at hit `at`, bubbling up, as if focus were there.
+pub fn dispatchFrom(self: *Input, frame: *const Frame, at: u32, action: element.Action) bool {
+    var i = at;
     if (inputOf(frame, i)) |el| {
         // An edit that cannot allocate is dropped, as a frame that cannot is.
         const out = (lineAction(el, self.gpa, action) catch return true) orelse
@@ -689,9 +699,15 @@ fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
 
 /// The focused box, or the root when nothing is focused.
 fn focusTarget(self: *const Input, frame: *const Frame) ?u32 {
+    return hitOfKey(frame, self.focused);
+}
+
+/// The hit of the box with focus key `key`, or the root's when none has it; null in an
+/// empty frame.
+pub fn hitOfKey(frame: *const Frame, key: Element.Key) ?u32 {
     if (frame.hits.items.len == 0) return null;
-    if (self.focused != .none) {
-        for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == self.focused) return @intCast(i);
+    if (key != .none) {
+        for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == key) return @intCast(i);
     }
     return 0;
 }
@@ -968,9 +984,69 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         self.clearPending();
         return ran;
     }
-    var buf: [32][]const u8 = undefined;
+    var buf: ContextPath = undefined;
+    if (self.keystroke(frame, contextPath(frame, target, &buf), Keystroke.of(k), now_ms)) return true;
+    if (dismissTop(frame, k)) return true;
+    return self.scrollKey(frame, k, now_ms) or ran;
+}
+
+pub const ContextPath = [32][]const u8;
+
+/// What a focused box offers, kept apart from the frame it came from: its key contexts and
+/// the action types handled from it up. A command palette keeps the one from before it took
+/// focus, to show the shortcuts and the commands that work there.
+pub const Scope = struct {
+    names: [16][2]u16 = undefined,
+    names_len: u8 = 0,
+    bytes: [512]u8 = undefined,
+    bytes_len: u16 = 0,
+    actions: [128]element.ActionId = undefined,
+    actions_len: u8 = 0,
+
+    pub fn of(frame: *const Frame, at: u32) Scope {
+        var s: Scope = .{};
+        var buf: ContextPath = undefined;
+        for (contextPath(frame, at, &buf)) |name| {
+            if (s.names_len == s.names.len or s.bytes_len + name.len > s.bytes.len) break;
+            @memcpy(s.bytes[s.bytes_len..][0..name.len], name);
+            s.names[s.names_len] = .{ s.bytes_len, @intCast(name.len) };
+            s.names_len += 1;
+            s.bytes_len += @intCast(name.len);
+        }
+        var i = at;
+        while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+            const el = frame.hits.items[i].el;
+            if (el.disabled) continue;
+            for (el.eventsOf().actions) |h| {
+                if (s.handles(h.id) or s.actions_len == s.actions.len) continue;
+                s.actions[s.actions_len] = h.id;
+                s.actions_len += 1;
+            }
+        }
+        return s;
+    }
+
+    /// Its key contexts from the root down, as the keymap matches them.
+    pub fn path(self: *const Scope, buf: *[16][]const u8) []const []const u8 {
+        for (self.names[0..self.names_len], 0..) |n, i| buf[i] = self.bytes[n[0]..][0..n[1]];
+        return buf[0..self.names_len];
+    }
+
+    /// Whether an action of type `id` would reach a handler.
+    pub fn handles(self: *const Scope, id: element.ActionId) bool {
+        return std.mem.indexOfScalar(element.ActionId, self.actions[0..self.actions_len], id) != null;
+    }
+};
+
+/// Notes what the focused box offers, once a frame is laid out.
+pub fn keepScope(self: *Input, frame: *const Frame) void {
+    self.scope = if (self.focusTarget(frame)) |i| .of(frame, i) else .{};
+}
+
+/// The key contexts from the root down to the box at hit `at`, as the keymap matches them.
+pub fn contextPath(frame: *const Frame, at: u32, buf: *ContextPath) []const []const u8 {
     var n: usize = 0;
-    i = target;
+    var i = at;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (el.kind == .input and el.data.input.multiline and n < buf.len) {
@@ -987,9 +1063,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         };
     }
     std.mem.reverse([]const u8, buf[0..n]);
-    if (self.keystroke(frame, buf[0..n], Keystroke.of(k), now_ms)) return true;
-    if (dismissTop(frame, k)) return true;
-    return self.scrollKey(frame, k, now_ms) or ran;
+    return buf[0..n];
 }
 
 /// What a key does to the focused control by its role: Enter or Space clicks it, and arrows,
@@ -997,7 +1071,8 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
 fn controlKey(self: *Input, frame: *Frame, target: u32, k: ev.Key) bool {
     if (@as(u8, @bitCast(k.mods)) != 0) return false;
     const el = frame.hits.items[target].el;
-    if (el.disabled) return false;
+    // An input types its keys, whatever its role: an editable combo box's Space is a space.
+    if (el.disabled or el.kind == .input) return false;
     const role = el.role();
     if (k.code == .enter or k.code == ev.KeyCode.char(' ')) {
         if (!role.activatedBy(if (k.code == .enter) .enter else .space)) return false;
@@ -1179,9 +1254,6 @@ fn clearPending(self: *Input) void {
     self.pending_action = null;
 }
 
-/// Moves focus to the next (or previous) focusable box in tree order, wrapping around.
-/// Moves focus to the next focusable box in tab order (or the previous), wrapping around,
-/// and scrolls it into view as Blink does for focus.
 /// The topmost modal box shown, as a hit: what Tab keeps focus in.
 fn modalOf(frame: *const Frame) ?u32 {
     var i = frame.overlay_hits.items.len;
@@ -1205,6 +1277,8 @@ fn modalWithin(frame: *const Frame, o: u32) ?u32 {
     return null;
 }
 
+/// Moves focus to the next focusable box in tab order (or the previous), wrapping around,
+/// and scrolls it into view as Blink does for focus.
 fn tab(self: *Input, frame: *Frame, back: bool) void {
     const trap = modalOf(frame);
     var best: ?*const Element = null;
@@ -1248,12 +1322,23 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
 /// Scrolls the focused box into view, after `focus` moved focus from code; whether anything
 /// moved. The window calls it once the frame that has the box is laid out.
 pub fn revealFocus(self: *Input, frame: *Frame) bool {
-    if (!self.reveal) return false;
-    self.reveal = false;
-    if (self.focused == .none) return false;
-    for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == self.focused)
-        return frame.scrollIntoView(@intCast(i), .center_if_needed, null, 0);
-    return false;
+    var moved = false;
+    if (self.reveal) {
+        self.reveal = false;
+        if (self.focused != .none) for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == self.focused) {
+            moved = frame.scrollIntoView(@intCast(i), .center_if_needed, null, 0);
+            break;
+        };
+    }
+    if (self.reveal_key != .none) {
+        const key = self.reveal_key;
+        self.reveal_key = .none;
+        for (frame.hits.items, 0..) |h, i| if (h.el.key == key or h.el.focusKey() == key) {
+            moved = frame.scrollIntoView(@intCast(i), .nearest, null, 0) or moved;
+            break;
+        };
+    }
+    return moved;
 }
 
 const testing = std.testing;

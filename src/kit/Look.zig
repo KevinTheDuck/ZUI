@@ -62,6 +62,23 @@ toast_text: Style,
 toast_description: Style,
 /// A toast's icon color, by kind.
 toast_icon: struct { info: Style, success: Style, warning: Style, @"error": Style },
+/// What a command palette's backdrop adds to `backdrop`: the palette near the top.
+palette_backdrop: Style,
+palette: Style,
+/// The row with the search icon and the input.
+palette_search: Style,
+palette_input: Style,
+palette_list: Style,
+palette_item: Style,
+/// The group before a command's text.
+palette_group: Style,
+/// The characters the query matched.
+palette_match: Style,
+palette_shortcut: Style,
+/// Shown when nothing matches.
+palette_empty: Style,
+/// A key of a shortcut, as a key cap.
+kbd: Style,
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
@@ -74,6 +91,7 @@ info_icon: *const scene.Icon = &info,
 success_icon: *const scene.Icon = &success,
 warning_icon: *const scene.Icon = &warning,
 error_icon: *const scene.Icon = &failure,
+search_icon: *const scene.Icon = &magnifier,
 
 pub const Variant = enum { primary, secondary, ghost, danger };
 pub const Size = enum { sm, md, lg };
@@ -390,6 +408,82 @@ pub fn make(comptime p: Palette) Look {
             .warning = .{ .color = p.warning, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
             .@"error" = .{ .color = p.danger, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
         },
+        .palette_backdrop = .{ .align_items = .start, .padding = .{ .top = .px(72), .left = .px(24), .right = .px(24), .bottom = .px(24) } },
+        .palette = .{
+            .name = "kit-palette",
+            .display = .flex,
+            .flex_direction = .column,
+            .width = .px(560),
+            .max_width = .pct(100),
+            .max_height = .pct(100),
+            .overflow_x = .hidden,
+            .overflow_y = .hidden,
+            .radius = .all(.px(r + 4)),
+            .background = &.{.color(p.popover)},
+            .border = .all(1, p.border),
+            .color = p.text,
+            .font_size = .px(14),
+            .shadow = .{ .list = &.{.{ .y = 16, .blur = 48, .color = p.shadow }} },
+            .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0, .transform = .scale(0.98) } }, .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } } }, .ms = 120, .ease = .{ .easing = .ease_out } }},
+        },
+        .palette_search = .{
+            .display = .flex,
+            .align_items = .center,
+            .gap = .px(10),
+            .flex_shrink = 0,
+            .height = .px(48),
+            .padding = .{ .left = .px(16), .right = .px(16) },
+            .border = .{ .width = .{ .bottom = 1 }, .color = .all(p.border) },
+            .color = p.muted,
+        },
+        .palette_input = .{
+            .flex_grow = 1,
+            .min_width = .px(0),
+            .color = p.text,
+            .font_size = .px(15),
+            .placeholder_color = p.muted,
+            .caret_color = p.accent,
+        },
+        .palette_list = .{
+            .display = .flex,
+            .flex_direction = .column,
+            .flex_shrink = 1,
+            .min_height = .px(0),
+            .max_height = .px(352),
+            .overflow_y = .auto,
+            .padding = .all(.px(6)),
+        },
+        .palette_item = .{
+            .display = .flex,
+            .align_items = .center,
+            .gap = .px(10),
+            .flex_shrink = 0,
+            .min_height = .px(36),
+            .padding = .{ .left = .px(10), .right = .px(10) },
+            .radius = .all(.px(r)),
+            .white_space = .pre,
+            .user_select = false,
+            .cursor = .pointer,
+            .selected = item_on,
+            .disabled = &.{ .opacity = 0.45, .cursor = .default },
+        },
+        .palette_group = .{ .color = p.muted },
+        .palette_match = .{ .color = p.accent, .weight = 600 },
+        .palette_shortcut = .{ .display = .flex, .gap = .px(4), .margin = .{ .left = .auto }, .padding = .{ .left = .px(16) } },
+        .palette_empty = .{ .padding = .all(.px(20)), .color = p.muted, .text_align = .center },
+        .kbd = .{
+            .display = .flex,
+            .align_items = .center,
+            .min_width = .px(20),
+            .height = .px(20),
+            .padding = .{ .left = .px(5), .right = .px(5) },
+            .radius = .all(.px(4)),
+            .border = .all(1, p.border),
+            .background = &.{.color(p.raised)},
+            .color = p.muted,
+            .font_size = .px(12),
+            .justify_content = .center,
+        },
     };
 }
 
@@ -417,4 +511,5 @@ const info: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1
 const success: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M5.5 8.2l1.8 1.8 3.4-3.8", .stroke = 1.5 } } };
 const warning: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.8l6.5 11.7H1.5z", .stroke = 1.5 }, .{ .d = "M8 6.5v3.2M8 11.6v.01", .stroke = 1.5 } } };
 const failure: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4", .stroke = 1.5 } } };
+const magnifier: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.3 10.3 13.5 13.5", .stroke = 1.5 }} };
 const dash: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 8h8", .stroke = 2 }} };

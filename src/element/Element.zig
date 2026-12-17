@@ -139,7 +139,7 @@ pub fn eventsOf(self: *const Element) *const Handlers {
 /// control by its role, without one is focused by its global id.
 pub fn focusKey(self: *const Element) Key {
     if (self.leaving) return .none;
-    if (self.focus == .none and (self.kind == .input or self.role().focusable())) return @fromBackingInt(self.gid | 1);
+    if (self.focus == .none and (self.kind == .input or (self.role().focusable() and self.a11y.?.focusable))) return @fromBackingInt(self.gid | 1);
     return self.focus;
 }
 

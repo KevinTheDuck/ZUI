@@ -23,8 +23,11 @@ lines: std.ArrayList(Line) = .empty,
 /// The paragraph's own style first, then one run per span in order.
 runs: std.ArrayList(Run) = .empty,
 scale: f32 = 1,
-/// The widest line, without trailing spaces.
+/// The widest line, without trailing spaces unless `pre` keeps them.
 width: f32 = 0,
+/// Trailing spaces count in a line's width, as `pre` has them; elsewhere they hang past
+/// its end, as CSS does.
+keep_spaces: bool = false,
 height: f32 = 0,
 
 pub const WhiteSpace = enum {
@@ -143,6 +146,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     self.lines.clearRetainingCapacity();
     self.runs.clearRetainingCapacity();
     self.scale = opts.scale;
+    self.keep_spaces = style.white_space == .pre;
 
     try self.runs.ensureTotalCapacity(gpa, spans.len + 1);
     self.runs.appendAssumeCapacity(makeRun(fonts, style, .{ .text = "" }, 0, opts.scale));
@@ -408,10 +412,11 @@ fn glyphAt(self: *const Layout, index: u32) u32 {
     return @intCast(lo);
 }
 
-/// The width of text[start..end] without trailing spaces, which hang past the line end.
+/// The width of text[start..end] without trailing spaces, which hang past the line end,
+/// unless kept.
 fn span(self: *const Layout, start: u32, end: u32, total: f32) f32 {
     var e = end;
-    while (e > start and isSpace(self.text.items[e - 1])) e -= 1;
+    while (e > start and isSpace(self.text.items[e - 1]) and !(self.keep_spaces and self.text.items[e - 1] == ' ')) e -= 1;
     return self.xAt(e, total) - self.xAt(start, total);
 }
 
@@ -695,6 +700,19 @@ test "pre keeps newlines and clamp ends with an ellipsis" {
     const last = layout.lines.items[1];
     try testing.expect(last.width <= 60);
     try testing.expectEqual(@as(u32, @intCast(layout.text.items.len)), layout.glyphs.items[last.glyph_end - 1].cluster);
+}
+
+test "pre keeps trailing spaces in the width; elsewhere they hang" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    try layout.build(testing.allocator, &fonts, "Go to", .{ .font = font, .size = 16 }, .{});
+    const bare = layout.width;
+    try layout.build(testing.allocator, &fonts, "Go to  ", .{ .font = font, .size = 16, .white_space = .nowrap }, .{});
+    try testing.expectEqual(bare, layout.width);
+    try layout.build(testing.allocator, &fonts, "Go to  ", .{ .font = font, .size = 16, .white_space = .pre }, .{});
+    try testing.expect(layout.width > bare + 4);
 }
 
 test "hit testing finds the nearest cluster" {

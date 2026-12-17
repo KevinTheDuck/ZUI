@@ -43,6 +43,48 @@ pub const Keystroke = struct {
         return a.code == b.code and @as(u8, @bitCast(a.mods)) == @as(u8, @bitCast(b.mods));
     }
 
+    /// As the platform shows shortcuts: "Ctrl+Shift+P", or "⇧⌘P" on macOS. `{f}` formats it.
+    pub fn format(self: Keystroke, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const mac = @import("builtin").os.tag == .macos;
+        const m = self.mods;
+        if (mac) {
+            if (m.ctrl) try w.writeAll("⌃");
+            if (m.alt) try w.writeAll("⌥");
+            if (m.shift) try w.writeAll("⇧");
+            if (m.super) try w.writeAll("⌘");
+        } else {
+            if (m.ctrl) try w.writeAll("Ctrl+");
+            if (m.alt) try w.writeAll("Alt+");
+            if (m.shift) try w.writeAll("Shift+");
+            if (m.super) try w.writeAll(if (@import("builtin").os.tag == .windows) "Win+" else "Super+");
+        }
+        const named = switch (self.code) {
+            .backspace => if (mac) "⌫" else "Backspace",
+            .tab => if (mac) "⇥" else "Tab",
+            .enter => if (mac) "↩" else "Enter",
+            .escape => "Esc",
+            .delete => if (mac) "⌦" else "Del",
+            .home => "Home",
+            .end => "End",
+            .page_up => "PgUp",
+            .page_down => "PgDn",
+            .left => "←",
+            .right => "→",
+            .up => "↑",
+            .down => "↓",
+            _ => null,
+        };
+        if (named) |n| return w.writeAll(n);
+        const k = @backingInt(self.code);
+        if (k >= @backingInt(ev.KeyCode.function(1)) and k <= @backingInt(ev.KeyCode.function(12)))
+            return w.print("F{d}", .{k - @backingInt(ev.KeyCode.function(1)) + 1});
+        if (k == ' ') return w.writeAll("Space");
+        if (k < 0x80) return w.writeByte(std.ascii.toUpper(@intCast(k)));
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(@intCast(k), &buf) catch return w.writeAll("?");
+        try w.writeAll(buf[0..n]);
+    }
+
     /// Whether the key is a modifier on its own, which never starts or ends a binding.
     pub fn isModifier(code: ev.KeyCode) bool {
         const k = @backingInt(code);
@@ -80,6 +122,14 @@ pub const Binding = struct {
 
     pub fn sequence(self: *const Binding) []const Keystroke {
         return self.keys[0..self.len];
+    }
+
+    /// Its keystrokes as the platform shows them, apart by spaces: "Ctrl+K Ctrl+S".
+    pub fn format(self: *const Binding, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (self.sequence(), 0..) |k, i| {
+            if (i > 0) try w.writeByte(' ');
+            try k.format(w);
+        }
     }
 };
 
@@ -147,7 +197,46 @@ pub fn match(self: *const Keymap, keys: []const Keystroke, path: []const []const
     return m;
 }
 
+/// The binding that runs `action` from where `path` names (key contexts from the root down):
+/// one its own keys would match there, not hidden by another's; the last bound of those. For
+/// showing a command's shortcut.
+pub fn bindingFor(self: *const Keymap, action: element.Action, path: []const []const u8) ?*const Binding {
+    var i = self.bindings.items.len;
+    while (i > 0) {
+        i -= 1;
+        const b = &self.bindings.items[i];
+        if (!b.action.eql(action)) continue;
+        const m = self.match(b.sequence(), path);
+        if (m.exact == b) return b;
+    }
+    return null;
+}
+
 const testing = std.testing;
+
+test "a command's shortcut is the binding that would run it there, shown as the platform does" {
+    const Save = struct {};
+    const Go = struct { n: u32 };
+    var km: Keymap = .init(testing.allocator);
+    defer km.deinit();
+    try km.bind("ctrl-s", .of(Save{}), "");
+    try km.bind("ctrl-shift-s", .of(Save{}), "Editor");
+    try km.bind("ctrl-s", .of(Go{ .n = 1 }), "Editor");
+    try km.bind("g 2", .of(Go{ .n = 2 }), "");
+
+    // In the editor ctrl-s goes to Go, so Save shows its own binding there.
+    try testing.expectEqual(km.bindings.items[0].action.id, km.bindingFor(.of(Save{}), &.{}).?.action.id);
+    try testing.expectEqual(&km.bindings.items[1], km.bindingFor(.of(Save{}), &.{"Editor"}).?);
+    try testing.expectEqual(&km.bindings.items[3], km.bindingFor(.of(Go{ .n = 2 }), &.{}).?);
+    try testing.expectEqual(null, km.bindingFor(.of(Go{ .n = 1 }), &.{}));
+
+    var buf: [64]u8 = undefined;
+    const mac = @import("builtin").os.tag == .macos;
+    try testing.expectEqualStrings(if (mac) "⌃⇧S" else "Ctrl+Shift+S", try std.fmt.bufPrint(&buf, "{f}", .{km.bindingFor(.of(Save{}), &.{"Editor"}).?}));
+    try testing.expectEqualStrings("G 2", try std.fmt.bufPrint(&buf, "{f}", .{&km.bindings.items[3]}));
+    try testing.expectEqualStrings("F5", try std.fmt.bufPrint(&buf, "{f}", .{try Keystroke.parse("f5")}));
+    try testing.expectEqualStrings(if (mac) "⌘↑" else "Ctrl+↑", try std.fmt.bufPrint(&buf, "{f}", .{try Keystroke.parse("primary-up")}));
+}
 
 test "keystrokes parse with modifiers and names" {
     const k = try Keystroke.parse("ctrl-shift-K");

@@ -22,6 +22,8 @@ const select_mod = @import("select.zig");
 const tooltip_mod = @import("tooltip.zig");
 const modal_mod = @import("modal.zig");
 const toast_mod = @import("toast.zig");
+const palette_mod = @import("palette.zig");
+pub const fuzzy = @import("fuzzy.zig");
 
 pub const ButtonOptions = button_mod.Options;
 pub const button = button_mod.button;
@@ -48,6 +50,10 @@ pub const Toast = toast_mod.Toast;
 pub const ToasterOptions = toast_mod.ToasterOptions;
 pub const toast = toast_mod.toast;
 pub const toaster = toast_mod.toaster;
+pub const Command = palette_mod.Command;
+pub const CommandRun = palette_mod.Run;
+pub const CommandPaletteOptions = palette_mod.Options;
+pub const commandPalette = palette_mod.commandPalette;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -74,6 +80,8 @@ test {
     _ = tooltip_mod;
     _ = modal_mod;
     _ = toast_mod;
+    _ = palette_mod;
+    _ = fuzzy;
     _ = @import("popup.zig");
 }
 
@@ -362,4 +370,130 @@ test "tooltips, modals and toasts: delays, focus trap and return, Escape, expiry
     try testing.expect(try has(&h, "[status]"));
     const ts = try app.global(toast_mod.Toasts);
     try testing.expectEqual(@as(usize, 1), ts.items.items.len);
+}
+
+test "command palette: shortcuts and commands from where focus was, fuzzy filter, recent first, run, Escape" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Save = struct {};
+    const Bold = struct {};
+    const Missing = struct {};
+    const Open = struct {};
+    const Page = struct {
+        palette: bool = false,
+        saved: u32 = 0,
+        bolded: u32 = 0,
+        dark: u32 = 0,
+        closed: ?element.DismissEvent.Reason = null,
+
+        const commands = [_]Command{
+            .{ .text = "Save file", .group = "File", .action = .of(Save{}) },
+            .{ .text = "Toggle bold", .group = "Format", .action = .of(Bold{}) },
+            .{ .text = "Missing", .action = .of(Missing{}) },
+            .{ .text = "Dark theme", .keywords = "appearance", .shortcut = "F9" },
+        };
+
+        fn open(self: *@This(), cx: *App.EventCx, _: *const Open) void {
+            self.palette = true;
+            cx.notify();
+        }
+        fn save(self: *@This(), _: *const Save) void {
+            self.saved += 1;
+        }
+        fn bold(self: *@This(), _: *const Bold) void {
+            self.bolded += 1;
+        }
+        fn darken(self: *@This(), _: *CommandRun) void {
+            self.dark += 1;
+        }
+        fn close(self: *@This(), cx: *App.EventCx, e: *element.DismissEvent) void {
+            self.palette = false;
+            self.closed = e.reason;
+            cx.notify();
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            var cmds = commands;
+            cmds[3].on_run = .on(cx, self, darken, .{});
+            return ui.div(cx, .{
+                .style = .{ .display = .flex, .height = .pct(100), .align_items = .start },
+                .key_context = "Page",
+                .actions = &.{ .on0(cx, self, open), .on0(cx, self, save) },
+            }).children(.{
+                ui.div(cx, .{ .key_context = "Doc", .actions = &.{.on0(cx, self, bold)} }).child(button(cx, .{ .text = "Doc", .focus = .of("doc") })),
+                button(cx, .{ .text = "Other", .focus = .of("other") }),
+                if (self.palette) commandPalette(cx, .{ .commands = &cmds, .on_close = .on(cx, self, close, .{}) }) else null,
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    try app.keymap.bind("primary-shift-p", .of(Open{}), "");
+    try app.keymap.bind("primary-s", .of(Save{}), "");
+    try app.keymap.bind("primary-b", .of(Bold{}), "Doc");
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 800, 500 });
+    defer h.deinit();
+    try h.settle();
+
+    const dump = struct {
+        fn f(hh: *app_mod.Headless) ![]u8 {
+            return hh.dumpAlloc(testing.allocator);
+        }
+    }.f;
+    const has = struct {
+        fn f(hh: *app_mod.Headless, what: []const u8) !bool {
+            const d = try hh.dumpAlloc(testing.allocator);
+            defer testing.allocator.free(d);
+            return std.mem.indexOf(u8, d, what) != null;
+        }
+    }.f;
+    const mac = @import("builtin").os.tag == .macos;
+
+    // Opened from the Doc button: Bold is there with its shortcut, Missing is not.
+    try h.press("tab primary-shift-p");
+    try testing.expect(p.palette);
+    try testing.expect(try has(&h, "[dialog \"Command palette\"]"));
+    try testing.expect(try has(&h, "[option \"Toggle bold\""));
+    try testing.expect(!try has(&h, "Missing"));
+    try testing.expect(try has(&h, if (mac) "\"⌘B\"" else "\"Ctrl+B\""));
+    try testing.expect(try has(&h, "\"F9\""));
+
+    // The query narrows it; Enter runs the lit one from the Doc button, which handles Bold.
+    try h.textInput("tgbld");
+    try testing.expect(!try has(&h, "[option \"Save file\""));
+    try testing.expect(try has(&h, "[option \"Toggle bold\" on]"));
+    try h.press("enter");
+    try testing.expectEqual(@as(u32, 1), p.bolded);
+    try testing.expectEqual(element.DismissEvent.Reason.done, p.closed.?);
+    try testing.expect(!try has(&h, "[dialog"));
+    try testing.expectEqual(@import("element").Element.Key.of("doc"), h.window.input.focused);
+
+    // Bold was run last, so it leads; keywords find a command, arrows wrap, and its handler runs.
+    try h.press("primary-shift-p");
+    {
+        const d = try dump(&h);
+        defer testing.allocator.free(d);
+        try testing.expect(std.mem.indexOf(u8, d, "Toggle bold").? < std.mem.indexOf(u8, d, "Save file").?);
+    }
+    try h.textInput("appear");
+    try testing.expect(try has(&h, "[option \"Dark theme\" on]"));
+    try testing.expect(!try has(&h, "[option \"Toggle bold\""));
+    try h.press("down up enter");
+    try testing.expectEqual(@as(u32, 1), p.dark);
+
+    // Nothing matches; Escape closes it with focus back where it was.
+    try h.press("primary-shift-p");
+    try h.textInput("zzzz");
+    try testing.expect(try has(&h, "No matching commands"));
+    try h.press("escape");
+    try testing.expectEqual(element.DismissEvent.Reason.escape, p.closed.?);
+    try testing.expectEqual(@import("element").Element.Key.of("doc"), h.window.input.focused);
+
+    // From the other button, Bold is not offered: nothing there handles it.
+    try h.press("tab primary-shift-p");
+    try testing.expect(!try has(&h, "Toggle bold"));
+    try testing.expect(try has(&h, "[option \"Save file\""));
 }

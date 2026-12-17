@@ -535,6 +535,22 @@ pub const EventCx = struct {
         }
     }
 
+    /// Scrolls the box with this key (or focus key) into view once laid out, the least it
+    /// can, without focusing it.
+    pub fn scrollTo(self: *const EventCx, key: Element.Key) void {
+        if (self.window) |w| {
+            w.input.reveal_key = key;
+            w.dirty = true;
+        }
+    }
+
+    /// Runs an action as its keys would: the handler nearest the focused box gets it.
+    /// Whether one did. A button can run what a shortcut runs: `cx.dispatch(.of(Save{}))`.
+    pub fn dispatch(self: *const EventCx, action: element.Action) bool {
+        const w = self.window orelse return false;
+        return w.input.dispatch(&w.frame, action);
+    }
+
     /// Starts a circular viewport reveal transition over the current frame.
     pub fn reveal(self: *const EventCx, r: Reveal) void {
         self.app.reveal(r);

@@ -96,7 +96,8 @@ pub const ScrollEvent = struct {
 pub const DismissEvent = struct {
     reason: Reason,
 
-    pub const Reason = enum { outside_press, escape };
+    /// `done`: it did what it is for, as a command palette that ran a command.
+    pub const Reason = enum { outside_press, escape, done };
 };
 
 /// A transition or animation on the element ended, as `transitionend` and `animationend`.
@@ -176,13 +177,23 @@ pub const Action = struct {
     id: ActionId,
     name: []const u8,
     data: *const anyopaque,
+    size: usize = 0,
 
     pub fn of(comptime value: anytype) Action {
         const T = @TypeOf(value);
         const Static = struct {
             const v: T = value;
         };
-        return .{ .id = .of(T), .name = @typeName(T), .data = &Static.v };
+        return .{ .id = .of(T), .name = @typeName(T), .data = &Static.v, .size = @sizeOf(T) };
+    }
+
+    /// Whether both are the same type with the same value.
+    pub fn eql(a: Action, b: Action) bool {
+        if (a.id != b.id or a.size != b.size) return false;
+        if (a.size == 0 or a.data == b.data) return true;
+        const x: [*]const u8 = @ptrCast(a.data);
+        const y: [*]const u8 = @ptrCast(b.data);
+        return std.mem.eql(u8, x[0..a.size], y[0..b.size]);
     }
 
     /// The action's value, if it is a `T`.

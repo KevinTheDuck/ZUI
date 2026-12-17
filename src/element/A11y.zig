@@ -25,6 +25,10 @@ level: u8 = 0,
 /// Shuts out the rest of the window, as `aria-modal` with a backdrop: Tab keeps focus in the
 /// topmost such box, and the wheel scrolls nothing behind it.
 modal: bool = false,
+/// False for the options of a list that focus stays outside of, as `aria-activedescendant`
+/// has them: the input that filters a command palette's list keeps focus, and the active
+/// option is marked by `toggled`.
+focusable: bool = true,
 
 pub const Toggled = enum { off, on, mixed };
 pub const Range = struct { value: f32, min: f32 = 0, max: f32 = 100, step: ?f32 = null };
