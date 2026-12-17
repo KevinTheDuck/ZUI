@@ -11,6 +11,7 @@ const Scroll = @import("Scroll.zig");
 const ui = @import("ui.zig");
 const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
+const image = @import("image");
 const A11y = @import("A11y.zig");
 
 const Element = @This();
@@ -159,6 +160,9 @@ pub const Data = union {
     /// A view's id, and the root it resolved to this frame.
     view: struct { id: u64, resolved: ?*Element = null },
     input: *const TextInput,
+    /// An image element's image, as the app has it, and the width-to-height its box keeps
+    /// when set (0 takes the image's own once it loads).
+    image: struct { entry: *const image.Entry, ratio: f32 = 0 },
 };
 
 pub const Kind = enum {
@@ -170,6 +174,8 @@ pub const Kind = enum {
     icon,
     /// A line of editable text (see `TextInput`).
     input,
+    /// A raster image drawn in its content box (see `image_boxes`).
+    image,
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,

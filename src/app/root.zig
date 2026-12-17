@@ -12,4 +12,5 @@ test {
     _ = Headless;
     _ = Inspector;
     _ = @import("run.zig");
+    _ = @import("Images.zig");
 }

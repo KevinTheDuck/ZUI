@@ -458,6 +458,10 @@ pub const Align = enum { auto, start, end, center, stretch, baseline };
 pub const Justify = enum { start, end, center, space_between, space_around, space_evenly, stretch };
 pub const TextAlign = enum { start, left, center, right, end };
 pub const TextOverflow = enum { clip, ellipsis };
+/// How an image fills its box, as CSS `object-fit`: stretched to it, whole inside it keeping
+/// its aspect, covering it keeping its aspect (cropped), at its own size, or as `none` but
+/// shrunk to fit.
+pub const ObjectFit = enum { fill, contain, cover, none, scale_down };
 
 /// How an input sizes, as CSS `field-sizing`: `fixed` whatever it holds (a line 20
 /// characters wide, a text area two lines tall), or `content` to fit its text, within its

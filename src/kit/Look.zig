@@ -111,6 +111,20 @@ split_divider: Style,
 split_divider_vertical: Style,
 split_handle: Style,
 split_handle_vertical: Style,
+/// An image, and what it adds while it loads, if it fails, once it shows, and as it lands
+/// after waiting (a fade).
+image: Style,
+image_loading: Style,
+image_failed: Style,
+image_ready: Style,
+image_landed: Style,
+/// An avatar: a round box, its sizes, the picture filling it, and initials on a tint its
+/// name picks.
+avatar: Style,
+avatar_sizes: AvatarSizes,
+avatar_image: Style,
+avatar_initials: Style,
+avatar_tints: [6]Style,
 /// A scroll view, what it adds as it scrolls down, across or both ways, and its bars.
 scroll_view: Style,
 scroll_vertical: Style,
@@ -141,6 +155,7 @@ pub const Variant = enum { primary, secondary, ghost, danger };
 pub const Size = enum { sm, md, lg };
 pub const Variants = struct { primary: Style, secondary: Style, ghost: Style, danger: Style };
 pub const Sizes = struct { sm: Style, md: Style, lg: Style };
+pub const AvatarSizes = struct { sm: Style, md: Style, lg: Style, xl: Style };
 
 pub const Palette = struct {
     text: ColorRef,
@@ -557,6 +572,47 @@ pub fn make(comptime p: Palette) Look {
         .split_divider_vertical = .{ .width = .auto, .height = .px(1) },
         .split_handle = .{ .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .left = .px(-4), .right = .px(-4) }, .cursor = .col_resize },
         .split_handle_vertical = .{ .inset = .{ .left = .px(0), .right = .px(0), .top = .px(-4), .bottom = .px(-4) }, .cursor = .row_resize },
+        .image = .{ .name = "kit-image", .flex_shrink = 0, .min_width = .px(0) },
+        .image_loading = .{ .background = &.{.color(p.border)} },
+        .image_failed = .{ .background = &.{.color(p.border)} },
+        .image_ready = .{},
+        .image_landed = .{ .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0 } }, .{ .at = 1, .style = .{ .opacity = 1 } } }, .ms = 220, .ease = .{ .easing = .ease_out } }} },
+        .avatar = .{
+            .name = "kit-avatar",
+            .position = .relative,
+            .display = .inline_flex,
+            .flex_shrink = 0,
+            .radius = .all(.px(9999)),
+            .overflow_x = .hidden,
+            .overflow_y = .hidden,
+            .background = &.{.color(p.track)},
+            .user_select = false,
+        },
+        .avatar_sizes = .{
+            .sm = .{ .width = .px(24), .height = .px(24), .font_size = .px(10) },
+            .md = .{ .width = .px(32), .height = .px(32), .font_size = .px(12) },
+            .lg = .{ .width = .px(40), .height = .px(40), .font_size = .px(15) },
+            .xl = .{ .width = .px(56), .height = .px(56), .font_size = .px(20) },
+        },
+        .avatar_image = .{ .position = .absolute, .inset = .all(.px(0)), .width = .pct(100), .height = .pct(100), .radius = .all(.px(9999)) },
+        .avatar_initials = .{
+            .position = .absolute,
+            .inset = .all(.px(0)),
+            .display = .flex,
+            .align_items = .center,
+            .justify_content = .center,
+            .weight = 600,
+            .color = .hex("#ffffff"),
+            .letter_spacing = .px(0.2),
+        },
+        .avatar_tints = .{
+            .{ .background = &.{.hex("#3b6fd8")} },
+            .{ .background = &.{.hex("#2a9d8f")} },
+            .{ .background = &.{.hex("#4f9d4a")} },
+            .{ .background = &.{.hex("#c98a1e")} },
+            .{ .background = &.{.hex("#c2546f")} },
+            .{ .background = &.{.hex("#5c6b7a")} },
+        },
         .scroll_view = .{ .name = "kit-scroll", .display = .flex, .min_width = .px(0), .min_height = .px(0) },
         .scroll_vertical = .{ .flex_direction = .column, .overflow_y = .auto, .overflow_x = .hidden },
         .scroll_horizontal = .{ .flex_direction = .row, .overflow_x = .auto, .overflow_y = .hidden },

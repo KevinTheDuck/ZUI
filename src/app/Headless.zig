@@ -29,6 +29,7 @@ pub fn deinit(self: *Headless) void {
 /// Draws frames until nothing changes (a still pointer over a moved tree takes a second).
 pub fn settle(self: *Headless) Error!void {
     try self.window.app.graph.flush();
+    _ = self.window.app.landImages(false);
     var i: u8 = 0;
     while (self.window.needsFrame() and i < 4) : (i += 1) _ = try self.window.draw(null_atlas);
 }
@@ -108,6 +109,12 @@ pub fn textEditing(self: *Headless, s: []const u8, start: i32, length: i32) Erro
 /// Drops a file path onto `(x, y)` in logical window coordinates.
 pub fn dropFile(self: *Headless, x: f32, y: f32, path: []const u8) Error!void {
     _ = try self.window.handle(.{ .drop_file = .{ .window = 0, .x = x, .y = y, .path = path } }, self.now_ms);
+    try self.settle();
+}
+
+/// Waits for the images asked for to load, and draws with them.
+pub fn loadImages(self: *Headless) Error!void {
+    _ = self.window.app.landImages(true);
     try self.settle();
 }
 

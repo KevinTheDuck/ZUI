@@ -43,6 +43,8 @@ inspector_hotkey: ?input_mod.Keystroke = .{ .code = core.event.KeyCode.function(
 /// Device pixels per logical pixel.
 scale: f32,
 dirty: bool = true,
+/// The app's images' version this window last laid out with.
+images: u64 = 0,
 visible: bool = true,
 pending: PendingPlatform = .{},
 inspector: Inspector,
@@ -244,6 +246,11 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     try app.graph.flush();
     self.frames = app.frames;
     self.dirty = false;
+    // Images that landed change the sizes of the boxes that show them.
+    if (self.images != app.images.version) {
+        self.images = app.images.version;
+        self.frame.tree_valid = false;
+    }
     // A frame that fails is drawn again from the start.
     errdefer self.dirty = true;
     if (self.reveals != app.reveals) {

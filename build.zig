@@ -6,6 +6,8 @@ const Feature = struct {
     sdl: bool = false,
     /// Imports FreeType and HarfBuzz as `fonts`.
     fonts: bool = false,
+    /// Links stb_image, which it decodes images with.
+    stb: bool = false,
 };
 
 /// Ordered: a feature may only depend on features listed before it.
@@ -15,15 +17,16 @@ const features = [_]Feature{
     .{ .name = "anim", .deps = &.{"core"} },
     .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
+    .{ .name = "image", .deps = &.{"core"}, .stb = true },
     .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
     .{ .name = "render", .deps = &.{ "trace", "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
     .{ .name = "style", .deps = &.{ "core", "anim", "scene", "text" } },
     .{ .name = "layout", .deps = &.{ "trace", "core", "style", "text" } },
-    .{ .name = "element", .deps = &.{ "trace", "core", "anim", "scene", "text", "style", "layout" }, .fonts = true },
+    .{ .name = "element", .deps = &.{ "trace", "core", "anim", "scene", "text", "style", "layout", "image" }, .fonts = true },
     .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
-    .{ .name = "app", .deps = &.{ "trace", "core", "anim", "reactive", "scene", "platform", "render", "text", "style", "element", "input" }, .fonts = true },
-    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "text", "style", "element", "input", "app" } },
+    .{ .name = "app", .deps = &.{ "trace", "core", "anim", "reactive", "scene", "platform", "render", "text", "style", "element", "input", "image" }, .fonts = true },
+    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "text", "style", "element", "input", "app", "image" } },
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
@@ -34,6 +37,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const sdl = b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3");
     const fonts = addFontLibraries(b, target, optimize);
+    const stb = addStb(b, target, optimize);
     const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
     const tracy = b.option(bool, "tracy", "Profile with Tracy (fetches its client)") orelse false;
     const trace_options = b.addOptions();
@@ -60,6 +64,7 @@ pub fn build(b: *std.Build) void {
                 }
             };
         }
+        if (f.stb) mod.linkLibrary(stb);
         if (f.fonts) {
             mod.addImport("fonts", fonts);
             mod.addImport("bundled_fonts", bundled_fonts);
@@ -237,6 +242,14 @@ fn addFontLibraries(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const mod = tc.createModule();
     mod.linkLibrary(lib);
     return mod;
+}
+
+/// stb_image, for JPEG, PNG, GIF, BMP and TGA.
+fn addStb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    mod.addIncludePath(b.dependency("stb", .{}).path(""));
+    mod.addCSourceFile(.{ .file = b.path("src/image/c/stb_image.c"), .flags = &.{"-fno-sanitize=undefined"} });
+    return b.addLibrary(.{ .name = "zui_stb", .linkage = .static, .root_module = mod });
 }
 
 fn indexOf(name: []const u8, before: usize) usize {

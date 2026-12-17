@@ -1,0 +1,102 @@
+//! Image boxes: sized by the image's own size and aspect, painted by `object-fit` from the
+//! copy of it nearest the size it draws at.
+
+const std = @import("std");
+const scene = @import("scene");
+const style = @import("style");
+const layout = @import("layout");
+const Element = @import("Element.zig");
+const paint_box = @import("paint.zig");
+
+pub fn measureOf(el: *Element) layout.Measure {
+    return .{ .ctx = el, .f = measure };
+}
+
+/// Its own size; with one side set, the other keeps the aspect, the box's if it has one,
+/// else the image's; nothing it does not know until the image loads.
+fn measure(ctx: *anyopaque, _: ?*const anyopaque, known: [2]?f32, avail: [2]layout.Avail) layout.Tree.Error![2]f32 {
+    const el: *Element = @ptrCast(@alignCast(ctx));
+    const d = el.data.image;
+    var n = d.entry.size() orelse .{ 0, 0 };
+    // Sized by a percentage, it gives way to the room it is in: its least width is none, as
+    // CSS has for replaced boxes.
+    const c = el.computed;
+    if (known[0] == null and avail[0] == .min_content and (c.width.rel or c.max_width.rel)) n = .{ 0, 0 };
+    const r: f32 = if (d.ratio > 0) d.ratio else if (n[1] > 0) n[0] / n[1] else 0;
+    if (known[0]) |w| if (known[1]) |h| return .{ w, h };
+    if (known[0]) |w| return .{ w, if (r > 0) w / r else 0 };
+    if (known[1]) |h| return .{ h * r, h };
+    return if (d.ratio > 0 and n[0] > 0) .{ n[0], n[0] / d.ratio } else n;
+}
+
+/// Where an image `n` lands in `box` by `fit`, `pos` placing what is left over.
+pub fn placed(n: [2]f32, box: scene.Bounds, fit: style.ObjectFit, pos: [2]style.Length) scene.Bounds {
+    if (fit == .fill or n[0] <= 0 or n[1] <= 0) return box;
+    const contain = @min(box.w / n[0], box.h / n[1]);
+    const k: f32 = switch (fit) {
+        .fill => unreachable,
+        .contain => contain,
+        .cover => @max(box.w / n[0], box.h / n[1]),
+        .none => 1,
+        .scale_down => @min(1, contain),
+    };
+    const w = n[0] * k;
+    const h = n[1] * k;
+    return .{ .x = box.x + pos[0].of(box.w - w), .y = box.y + pos[1].of(box.h - h), .w = w, .h = h };
+}
+
+/// Paints `el`'s image in its content box, cut to the box's corners where it reaches them.
+pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, sc: *scene.Scene, atlas: scene.Atlas, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+    const entry = el.data.image.entry;
+    if (entry.state != .ready) return;
+    const im = entry.image orelse return;
+    const c = el.computed;
+    const border = paint_box.borderWidths(c, scale);
+    const pl = c.padding.left.of(cb_width) + border.left;
+    const pt = c.padding.top.of(cb_width) + border.top;
+    const pr = c.padding.right.of(cb_width) + border.right;
+    const pb = c.padding.bottom.of(cb_width) + border.bottom;
+    const content: scene.Bounds = .{ .x = b.x + pl, .y = b.y + pt, .w = b.w - pl - pr, .h = b.h - pt - pb };
+    if (content.w <= 0 or content.h <= 0) return;
+    const at = placed(.{ @floatFromInt(im.width), @floatFromInt(im.height) }, content, c.object_fit, c.object_position);
+    if (at.w <= 0 or at.h <= 0) return;
+
+    const level = im.levelFor(at.w * scale, at.h * scale);
+    const key: scene.Atlas.Key = .{ .kind = .poly, .id = im.tileId(level) };
+    const l = im.levels[level];
+    // An image the atlas cannot take is left out, as text glyphs are.
+    const tile = atlas.get(key) orelse atlas.insert(key, .{ .width = l.width, .height = l.height, .pixels = l.pixels }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return,
+    };
+    // The content box's corners: the box's own, less its border and padding.
+    const outer = paint_box.radii(c, b.w, b.h);
+    const inset: scene.Corners = .{
+        .top_left = @max(0, outer.top_left - @max(pl, pt)),
+        .top_right = @max(0, outer.top_right - @max(pr, pt)),
+        .bottom_right = @max(0, outer.bottom_right - @max(pr, pb)),
+        .bottom_left = @max(0, outer.bottom_left - @max(pl, pb)),
+    };
+    const inside = at.x >= content.x - 0.01 and at.y >= content.y - 0.01 and at.x + at.w <= content.x + content.w + 0.01 and at.y + at.h <= content.y + content.h + 0.01;
+    if (inside) {
+        // Rounded with the box where it fills it; a letterboxed image keeps square corners.
+        const fills = at.w >= content.w - 0.01 and at.h >= content.h - 0.01;
+        return sc.addPolySprite(gpa, at, tile, .{ .corner_radii = if (fills) inset else .{} });
+    }
+    try sc.pushClip(gpa, content, inset);
+    defer sc.popClip();
+    try sc.addPolySprite(gpa, at, tile, .{});
+}
+
+test "object-fit places an image as CSS does" {
+    const box: scene.Bounds = .{ .x = 10, .y = 20, .w = 200, .h = 100 };
+    const mid: [2]style.Length = .{ .{ .pct = 50, .rel = true }, .{ .pct = 50, .rel = true } };
+    const n: [2]f32 = .{ 400, 400 };
+    try std.testing.expectEqual(box, placed(n, box, .fill, mid));
+    try std.testing.expectEqual(scene.Bounds{ .x = 60, .y = 20, .w = 100, .h = 100 }, placed(n, box, .contain, mid));
+    try std.testing.expectEqual(scene.Bounds{ .x = 10, .y = -30, .w = 200, .h = 200 }, placed(n, box, .cover, mid));
+    try std.testing.expectEqual(scene.Bounds{ .x = -90, .y = -130, .w = 400, .h = 400 }, placed(n, box, .none, mid));
+    try std.testing.expectEqual(scene.Bounds{ .x = 85, .y = 45, .w = 50, .h = 50 }, placed(.{ 50, 50 }, box, .scale_down, mid));
+    // A position at the start puts the image's start at the box's.
+    try std.testing.expectEqual(scene.Bounds{ .x = 10, .y = 20, .w = 100, .h = 100 }, placed(n, box, .contain, .{ .{}, .{} }));
+}

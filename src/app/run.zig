@@ -93,6 +93,8 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer device.destroy();
     app.clipboard = platformClipboard(&p);
     defer app.clipboard = null;
+    app.images.wake = wake;
+    defer app.images.wake = null;
     var hosts: std.ArrayList(*Host) = .empty;
     defer {
         for (hosts.items) |h| h.close();
@@ -110,6 +112,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             hosts.appendAssumeCapacity(try Host.open(app, device, o.root, o.opts, o.title, true));
         }
 
+        _ = app.landImages(false);
         var deadline = app.nextTimer();
         var pace_ms: ?i32 = null;
         var backing_off = false;

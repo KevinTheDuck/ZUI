@@ -22,6 +22,8 @@ const style = @import("style");
 const element = @import("element");
 const input = @import("input");
 const Window = @import("Window.zig");
+const image_mod = @import("image");
+pub const Images = @import("Images.zig");
 const ui = element.ui;
 const Element = element.Element;
 
@@ -31,6 +33,8 @@ gpa: std.mem.Allocator,
 graph: reactive.Graph,
 views: core.SlotMap(*ViewNode) = .empty,
 fonts: text.Fonts,
+/// Images by where they come from (see `image`).
+images: Images,
 texts: text.Cache = .{},
 /// Default family when `Style.font` matches no registered or system family.
 default_family: text.Fonts.FamilyId,
@@ -115,6 +119,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .fonts = fonts,
         .default_family = default_family,
         .keymap = .init(gpa),
+        .images = .init(gpa),
         .theme = opts.theme,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
@@ -139,6 +144,7 @@ pub fn destroy(app: *App) void {
     app.opening.deinit(app.gpa);
     app.keymap.deinit();
     app.texts.deinit(app.gpa);
+    app.images.deinit();
     app.fonts.deinit();
     app.graph.deinit();
     app.gpa.destroy(app);
@@ -333,6 +339,20 @@ pub fn requestFrame(app: *App) void {
 }
 
 /// A new frame in every window, with the views as they are.
+/// Hands images that loaded to their entries, waiting for those still loading when `wait`,
+/// and renders again the views that showed them; whether any landed.
+pub fn landImages(app: *App, wait: bool) bool {
+    const landed = if (wait) app.images.finish() else app.images.collect();
+    for (app.images.woken.items) |id| if (app.views.get(id)) |n| {
+        n.*.dirty = true;
+    };
+    app.images.woken.clearRetainingCapacity();
+    if (!landed) return false;
+    app.views_version +%= 1;
+    app.wantFrame();
+    return true;
+}
+
 fn wantFrame(app: *App) void {
     app.frames +%= 1;
 }
@@ -568,6 +588,11 @@ pub const EventCx = struct {
         return self.app.view(T, value);
     }
 
+    /// The image from `source`, loading it the first time.
+    pub fn image(self: *const EventCx, source: image_mod.Source) *const image_mod.Entry {
+        return self.app.images.get(source);
+    }
+
     pub fn global(self: *const EventCx, comptime T: type) GlobalError(T)!*T {
         return self.app.global(T);
     }
@@ -742,6 +767,12 @@ pub const RenderCx = struct {
     /// `deinit(self, app)` if it has one, by a render that does not ask for it. `key` tells
     /// apart those of one type; with `.none` they go by the order they are asked for.
     /// Handlers bound to it re-render this view on `cx.notify()`.
+    /// The image from `source`, loading it the first time: `ui.image(cx, .{},
+    /// cx.image(.{ .path = "cover.jpg" }))`. Its `state` says whether it is ready.
+    pub fn image(cx: *RenderCx, source: image_mod.Source) *const image_mod.Entry {
+        return cx.app.images.getFor(source, cx.view);
+    }
+
     pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
         const Fallback = struct {
             var value: T = .{};

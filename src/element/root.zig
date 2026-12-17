@@ -34,6 +34,7 @@ test {
     _ = @import("in_motion.zig");
     _ = @import("scrolling.zig");
     _ = @import("text_boxes.zig");
+    _ = @import("image_boxes.zig");
     _ = @import("svg_outlines.zig");
     _ = @import("paint_tree.zig");
     _ = Element;

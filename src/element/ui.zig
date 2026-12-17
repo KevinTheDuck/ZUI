@@ -24,6 +24,7 @@ const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
 const A11y = @import("A11y.zig");
 const text_mod = @import("text");
+const image_mod = @import("image");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
 pub const Build = struct {
@@ -347,6 +348,17 @@ pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
 pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Element {
     const e = make(cx, .icon, opts);
     if (e.kind != .none) e.data = .{ .icon = .{ .what = what, .size = size } };
+    return e;
+}
+
+/// An image, as the app has it: `ui.image(cx, .{ .style = .{ .width = .px(64) } },
+/// cx.image(.{ .path = "cover.jpg" }))`. Without a size of its own it takes the image's, and
+/// with one side it keeps the aspect; it is empty until the image loads. Given a label
+/// (`.a11y = .{ .label = "Cover" }`) it is an image to screen readers; without, decoration.
+pub fn image(cx: anytype, opts: Options, entry: *const image_mod.Entry) *Element {
+    const labeled = if (opts.a11y) |a| a.label != null else false;
+    const e = make(cx, .image, if (labeled) withRole(opts, .image) else opts);
+    if (e.kind != .none) e.data = .{ .image = .{ .entry = entry } };
     return e;
 }
 

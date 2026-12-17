@@ -113,6 +113,8 @@ selection_color: ?Color = null,
 scrollbar: Scrollbar = .{},
 
 text_overflow: v.TextOverflow = .clip,
+object_fit: v.ObjectFit = .fill,
+object_position: [2]Length = .{ .{ .pct = 50, .rel = true }, .{ .pct = 50, .rel = true } },
 field_sizing: v.FieldSizing = .fixed,
 line_clamp: u8 = 0,
 
@@ -261,6 +263,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.stroke_dashoffset, s.stroke_dashoffset);
     set(&c.user_select, s.user_select);
     set(&c.text_overflow, s.text_overflow);
+    set(&c.object_fit, s.object_fit);
+    if (s.object_position) |pos| c.object_position = .{ length(pos[0], em, cx), length(pos[1], em, cx) };
     set(&c.field_sizing, s.field_sizing);
     set(&c.line_clamp, s.line_clamp);
 

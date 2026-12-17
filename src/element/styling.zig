@@ -11,6 +11,7 @@ const Presence = @import("Presence.zig");
 const Frame = @import("Frame.zig");
 const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
+const image_boxes = @import("image_boxes.zig");
 const text_boxes = @import("text_boxes.zig");
 const TextInput = @import("TextInput.zig");
 
@@ -366,6 +367,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     el.node = try self.tree.add(comp, switch (el.kind) {
         .text => text_boxes.measureOf(el),
         .input => TextInput.measureOf(el),
+        .image => image_boxes.measureOf(el),
         else => null,
     });
     if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;

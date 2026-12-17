@@ -28,6 +28,7 @@ const slider_mod = @import("slider.zig");
 const tabs_mod = @import("tabs.zig");
 const split_mod = @import("split.zig");
 const scroll_mod = @import("scroll.zig");
+const image_mod = @import("image.zig");
 pub const fuzzy = @import("fuzzy.zig");
 
 pub const ButtonOptions = button_mod.Options;
@@ -71,6 +72,11 @@ pub const SplitOptions = split_mod.Options;
 pub const splitPane = split_mod.splitPane;
 pub const ScrollViewOptions = scroll_mod.Options;
 pub const scrollView = scroll_mod.scrollView;
+pub const ImageOptions = image_mod.Options;
+pub const image = image_mod.image;
+pub const AvatarOptions = image_mod.AvatarOptions;
+pub const AvatarSize = image_mod.AvatarSize;
+pub const avatar = image_mod.avatar;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -103,6 +109,7 @@ test {
     _ = tabs_mod;
     _ = split_mod;
     _ = scroll_mod;
+    _ = image_mod;
     _ = fuzzy;
     _ = @import("popup.zig");
 }
@@ -859,4 +866,107 @@ test "scroll views: overlay bars that fade when idle, presses through hidden bar
     v.notify(app);
     try h.settle();
     try testing.expectEqual(@as(f32, 100), p.list.offset[1]);
+}
+
+test "images: hold a box while loading, take their size and aspect, fit, fade in; avatars" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const core = @import("core");
+    var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buf.deinit();
+    const px = try testing.allocator.alloc(u8, 40 * 20 * 4);
+    defer testing.allocator.free(px);
+    @memset(px, 200);
+    try core.png.writeRgba(&buf.writer, 40, 20, px);
+    const Gallery = struct {
+        png: []const u8,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column, .align_items = .start } }).children(.{
+                image(cx, .{ .src = .{ .bytes = self.png }, .alt = "Cover", .ratio = 16.0 / 9.0, .style = .{ .width = .px(160) } }),
+                image(cx, .{ .src = .{ .bytes = self.png } }),
+                image(cx, .{ .src = .{ .bytes = self.png }, .fit = .contain, .style = .{ .width = .px(100), .height = .px(100) } }),
+                image(cx, .{ .src = .{ .bytes = "broken" }, .ratio = 2, .style = .{ .width = .px(50) } }),
+                avatar(cx, .{ .name = "Ada Lovelace" }),
+                avatar(cx, .{ .name = "Grace Hopper", .src = .{ .bytes = self.png }, .size = .lg }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Gallery, .{ .png = buf.written() });
+    var h: app_mod.Headless = .init(app, v, .{ 400, 600 });
+    defer h.deinit();
+    try h.settle();
+
+    const boxes = struct {
+        fn of(hh: *app_mod.Headless, out: *[8]@import("scene").Bounds) usize {
+            var n: usize = 0;
+            for (hh.window.frame.hits.items) |x| if (x.el.kind == .image and n < out.len) {
+                out[n] = x.bounds;
+                n += 1;
+            };
+            std.sort.insertion(@import("scene").Bounds, out[0..n], {}, struct {
+                fn lt(_: void, p: @import("scene").Bounds, q: @import("scene").Bounds) bool {
+                    return p.y < q.y;
+                }
+            }.lt);
+            return n;
+        }
+    }.of;
+    var b: [8]@import("scene").Bounds = undefined;
+    // While loading: the box with a ratio holds its shape; one without has no size yet.
+    try testing.expectEqual(@as(usize, 5), boxes(&h, &b));
+    try testing.expectEqual(@as(f32, 160), b[0].w);
+    try testing.expectEqual(@as(f32, 90), b[0].h);
+    try testing.expectEqual(@as(f32, 0), b[1].w);
+    try testing.expectEqual(@as(usize, 0), h.window.scene.poly_sprites.items.len);
+    {
+        const d = try h.dumpAlloc(testing.allocator);
+        defer testing.allocator.free(d);
+        try testing.expect(std.mem.indexOf(u8, d, "[image \"Cover\"]") != null);
+        try testing.expect(std.mem.indexOf(u8, d, "[image \"Grace Hopper\"]") != null);
+        // Initials stand in for the pictures.
+        try testing.expect(std.mem.indexOf(u8, d, "\"AL\"") != null);
+        try testing.expect(std.mem.indexOf(u8, d, "\"GH\"") != null);
+    }
+
+    try h.loadImages();
+    try testing.expectEqual(@as(usize, 5), boxes(&h, &b));
+    // Its own size once it lands, and laid out again around it.
+    try testing.expectEqual(@as(f32, 40), b[1].w);
+    try testing.expectEqual(@as(f32, 20), b[1].h);
+    try testing.expectEqual(@as(f32, 90), b[1].y);
+    // Those that waited fade in.
+    try testing.expect(h.window.frame.animating);
+    try h.advance(300);
+    try testing.expect(!h.window.frame.animating);
+    // Contain: the whole image, centered in its square.
+    var sprites: [8]@import("scene").Bounds = undefined;
+    var n: usize = 0;
+    for (h.window.scene.poly_sprites.items) |s| {
+        sprites[n] = s.bounds;
+        n += 1;
+    }
+    std.sort.insertion(@import("scene").Bounds, sprites[0..n], {}, struct {
+        fn lt(_: void, p: @import("scene").Bounds, q: @import("scene").Bounds) bool {
+            return p.y < q.y;
+        }
+    }.lt);
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqual(@as(f32, 100), sprites[2].w);
+    try testing.expectEqual(@as(f32, 50), sprites[2].h);
+    try testing.expectEqual(b[2].y + 25, sprites[2].y);
+    // The broken one keeps its box, and draws nothing.
+    try testing.expectEqual(@as(f32, 25), b[3].h);
+    // The avatar's picture covers its circle, its initials under it.
+    try testing.expectEqual(@as(f32, 40), sprites[3].h);
+    try testing.expectEqual(@as(f32, 80), sprites[3].w);
+    {
+        const d = try h.dumpAlloc(testing.allocator);
+        defer testing.allocator.free(d);
+        try testing.expect(std.mem.indexOf(u8, d, "\"AL\"") != null);
+    }
 }
