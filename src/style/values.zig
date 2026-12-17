@@ -443,6 +443,11 @@ pub const Scrollbar = struct {
     arrow: ColorRef = .transparent,
     thumb_pressed: ?ColorRef = null,
     arrow_pressed: ?ColorRef = null,
+    /// The bars lie over the content and take no room from it.
+    overlay: bool = false,
+    /// The bars show while the content scrolls or the pointer moves over the box, and fade
+    /// away when idle.
+    auto_hide: bool = false,
 };
 pub const FlexDirection = enum { row, row_reverse, column, column_reverse };
 pub const FlexWrap = enum { nowrap, wrap, wrap_reverse };

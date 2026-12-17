@@ -15,6 +15,7 @@ pub const Paint = values.Paint;
 pub const Stop = values.Stop;
 pub const Shadow = values.Shadow;
 pub const Shadows = values.Shadows;
+pub const Scrollbar = values.Scrollbar;
 pub const FontRef = values.FontRef;
 pub const EaseRef = values.EaseRef;
 pub const Transform = values.Transform;

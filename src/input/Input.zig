@@ -162,6 +162,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 return fx;
             }
             fx.redraw = try self.rehover(frame);
+            if (wakeBars(frame, p.x, p.y, now_ms)) fx.redraw = true;
             const target = if (self.pressed != null) self.find(frame, self.active.items) else frame.hitTest(p.x, p.y);
             var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods, .held = self.pressed };
             if (target) |t| fx.redraw = bubble(frame, t, "on_mouse_move", &me) or fx.redraw;
@@ -782,6 +783,21 @@ fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
     return false;
 }
 
+/// Shows the bars that hide when idle of the boxes under the pointer; whether any was
+/// fading or hidden.
+fn wakeBars(frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
+    var woke = false;
+    var i = frame.hitTest(x, y) orelse return false;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+        const el = frame.hits.items[i].el;
+        if (!Frame.isScroller(el.computed) or !el.computed.scrollbar.auto_hide) continue;
+        const s = frame.scrollOf(el);
+        if (!s.bars[0] and !s.bars[1]) continue;
+        if (s.wake(now_ms)) woke = true;
+    }
+    return woke;
+}
+
 /// The drag of the viewport's thumb, which no element has.
 const viewport_gid = std.math.maxInt(u64);
 
@@ -806,6 +822,8 @@ fn barsOf(frame: *Frame, gid: u64) ?Bars {
 
 fn pressScrollbar(self: *Input, bars: Bars, gid: u64, x: f32, y: f32, scale: f32, now_ms: i64) bool {
     const s = bars.s;
+    // Hidden bars let presses through to the content under them.
+    if (s.shown(bars.sb, now_ms) <= 0) return false;
     for ([_]u1{ 1, 0 }) |axis| {
         const bar = bars.bar(axis) orelse continue;
         if (!inside(bar.track, x, y)) continue;

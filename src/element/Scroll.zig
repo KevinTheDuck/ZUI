@@ -26,6 +26,16 @@ glide: ?Glide = null,
 pressed: ?Pressed = null,
 /// The offset `on_scroll` last heard of; null until the first layout, which it is not told.
 told: ?[2]f32 = null,
+/// Stay at the end while the content grows, as a log or a chat does, once scrolled there.
+stick_end: bool = false,
+/// When the content last scrolled or the pointer last moved over the box: bars that hide
+/// when idle show from then, for `hold_ms`, then fade over `fade_ms`.
+awake_ms: i64 = -hold_ms - fade_ms,
+/// The offset at the last layout, to see it move.
+seen: [2]f32 = .{ 0, 0 },
+
+pub const hold_ms = 800;
+pub const fade_ms = 200;
 
 pub const Part = enum { back, forward, back_track, forward_track, thumb };
 pub const Pressed = struct { axis: u1, part: Part };
@@ -206,6 +216,22 @@ pub fn glideTo(self: *Scroll, axis: u1, to_: f32, speed: f32, now_ms: i64) void 
     self.glide = .{ .axis = axis, .from = from, .to = end, .speed = speed, .start_ms = now_ms };
 }
 
+/// How much bars show at `now_ms`, from 0 to 1: always 1 unless they hide when idle.
+pub fn shown(self: *const Scroll, sb: style.Computed.Scrollbar, now_ms: i64) f32 {
+    if (!sb.auto_hide or self.pressed != null) return 1;
+    const t = now_ms - self.awake_ms;
+    if (t < hold_ms) return 1;
+    if (t >= hold_ms + fade_ms) return 0;
+    return 1 - @as(f32, @floatFromInt(t - hold_ms)) / fade_ms;
+}
+
+/// Shows bars that hide when idle again from `now_ms`; whether they were fading or hidden.
+pub fn wake(self: *Scroll, now_ms: i64) bool {
+    const was = now_ms - self.awake_ms >= hold_ms;
+    self.awake_ms = now_ms;
+    return was;
+}
+
 /// One bar's gutter and thumb in window coordinates.
 pub const Bar = struct {
     track: scene.Bounds,
@@ -223,10 +249,12 @@ pub fn bar(self: *const Scroll, axis: u1, b: scene.Bounds, border: scene.Edges, 
     if (!self.bars[axis]) return null;
     const x0 = b.x + border.left;
     const y0 = b.y + border.top;
+    // Overlay bars leave the corner where they would meet.
+    const corner: f32 = if (sb.overlay and self.bars[1 - axis]) sb.size else 0;
     const track: scene.Bounds = if (axis == 1)
-        .{ .x = b.x + b.w - border.right - sb.size, .y = y0, .w = sb.size, .h = self.client[1] }
+        .{ .x = b.x + b.w - border.right - sb.size, .y = y0, .w = sb.size, .h = self.client[1] - corner }
     else
-        .{ .x = x0, .y = b.y + b.h - border.bottom - sb.size, .w = self.client[0], .h = sb.size };
+        .{ .x = x0, .y = b.y + b.h - border.bottom - sb.size, .w = self.client[0] - corner, .h = sb.size };
     const whole = if (axis == 1) track.h else track.w;
     const button = @min(sb.buttons, whole / 2);
     const len = whole - 2 * button;

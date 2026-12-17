@@ -111,6 +111,14 @@ split_divider: Style,
 split_divider_vertical: Style,
 split_handle: Style,
 split_handle_vertical: Style,
+/// A scroll view, what it adds as it scrolls down, across or both ways, and its bars.
+scroll_view: Style,
+scroll_vertical: Style,
+scroll_horizontal: Style,
+scroll_both: Style,
+scroll_bars_auto: Style,
+scroll_bars_always: Style,
+scroll_bars_none: Style,
 slider: Style,
 slider_track: Style,
 slider_fill: Style,
@@ -189,6 +197,19 @@ pub const light: Look = .make(.{
     .focus = .hex("#2f63d1"),
     .shadow = .of(.rgba8(0, 0, 0, 0.15)),
 });
+
+/// Thin bars over the content: a rounded thumb with room around it, brighter while held.
+fn bars(comptime p: Palette, comptime auto_hide: bool) style.Scrollbar {
+    return .{
+        .size = 10,
+        .thumb = .mixed(p.muted, 55, .transparent),
+        .thumb_pressed = .mixed(p.muted, 85, .transparent),
+        .thumb_inset = 2,
+        .thumb_radius = 5,
+        .overlay = true,
+        .auto_hide = auto_hide,
+    };
+}
 
 pub fn make(comptime p: Palette) Look {
     const r = p.radius;
@@ -536,6 +557,13 @@ pub fn make(comptime p: Palette) Look {
         .split_divider_vertical = .{ .width = .auto, .height = .px(1) },
         .split_handle = .{ .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .left = .px(-4), .right = .px(-4) }, .cursor = .col_resize },
         .split_handle_vertical = .{ .inset = .{ .left = .px(0), .right = .px(0), .top = .px(-4), .bottom = .px(-4) }, .cursor = .row_resize },
+        .scroll_view = .{ .name = "kit-scroll", .display = .flex, .min_width = .px(0), .min_height = .px(0) },
+        .scroll_vertical = .{ .flex_direction = .column, .overflow_y = .auto, .overflow_x = .hidden },
+        .scroll_horizontal = .{ .flex_direction = .row, .overflow_x = .auto, .overflow_y = .hidden },
+        .scroll_both = .{ .flex_direction = .column, .overflow_x = .auto, .overflow_y = .auto },
+        .scroll_bars_auto = .{ .scrollbar = bars(p, true) },
+        .scroll_bars_always = .{ .scrollbar = bars(p, false) },
+        .scroll_bars_none = .{ .scrollbar = .{ .size = 0, .thumb = .transparent, .overlay = true } },
         .slider = .{
             .name = "kit-slider",
             .position = .relative,

@@ -144,6 +144,8 @@ pub const Scrollbar = struct {
     /// The thumb and arrow colors while pressed, when they change.
     thumb_pressed: ?Color = null,
     arrow_pressed: ?Color = null,
+    overlay: bool = false,
+    auto_hide: bool = false,
 
     /// Chromium's own scrollbar on Linux, in a light color scheme: what the viewport shows
     /// when the page styles none.
@@ -368,6 +370,8 @@ pub fn resolveScrollbar(sb: v.Scrollbar, current: Color, theme: *const Theme) Sc
         .arrow = resolveColor(sb.arrow, current, theme),
         .thumb_pressed = if (sb.thumb_pressed) |tp| resolveColor(tp, current, theme) else null,
         .arrow_pressed = if (sb.arrow_pressed) |ap| resolveColor(ap, current, theme) else null,
+        .overlay = sb.overlay,
+        .auto_hide = sb.auto_hide,
     };
 }
 
@@ -549,7 +553,7 @@ fn scrollbarEql(a: Scrollbar, b: Scrollbar) bool {
     return a.size == b.size and colorEql(a.track, b.track) and colorEql(a.thumb, b.thumb) and
         a.thumb_inset == b.thumb_inset and a.thumb_radius == b.thumb_radius and a.buttons == b.buttons and
         colorEql(a.arrow, b.arrow) and optColorEql(a.thumb_pressed, b.thumb_pressed) and
-        optColorEql(a.arrow_pressed, b.arrow_pressed);
+        optColorEql(a.arrow_pressed, b.arrow_pressed) and a.overlay == b.overlay and a.auto_hide == b.auto_hide;
 }
 
 fn normF32(v_in: f32) f32 {
@@ -607,6 +611,7 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         a.gutter[0] == b.gutter[0] and
         a.gutter[1] == b.gutter[1] and
         a.scrollbar.size == b.scrollbar.size and
+        a.scrollbar.overlay == b.scrollbar.overlay and
         a.transform.isIdentity() == b.transform.isIdentity() and
         (a.backdrop_blur > 0) == (b.backdrop_blur > 0) and
         fontStackEql(a.font, b.font) and
@@ -682,6 +687,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
     for (c.stroke_dasharray) |d| h.update(std.mem.asBytes(&normF32(d)));
     h.update(std.mem.asBytes(&normF32(c.stroke_dashoffset)));
     h.update(std.mem.asBytes(&[_]f32{ normF32(c.scrollbar.size), normF32(c.scrollbar.thumb_inset), normF32(c.scrollbar.thumb_radius), normF32(c.scrollbar.buttons) }));
+    h.update(&.{ @intFromBool(c.scrollbar.overlay), @intFromBool(c.scrollbar.auto_hide) });
     hashColor(&h, c.scrollbar.track);
     hashColor(&h, c.scrollbar.thumb);
     hashColor(&h, c.scrollbar.arrow);

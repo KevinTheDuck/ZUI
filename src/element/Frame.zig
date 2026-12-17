@@ -92,6 +92,9 @@ visit_gen: u32 = 0,
 /// A smooth scroll, a transition or an animation is under way where it shows: draw another
 /// frame.
 animating: bool = false,
+/// When a frame is next due though nothing animates, as bars that hide when idle start to
+/// fade; null when none is.
+wake_ms: ?i64 = null,
 /// The boxes whose transitions or animations run, which keep frames coming only while one
 /// of them shows; and whether one moves a layout value, which may move boxes that show.
 moving: std.ArrayList(*const Element) = .empty,
@@ -269,6 +272,21 @@ pub const Pass = enum {
     full,
 };
 
+/// Keeps bars that hide when idle showing while their content moves, and frames coming while
+/// they fade.
+fn timeBars(self: *Frame, s: *Scroll, now_ms: i64) void {
+    // Where it starts is not a scroll, as when it starts at the end.
+    const moved = s.told != null and (s.offset[0] != s.seen[0] or s.offset[1] != s.seen[1]);
+    if (moved or s.pressed != null) s.awake_ms = now_ms;
+    s.seen = s.offset;
+    if (!s.bars[0] and !s.bars[1]) return;
+    const t = now_ms - s.awake_ms;
+    if (t < Scroll.hold_ms) {
+        const at = s.awake_ms + Scroll.hold_ms;
+        self.wake_ms = if (self.wake_ms) |w| @min(w, at) else at;
+    } else if (t < Scroll.hold_ms + Scroll.fade_ms) self.animating = true;
+}
+
 /// Styles and lays out the tree under `root`, which fills the viewport.
 pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.env = env;
@@ -277,6 +295,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.hits.clearRetainingCapacity();
     self.next_order = 0;
     self.animating = false;
+    self.wake_ms = null;
     std.mem.swap(std.ArrayList(*const Element), &self.moving, &self.was_moving);
     std.mem.swap(std.ArrayList(MotionSite), &self.moving_sites, &self.was_moving_sites);
     self.moving.clearRetainingCapacity();
@@ -369,13 +388,20 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             @max(0, r.h - c.border.top - c.border.bottom - c.gutter[1]),
         };
         const content = self.tree.contentSize(el.node);
+        const at_end = [2]bool{ s.offset[0] >= s.max[0] - 0.5, s.offset[1] >= s.max[1] - 0.5 };
         s.max = .{
             if (c.overflow_x.scrolls()) @max(0, content[0] - s.client[0]) else 0,
             if (c.overflow_y.scrolls()) @max(0, content[1] - s.client[1]) else 0,
         };
+        if (s.stick_end and s.motion == null and s.glide == null and s.pressed == null) {
+            for (0..2) |i| if (at_end[i]) {
+                s.offset[i] = s.max[i];
+            };
+        }
         s.clamp();
         if (s.step(env.now_ms)) self.animating = true;
         s.clamp();
+        if (c.scrollbar.auto_hide) self.timeBars(s, env.now_ms);
     }
     var it = self.scrolls.iterator();
     while (it.next()) |e| if (e.value_ptr.seen != self.visit_gen) {

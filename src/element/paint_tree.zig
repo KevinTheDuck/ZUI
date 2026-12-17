@@ -57,7 +57,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
         if (self.hits.items.len > index) try self.overlay_hits.append(self.gpa, index);
     }
     for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
-    try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, viewportBounds(self), .{}, env.scale);
+    try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, viewportBounds(self), .{}, env.scale, env.now_ms);
     // Motion out of sight waits: time moves it all the same once it shows again.
     if (!self.animating and motionShows(self, env.viewport, env.now_ms)) self.animating = true;
 }
@@ -424,14 +424,24 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     }
     if (clip != null) sc.popClip();
     for (layers.items[next..]) |l| try paintLayered(self, l, env, sc, atlas, base);
-    if (shown and isScroller(c)) try paintBars(scrollOf(self, el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale);
+    if (shown and isScroller(c)) try paintBars(scrollOf(self, el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale, env.now_ms);
     if (shown) try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
 }
 
 /// A container's scrollbars: the track, then the thumb inset from its part and rounded, and
 /// arrow buttons where the style has them.
-pub fn paintBars(s: *const Scroll, sb: style.Computed.Scrollbar, sc: *Scene, atlas: scene.Atlas, gpa: std.mem.Allocator, b: scene.Bounds, border: scene.Edges, scale: f32) Error!void {
+pub fn paintBars(s: *const Scroll, bars: style.Computed.Scrollbar, sc: *Scene, atlas: scene.Atlas, gpa: std.mem.Allocator, b: scene.Bounds, border: scene.Edges, scale: f32, now_ms: i64) Error!void {
+    const alpha = s.shown(bars, now_ms);
+    if (alpha <= 0) return;
+    var sb = bars;
+    if (alpha < 1) {
+        sb.track.a *= alpha;
+        sb.thumb.a *= alpha;
+        sb.arrow.a *= alpha;
+        if (sb.thumb_pressed) |*t| t.a *= alpha;
+        if (sb.arrow_pressed) |*t| t.a *= alpha;
+    }
     for ([_]u1{ 1, 0 }) |axis| {
         const bar = s.bar(axis, b, border, sb) orelse continue;
         if (sb.track.a > 0) try sc.addQuad(gpa, bar.track, .{ .background = sb.track });

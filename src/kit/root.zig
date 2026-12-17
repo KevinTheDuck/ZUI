@@ -27,6 +27,7 @@ const field_mod = @import("field.zig");
 const slider_mod = @import("slider.zig");
 const tabs_mod = @import("tabs.zig");
 const split_mod = @import("split.zig");
+const scroll_mod = @import("scroll.zig");
 pub const fuzzy = @import("fuzzy.zig");
 
 pub const ButtonOptions = button_mod.Options;
@@ -68,6 +69,8 @@ pub const tabs = tabs_mod.tabs;
 pub const tabList = tabs_mod.tabList;
 pub const SplitOptions = split_mod.Options;
 pub const splitPane = split_mod.splitPane;
+pub const ScrollViewOptions = scroll_mod.Options;
+pub const scrollView = scroll_mod.scrollView;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -99,6 +102,7 @@ test {
     _ = slider_mod;
     _ = tabs_mod;
     _ = split_mod;
+    _ = scroll_mod;
     _ = fuzzy;
     _ = @import("popup.zig");
 }
@@ -767,4 +771,92 @@ test "tabs and split panes: pick, arrows, close, panel; drag, keys, limits, grou
     // A move with no button held does not drag.
     try h.move(400, 50);
     try testing.expectEqual(@as(f32, 100), p.sidebar);
+}
+
+test "scroll views: overlay bars that fade when idle, presses through hidden bars, sticking to the end" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Log = struct {
+        lines: usize = 20,
+        clicked: usize = 99,
+        list: element.Scroll = .{},
+        stick: bool = false,
+
+        fn hit(self: *@This(), cx: *App.EventCx, i: usize) void {
+            self.clicked = i;
+            cx.notify();
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            const rows = ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column } });
+            for (0..self.lines) |i| rows.add(ui.div(cx, .{ .key = .of(i), .style = .{ .height = .px(20) }, .on_click = .on(cx, self, hit, .{i}) }));
+            return ui.div(cx, .{}).children(.{scrollView(cx, .{ .scroll = &self.list, .stick_to_end = self.stick, .style = .{ .width = .px(200), .height = .px(100) } }, rows)});
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Log, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const sb = for (h.window.frame.hits.items) |x| {
+        if (x.el.scroll == &p.list) break x.el.computed.scrollbar;
+    } else unreachable;
+
+    // The bar lies over the rows, which keep the whole width, and shows only once woken.
+    try testing.expect(p.list.bars[1]);
+    try testing.expectEqual(@as(f32, 200), p.list.client[0]);
+    try testing.expectEqual(@as(f32, 300), p.list.max[1]);
+    try testing.expectEqual(@as(f32, 0), p.list.shown(sb, h.now_ms));
+    // Hidden, it lets a press at the edge through to the row under it.
+    const edge: @import("core").event.Button = .{ .window = 0, .x = 196, .y = 30, .button = .left, .clicks = 1, .mods = .{} };
+    _ = try h.window.handle(.{ .mouse_down = edge }, h.now_ms);
+    _ = try h.window.handle(.{ .mouse_up = edge }, h.now_ms);
+    try h.settle();
+    try testing.expectEqual(@as(usize, 1), p.clicked);
+    // Scrolling shows it; it holds, fades, and is gone, a frame being due when it starts to.
+    try h.wheel(50, 50, 1);
+    try h.advance(300);
+    try testing.expect(p.list.offset[1] > 0);
+    try testing.expectEqual(@as(f32, 1), p.list.shown(sb, h.now_ms));
+    try testing.expect(h.window.deadline() != null);
+    try h.advance(element.Scroll.hold_ms + element.Scroll.fade_ms / 2);
+    const mid = p.list.shown(sb, h.now_ms);
+    try testing.expect(mid > 0 and mid < 1);
+    try testing.expect(h.window.frame.animating);
+    try h.advance(element.Scroll.fade_ms);
+    try testing.expectEqual(@as(f32, 0), p.list.shown(sb, h.now_ms));
+    try testing.expect(!h.window.frame.animating);
+    try testing.expectEqual(@as(?i64, null), h.window.deadline());
+    // Moving the pointer over it shows it again, and a press on the bar then scrolls.
+    try h.move(100, 50);
+    try testing.expectEqual(@as(f32, 1), p.list.shown(sb, h.now_ms));
+    const before = p.list.offset[1];
+    try h.click(196, 95);
+    try h.advance(300);
+    try testing.expectEqual(@as(usize, 1), p.clicked);
+    try testing.expect(p.list.offset[1] > before);
+
+    // The app moves it from code.
+    p.list.to(0, 40);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 40), p.list.offset[1]);
+
+    // Stuck to the end, it goes there and stays as rows come, until scrolled back.
+    p.stick = true;
+    p.list.to(0, p.list.max[1]);
+    v.notify(app);
+    try h.settle();
+    p.lines = 30;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 500), p.list.offset[1]);
+    p.list.to(0, 100);
+    p.lines = 40;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 100), p.list.offset[1]);
 }

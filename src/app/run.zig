@@ -114,7 +114,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         var pace_ms: ?i32 = null;
         var backing_off = false;
         for (hosts.items) |h| {
-            deadline = earliest(deadline, h.window.input.deadline());
+            deadline = earliest(deadline, h.window.deadline());
             if (h.failures.backingOff()) backing_off = true;
             if (h.window.needsFrame()) {
                 const ms = h.pacer.waitMs(platform.Platform.ticksNs(), h.pw.refreshHz());

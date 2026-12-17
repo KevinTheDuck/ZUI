@@ -209,6 +209,6 @@ pub fn updateBars(self: *Frame) bool {
 
 /// The vertical bar takes room on the right, the horizontal one at the bottom.
 pub fn setGutter(c: *style.Computed, s: *const Scroll) void {
-    const size = c.scrollbar.size;
+    const size: f32 = if (c.scrollbar.overlay) 0 else c.scrollbar.size;
     c.gutter = .{ if (s.bars[1]) size else 0, if (s.bars[0]) size else 0 };
 }

@@ -218,7 +218,18 @@ pub fn tick(self: *Window, now_ms: i64) Error!void {
     self.app.runTimers(now_ms);
     self.input.clipboard = self.app.clipboard;
     if (self.input.tick(&self.frame, now_ms).redraw) self.dirty = true;
+    if (self.frame.wake_ms) |at| if (now_ms >= at) {
+        self.frame.wake_ms = null;
+        self.dirty = true;
+    };
     try self.app.graph.flush();
+}
+
+/// When `tick` next has something to do.
+pub fn deadline(self: *const Window) ?i64 {
+    const a = self.input.deadline();
+    const b = self.frame.wake_ms orelse return a;
+    return if (a) |x| @min(x, b) else b;
 }
 
 /// Builds the frame into `self.scene`, rasterizing glyphs into `atlas`.
