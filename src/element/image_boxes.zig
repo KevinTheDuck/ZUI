@@ -46,8 +46,11 @@ pub fn placed(n: [2]f32, box: scene.Bounds, fit: style.ObjectFit, pos: [2]style.
 }
 
 /// Paints `el`'s image in its content box, cut to the box's corners where it reaches them.
-pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, sc: *scene.Scene, atlas: scene.Atlas, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+/// An animation shows the frame for `now_ms`, or its first under reduced motion, and asks
+/// `wake` for a frame when the next is due.
+pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, now_ms: i64, motion: bool, wake: *?i64, sc: *scene.Scene, atlas: scene.Atlas, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     const entry = el.data.image.entry;
+    entry.touch(now_ms);
     if (entry.state != .ready) return;
     const im = entry.image orelse return;
     const c = el.computed;
@@ -61,9 +64,16 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, sc:
     const at = placed(.{ @floatFromInt(im.width), @floatFromInt(im.height) }, content, c.object_fit, c.object_position);
     if (at.w <= 0 or at.h <= 0) return;
 
-    const level = im.levelFor(at.w * scale, at.h * scale);
+    var level = im.levelFor(at.w * scale, at.h * scale);
+    var l = im.levels[level];
+    if (im.frames.len > 1 and motion) {
+        const f = im.frameAt(now_ms - (entry.started_ms orelse now_ms));
+        level = 0x10000 + f.index;
+        l = .{ .width = im.width, .height = im.height, .pixels = im.frames[f.index].pixels };
+        const next = now_ms + f.left_ms;
+        wake.* = if (wake.*) |w| @min(w, next) else next;
+    }
     const key: scene.Atlas.Key = .{ .kind = .poly, .id = im.tileId(level) };
-    const l = im.levels[level];
     // An image the atlas cannot take is left out, as text glyphs are.
     const tile = atlas.get(key) orelse atlas.insert(key, .{ .width = l.width, .height = l.height, .pixels = l.pixels }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

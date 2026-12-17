@@ -6,8 +6,8 @@ const Feature = struct {
     sdl: bool = false,
     /// Imports FreeType and HarfBuzz as `fonts`.
     fonts: bool = false,
-    /// Links stb_image, which it decodes images with.
-    stb: bool = false,
+    /// Links stb_image and libwebp, which it decodes images with.
+    codecs: bool = false,
 };
 
 /// Ordered: a feature may only depend on features listed before it.
@@ -17,7 +17,7 @@ const features = [_]Feature{
     .{ .name = "anim", .deps = &.{"core"} },
     .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
-    .{ .name = "image", .deps = &.{"core"}, .stb = true },
+    .{ .name = "image", .deps = &.{"core"}, .codecs = true },
     .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
     .{ .name = "render", .deps = &.{ "trace", "core", "scene", "platform" }, .sdl = true },
     .{ .name = "text", .deps = &.{ "core", "scene" }, .fonts = true },
@@ -37,7 +37,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const sdl = b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3");
     const fonts = addFontLibraries(b, target, optimize);
-    const stb = addStb(b, target, optimize);
+    const codecs = addCodecs(b, target, optimize);
     const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
     const tracy = b.option(bool, "tracy", "Profile with Tracy (fetches its client)") orelse false;
     const trace_options = b.addOptions();
@@ -64,7 +64,7 @@ pub fn build(b: *std.Build) void {
                 }
             };
         }
-        if (f.stb) mod.linkLibrary(stb);
+        if (f.codecs) mod.linkLibrary(codecs);
         if (f.fonts) {
             mod.addImport("fonts", fonts);
             mod.addImport("bundled_fonts", bundled_fonts);
@@ -244,12 +244,44 @@ fn addFontLibraries(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     return mod;
 }
 
-/// stb_image, for JPEG, PNG, GIF, BMP and TGA.
-fn addStb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+const webp_sources = [_][]const u8{
+    "src/dec/alpha_dec.c",             "src/dec/buffer_dec.c",               "src/dec/frame_dec.c",
+    "src/dec/idec_dec.c",              "src/dec/io_dec.c",                   "src/dec/quant_dec.c",
+    "src/dec/tree_dec.c",              "src/dec/vp8_dec.c",                  "src/dec/vp8l_dec.c",
+    "src/dec/webp_dec.c",              "src/demux/anim_decode.c",            "src/demux/demux.c",
+    "src/dsp/alpha_processing.c",      "src/dsp/cpu.c",                      "src/dsp/dec.c",
+    "src/dsp/dec_clip_tables.c",       "src/dsp/filters.c",                  "src/dsp/lossless.c",
+    "src/dsp/rescaler.c",              "src/dsp/upsampling.c",               "src/dsp/yuv.c",
+    "src/dsp/alpha_processing_sse2.c", "src/dsp/dec_sse2.c",                 "src/dsp/filters_sse2.c",
+    "src/dsp/lossless_sse2.c",         "src/dsp/rescaler_sse2.c",            "src/dsp/upsampling_sse2.c",
+    "src/dsp/yuv_sse2.c",              "src/dsp/alpha_processing_neon.c",    "src/dsp/dec_neon.c",
+    "src/dsp/filters_neon.c",          "src/dsp/lossless_neon.c",            "src/dsp/rescaler_neon.c",
+    "src/dsp/upsampling_neon.c",       "src/dsp/yuv_neon.c",                 "src/utils/bit_reader_utils.c",
+    "src/utils/color_cache_utils.c",   "src/utils/filters_utils.c",          "src/utils/huffman_utils.c",
+    "src/utils/palette.c",             "src/utils/quant_levels_dec_utils.c", "src/utils/rescaler_utils.c",
+    "src/utils/random_utils.c",        "src/utils/thread_utils.c",           "src/utils/utils.c",
+};
+/// Faster paths libwebp picks at run time on CPUs that have them.
+const webp_sse41_sources = [_][]const u8{ "src/dsp/alpha_processing_sse41.c", "src/dsp/dec_sse41.c", "src/dsp/lossless_sse41.c", "src/dsp/upsampling_sse41.c", "src/dsp/yuv_sse41.c" };
+
+/// stb_image, for JPEG, PNG, GIF, BMP and TGA, and libwebp's decoder, for WebP.
+fn addCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     mod.addIncludePath(b.dependency("stb", .{}).path(""));
     mod.addCSourceFile(.{ .file = b.path("src/image/c/stb_image.c"), .flags = &.{"-fno-sanitize=undefined"} });
-    return b.addLibrary(.{ .name = "zui_stb", .linkage = .static, .root_module = mod });
+    const webp = b.dependency("libwebp", .{}).path("");
+    mod.addIncludePath(webp);
+    const x86 = target.result.cpu.arch == .x86_64;
+    // On x86-64 the SSE4.1 and AVX2 paths are built with their instructions, and chosen when
+    // the CPU has them.
+    const flags: []const []const u8 = if (x86) &.{ "-fno-sanitize=undefined", "-DWEBP_HAVE_SSE41", "-DWEBP_HAVE_AVX2" } else &.{"-fno-sanitize=undefined"};
+    mod.addCSourceFiles(.{ .root = webp, .files = &webp_sources, .flags = flags });
+    if (x86) {
+        mod.addCSourceFiles(.{ .root = webp, .files = &webp_sse41_sources, .flags = &.{ "-fno-sanitize=undefined", "-DWEBP_HAVE_SSE41", "-DWEBP_HAVE_AVX2", "-msse4.1" } });
+        mod.addCSourceFiles(.{ .root = webp, .files = &.{"src/dsp/lossless_avx2.c"}, .flags = &.{ "-fno-sanitize=undefined", "-DWEBP_HAVE_SSE41", "-DWEBP_HAVE_AVX2", "-mavx2" } });
+    }
+    mod.addCSourceFile(.{ .file = b.path("src/image/c/webp.c"), .flags = &.{"-fno-sanitize=undefined"} });
+    return b.addLibrary(.{ .name = "zui_codecs", .linkage = .static, .root_module = mod });
 }
 
 fn indexOf(name: []const u8, before: usize) usize {

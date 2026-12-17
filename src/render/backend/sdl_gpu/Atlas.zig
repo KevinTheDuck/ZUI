@@ -1,6 +1,7 @@
 //! Atlas pages on the GPU. Inserts are staged and uploaded in the next frame's copy pass. When
 //! a kind runs out of pages, the least recently used page not drawn in the current frame and
-//! not held by another window's last frame is cleared.
+//! not held by another window's last frame is cleared. An image too large for a page gets a
+//! texture of its own, a solo page, which the least recently used gives way to in turn.
 
 const std = @import("std");
 const c = @import("sdl3");
@@ -18,7 +19,10 @@ pub const page_size = 1024;
 /// Metal sourceOffset alignment, and modern D3D12 while keeping rows tightly packed.
 const staging_align: usize = 16;
 const max_pages_per_kind = 8;
-const max_pages = max_pages_per_kind * @typeInfo(Kind).@"enum".field_names.len;
+const max_solo = 8;
+/// The most a solo page is on a side, which every GPU SDL supports takes.
+pub const max_solo_size = 4096 + 2;
+const max_pages = max_pages_per_kind * @typeInfo(Kind).@"enum".field_names.len + max_solo;
 
 /// A set of pages, one bit per page index.
 pub const Pages = u32;
@@ -43,6 +47,9 @@ const Page = struct {
     last_used: u64,
     /// Renderers whose last frame drew from this page.
     holds: u16 = 0,
+    size: [2]u32 = .{ page_size, page_size },
+    /// Holds one image too large for a shared page.
+    solo: bool = false,
 };
 
 const Upload = struct { page: u32, x: u32, y: u32, w: u32, h: u32, offset: u32 };
@@ -121,11 +128,12 @@ fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
         @memcpy(padded[((row + 1) * pw + 1) * bpp ..][0..src.len], src);
     }
     self.uploads.appendAssumeCapacity(.{ .page = spot.page, .x = spot.x, .y = spot.y, .w = pw, .h = ph, .offset = offset });
-    const size: f32 = page_size;
+    const sw: f32 = @floatFromInt(self.pages.items[spot.page].size[0]);
+    const sh: f32 = @floatFromInt(self.pages.items[spot.page].size[1]);
     const tile: Tile = .{
         .kind = key.kind,
         .texture = spot.page,
-        .uv = .{ @as(f32, @floatFromInt(spot.x + 1)) / size, @as(f32, @floatFromInt(spot.y + 1)) / size, @as(f32, @floatFromInt(w)) / size, @as(f32, @floatFromInt(h)) / size },
+        .uv = .{ @as(f32, @floatFromInt(spot.x + 1)) / sw, @as(f32, @floatFromInt(spot.y + 1)) / sh, @as(f32, @floatFromInt(w)) / sw, @as(f32, @floatFromInt(h)) / sh },
         .size = .{ w, h },
         .origin = bitmap.origin,
     };
@@ -136,13 +144,16 @@ fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
 const Spot = struct { page: u32, x: u32, y: u32 };
 
 fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
-    if (w > page_size or h > page_size) return error.AtlasFull;
+    if (w > page_size or h > page_size) {
+        if (kind == .mono or w > max_solo_size or h > max_solo_size) return error.AtlasFull;
+        return self.placeSolo(kind, w, h);
+    }
     var count: usize = 0;
     var i = self.pages.items.len;
     while (i > 0) {
         i -= 1;
         const page = &self.pages.items[i];
-        if (page.kind != kind) continue;
+        if (page.kind != kind or page.solo) continue;
         count += 1;
         if (try page.packer.alloc(self.gpa, w, h)) |xy| return self.use(i, xy);
     }
@@ -153,7 +164,7 @@ fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
     }
     var victim: ?usize = null;
     for (self.pages.items, 0..) |page, j| {
-        if (page.kind != kind or page.holds > 0 or page.last_used >= self.frame) continue;
+        if (page.kind != kind or page.solo or page.holds > 0 or page.last_used >= self.frame) continue;
         if (victim == null or page.last_used < self.pages.items[victim.?].last_used) victim = j;
     }
     const v = victim orelse return error.AtlasFull;
@@ -166,21 +177,58 @@ fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
     return self.use(v, xy);
 }
 
+/// A texture of its own for a `w` × `h` bitmap: a new one while there are fewer than
+/// `max_solo`, else in place of the least recently used one nothing draws from.
+fn placeSolo(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
+    var count: usize = 0;
+    var victim: ?usize = null;
+    for (self.pages.items, 0..) |page, j| {
+        if (!page.solo) continue;
+        count += 1;
+        if (page.holds > 0 or page.last_used >= self.frame) continue;
+        if (victim == null or page.last_used < self.pages.items[victim.?].last_used) victim = j;
+    }
+    const tex = try self.createTexture(kind, w, h);
+    errdefer c.SDL_ReleaseGPUTexture(self.device, tex);
+    const index = if (count < max_solo) blk: {
+        try self.pages.append(self.gpa, .{ .kind = kind, .texture = tex, .packer = .init(w, h), .last_used = self.frame, .size = .{ w, h }, .solo = true });
+        break :blk self.pages.items.len - 1;
+    } else blk: {
+        const v = victim orelse return error.AtlasFull;
+        var it = self.tiles.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.texture == v) self.tiles.removeByPtr(entry.key_ptr);
+        }
+        const page = &self.pages.items[v];
+        // Released once the GPU is done with it.
+        c.SDL_ReleaseGPUTexture(self.device, page.texture);
+        page.packer.deinit(self.gpa);
+        page.* = .{ .kind = kind, .texture = tex, .packer = .init(w, h), .last_used = self.frame, .size = .{ w, h }, .solo = true };
+        break :blk v;
+    };
+    const xy = try self.pages.items[index].packer.alloc(self.gpa, w, h) orelse return error.AtlasFull;
+    return self.use(index, xy);
+}
+
 fn use(self: *Atlas, page: usize, xy: [2]u32) Spot {
     self.pages.items[page].last_used = self.frame;
     return .{ .page = @intCast(page), .x = xy[0], .y = xy[1] };
 }
 
-fn addPage(self: *Atlas, kind: Kind) Error!usize {
+fn createTexture(self: *Atlas, kind: Kind, w: u32, h: u32) Error!*c.SDL_GPUTexture {
     var info = std.mem.zeroes(c.SDL_GPUTextureCreateInfo);
     info.type = c.SDL_GPU_TEXTURETYPE_2D;
     info.format = if (kind == .mono) c.SDL_GPU_TEXTUREFORMAT_R8_UNORM else c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     info.usage = c.SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    info.width = page_size;
-    info.height = page_size;
+    info.width = w;
+    info.height = h;
     info.layer_count_or_depth = 1;
     info.num_levels = 1;
-    const tex = c.SDL_CreateGPUTexture(self.device, &info) orelse return error.Upload;
+    return c.SDL_CreateGPUTexture(self.device, &info) orelse error.Upload;
+}
+
+fn addPage(self: *Atlas, kind: Kind) Error!usize {
+    const tex = try self.createTexture(kind, page_size, page_size);
     errdefer c.SDL_ReleaseGPUTexture(self.device, tex);
     try self.pages.append(self.gpa, .{ .kind = kind, .texture = tex, .packer = .init(page_size, page_size), .last_used = self.frame });
     return self.pages.items.len - 1;

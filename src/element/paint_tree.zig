@@ -368,7 +368,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
 
     if (shown and el.kind == .input) try TextInput.paint(el, env, sc, gpa, atlas, at.cb_width);
 
-    if (shown and el.kind == .image) try image_boxes.paint(el, b, at.cb_width, env.scale, sc, atlas, gpa);
+    if (shown and el.kind == .image) try image_boxes.paint(el, b, at.cb_width, env.scale, env.now_ms, !env.reduced_motion, &self.wake_ms, sc, atlas, gpa);
 
     if (shown and el.kind == .icon) {
         const ic = el.data.icon.what;

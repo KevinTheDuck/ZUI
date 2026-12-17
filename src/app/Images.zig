@@ -1,6 +1,8 @@
 //! The app's images, by where they come from. Asking for one the first time starts loading
 //! it on a worker thread; it shows once it lands, when the windows lay out again around its
-//! size. Each stays for as long as the app runs, so a file shown twice loads once.
+//! size. A file shown twice loads once. Past `budget`, the pixels of those not drawn for a
+//! while are let go, least recently drawn first; drawn again, one loads again, keeping its
+//! size meanwhile.
 //!
 //! The worker allocates with the app's allocator, which must be safe to use from another
 //! thread, as the standard general-purpose ones are.
@@ -27,6 +29,16 @@ wake: ?*const fn () void = null,
 /// The views that showed images which have landed since they rendered, for the app to render
 /// again.
 woken: std.ArrayList(core.Id) = .empty,
+/// How much memory decoded images may take before unused ones are let go.
+budget: usize = 256 << 20,
+/// How much they take: those the app loaded, not those it made and handed over.
+held: usize = 0,
+/// An image let go has loaded again since `collect` last said so: no view is known to show
+/// it, so every one renders again.
+reloaded: bool = false,
+
+/// How long one goes undrawn before it may be let go.
+pub const idle_ms = 2000;
 
 /// Most a file may be.
 pub const max_file = 256 << 20;
@@ -41,6 +53,10 @@ const Slot = struct {
     next: ?*Slot = null,
     /// The views that showed it while it loaded.
     views: std.ArrayList(core.Id) = .empty,
+    /// Its atlas id once loaded, kept when it loads again so the GPU's copy still serves.
+    id: ?u64 = null,
+    /// Queued or loading on the worker.
+    busy: bool = false,
 };
 
 const List = struct {
@@ -84,14 +100,16 @@ fn free(self: *Images, s: *Slot) void {
     self.gpa.destroy(s);
 }
 
-/// The image from `source`, loading it if it is new.
-pub fn get(self: *Images, source: image.Source) *const image.Entry {
-    return self.getOrLoad(source) catch &out_of_memory;
+/// The image from `source`, loading it if it is new or was let go; asked for at `now_ms`.
+pub fn get(self: *Images, source: image.Source, now_ms: i64) *const image.Entry {
+    const e = self.getOrLoad(source) catch return &out_of_memory;
+    e.touch(now_ms);
+    return e;
 }
 
 /// As `get`, for `view`, which renders again when it lands.
-pub fn getFor(self: *Images, source: image.Source, view: core.Id) *const image.Entry {
-    const e = self.get(source);
+pub fn getFor(self: *Images, source: image.Source, view: core.Id, now_ms: i64) *const image.Entry {
+    const e = self.get(source, now_ms);
     if (e.state != .loading) return e;
     const s: *Slot = @fieldParentPtr("entry", @constCast(e));
     for (s.views.items) |v| {
@@ -112,11 +130,25 @@ fn getOrLoad(self: *Images, source: image.Source) error{OutOfMemory}!*const imag
     } };
     errdefer if (s.source == .path) self.gpa.free(s.source.path);
     if (source == .image) {
-        s.entry = .{ .state = .ready, .image = source.image };
+        const im = source.image;
+        s.entry = .{ .state = .ready, .image = im, .natural = .{ @floatFromInt(im.width), @floatFromInt(im.height) } };
         self.slots.putAssumeCapacityNoClobber(key, s);
         return &s.entry;
     }
+    s.entry.reload = .{ .ctx = self, .f = reloadEntry };
     self.slots.putAssumeCapacityNoClobber(key, s);
+    self.enqueue(s);
+    return &s.entry;
+}
+
+fn reloadEntry(ctx: *anyopaque, e: *image.Entry) void {
+    const self: *Images = @ptrCast(@alignCast(ctx));
+    const s: *Slot = @fieldParentPtr("entry", e);
+    if (!s.busy) self.enqueue(s);
+}
+
+fn enqueue(self: *Images, s: *Slot) void {
+    s.busy = true;
     self.hold();
     self.queue.push(s);
     const start = !self.working;
@@ -128,7 +160,26 @@ fn getOrLoad(self: *Images, source: image.Source) error{OutOfMemory}!*const imag
         // Without a thread, it loads now.
         if (self.worker == null) work(self);
     }
-    return &s.entry;
+}
+
+/// Lets go of the pixels of images undrawn since `now_ms - idle_ms`, least recently drawn
+/// first, until they take no more than `budget`.
+pub fn trim(self: *Images, now_ms: i64) void {
+    while (self.held > self.budget) {
+        var oldest: ?*Slot = null;
+        var it = self.slots.valueIterator();
+        while (it.next()) |p| {
+            const s = p.*;
+            if (s.source == .image or s.entry.state != .ready or s.entry.used_ms > now_ms - idle_ms) continue;
+            if (oldest == null or s.entry.used_ms < oldest.?.entry.used_ms) oldest = s;
+        }
+        const s = oldest orelse return;
+        const im: *image.Image = @constCast(s.entry.image.?);
+        self.held -|= im.memory();
+        im.destroy(self.gpa);
+        s.entry.image = null;
+        s.entry.state = .loading;
+    }
 }
 
 /// Hands loads that landed to their entries; whether any did.
@@ -142,11 +193,20 @@ pub fn collect(self: *Images) bool {
         for (s.views.items) |v| for (self.woken.items) |w| {
             if (w == v) break;
         } else self.woken.append(self.gpa, v) catch {};
+        if (s.id != null and s.views.items.len == 0) self.reloaded = true;
         s.views.clearAndFree(self.gpa);
+        s.busy = false;
         if (s.made) |im| {
-            s.entry = .{ .state = .ready, .image = im };
+            if (s.id) |id| im.id = id else s.id = im.id;
+            s.entry.state = .ready;
+            s.entry.image = im;
+            s.entry.natural = .{ @floatFromInt(im.width), @floatFromInt(im.height) };
+            self.held += im.memory();
             s.made = null;
-        } else s.entry = .{ .state = .failed, .failure = s.failure };
+        } else {
+            s.entry.state = .failed;
+            s.entry.failure = s.failure;
+        }
     }
     self.version +%= 1;
     return true;
@@ -220,10 +280,10 @@ test "images load once on a thread, and a bad one fails with why" {
     const px: [24]u8 = @splat(255);
     try core.png.writeRgba(&buf.writer, 3, 2, &px);
 
-    const a = images.get(.{ .bytes = buf.written() });
-    try testing.expectEqual(a, images.get(.{ .bytes = buf.written() }));
-    const missing = images.get(.{ .path = "no/such/image.png" });
-    const bad = images.get(.{ .bytes = "nope" });
+    const a = images.get(.{ .bytes = buf.written() }, 0);
+    try testing.expectEqual(a, images.get(.{ .bytes = buf.written() }, 0));
+    const missing = images.get(.{ .path = "no/such/image.png" }, 0);
+    const bad = images.get(.{ .bytes = "nope" }, 0);
     try testing.expect(images.finish());
     try testing.expectEqual(image.Entry.State.ready, a.state);
     try testing.expectEqual([2]f32{ 3, 2 }, a.size().?);
@@ -236,5 +296,49 @@ test "images load once on a thread, and a bad one fails with why" {
     // One the app made is ready at once, and stays the app's.
     const own = try image.Image.fromRgba(testing.allocator, 1, 1, &.{ 1, 2, 3, 255 }, .straight);
     defer own.destroy(testing.allocator);
-    try testing.expectEqual(image.Entry.State.ready, images.get(.{ .image = own }).state);
+    try testing.expectEqual(image.Entry.State.ready, images.get(.{ .image = own }, 0).state);
+}
+
+test "past the budget, images undrawn for a while are let go, and load again when drawn" {
+    const core_ = @import("core");
+    var images: Images = .init(testing.allocator);
+    defer images.deinit();
+    var bufs: [3]std.Io.Writer.Allocating = undefined;
+    for (&bufs, 0..) |*b, i| {
+        b.* = .init(testing.allocator);
+        var px: [16 * 16 * 4]u8 = undefined;
+        @memset(&px, @intCast(i * 60));
+        try core_.png.writeRgba(&b.writer, 16, 16, &px);
+    }
+    defer for (&bufs) |*b| b.deinit();
+    const a = images.get(.{ .bytes = bufs[0].written() }, 0);
+    const b = images.get(.{ .bytes = bufs[1].written() }, 0);
+    _ = images.finish();
+    const each = a.image.?.memory();
+    try testing.expectEqual(2 * each, images.held);
+    const id = a.image.?.id;
+    // Over budget with one: the one drawn longest ago goes, keeping its size.
+    images.budget = each;
+    a.touch(500);
+    b.touch(1000);
+    images.trim(1500);
+    try testing.expectEqual(image.Entry.State.ready, a.state);
+    images.trim(3000);
+    try testing.expectEqual(image.Entry.State.loading, a.state);
+    try testing.expectEqual(image.Entry.State.ready, b.state);
+    try testing.expectEqual([2]f32{ 16, 16 }, a.size().?);
+    try testing.expectEqual(each, images.held);
+    // Drawn again, it loads again, under the same id.
+    a.touch(3100);
+    _ = images.finish();
+    try testing.expectEqual(image.Entry.State.ready, a.state);
+    try testing.expectEqual(id, a.image.?.id);
+    try testing.expect(images.reloaded);
+    // A third goes over again: b goes, as a was drawn just now.
+    a.touch(5900);
+    _ = images.get(.{ .bytes = bufs[2].written() }, 6000);
+    _ = images.finish();
+    images.trim(6000);
+    try testing.expectEqual(image.Entry.State.loading, b.state);
+    try testing.expectEqual(image.Entry.State.ready, a.state);
 }

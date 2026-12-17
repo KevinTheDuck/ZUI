@@ -970,3 +970,32 @@ test "images: hold a box while loading, take their size and aspect, fit, fade in
         try testing.expect(std.mem.indexOf(u8, d, "\"AL\"") != null);
     }
 }
+
+test "an animated image asks for a frame when its next one is due, unless motion is reduced" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const Gif = struct {
+        pub fn render(_: *@This(), cx: *App.RenderCx) *element.Element {
+            return image(cx, .{ .src = .{ .bytes = @import("image").testdata.three_gif } });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Gif, .{});
+    var h: app_mod.Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    try h.loadImages();
+    // It fades in, then waits for its first frame's 100 ms.
+    try h.advance(300);
+    const start = app.images.get(.{ .bytes = @import("image").testdata.three_gif }, h.now_ms).started_ms.?;
+    // 300 ms in, the third frame shows, until 600.
+    try testing.expectEqual(start + 600, h.window.deadline().?);
+    try h.advance(300);
+    try testing.expectEqual(start + 700, h.window.deadline().?);
+    // Under reduced motion it holds its first frame and asks for none.
+    app.setReducedMotion(true);
+    try h.advance(1);
+    try testing.expectEqual(@as(?i64, null), h.window.deadline());
+}

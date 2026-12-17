@@ -1,12 +1,15 @@
-//! Raster images: decoded from JPEG, PNG, GIF (its first frame), BMP or TGA with stb_image,
+//! Raster images: decoded from JPEG, PNG, GIF, BMP or TGA with stb_image and WebP with
+//! libwebp (GIF and WebP animated too),
 //! kept premultiplied at the sizes they draw at, each half the last. A box drawn small takes
-//! a small copy, which keeps it sharp where a GPU shrinking it many times would alias.
+//! a small copy, which keeps it sharp where a GPU shrinking it many times would alias. An
+//! animation keeps its frames at their own size only, as copies of each would cost too much.
 
 const std = @import("std");
 const core = @import("core");
 
-/// The most an atlas tile holds on a side; a larger image keeps a copy fitted to it.
-pub const max_tile = 1022;
+/// The most a copy is on a side, the largest texture every GPU takes; a larger image keeps
+/// one fitted to it.
+pub const max_size = 4096;
 /// Copies stop halving at this size.
 const min_level = 16;
 
@@ -21,18 +24,30 @@ pub const Image = struct {
     /// Its own size in pixels, which a box with no size of its own takes in logical pixels.
     width: u32,
     height: u32,
-    /// The copies it draws from, largest first; none larger than `max_tile` on a side.
+    /// The copies it draws from, largest first; none larger than `max_size` on a side. An
+    /// animation's one is its first frame.
     levels: []Level,
+    /// An animation's frames, at its own size; empty for a still image.
+    frames: []Frame = &.{},
     /// Names its atlas tiles.
     id: u64,
 
     var next_id = std.atomic.Value(u64).init(1);
 
+    pub const Frame = struct {
+        /// Premultiplied RGBA8.
+        pixels: []u8,
+        /// How long it shows.
+        ms: u32,
+    };
+
     pub const DecodeError = error{ OutOfMemory, InvalidImage };
 
-    /// Decodes an encoded image.
+    /// Decodes an encoded image, turned upright as a JPEG's EXIF orientation says.
     pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!*Image {
         if (bytes.len == 0 or bytes.len > std.math.maxInt(c_int)) return error.InvalidImage;
+        if (bytes.len > 6 and std.mem.eql(u8, bytes[0..4], "GIF8")) if (try decodeGif(gpa, bytes)) |im| return im;
+        if (bytes.len > 12 and std.mem.eql(u8, bytes[0..4], "RIFF") and std.mem.eql(u8, bytes[8..12], "WEBP")) return decodeWebp(gpa, bytes);
         var w: c_int = 0;
         var h: c_int = 0;
         var comp: c_int = 0;
@@ -40,7 +55,12 @@ pub const Image = struct {
         defer stbi_image_free(raw);
         if (w <= 0 or h <= 0) return error.InvalidImage;
         const n: usize = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
-        return fromRgba(gpa, @intCast(w), @intCast(h), raw[0..n], .straight);
+        const o = orientation(bytes);
+        if (o <= 1) return fromRgba(gpa, @intCast(w), @intCast(h), raw[0..n], .straight);
+        const turned = try gpa.alloc(u8, n);
+        defer gpa.free(turned);
+        const size = orient(raw[0..n], @intCast(w), @intCast(h), o, turned);
+        return fromRgba(gpa, size[0], size[1], turned, .straight);
     }
 
     pub const Alpha = enum { straight, premultiplied };
@@ -53,7 +73,7 @@ pub const Image = struct {
             for (levels.items) |l| gpa.free(l.pixels);
             levels.deinit(gpa);
         }
-        const top = fit(width, height, max_tile);
+        const top = fit(width, height, max_size);
         var px = try gpa.alloc(u8, rgba.len);
         @memcpy(px, rgba);
         if (alpha == .straight) premultiply(px);
@@ -76,10 +96,80 @@ pub const Image = struct {
         return self;
     }
 
+    /// An animated GIF; null for one of a single frame, or too large to keep each of.
+    fn decodeGif(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!?*Image {
+        var delays: ?[*]c_int = null;
+        var w: c_int = 0;
+        var h: c_int = 0;
+        var z: c_int = 0;
+        var comp: c_int = 0;
+        const raw = stbi_load_gif_from_memory(bytes.ptr, @intCast(bytes.len), &delays, &w, &h, &z, &comp, 4) orelse return error.InvalidImage;
+        defer stbi_image_free(raw);
+        defer if (delays) |d| stbi_image_free(d);
+        if (w <= 0 or h <= 0 or z <= 1 or w > max_size or h > max_size) return null;
+        return animation(gpa, raw, @intCast(w), @intCast(h), @intCast(z), delays);
+    }
+
+    /// A WebP, still or animated.
+    fn decodeWebp(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!*Image {
+        var w: c_int = 0;
+        var h: c_int = 0;
+        var px: ?[*]u8 = null;
+        var delays: ?[*]c_int = null;
+        const z = zui_webp_decode(bytes.ptr, bytes.len, &w, &h, &px, &delays);
+        defer zui_webp_free(px);
+        defer zui_webp_free(delays);
+        if (z <= 0 or w <= 0 or h <= 0) return error.InvalidImage;
+        const n: usize = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+        if (z == 1 or w > max_size or h > max_size) return fromRgba(gpa, @intCast(w), @intCast(h), px.?[0..n], .straight);
+        return animation(gpa, px.?, @intCast(w), @intCast(h), @intCast(z), delays);
+    }
+
+    /// An animation from `count` straight RGBA frames one after another, and their delays.
+    fn animation(gpa: std.mem.Allocator, raw: [*]const u8, w: u32, h: u32, count: usize, delays: ?[*]c_int) error{OutOfMemory}!*Image {
+        const n: usize = @as(usize, w) * h * 4;
+        const frames = try gpa.alloc(Frame, count);
+        var made: usize = 0;
+        errdefer {
+            for (frames[0..made]) |f| gpa.free(f.pixels);
+            gpa.free(frames);
+        }
+        for (frames, 0..) |*f, i| {
+            const px = try gpa.dupe(u8, raw[i * n ..][0..n]);
+            premultiply(px);
+            // As browsers do, a delay under 20 ms shows for 100.
+            const d: c_int = if (delays) |ds| ds[i] else 0;
+            f.* = .{ .pixels = px, .ms = if (d < 20) 100 else @intCast(d) };
+            made += 1;
+        }
+        const levels = try gpa.alloc(Level, 1);
+        errdefer gpa.free(levels);
+        levels[0] = .{ .width = w, .height = h, .pixels = frames[0].pixels };
+        const self = try gpa.create(Image);
+        self.* = .{ .width = w, .height = h, .levels = levels, .frames = frames, .id = next_id.fetchAdd(1, .monotonic) };
+        return self;
+    }
+
     pub fn destroy(self: *Image, gpa: std.mem.Allocator) void {
-        for (self.levels) |l| gpa.free(l.pixels);
+        if (self.frames.len > 0) {
+            for (self.frames) |f| gpa.free(f.pixels);
+            gpa.free(self.frames);
+        } else for (self.levels) |l| gpa.free(l.pixels);
         gpa.free(self.levels);
         gpa.destroy(self);
+    }
+
+    /// The frame showing `t` ms into the animation, and how long until the next one.
+    pub fn frameAt(self: *const Image, t: i64) struct { index: usize, left_ms: i64 } {
+        var total: i64 = 0;
+        for (self.frames) |f| total += f.ms;
+        if (total <= 0) return .{ .index = 0, .left_ms = std.math.maxInt(i64) };
+        var at = @mod(t, total);
+        for (self.frames, 0..) |f, i| {
+            if (at < f.ms) return .{ .index = i, .left_ms = f.ms - at };
+            at -= f.ms;
+        }
+        return .{ .index = 0, .left_ms = self.frames[0].ms };
     }
 
     /// The smallest copy at least `w` × `h` device pixels, or the largest there is.
@@ -100,7 +190,9 @@ pub const Image = struct {
     /// The memory its copies take.
     pub fn memory(self: *const Image) usize {
         var n: usize = 0;
-        for (self.levels) |l| n += l.pixels.len;
+        if (self.frames.len > 0) {
+            for (self.frames) |f| n += f.pixels.len;
+        } else for (self.levels) |l| n += l.pixels.len;
         return n;
     }
 };
@@ -132,16 +224,86 @@ pub const Entry = struct {
     image: ?*const Image = null,
     /// Why it failed: a file error's or `InvalidImage`.
     failure: ?anyerror = null,
+    /// Its own size once it has loaded, kept while it is let go to save memory.
+    natural: ?[2]f32 = null,
+    /// When it was last drawn or asked for.
+    used_ms: i64 = 0,
+    /// When an animation first showed, which its frames count from.
+    started_ms: ?i64 = null,
+    /// Asks for it again after it was let go; set by whoever keeps it.
+    reload: ?Reload = null,
 
     pub const State = enum { loading, ready, failed };
+    pub const Reload = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, entry: *Entry) void };
 
-    /// Its own size in logical pixels, once it is ready.
+    /// Its own size in logical pixels, once it has loaded.
     pub fn size(self: *const Entry) ?[2]f32 {
-        const im = self.image orelse return null;
-        if (self.state != .ready) return null;
-        return .{ @floatFromInt(im.width), @floatFromInt(im.height) };
+        return self.natural;
+    }
+
+    /// Notes it was drawn at `now_ms`, loading it again if it was let go.
+    pub fn touch(self: *const Entry, now_ms: i64) void {
+        const e: *Entry = @constCast(self);
+        e.used_ms = now_ms;
+        if (e.started_ms == null and e.state == .ready) e.started_ms = now_ms;
+        if (e.state == .loading and e.natural != null) if (e.reload) |r| r.f(r.ctx, e);
     }
 };
+
+/// A JPEG's EXIF orientation, 1 to 8; 1 (as stored) when it has none.
+pub fn orientation(bytes: []const u8) u8 {
+    if (bytes.len < 4 or bytes[0] != 0xff or bytes[1] != 0xd8) return 1;
+    var i: usize = 2;
+    while (i + 4 <= bytes.len) {
+        if (bytes[i] != 0xff) return 1;
+        const marker = bytes[i + 1];
+        // Image data starts: no EXIF came before it.
+        if (marker == 0xda or marker == 0xd9) return 1;
+        const len = std.mem.readInt(u16, bytes[i + 2 ..][0..2], .big);
+        if (len < 2 or i + 2 + len > bytes.len) return 1;
+        const seg = bytes[i + 4 .. i + 2 + len];
+        if (marker == 0xe1 and seg.len > 14 and std.mem.eql(u8, seg[0..6], "Exif\x00\x00")) return tiffOrientation(seg[6..]);
+        i += 2 + len;
+    }
+    return 1;
+}
+
+fn tiffOrientation(t: []const u8) u8 {
+    if (t.len < 8) return 1;
+    const endian: std.builtin.Endian = if (std.mem.eql(u8, t[0..2], "II")) .little else if (std.mem.eql(u8, t[0..2], "MM")) .big else return 1;
+    const ifd = std.mem.readInt(u32, t[4..8], endian);
+    if (ifd + 2 > t.len) return 1;
+    const count = std.mem.readInt(u16, t[ifd..][0..2], endian);
+    for (0..count) |k| {
+        const e = ifd + 2 + k * 12;
+        if (e + 12 > t.len) return 1;
+        if (std.mem.readInt(u16, t[e..][0..2], endian) != 0x0112) continue;
+        const v = std.mem.readInt(u16, t[e + 8 ..][0..2], endian);
+        return if (v >= 1 and v <= 8) @intCast(v) else 1;
+    }
+    return 1;
+}
+
+/// `src`, `w` × `h`, turned upright by EXIF orientation `o` into `out`; its new size.
+fn orient(src: []const u8, w: u32, h: u32, o: u8, out: []u8) [2]u32 {
+    const swap = o >= 5;
+    const ow = if (swap) h else w;
+    const oh = if (swap) w else h;
+    for (0..oh) |y| for (0..ow) |x| {
+        const sx: usize, const sy: usize = switch (o) {
+            2 => .{ w - 1 - x, y },
+            3 => .{ w - 1 - x, h - 1 - y },
+            4 => .{ x, h - 1 - y },
+            5 => .{ y, x },
+            6 => .{ y, h - 1 - x },
+            7 => .{ w - 1 - y, h - 1 - x },
+            8 => .{ w - 1 - y, x },
+            else => .{ x, y },
+        };
+        @memcpy(out[(y * ow + x) * 4 ..][0..4], src[(sy * w + sx) * 4 ..][0..4]);
+    };
+    return .{ ow, oh };
+}
 
 /// `w` × `h` scaled down, keeping its aspect, to at most `most` on a side.
 fn fit(w: u32, h: u32, most: u32) [2]u32 {
@@ -206,8 +368,21 @@ fn shrink(gpa: std.mem.Allocator, src: []const u8, sw: u32, sh: u32, dw: u32, dh
     return out;
 }
 
+/// Small images for tests.
+pub const testdata = struct {
+    /// 4 × 4, three frames: red for 100 ms, green for 200, blue for 300.
+    pub const three_gif = @embedFile("testdata/three.gif");
+    /// As `three_gif`, as an animated WebP.
+    pub const three_webp = @embedFile("testdata/three.webp");
+    /// 4 × 4 red at half alpha, lossless.
+    pub const half_webp = @embedFile("testdata/half.webp");
+};
+
 extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
 extern fn stbi_image_free(retval_from_stbi_load: ?*anyopaque) void;
+extern fn zui_webp_decode(data: [*]const u8, size: usize, w: *c_int, h: *c_int, pixels: *?[*]u8, delays: *?[*]c_int) c_int;
+extern fn zui_webp_free(p: ?*anyopaque) void;
+extern fn stbi_load_gif_from_memory(buffer: [*]const u8, len: c_int, delays: *?[*]c_int, x: *c_int, y: *c_int, z: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
 
 const testing = std.testing;
 
@@ -224,8 +399,8 @@ test "a PNG decodes to premultiplied pixels" {
     try testing.expectError(error.InvalidImage, Image.decode(testing.allocator, "not an image"));
 }
 
-test "copies halve from one that fits a tile, and a box takes the least that covers it" {
-    const w = 3000;
+test "copies halve from one that fits a texture, and a box takes the least that covers it" {
+    const w = 6000;
     const h = 40;
     const px = try testing.allocator.alloc(u8, w * h * 4);
     defer testing.allocator.free(px);
@@ -236,15 +411,78 @@ test "copies halve from one that fits a tile, and a box takes the least that cov
     };
     const im = try Image.fromRgba(testing.allocator, w, h, px, .straight);
     defer im.destroy(testing.allocator);
-    try testing.expectEqual(@as(u32, 3000), im.width);
-    try testing.expectEqual(@as(u32, max_tile), im.levels[0].width);
-    try testing.expectEqual(@as(u32, 14), im.levels[0].height);
-    try testing.expectEqual(@as(u32, 511), im.levels[1].width);
-    try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(im.levels[2].pixels[400])), 2);
+    try testing.expectEqual(@as(u32, 6000), im.width);
+    try testing.expectEqual(@as(u32, max_size), im.levels[0].width);
+    try testing.expectEqual(@as(u32, 27), im.levels[0].height);
+    try testing.expectEqual(@as(u32, 2048), im.levels[1].width);
+    try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(im.levels[2].pixels[400])), 6);
     try testing.expectEqual(@as(u8, 255), im.levels[2].pixels[403]);
-    try testing.expectEqual(@as(usize, 2), im.levelFor(200, 3));
-    try testing.expectEqual(@as(usize, 0), im.levelFor(2000, 3));
-    try testing.expectEqual(@as(usize, 1), im.levelFor(300, 7));
+    try testing.expectEqual(@as(usize, 3), im.levelFor(500, 3));
+    try testing.expectEqual(@as(usize, 0), im.levelFor(5000, 3));
+    try testing.expectEqual(@as(usize, 1), im.levelFor(1500, 13));
+}
+
+test "an animation's frames take turns by their delays" {
+    const px = try testing.allocator.alloc(u8, 4);
+    const px2 = try testing.allocator.alloc(u8, 4);
+    const frames = try testing.allocator.alloc(Image.Frame, 2);
+    frames[0] = .{ .pixels = px, .ms = 100 };
+    frames[1] = .{ .pixels = px2, .ms = 50 };
+    const levels = try testing.allocator.alloc(Level, 1);
+    levels[0] = .{ .width = 1, .height = 1, .pixels = px };
+    const im = try testing.allocator.create(Image);
+    im.* = .{ .width = 1, .height = 1, .levels = levels, .frames = frames, .id = 1 };
+    defer im.destroy(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), im.frameAt(30).index);
+    try testing.expectEqual(@as(i64, 70), im.frameAt(30).left_ms);
+    try testing.expectEqual(@as(usize, 1), im.frameAt(120).index);
+    try testing.expectEqual(@as(i64, 30), im.frameAt(120).left_ms);
+    try testing.expectEqual(@as(usize, 0), im.frameAt(160).index);
+}
+
+test "an animated GIF decodes each frame with its delay" {
+    const im = try Image.decode(testing.allocator, testdata.three_gif);
+    defer im.destroy(testing.allocator);
+    try testing.expectEqual(@as(usize, 3), im.frames.len);
+    try testing.expectEqual(@as(u32, 4), im.width);
+    try testing.expectEqual(@as(u32, 100), im.frames[0].ms);
+    try testing.expectEqual(@as(u32, 300), im.frames[2].ms);
+    try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, im.frames[0].pixels[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, im.frames[2].pixels[0..4]);
+    try testing.expectEqual(@as(usize, 1), im.levels.len);
+    try testing.expectEqual(@as(usize, 4 * 4 * 4 * 3), im.memory());
+}
+
+test "a WebP decodes, still and premultiplied, or animated with its delays" {
+    const still = try Image.decode(testing.allocator, testdata.half_webp);
+    defer still.destroy(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), still.frames.len);
+    try testing.expectEqual(@as(u32, 4), still.width);
+    try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(still.levels[0].pixels[0])), 1);
+    try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(still.levels[0].pixels[3])), 1);
+    const anim = try Image.decode(testing.allocator, testdata.three_webp);
+    defer anim.destroy(testing.allocator);
+    try testing.expectEqual(@as(usize, 3), anim.frames.len);
+    try testing.expectEqual(@as(u32, 200), anim.frames[1].ms);
+    try testing.expectEqualSlices(u8, &.{ 0, 255, 0, 255 }, anim.frames[1].pixels[0..4]);
+    try testing.expectError(error.InvalidImage, Image.decode(testing.allocator, "RIFF\x10\x00\x00\x00WEBPVP8 nope"));
+}
+
+test "EXIF orientation is read from a JPEG's APP1, and turns pixels upright" {
+    // SOI, then APP1: "Exif", a big-endian TIFF header, one IFD entry: orientation 6.
+    const jpeg = "\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\xff\xda";
+    try testing.expectEqual(@as(u8, 6), orientation(jpeg));
+    try testing.expectEqual(@as(u8, 1), orientation("\xff\xd8\xff\xda"));
+    try testing.expectEqual(@as(u8, 1), orientation("not a jpeg"));
+    // 2 × 1, a then b: turned a quarter clockwise it stands 1 × 2, a on top.
+    const src = [_]u8{ 1, 1, 1, 1, 2, 2, 2, 2 };
+    var out: [8]u8 = undefined;
+    try testing.expectEqual([2]u32{ 1, 2 }, orient(&src, 2, 1, 6, &out));
+    try testing.expectEqualSlices(u8, &src, &out);
+    try testing.expectEqual([2]u32{ 1, 2 }, orient(&src, 2, 1, 8, &out));
+    try testing.expectEqualSlices(u8, &.{ 2, 2, 2, 2, 1, 1, 1, 1 }, &out);
+    try testing.expectEqual([2]u32{ 2, 1 }, orient(&src, 2, 1, 2, &out));
+    try testing.expectEqualSlices(u8, &.{ 2, 2, 2, 2, 1, 1, 1, 1 }, &out);
 }
 
 test "an area shrink keeps an even color and averages edges by how much they cover" {

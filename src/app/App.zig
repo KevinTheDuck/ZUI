@@ -343,7 +343,14 @@ pub fn requestFrame(app: *App) void {
 /// and renders again the views that showed them; whether any landed.
 pub fn landImages(app: *App, wait: bool) bool {
     const landed = if (wait) app.images.finish() else app.images.collect();
-    for (app.images.woken.items) |id| if (app.views.get(id)) |n| {
+    app.images.trim(app.now_ms);
+    if (app.images.reloaded) {
+        var it = app.views.iterator();
+        while (it.next()) |id| if (app.views.get(id)) |n| {
+            n.*.dirty = true;
+        };
+        app.images.reloaded = false;
+    } else for (app.images.woken.items) |id| if (app.views.get(id)) |n| {
         n.*.dirty = true;
     };
     app.images.woken.clearRetainingCapacity();
@@ -590,7 +597,7 @@ pub const EventCx = struct {
 
     /// The image from `source`, loading it the first time.
     pub fn image(self: *const EventCx, source: image_mod.Source) *const image_mod.Entry {
-        return self.app.images.get(source);
+        return self.app.images.get(source, self.app.now_ms);
     }
 
     pub fn global(self: *const EventCx, comptime T: type) GlobalError(T)!*T {
@@ -770,7 +777,7 @@ pub const RenderCx = struct {
     /// The image from `source`, loading it the first time: `ui.image(cx, .{},
     /// cx.image(.{ .path = "cover.jpg" }))`. Its `state` says whether it is ready.
     pub fn image(cx: *RenderCx, source: image_mod.Source) *const image_mod.Entry {
-        return cx.app.images.getFor(source, cx.view);
+        return cx.app.images.getFor(source, cx.view, cx.app.now_ms);
     }
 
     pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
