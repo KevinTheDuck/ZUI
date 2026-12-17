@@ -12,7 +12,7 @@ struct Quad {
     float4 corner_radii;
     float4 paint_geometry;
     uint4 paint; // kind | repeating flag, first stop, stop count, transform
-    uint4 misc; // clip, opacity bits, order, unused
+    uint4 misc; // clip, opacity bits, order, border styles (2 bits a side: top, right, bottom, left)
     float4 tile; // offset, size; zero size for the padding box
 };
 
@@ -35,7 +35,7 @@ struct VsOut {
     nointerpolation float4 corner_radii : TEXCOORD5;
     nointerpolation float4 paint_geometry : TEXCOORD6;
     nointerpolation uint4 paint : TEXCOORD7;
-    nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, unused
+    nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, border style bits
     nointerpolation float4 tile : TEXCOORD10;
     nointerpolation float3 frame : TEXCOORD9;
     nointerpolation float4 border_color_right : TEXCOORD11;
@@ -62,7 +62,7 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.corner_radii = q.corner_radii;
     o.paint_geometry = q.paint_geometry;
     o.paint = q.paint;
-    o.extra = float4(px, asfloat(q.misc.y), asfloat(q.misc.x), 0.0);
+    o.extra = float4(px, asfloat(q.misc.y), asfloat(q.misc.x), asfloat(q.misc.w));
     o.tile = q.tile;
     o.frame = float3(scale, origin);
     return o;
@@ -99,6 +99,34 @@ float4 gradient(float2 p, float4 geometry, uint kind, uint first, uint count) {
     return prev;
 }
 
+// How much of a dashed, dotted or double border side covers a point: `t` along a side `len`
+// long, `depth` of the way across a border `w` wide. Dashes are three widths long and dots
+// one, their gaps as long, spaced so a side starts and ends on one; double is two lines a
+// third of the width each.
+float border_pattern(uint style, float t, float len, float depth, float w, float px) {
+    if (style == 3u) {
+        float d = depth * w;
+        float third = w / 3.0;
+        return saturate((third - d) * px + 0.5) + saturate((d - 2.0 * third) * px + 0.5);
+    }
+    float dash = style == 1u ? 3.0 * w : w;
+    float gap = dash;
+    float n = max(1.0, round((len + gap) / (dash + gap)));
+    // Period and dash scaled so n dashes span the side, end to end.
+    float f = dash / (dash + gap);
+    float period = n > 1.0 ? len / (n - 1.0 + f) : len;
+    float on = period * f;
+    if (n <= 1.0) on = len;
+    if (style == 1u) {
+        float phase = t - floor(t / period) * period;
+        return saturate((on - phase) * px + 0.5) * saturate(phase * px + 0.5);
+    }
+    float k = clamp(round((t - on * 0.5) / period), 0.0, n - 1.0);
+    float along = t - (k * period + on * 0.5);
+    float across = depth * w - w * 0.5;
+    return saturate((w * 0.5 - length(float2(along, across))) * px + 0.5);
+}
+
 float4 ps_main(VsOut i) : SV_Target0 {
     float px = i.extra.x;
     float outer = box_coverage(i.local, i.bounds, i.corner_radii, px);
@@ -127,9 +155,18 @@ float4 ps_main(VsOut i) : SV_Target0 {
         float r_left = bw.w > 0.0 ? (i.local.x - i.bounds.x) / bw.w : 1e9;
         float best = r_top;
         float4 bc = i.border_color_top;
-        if (r_right < best) { best = r_right; bc = i.border_color_right; }
-        if (r_bottom < best) { best = r_bottom; bc = i.border_color_bottom; }
-        if (r_left < best) { bc = i.border_color_left; }
+        uint side = 0u;
+        if (r_right < best) { best = r_right; bc = i.border_color_right; side = 1u; }
+        if (r_bottom < best) { best = r_bottom; bc = i.border_color_bottom; side = 2u; }
+        if (r_left < best) { best = r_left; bc = i.border_color_left; side = 3u; }
+        uint style = (asuint(i.extra.w) >> (side * 2u)) & 3u;
+        if (style != 0u) {
+            float w = side == 0u ? bw.x : side == 1u ? bw.y : side == 2u ? bw.z : bw.w;
+            bool across = side == 0u || side == 2u;
+            float t = across ? i.local.x - i.bounds.x : i.local.y - i.bounds.y;
+            float len = across ? i.bounds.z : i.bounds.w;
+            bc *= border_pattern(style, t, len, best, w, px);
+        }
         // CSS paints the background under the border (background-clip: border-box).
         float4 border = bc + fill * (1.0 - bc.a);
         color = lerp(border, fill, inside);

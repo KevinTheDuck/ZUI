@@ -271,6 +271,16 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
         .root_font_size = rfs,
     });
     self.style_allocs += 1;
+    if (style.Style.cascadeStarting(class_slice, el.style, states, env.viewport)) |st| {
+        const start = try style_alloc.create(style.Computed);
+        start.* = try style.Computed.compute(&st, if (parent) |p| p.computed else null, .{
+            .theme = env.theme,
+            .arena = style_alloc,
+            .viewport = env.viewport,
+            .root_font_size = rfs,
+        });
+        comp.starting = start;
+    }
     if (el.kind == .icon) {
         if (comp.width.auto) comp.width = .{ .px = el.data.icon.size };
         if (comp.height.auto) comp.height = .{ .px = el.data.icon.size };

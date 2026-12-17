@@ -106,6 +106,8 @@ pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, atlas: 
     if (has_border) {
         pending.border_colors = .{ c.border_color.top, c.border_color.right, c.border_color.bottom, c.border_color.left };
         pending.border_widths = border;
+        const bs = c.border_style;
+        pending.border_styles = .{ @fromBackingInt(@intCast(@backingInt(bs.top))), @fromBackingInt(@intCast(@backingInt(bs.right))), @fromBackingInt(@intCast(@backingInt(bs.bottom))), @fromBackingInt(@intCast(@backingInt(bs.left))) };
     }
     if (filled or has_border) try sc.addQuad(gpa, b, pending);
 
@@ -254,4 +256,51 @@ test "snapping rounds edges; borders floor to device pixels" {
     try std.testing.expectEqual(@as(f32, 0.5), e.top);
     try std.testing.expectEqual(@as(f32, 1.5), e.right);
     try std.testing.expectEqual(@as(f32, 0), e.bottom);
+}
+
+/// Pushes the clip a `clip-path` shape makes of the border box `b`; returns the shape's bounds.
+pub fn pushClipPath(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, cp: Computed.ClipPath, b: scene.Bounds) error{OutOfMemory}!scene.Bounds {
+    switch (cp) {
+        .none => return b,
+        .inset => |i| {
+            const top = i.edges[0].of(b.h);
+            const left = i.edges[3].of(b.w);
+            const r: scene.Bounds = .{ .x = b.x + left, .y = b.y + top, .w = @max(0, b.w - left - i.edges[1].of(b.w)), .h = @max(0, b.h - top - i.edges[2].of(b.h)) };
+            var k: [4]f32 = undefined;
+            for (i.radius, &k) |l, *o| o.* = if (l.pct == 0) l.px else @min(l.of(r.w), l.of(r.h));
+            const rad: scene.Corners = .{ .top_left = k[0], .top_right = k[1], .bottom_right = k[2], .bottom_left = k[3] };
+            try sc.pushClip(gpa, r, rad.fit(r.w, r.h));
+            return r;
+        },
+        .circle => |ci| {
+            const x = b.x + ci.at[0].of(b.w);
+            const y = b.y + ci.at[1].of(b.h);
+            const radius = if (ci.r) |l| l.of(@sqrt(b.w * b.w + b.h * b.h) / std.math.sqrt2) else @min(@min(x - b.x, b.x + b.w - x), @min(y - b.y, b.y + b.h - y));
+            const rr = @max(0, radius);
+            const r: scene.Bounds = .{ .x = x - rr, .y = y - rr, .w = 2 * rr, .h = 2 * rr };
+            try sc.pushClip(gpa, r, .all(rr));
+            return r;
+        },
+        .ellipse => |e| {
+            const x = b.x + e.at[0].of(b.w);
+            const y = b.y + e.at[1].of(b.h);
+            const rx = @max(0, if (e.r[0]) |l| l.of(b.w) else @min(x - b.x, b.x + b.w - x));
+            const ry = @max(0, if (e.r[1]) |l| l.of(b.h) else @min(y - b.y, b.y + b.h - y));
+            try sc.pushClipEllipse(gpa, .{ x, y }, .{ rx, ry });
+            return .{ .x = x - rx, .y = y - ry, .w = 2 * rx, .h = 2 * ry };
+        },
+        .polygon => |pts| {
+            const out = try arena.alloc([2]f32, pts.len);
+            var lo: [2]f32 = .{ b.x + b.w, b.y + b.h };
+            var hi: [2]f32 = .{ b.x, b.y };
+            for (pts, out) |q, *o| {
+                o.* = .{ b.x + q[0].of(b.w), b.y + q[1].of(b.h) };
+                lo = .{ @min(lo[0], o[0]), @min(lo[1], o[1]) };
+                hi = .{ @max(hi[0], o[0]), @max(hi[1], o[1]) };
+            }
+            try sc.pushClipPolygon(gpa, out);
+            if (pts.len < 3) return .{ .x = b.x, .y = b.y, .w = 0, .h = 0 };
+            return .{ .x = lo[0], .y = lo[1], .w = hi[0] - lo[0], .h = hi[1] - lo[1] };
+        },
+    }
 }

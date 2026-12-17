@@ -89,10 +89,16 @@ pub fn show(
     }
     const after = Animated.of(target);
     if (!got.found_existing) {
-        // No before-change style: the first style an element has does not transition.
+        // No before-change style: the first style an element has does not transition, but
+        // from its starting style if it has one.
         e.* = .{ .to = after, .seen = gen, .target = target, .epoch = self.epoch };
-        return .{ .computed = target };
-    }
+        const from = target.starting orelse return .{ .computed = target };
+        e.to = Animated.of(from);
+    } else if (target.starting) |from| if (e.run == null and e.to.display == .none and after.display != .none) {
+        // Shown again after `display: none`, as for the first time.
+        e.to = Animated.of(from);
+        e.to.display = .none;
+    };
     e.seen = gen;
     e.target = target;
     e.epoch = self.epoch;

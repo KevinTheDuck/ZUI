@@ -701,6 +701,72 @@ pub fn easeRef(cx: *Ctx, n: Node) Error![]const u8 {
 
 /// A `Transform` expression: translate, scale and rotate functions, in any order, applied
 /// as ZUI does (translate, scale, rotate).
+/// `clip-path`: none, or inset(), circle(), ellipse() or polygon() in the border box.
+pub fn clipPath(cx: *Ctx, v: Value) Error![]const u8 {
+    if (v.len != 1 or v[0].len != 1) return cx.fail("clip-path", .{});
+    const n = v[0][0];
+    if (isIdent(n, "none")) return ".none";
+    if (n != .func) return cx.fail("clip-path", .{});
+    const f = n.func;
+    if (eql(f.name, "polygon")) {
+        var pts: std.ArrayList([]const u8) = .empty;
+        for (f.args) |g| {
+            var nodes = g;
+            if (nodes.len > 0 and (isIdent(nodes[0], "nonzero") or isIdent(nodes[0], "evenodd"))) nodes = nodes[1..];
+            if (nodes.len == 0 and pts.items.len == 0) continue;
+            if (nodes.len != 2) return cx.fail("polygon point", .{});
+            try pts.append(cx.arena, try cx.print(".{{ {s}, {s} }}", .{ try len(cx, nodes[0]), try len(cx, nodes[1]) }));
+        }
+        return cx.print(".{{ .polygon = &.{{ {s} }} }}", .{try std.mem.join(cx.arena, ", ", pts.items)});
+    }
+    if (f.args.len != 1) return cx.fail("{s}()", .{f.name});
+    const a = f.args[0];
+    // The part before `at` or `round`, and what follows it.
+    var split = a.len;
+    for (a, 0..) |x, i| if (isIdent(x, "at") or isIdent(x, "round")) {
+        split = i;
+        break;
+    };
+    const head = a[0..split];
+    const tail = if (split < a.len) a[split + 1 ..] else a[0..0];
+    if (eql(f.name, "inset")) {
+        if (head.len == 0 or head.len > 4) return cx.fail("inset()", .{});
+        const idx: [4]usize = switch (head.len) {
+            1 => .{ 0, 0, 0, 0 },
+            2 => .{ 0, 1, 0, 1 },
+            3 => .{ 0, 1, 2, 1 },
+            else => .{ 0, 1, 2, 3 },
+        };
+        var e: [4][]const u8 = undefined;
+        for (idx, &e) |k, *o| o.* = try len(cx, head[k]);
+        var radius: []const u8 = ".{}";
+        if (tail.len > 0) {
+            if (tail.len != 1) return cx.fail("inset() corners", .{});
+            radius = try cx.print(".all({s})", .{try len(cx, tail[0])});
+        }
+        return cx.print(".{{ .inset = .{{ .edges = .sides({s}, {s}, {s}, {s}), .radius = {s} }} }}", .{ e[0], e[1], e[2], e[3], radius });
+    }
+    var at: []const u8 = ".{ .pct(50), .pct(50) }";
+    if (tail.len > 0) {
+        if (tail.len != 2) return cx.fail("{s}() position", .{f.name});
+        at = try cx.print(".{{ {s}, {s} }}", .{ try position(cx, tail[0]), try position(cx, tail[1]) });
+    }
+    if (eql(f.name, "circle")) {
+        if (head.len > 1) return cx.fail("circle()", .{});
+        const r = if (head.len == 0 or isIdent(head[0], "closest-side")) "null" else try len(cx, head[0]);
+        return cx.print(".{{ .circle = .{{ .r = {s}, .at = {s} }} }}", .{ r, at });
+    }
+    if (eql(f.name, "ellipse")) {
+        if (head.len != 0 and head.len != 2) return cx.fail("ellipse()", .{});
+        var r: [2][]const u8 = .{ "null", "null" };
+        for (head, &r) |x, *o| if (!isIdent(x, "closest-side")) {
+            o.* = try len(cx, x);
+        };
+        return cx.print(".{{ .ellipse = .{{ .r = .{{ {s}, {s} }}, .at = {s} }} }}", .{ r[0], r[1], at });
+    }
+    return cx.fail("{s}()", .{f.name});
+}
+
 pub fn transform(cx: *Ctx, nodes: []const Node) Error![]const u8 {
     if (nodes.len == 1 and isIdent(nodes[0], "none")) return ".identity";
     var x: []const u8 = ".zero";

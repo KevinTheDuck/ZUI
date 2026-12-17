@@ -1186,3 +1186,57 @@ test "a list stays at its end as rows come, and rows keep their own state as the
     try h.settle();
     try testing.expectEqual(@as(f32, 200), p.list.scroll.offset[1]);
 }
+
+test "sticky headers stay at the top of what scrolls, until their section ends" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Sections = struct {
+        scroll: element.Scroll = .{},
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            const body = ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column } });
+            for ([_][]const u8{ "first", "second" }) |name| {
+                const section = ui.div(cx, .{ .key = .of(name), .style = .{ .display = .flex, .flex_direction = .column } });
+                section.add(ui.div(cx, .{ .key = .of("head"), .style = .{ .position = .sticky, .inset = .{ .top = .px(0) }, .height = .px(20) } }));
+                for (0..10) |i| section.add(ui.div(cx, .{ .key = .of(i), .style = .{ .height = .px(20) } }));
+                body.add(section);
+            }
+            return ui.div(cx, .{}).children(.{scrollView(cx, .{ .scroll = &self.scroll, .style = .{ .width = .px(200), .height = .px(100) } }, body)});
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Sections, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 300, 300 });
+    defer h.deinit();
+    try h.settle();
+    const S = struct {
+        /// Each section's header's top, found through the section.
+        fn heads(hh: *app_mod.Headless) [2]f32 {
+            var out: [2]f32 = .{ -1, -1 };
+            for (hh.window.frame.hits.items) |x| for ([_][]const u8{ "first", "second" }, 0..) |name, i| {
+                if (x.el.key == element.Element.Key.of(name)) out[i] = x.el.first.?.bounds.y;
+            };
+            return out;
+        }
+    };
+    // Sections are 220 tall. At the top, both sit where they are.
+    try testing.expectEqual([2]f32{ 0, 220 }, S.heads(&h));
+    // Scrolled 100: the first sticks at the top; the second is at 120.
+    p.scroll.to(0, 100);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual([2]f32{ 0, 120 }, S.heads(&h));
+    // At 210 its section has 10 left: it is pushed up with it, and the next comes on.
+    p.scroll.to(0, 210);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual([2]f32{ -10, 10 }, S.heads(&h));
+    // Past it, the second sticks.
+    p.scroll.to(0, 300);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 0), S.heads(&h)[1]);
+}

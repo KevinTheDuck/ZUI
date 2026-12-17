@@ -17,16 +17,22 @@ pub fn measureOf(el: *Element) layout.Measure {
 }
 
 fn measure(ctx: *anyopaque, cx: ?*const anyopaque, known: [2]?f32, avail: [2]layout.Avail) layout.Tree.Error![2]f32 {
-    const width: ?f32 = known[0] orelse switch (avail[0]) {
+    const el: *Element = @ptrCast(@alignCast(ctx));
+    // Its lines run along the inline axis: down, when they are turned.
+    const i: u1 = if (el.computed.writing_mode == .horizontal_tb) 0 else 1;
+    const width: ?f32 = known[i] orelse switch (avail[i]) {
         .definite => |d| d,
         .min_content => 0,
         .max_content => null,
     };
     const lines = try linesOf(ctx, cx, width);
-    return .{ known[0] orelse layoutUnit(lines.width), known[1] orelse lines.height };
+    const along_lines = layoutUnit(lines.width);
+    const size: [2]f32 = if (i == 1) .{ lines.height, along_lines } else .{ along_lines, lines.height };
+    return .{ known[0] orelse size[0], known[1] orelse size[1] };
 }
 
 fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, width: f32) layout.Tree.Error!?f32 {
+    if (@as(*Element, @ptrCast(@alignCast(ctx))).computed.writing_mode != .horizontal_tb) return null;
     const lines = try linesOf(ctx, cx, width);
     return if (lines.lines.items.len > 0) lines.lines.items[0].baseline else null;
 }
@@ -72,6 +78,16 @@ pub fn applyTextTransform(arena: std.mem.Allocator, src: []const u8, tt: style.T
         },
     }
     return out;
+}
+
+/// The quarter turn a text box's lines take from its content box at `x`, `y`, `w` wide and
+/// `h` high; null when they run across.
+pub fn turn(mode: style.WritingMode, x: f32, y: f32, w: f32, h: f32) ?@import("scene").Transform {
+    return switch (mode) {
+        .horizontal_tb => null,
+        .vertical_rl => .{ .a = 0, .b = 1, .c = -1, .d = 0, .tx = x + w, .ty = y },
+        .sideways_lr => .{ .a = 0, .b = -1, .c = 1, .d = 0, .tx = x, .ty = y + h },
+    };
 }
 
 pub fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {

@@ -23,6 +23,8 @@ min_width: ?v.Len = null,
 min_height: ?v.Len = null,
 max_width: ?v.Len = null,
 max_height: ?v.Len = null,
+/// Width over height, which gives an auto size from the other (16/9); 0 for none.
+aspect_ratio: ?f32 = null,
 padding: v.Edges(v.Len) = .{},
 margin: v.Edges(v.Len) = .{},
 
@@ -64,6 +66,7 @@ background_size: ?[]const [2]v.Len = null,
 background_position: ?[]const [2]v.Len = null,
 border: v.Border = .{},
 radius: v.Corners(v.Len) = .{},
+clip_path: ?v.ClipPath = null,
 shadow: ?v.Shadows = null,
 outline: v.Outline = .{},
 opacity: ?f32 = null,
@@ -91,6 +94,10 @@ field_sizing: ?v.FieldSizing = null,
 line_clamp: ?u8 = null,
 text_transform: ?v.TextTransform = null,
 text_decoration: ?v.TextDecoration = null,
+/// CSS `text-shadow`, inherited: blurred copies of the text under it, the first on top.
+/// `spread` and `inset` do not apply.
+text_shadow: ?[]const v.Shadow = null,
+writing_mode: ?v.WritingMode = null,
 
 cursor: ?v.Cursor = null,
 pointer_events: ?bool = null,
@@ -117,6 +124,10 @@ animation_delay: ?Animation.Delay = null,
 /// Rules under `@media`: each applies after every class's own properties when the viewport
 /// matches, and before state variants.
 media: []const Media = &.{},
+
+/// CSS `@starting-style`: what a box transitions from when it first shows, or shows again
+/// after `display: none`, laid over its own style. Only properties with a transition move.
+starting: ?*const Style = null,
 
 hover: ?*const Style = null,
 /// While the nearest box around it marked `group` is hovered, as Tailwind's `group-hover`
@@ -198,7 +209,7 @@ pub const Media = struct {
 pub fn merge(dst: *Style, src: *const Style) void {
     @setEvalBranchQuota(20_000);
     inline for (@typeInfo(Style).@"struct".field_names) |name| {
-        if (comptime isVariant(name) or std.mem.eql(u8, name, "media") or std.mem.eql(u8, name, "name")) continue;
+        if (comptime isVariant(name) or std.mem.eql(u8, name, "media") or std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "starting")) continue;
         mergeField(@FieldType(Style, name), &@field(dst, name), &@field(src, name));
     }
 }
@@ -231,6 +242,19 @@ pub fn cascade(classes: []const *const Style, own: ?*const Style, states: States
         for (s.media) |m| if (m.matches(viewport)) out.merge(m.style);
         out.mergeVariants(s, states);
     }
+    return out;
+}
+
+/// The style a box with this cascade starts from (`@starting-style`), or null when none of
+/// its classes or own style has one.
+pub fn cascadeStarting(classes: []const *const Style, own: ?*const Style, states: States, viewport: [2]f32) ?Style {
+    const any = for (classes) |c| {
+        if (c.starting != null) break true;
+    } else if (own) |s| s.starting != null else false;
+    if (!any) return null;
+    var out = cascade(classes, own, states, viewport);
+    for (classes) |c| if (c.starting) |st| out.merge(st);
+    if (own) |s| if (s.starting) |st| out.merge(st);
     return out;
 }
 

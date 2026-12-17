@@ -13,6 +13,7 @@ pub const Rgba = primitives.Rgba;
 pub const Edges = primitives.Edges;
 pub const Corners = primitives.Corners;
 pub const Quad = primitives.Quad;
+pub const BorderStyle = primitives.BorderStyle;
 pub const Shadow = primitives.Shadow;
 pub const MonoSprite = primitives.MonoSprite;
 pub const PolySprite = primitives.PolySprite;

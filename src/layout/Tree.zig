@@ -180,7 +180,22 @@ fn childrenOf(t: *const Tree, id: NodeId) []const NodeId {
     return t.children.items[first..][0..count];
 }
 
-fn layout(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
+fn layout(t: *Tree, id: NodeId, known_in: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
+    const st = t.nodes.items(.style)[id];
+    var known = known_in;
+    if (st.display != .none and (st.width.content != .none or st.aspect_ratio > 0)) {
+        known = try t.contentKnown(id, st, known, cb, avail);
+        // Neither size known: it takes its width as it would, then its height from that.
+        if (st.aspect_ratio > 0 and known[0] == null and known[1] == null) {
+            known[0] = (try t.layoutAs(id, .{ null, null }, cb, avail, .size))[0];
+            known = try t.contentKnown(id, st, known, cb, avail);
+        }
+    }
+    return t.layoutAs(id, known, cb, avail, mode);
+}
+
+/// As `layout`, with `known` as it stands.
+fn layoutAs(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
     if (mode == .size) {
         const cached = t.nodes.items(.cached)[id];
         const cache = &t.nodes.items(.cache)[id];
@@ -240,6 +255,59 @@ const top = 0;
 const right = 1;
 const bottom = 2;
 const left = 3;
+
+/// `known` with what the style's content keywords and aspect ratio settle: a width of
+/// `min-content`, `max-content` or `fit-content` from the content's, when there is room to
+/// fit it to, and an auto axis from the other one through the ratio.
+fn contentKnown(t: *Tree, id: NodeId, s: *const Computed, known_in: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error![2]?f32 {
+    var known = known_in;
+    const pb = paddingBorder(s, cb[0]);
+    if (known[0] == null and s.width.content != .none) {
+        // Asked of the content with no room to fit, a box shrinks to fit: as itself, past
+        // the keyword, so this does not come back here.
+        const min_c = (try t.layoutAs(id, .{ null, known[1] }, cb, .{ .min_content, avail[1] }, .size))[0];
+        const max_c = (try t.layoutAs(id, .{ null, known[1] }, cb, .{ .max_content, avail[1] }, .size))[0];
+        const room = switch (s.width.content) {
+            .fit_to => @min((Length{ .px = s.width.px, .pct = s.width.pct }).of(cb[0] orelse 0) + if (s.box_sizing == .content_box) along(pb, 0) else 0, avail[0].value() orelse inf),
+            else => switch (avail[0]) {
+                .definite => |d| d,
+                .min_content => min_c,
+                .max_content => max_c,
+            },
+        };
+        const w = switch (s.width.content) {
+            .min => min_c,
+            .max => max_c,
+            .fit, .fit_to => @min(max_c, @max(min_c, room)),
+            .none => unreachable,
+        };
+        known[0] = clamp(w, minMax(s, 0, cb[0], pb));
+    }
+    if (s.aspect_ratio > 0) {
+        var w = known[0] orelse styled(s, 0, cb[0], cb[0]);
+        const h = known[1] orelse styled(s, 1, cb[1], cb[0]);
+        // A block-level box fills its width before its height comes from it.
+        if (w == null and h == null and blockLevel(s.display) and s.width.auto and avail[0] == .definite) w = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
+        if (w != null and h == null) {
+            known[0] = w;
+            known[1] = clamp(ratioAcross(s, w.?, 0, pb), minMax(s, 1, cb[1], pb));
+        } else if (h != null and w == null) {
+            known[0] = clamp(ratioAcross(s, h.?, 1, pb), minMax(s, 0, cb[0], pb));
+        }
+    }
+    return known;
+}
+
+/// The size across from `size` on `axis` by the aspect ratio, which a `content-box` box
+/// keeps for its content box.
+fn ratioAcross(s: *const Computed, size: f32, axis: u1, pb: [4]f32) f32 {
+    const r = s.aspect_ratio;
+    if (s.box_sizing == .content_box) {
+        const inner = @max(0, size - along(pb, axis));
+        return (if (axis == 0) inner / r else inner * r) + along(pb, 1 - axis);
+    }
+    return if (axis == 0) size / r else size * r;
+}
 
 /// Padding and border in px; percentages of padding are of the containing block's width.
 fn paddingBorder(s: *const Computed, cb_width: ?f32) [4]f32 {
@@ -330,6 +398,11 @@ fn leaf(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Erro
         inner_avail[i] = avail[i].minus(along(pb, a));
     }
     if (size[0] != null and size[1] != null) return .{ size[0].?, size[1].? };
+    // Turned text runs down: with no room offered that way, it has its containing block's
+    // height, as CSS gives an orthogonal flow.
+    if (s.writing_mode != .horizontal_tb and inner_avail[1] != .definite) if (cb[1]) |h| {
+        inner_avail[1] = .{ .definite = @max(0, h - along(pb, 1)) };
+    };
     const m = try measure.?.f(measure.?.ctx, t.cx, inner_known, inner_avail);
     return .{
         size[0] orelse finish(s, 0, m[0], pb, cb),
@@ -723,6 +796,8 @@ fn itemCrossKnown(t: *const Tree, it: Item, s: *const Computed, inner: [2]?f32, 
     if (sizeAt(cs, ca, inner[ca], it.pb)) |c| return clamp(@max(c, along(it.pb, ca)), it.cross_mm);
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
     if (al != .stretch or s.flex_wrap != .nowrap) return null;
+    // A content keyword sizes it, not the line.
+    if (sizeOf(cs, ca).content != .none) return null;
     if (it.margin[startSide(ca)] == null or it.margin[endSide(ca)] == null) return null;
     const c = inner[ca] orelse return null;
     return clamp(@max(c - marginsAlong(it.margin, ca), along(it.pb, ca)), it.cross_mm);
@@ -817,6 +892,8 @@ const GridTrack = struct {
     base: f32 = 0,
     limit: f32 = 0,
     offset: f32 = 0,
+    /// A `fit-content(l)` track's `l`: it grows to its content's max, but no further.
+    cap: ?f32 = null,
 
     fn flexible(tr: GridTrack) bool {
         return tr.max == .fr;
@@ -846,6 +923,7 @@ fn trackSizing(tr: Computed.Track, basis: ?f32) [2]Computed.Sizing {
         .min_content => .{ .min_content, .min_content },
         .max_content => .{ .max_content, .max_content },
         .minmax => |m| .{ fix(m.min, basis, true), fix(m.max, basis, false) },
+        .fit_content => .{ .auto, .max_content },
     };
 }
 
@@ -986,7 +1064,7 @@ fn gridTracks(t: *Tree, explicit: []const Computed.Track, implicit: []const Comp
         else
             .auto;
         const mm = trackSizing(def, basis);
-        tr.* = .{ .min = mm[0], .max = mm[1] };
+        tr.* = .{ .min = mm[0], .max = mm[1], .cap = if (def == .fit_content) def.fit_content.definite(basis) else null };
     }
     return out;
 }
@@ -1075,6 +1153,7 @@ fn sizeTracks(t: *Tree, tracks: []GridTrack, areas: []const Area, axis: u1, spac
     }
     for (tracks, content_limit) |*tr, c| {
         if (tr.limit == inf and !tr.flexible()) tr.limit = c;
+        if (tr.cap) |cap| tr.limit = @min(tr.limit, cap);
         tr.limit = @max(tr.limit, tr.base);
     }
     for (areas) |a| {
@@ -1916,4 +1995,95 @@ test "content-box sizes get the padding and border added, as do their limits and
     try testing.expectEqual(@as(f32, 120), t.rect(b).w);
     try testing.expectEqual(@as(f32, 60), t.rect(c).w);
     try testing.expectEqual(@as(f32, 100), t.rect(d).w);
+}
+
+test "aspect-ratio gives an auto axis from the other, through the content box when asked" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{ .display = .flex, .flex_direction = .column, .align_items = .start, .width = .{ .px = 300 } };
+    // Width given: height from it.
+    const a_s: Computed = .{ .width = .{ .px = 300 }, .aspect_ratio = 1.5 };
+    // Height given: width from it.
+    const b_s: Computed = .{ .height = .{ .px = 50 }, .aspect_ratio = 2 };
+    // Content box: the 20 px of padding sits outside the ratio.
+    const c_s: Computed = .{ .width = .{ .px = 120 }, .aspect_ratio = 2, .box_sizing = .content_box, .padding = .all(.{ .px = 10 }) };
+    // Capped by max-height, as CSS transfers it.
+    const d_s: Computed = .{ .width = .{ .px = 200 }, .aspect_ratio = 1, .max_height = .{ .px = 80 } };
+    const root = try t.add(&root_s, null);
+    const a = try t.add(&a_s, null);
+    const b = try t.add(&b_s, null);
+    const c = try t.add(&c_s, null);
+    const d = try t.add(&d_s, null);
+    try t.setChildren(root, &.{ a, b, c, d });
+    try t.compute(root, .{ 300, 1000 }, null);
+    try expectRect(&t, a, 0, 0, 300, 200);
+    try expectRect(&t, b, 0, 200, 100, 50);
+    try expectRect(&t, c, 0, 250, 140, 80);
+    try expectRect(&t, d, 0, 330, 200, 80);
+
+    // A block that fills its width takes its height from it.
+    var u: Tree = .init(testing.allocator);
+    defer u.deinit();
+    const blk_s: Computed = .{};
+    const e_s: Computed = .{ .aspect_ratio = 16.0 / 9.0 };
+    const blk = try u.add(&blk_s, null);
+    const e = try u.add(&e_s, null);
+    try u.setChildren(blk, &.{e});
+    try u.compute(blk, .{ 320, 500 }, null);
+    try expectRect(&u, e, 0, 0, 320, 180);
+}
+
+test "min-content, max-content and fit-content widths, and fit-content grid tracks" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    // Six 20 px words: 20 at the least, 120 on one line.
+    var w1: Words = .{ .word = 20, .count = 6 };
+    var w2: Words = .{ .word = 20, .count = 6 };
+    var w3: Words = .{ .word = 20, .count = 6 };
+    var w4: Words = .{ .word = 20, .count = 6 };
+    const root_s: Computed = .{ .width = .{ .px = 90 } };
+    const min_s: Computed = .{ .width = .{ .content = .min } };
+    const max_s: Computed = .{ .width = .{ .content = .max } };
+    const fit_s: Computed = .{ .width = .{ .content = .fit } };
+    const to_s: Computed = .{ .width = .{ .content = .fit_to, .px = 50 } };
+    const root = try t.add(&root_s, null);
+    const a = try t.add(&min_s, w1.leaf());
+    const b = try t.add(&max_s, w2.leaf());
+    const c = try t.add(&fit_s, w3.leaf());
+    const d = try t.add(&to_s, w4.leaf());
+    try t.setChildren(root, &.{ a, b, c, d });
+    try t.compute(root, .{ 500, 500 }, null);
+    try expectRect(&t, a, 0, 0, 20, 60);
+    try expectRect(&t, b, 0, 60, 120, 10);
+    // As wide as the 90 there is, four words a line; and at most 50, two a line.
+    try expectRect(&t, c, 0, 70, 90, 20);
+    try expectRect(&t, d, 0, 90, 50, 30);
+
+    // In a flex column that would stretch it, the keyword still sizes it, and its height
+    // follows: six words, one a line.
+    var f: Tree = .init(testing.allocator);
+    defer f.deinit();
+    var w6: Words = .{ .word = 20, .count = 6 };
+    const col_s: Computed = .{ .display = .flex, .flex_direction = .column, .width = .{ .px = 300 } };
+    const fc = try f.add(&col_s, null);
+    const fi = try f.add(&min_s, w6.leaf());
+    try f.setChildren(fc, &.{fi});
+    try f.compute(fc, .{ 300, 300 }, null);
+    try expectRect(&f, fi, 0, 0, 20, 60);
+
+    // A fit-content(100px) track: its content's 120 is capped at 100; the 1fr takes the rest.
+    var g: Tree = .init(testing.allocator);
+    defer g.deinit();
+    var w5: Words = .{ .word = 20, .count = 6 };
+    const cols = [_]Computed.Track{ .{ .fit_content = .{ .px = 100 } }, .{ .fr = 1 } };
+    const grid_s: Computed = .{ .display = .grid, .width = .{ .px = 400 }, .grid_template_columns = &cols };
+    const item_s: Computed = .{};
+    const other_s: Computed = .{};
+    const gr = try g.add(&grid_s, null);
+    const gi = try g.add(&item_s, w5.leaf());
+    const go = try g.add(&other_s, null);
+    try g.setChildren(gr, &.{ gi, go });
+    try g.compute(gr, .{ 400, 400 }, null);
+    try testing.expectEqual(@as(f32, 100), g.rect(gi).w);
+    try testing.expectEqual(@as(f32, 100), g.rect(go).x);
 }

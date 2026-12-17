@@ -2221,6 +2221,101 @@ test "a box with a display transition fades out before it goes, and shows at onc
     try testing.expectEqual(@as(f32, 1), Drawer.shown(&h).?.computed.opacity);
 }
 
+const Arrival = struct {
+    shown: reactive.Signal(bool) = .init(false),
+    hidden: reactive.Signal(bool) = .init(false),
+
+    const note: style.Style = .{
+        .width = .px(100),
+        .height = .px(40),
+        .opacity = 1,
+        .transition = &.{.{ .props = .{ .opacity = true }, .ms = 100, .ease = .{ .easing = .linear } }},
+        .starting = &.{ .opacity = 0 },
+    };
+
+    pub fn render(self: *Arrival, cx: *RenderCx) *Element {
+        const root = ui.div(cx, .{});
+        if (self.shown.get(cx)) root.add(ui.div(cx, .{ .class = &.{&note}, .style = if (self.hidden.get(cx)) .{ .display = .none } else null }));
+        return root;
+    }
+
+    fn opacity(h: *const Headless) ?f32 {
+        for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == &note) return hit.el.computed.opacity;
+        return null;
+    }
+};
+
+test "a starting style is where a box's transitions start when it first shows, and when it shows again" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Arrival, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+
+    v.get(app).?.shown.set(app, true);
+    try h.settle();
+    try testing.expect(Arrival.opacity(&h).? < 0.1);
+    try h.advance(50);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), Arrival.opacity(&h).?, 0.05);
+    try h.advance(60);
+    try testing.expectEqual(@as(f32, 1), Arrival.opacity(&h).?);
+    try testing.expect(!h.window.needsFrame());
+
+    v.get(app).?.hidden.set(app, true);
+    try h.settle();
+    try testing.expectEqual(@as(?f32, null), Arrival.opacity(&h));
+    v.get(app).?.hidden.set(app, false);
+    try h.settle();
+    try testing.expect(Arrival.opacity(&h).? < 0.1);
+    try h.advance(110);
+    try testing.expectEqual(@as(f32, 1), Arrival.opacity(&h).?);
+}
+
+const Upright = struct {
+    const strip: style.Style = .{ .display = .flex, .align_items = .start, .height = .px(60) };
+    /// Its items stretch to its height, which makes theirs definite.
+    const stretch: style.Style = .{ .display = .flex, .height = .px(60) };
+    const label: style.Style = .{ .writing_mode = .vertical_rl, .font_size = .px(16) };
+    const across: style.Style = .{ .font_size = .px(16) };
+
+    pub fn render(_: *Upright, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .class = &.{&strip} }).child(ui.div(cx, .{ .class = &.{&label} }).child("Turned")),
+            ui.div(cx, .{ .class = &.{&stretch} }).child(ui.div(cx, .{ .class = &.{&label} }).child("Turned and wrapped twice")),
+            ui.div(cx, .{ .style = .{ .display = .flex } }).child(ui.div(cx, .{ .class = &.{&across} }).child("Turned")),
+        });
+    }
+
+    fn boxes(h: *const Headless, class: *const style.Style, out: []@import("scene").Bounds) usize {
+        var n: usize = 0;
+        for (h.window.frame.hits.items) |hit| if (hit.el.class.len > 0 and hit.el.class[0] == class and n < out.len) {
+            out[n] = hit.el.bounds;
+            n += 1;
+        };
+        return n;
+    }
+};
+
+test "vertical text swaps its box's sides, and wraps at the height it has" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Upright, .{});
+    var h: Headless = .init(app, v, .{ 400, 400 });
+    defer h.deinit();
+    try h.settle();
+    var turned: [2]@import("scene").Bounds = undefined;
+    var flat: [1]@import("scene").Bounds = undefined;
+    try testing.expectEqual(@as(usize, 2), Upright.boxes(&h, &Upright.label, &turned));
+    try testing.expectEqual(@as(usize, 1), Upright.boxes(&h, &Upright.across, &flat));
+    // One line: as wide as the line across is high, as high as it is wide.
+    try testing.expectApproxEqAbs(flat[0].h, turned[0].w, 0.5);
+    try testing.expectApproxEqAbs(flat[0].w, turned[0].h, 0.5);
+    // Too long for the 60 it stretches to: it wraps there, and grows sideways.
+    try testing.expectEqual(@as(f32, 60), turned[1].h);
+    try testing.expect(turned[1].w >= 2 * flat[0].h - 0.5);
+}
+
 const Rerender = struct {
     n: reactive.Signal(u32) = .init(0),
     const cell: style.Style = .{ .width = .px(10), .height = .px(10) };

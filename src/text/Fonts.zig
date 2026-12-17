@@ -798,6 +798,42 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     const face = self.families.items[@backingInt(f.family)].face;
     if (f.color and !(c.hb_ot_color_has_paint(face) != 0 and c.hb_ot_color_glyph_has_paint(face, gid) == 0))
         return self.colorGlyph(atlas, f, id, gid, px, sub);
+    const bm = try self.coverage(f, gid, px, sub) orelse {
+        try self.blank.put(self.gpa, key.id, {});
+        return null;
+    };
+    defer self.gpa.free(bm.pixels);
+    if (self.gamma_tables[lum] == null) self.gamma_tables[lum] = gamma.table(lum);
+    const correct = &self.gamma_tables[lum].?;
+    for (bm.pixels) |*v| v.* = correct[v.*];
+    return insertGlyph(atlas, key, bm);
+}
+
+/// A glyph's coverage blurred by a Gaussian of `sigma` device pixels, for a text shadow: its
+/// bitmap grows by three sigmas on each side. Color glyphs have none.
+pub fn blurredGlyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, sigma: f32) Error!?Atlas.Tile {
+    var h = std.hash.Wyhash.init(0x626c7572);
+    h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, @bitCast(sigma) }));
+    const key: Atlas.Key = .{ .kind = .mono, .id = h.final() };
+    if (atlas.get(key)) |tile| return tile;
+    if (self.blank.contains(key.id)) return null;
+    const f = &self.fonts.items[@backingInt(id)];
+    if (f.color) return null;
+    const bm = try self.coverage(f, gid, px, sub) orelse {
+        try self.blank.put(self.gpa, key.id, {});
+        return null;
+    };
+    defer self.gpa.free(bm.pixels);
+    if (sigma < 0.1) return insertGlyph(atlas, key, bm);
+    const blurred = try gaussian(self.gpa, bm, sigma);
+    defer self.gpa.free(blurred.pixels);
+    return insertGlyph(atlas, key, blurred);
+}
+
+const Coverage = struct { width: u32, height: u32, pixels: []u8, origin: [2]i32 };
+
+/// A glyph's outline rendered to coverage, in `gpa`'s memory; null for one with no ink.
+fn coverage(self: *Fonts, f: *Font, gid: u32, px: f32, sub: u8) Error!?Coverage {
     const size: c.FT_F26Dot6 = @intFromFloat(@round(px * 64));
     if (f.char_size != size) {
         if (c.FT_Set_Char_Size(f.ft, 0, size, 72, 72) != 0) return error.FontLoad;
@@ -807,10 +843,7 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     if (c.FT_Load_Glyph(f.ft, gid, flags) != 0) return null;
     const slot = f.ft.*.glyph;
     if (slot.*.format != c.FT_GLYPH_FORMAT_OUTLINE) return null;
-    if (slot.*.outline.n_points == 0) {
-        try self.blank.put(self.gpa, key.id, {});
-        return null;
-    }
+    if (slot.*.outline.n_points == 0) return null;
     if (f.embolden) {
         // FreeType grows the hinted outline right and up by the stroke; moving it back by half
         // grows it evenly on every side, as Skia's stroke-and-fill does.
@@ -825,29 +858,65 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     if (sub != 0) c.FT_Outline_Translate(&slot.*.outline, @as(c.FT_Pos, sub) * (64 / subpixel_steps), 0);
     if (c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL) != 0) return null;
     const bm = slot.*.bitmap;
-    if (bm.width == 0 or bm.rows == 0) {
-        try self.blank.put(self.gpa, key.id, {});
-        return null;
-    }
+    if (bm.width == 0 or bm.rows == 0) return null;
     const pixels = try self.gpa.alloc(u8, bm.width * bm.rows);
-    defer self.gpa.free(pixels);
-    if (self.gamma_tables[lum] == null) self.gamma_tables[lum] = gamma.table(lum);
-    const correct = &self.gamma_tables[lum].?;
     for (0..bm.rows) |row| {
         // The smooth renderer writes rows top-down, so the pitch is positive.
         const src: [*]const u8 = @ptrCast(bm.buffer + row * @as(usize, @intCast(bm.pitch)));
-        for (pixels[row * bm.width ..][0..bm.width], src[0..bm.width]) |*d, v| d.* = correct[v];
+        @memcpy(pixels[row * bm.width ..][0..bm.width], src[0..bm.width]);
     }
+    return .{ .width = bm.width, .height = bm.rows, .pixels = pixels, .origin = .{ slot.*.bitmap_left, -slot.*.bitmap_top } };
+}
+
+fn insertGlyph(atlas: Atlas, key: Atlas.Key, bm: Coverage) Error!?Atlas.Tile {
     return atlas.insert(key, .{
         .width = bm.width,
-        .height = bm.rows,
-        .pixels = pixels,
-        .origin = .{ slot.*.bitmap_left, -slot.*.bitmap_top },
+        .height = bm.height,
+        .pixels = bm.pixels,
+        .origin = bm.origin,
     }) catch |err| switch (err) {
         error.AtlasFull => null,
         error.OutOfMemory => error.OutOfMemory,
         error.Upload => error.FontLoad,
     };
+}
+
+/// `bm` blurred by a Gaussian of `sigma` pixels, separably, into a bitmap three sigmas
+/// larger on each side.
+fn gaussian(gpa: std.mem.Allocator, bm: Coverage, sigma: f32) error{OutOfMemory}!Coverage {
+    const r: u32 = @intFromFloat(@ceil(sigma * 3));
+    const w = bm.width + 2 * r;
+    const h = bm.height + 2 * r;
+    const kernel = try gpa.alloc(f32, 2 * r + 1);
+    defer gpa.free(kernel);
+    var sum: f32 = 0;
+    for (kernel, 0..) |*k, i| {
+        const d = @as(f32, @floatFromInt(i)) - @as(f32, @floatFromInt(r));
+        k.* = @exp(-d * d / (2 * sigma * sigma));
+        sum += k.*;
+    }
+    for (kernel) |*k| k.* /= sum;
+    // Across: from the glyph into a padded row; then down.
+    const tmp = try gpa.alloc(f32, w * bm.height);
+    defer gpa.free(tmp);
+    for (0..bm.height) |y| for (0..w) |x| {
+        var acc: f32 = 0;
+        for (kernel, 0..) |k, i| {
+            const sx = @as(i64, @intCast(x + i)) - 2 * @as(i64, r);
+            if (sx >= 0 and sx < bm.width) acc += k * @as(f32, @floatFromInt(bm.pixels[y * bm.width + @as(usize, @intCast(sx))]));
+        }
+        tmp[y * w + x] = acc;
+    };
+    const out = try gpa.alloc(u8, w * h);
+    for (0..h) |y| for (0..w) |x| {
+        var acc: f32 = 0;
+        for (kernel, 0..) |k, i| {
+            const sy = @as(i64, @intCast(y + i)) - 2 * @as(i64, r);
+            if (sy >= 0 and sy < bm.height) acc += k * tmp[@as(usize, @intCast(sy)) * w + x];
+        }
+        out[y * w + x] = @intFromFloat(@min(255, @round(acc)));
+    };
+    return .{ .width = w, .height = h, .pixels = out, .origin = .{ bm.origin[0] - @as(i32, @intCast(r)), bm.origin[1] - @as(i32, @intCast(r)) } };
 }
 
 /// The bitmap strike a font without outlines draws `px` from, in pixels per em: the smallest
@@ -1172,6 +1241,36 @@ const TestAtlas = struct {
         return .{ .kind = key.kind, .texture = 0, .uv = .{ 0, 0, 0, 0 }, .size = self.size, .origin = bitmap.origin };
     }
 };
+
+test "a blurred glyph grows by three sigmas, keeps its ink and softens its edges" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const f = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var shaped: std.ArrayList(Shaped) = .empty;
+    defer shaped.deinit(gpa);
+    try fonts.shape(f, "H", &shaped);
+    const gid = shaped.items[0].id;
+    var mem: TestAtlas = .{ .gpa = gpa };
+    defer if (mem.last) |l| gpa.free(l);
+
+    const sharp = try fonts.blurredGlyph(mem.atlas(), f, gid, 32, 0, 0) orelse return error.TestUnexpectedResult;
+    var ink: f32 = 0;
+    for (mem.last.?) |v| ink += @floatFromInt(v);
+    var full: usize = 0;
+    for (mem.last.?) |v| full += @intFromBool(v == 255);
+
+    const soft = try fonts.blurredGlyph(mem.atlas(), f, gid, 32, 0, 2) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(sharp.size[0] + 12, soft.size[0]);
+    try std.testing.expectEqual(sharp.size[1] + 12, soft.size[1]);
+    try std.testing.expectEqual(sharp.origin[0] - 6, soft.origin[0]);
+    var blurred_ink: f32 = 0;
+    for (mem.last.?) |v| blurred_ink += @floatFromInt(v);
+    var blurred_full: usize = 0;
+    for (mem.last.?) |v| blurred_full += @intFromBool(v == 255);
+    try std.testing.expectApproxEqRel(ink, blurred_ink, 0.02);
+    try std.testing.expect(blurred_full < full / 2);
+}
 
 test "color emoji scale from their bitmap strike into the color atlas" {
     const gpa = std.testing.allocator;

@@ -200,7 +200,7 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
 }
 
 fn canMix(comptime T: type, a: T, b: T) bool {
-    if (T == Length) return !a.auto and !b.auto;
+    if (T == Length) return !a.auto and !b.auto and a.content == .none and b.content == .none;
     if (T == Fills) return a.n <= max_layers and a.n == b.n and a.solid == b.solid;
     if (T == Shadows) {
         if (a.n > max_shadows or b.n > max_shadows) return false;
@@ -233,7 +233,7 @@ fn mixValue(comptime T: type, a: T, b: T, t: f32) T {
         if (b == .none) return if (t >= 1) b else a;
         return if (t < 0.5) a else b;
     }
-    if (T == Length) return .{ .px = mixValue(f32, a.px, b.px, t), .pct = mixValue(f32, a.pct, b.pct, t), .rel = a.rel or b.rel };
+    if (T == Length) return .{ .px = mixValue(f32, a.px, b.px, t), .pct = mixValue(f32, a.pct, b.pct, t), .rel = a.rel or b.rel, .content = if (t < 0.5) a.content else b.content };
     if (T == Fills) {
         var out = b;
         for (0..b.n) |i| out.colors[i] = mixColor(a.colors[i], b.colors[i], t);

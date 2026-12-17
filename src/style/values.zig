@@ -52,6 +52,14 @@ pub const PaintToken = enum(u16) {
 pub const Len = union(enum) {
     auto,
     calc: Calc,
+    /// As small as the content goes without overflowing: its longest word, for text.
+    min_content,
+    /// As large as the content wants: text on one line.
+    max_content,
+    /// The room there is, within the content's min and max: a shrink-to-fit width.
+    fit_content,
+    /// As `fit_content`, at most this.
+    fit_content_to: Calc,
 
     pub const Calc = struct {
         px: f32 = 0,
@@ -92,6 +100,10 @@ pub const Len = union(enum) {
     pub fn token(t: LenToken) Len {
         return .{ .calc = .{ .token = t } };
     }
+    /// `fit-content(l)`.
+    pub fn fitTo(l: Len) Len {
+        return .{ .fit_content_to = l.calc };
+    }
 
     pub fn plus(a: Len, b: Len) Len {
         const x = a.calc;
@@ -118,6 +130,17 @@ pub const Length = struct {
     auto: bool = false,
     /// Has a percentage term, even `0%`, which is indefinite against an unknown size.
     rel: bool = false,
+    /// A size from the content's, which layout works out: never definite.
+    content: Content = .none,
+
+    pub const Content = enum(u8) {
+        none,
+        min,
+        max,
+        fit,
+        /// `fit`, at most `px` and `pct`.
+        fit_to,
+    };
 
     pub const auto_: Length = .{ .auto = true };
     pub const zero: Length = .{};
@@ -129,7 +152,7 @@ pub const Length = struct {
 
     /// The length if it is known: not auto, and without a percentage of an unknown basis.
     pub fn definite(self: Length, basis: ?f32) ?f32 {
-        if (self.auto) return null;
+        if (self.auto or self.content != .none) return null;
         if (self.pct == 0 and !self.rel) return self.px;
         return if (basis) |b| self.of(b) else null;
     }
@@ -357,9 +380,26 @@ pub fn Corners(comptime T: type) type {
     };
 }
 
+pub const BorderStyle = enum { solid, dashed, dotted, double };
+
+/// CSS `clip-path` with a basic shape in the border box: only what is inside shows, of the
+/// box and all it holds, and only that takes the pointer (by the shape's bounds). Percentages
+/// are of the box's width across and its height down; a circle's radius, of its diagonal
+/// over √2. A null radius reaches the closest side, as CSS `closest-side`.
+pub const ClipPath = union(enum) {
+    none,
+    inset: struct { edges: Edges(Len) = .{}, radius: Corners(Len) = .{} },
+    circle: struct { r: ?Len = null, at: [2]Len = center },
+    ellipse: struct { r: [2]?Len = .{ null, null }, at: [2]Len = center },
+    polygon: []const [2]Len,
+
+    const center: [2]Len = .{ .pct(50), .pct(50) };
+};
+
 pub const Border = struct {
     width: Edges(f32) = .{},
     color: Edges(ColorRef) = .{},
+    style: Edges(BorderStyle) = .{},
 
     pub fn all(width: f32, color: ColorRef) Border {
         return .{ .width = .all(width), .color = .all(color) };
@@ -389,6 +429,8 @@ pub const Track = union(enum) {
     min_content,
     max_content,
     minmax: struct { min: Sizing, max: Sizing },
+    /// `fit-content(l)`: as `auto`, at most `l`.
+    fit_content: Len,
 
     pub const Sizing = union(enum) { len: Len, fr: f32, auto, min_content, max_content };
 
@@ -411,7 +453,9 @@ pub const Place = struct {
 pub const GridAutoFlow = enum { row, column };
 
 pub const Display = enum { block, inline_block, flex, inline_flex, grid, inline_grid, none };
-pub const Position = enum { static, relative, absolute, fixed };
+/// `sticky` lays out as `relative` does, then keeps inside its scrollport by its insets as
+/// the content scrolls, without leaving its parent.
+pub const Position = enum { static, relative, absolute, fixed, sticky };
 /// Which box `width`, `height` and their limits size: the border box, or the content box
 /// with the padding and border around it.
 pub const BoxSizing = enum { border_box, content_box };
@@ -468,6 +512,12 @@ pub const ObjectFit = enum { fill, contain, cover, none, scale_down };
 /// min and max sizes.
 pub const FieldSizing = enum { fixed, content };
 pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
+
+/// CSS `writing-mode` for text, inherited: `vertical_rl` turns its lines a quarter clockwise,
+/// reading down with the next line to the left (as `vertical-rl` and `sideways-rl` set Latin
+/// text); `sideways_lr`, a quarter the other way, reading up. A text box swaps its width and
+/// height to fit; boxes around it still flow across.
+pub const WritingMode = enum { horizontal_tb, vertical_rl, sideways_lr };
 pub const FontStyle = text.Fonts.Slant;
 pub const TextDecoration = packed struct(u8) {
     under: bool = false,

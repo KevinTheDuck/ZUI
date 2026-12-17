@@ -598,7 +598,24 @@ const Memo = struct {
 };
 
 pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32) !void {
+    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null);
+}
+
+/// A shadow of the text: its glyphs blurred by a Gaussian of `blur` / 2 and moved by
+/// `offset`, all in `color`, as CSS `text-shadow` draws one.
+pub const Shadow = struct { offset: [2]f32, blur: f32, color: Color };
+
+/// Draws `shadow` of the text `drawAligned` would draw with the same arguments.
+pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, shadow: Shadow, width: f32, @"align": f32) !void {
+    if (shadow.color.a <= 0) return;
+    return self.drawGlyphs(fonts, scene, gpa, atlas, .{ origin[0] + shadow.offset[0], origin[1] + shadow.offset[1] }, shadow.color, width, @"align", shadow.blur);
+}
+
+fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32, blur: ?f32) !void {
     const s = self.scale;
+    // A blurred glyph reaches three sigmas past its own.
+    const reach = if (blur) |b| 1.5 * b else 0;
+    const sigma = if (blur) |b| b / 2 * s else 0;
     const device = scene.deviceOrigin();
     // The visible area in layout coordinates: lines and glyphs outside it are skipped before
     // their atlas lookups, which long clipped lines would spend most on.
@@ -613,20 +630,20 @@ pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.m
     for (self.lines.items) |line| {
         // A line's glyphs may reach past its box by about its height.
         const top = origin[1] + line.top;
-        if (top + 2 * line.height < vis.y or top - line.height > vis.y + vis.h) continue;
+        if (top + 2 * line.height + reach < vis.y or top - line.height - reach > vis.y + vis.h) continue;
         const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (g.run != current) {
                 current = g.run;
                 run = self.runs.items[g.run];
-                fill = run.color orelse color;
+                fill = if (blur == null) run.color orelse color else color;
                 lum = gamma.level(fill);
                 em = run.px / s;
             }
             const lx = origin[0] + dx + g.x + g.offset[0];
             const ly = origin[1] + line.baseline + g.offset[1];
             // Glyphs overhang their advance by less than an em.
-            if (lx + g.advance + em < vis.x or lx - em > vis.x + vis.w) continue;
+            if (lx + g.advance + em + reach < vis.x or lx - em - reach > vis.x + vis.w) continue;
             if (device) |d| {
                 const x = d[0] + lx * s;
                 const y = @round(d[1] + ly * s);
@@ -637,7 +654,7 @@ pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.m
                 const want: Memo = .{ .font = g.font, .id = g.id, .sub = sub, .px = run.px, .lum = lum, .set = true };
                 if (!(slot.set and slot.font == want.font and slot.id == want.id and slot.sub == want.sub and slot.px == want.px and slot.lum == want.lum)) {
                     slot.* = want;
-                    slot.tile = try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum);
+                    slot.tile = if (blur != null) try fonts.blurredGlyph(atlas, g.font, g.id, run.px, sub, sigma) else try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum);
                 }
                 const tile = slot.tile orelse continue;
                 if (tile.kind == .poly) try scene.addColorMask(gpa, .{ ix, y }, tile, fill.a) else try scene.addMask(gpa, .{ ix, y }, tile, fill);
@@ -646,7 +663,7 @@ pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.m
                 const want: Memo = .{ .font = g.font, .id = g.id, .sub = 0, .px = run.px, .lum = lum, .set = true };
                 if (!(slot.set and slot.font == want.font and slot.id == want.id and slot.sub == 0 and slot.px == want.px and slot.lum == want.lum)) {
                     slot.* = want;
-                    slot.tile = try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum);
+                    slot.tile = if (blur != null) try fonts.blurredGlyph(atlas, g.font, g.id, run.px, 0, sigma) else try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum);
                 }
                 const tile = slot.tile orelse continue;
                 const bounds: scene_mod.Bounds = .{

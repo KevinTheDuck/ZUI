@@ -69,6 +69,35 @@ float box_coverage(float2 p, float4 bounds, float4 radii, float px) {
 #endif
 [[vk::binding(CLIP_SLOT, 2)]] StructuredBuffer<Clip> clips : register(CLIP_REGISTER, space2);
 
+// Point `j` of the polygon whose points start at entry `base`, eight to an entry.
+float2 clip_point(uint base, uint j) {
+    Clip d = clips[base + j / 8u];
+    uint k = j % 8u;
+    float4 v = k < 2u ? d.inverse : k < 4u ? d.t_parent_px : k < 6u ? d.bounds : d.radii;
+    return (k & 1u) != 0u ? v.zw : v.xy;
+}
+
+// Coverage of a polygon at p, by its signed distance, antialiased over one device pixel.
+float polygon_coverage(float2 p, uint base, uint count, float px) {
+    if (count < 3u) return 0.0;
+    float2 prev = clip_point(base, count - 1u);
+    float d = 1e20;
+    float s = 1.0;
+    [loop] for (uint j = 0; j < count; j++) {
+        float2 v = clip_point(base, j);
+        float2 e = prev - v;
+        float2 w = p - v;
+        float2 b = w - e * saturate(dot(w, e) / max(dot(e, e), 1e-12));
+        d = min(d, dot(b, b));
+        bool c0 = p.y >= v.y;
+        bool c1 = p.y < prev.y;
+        bool c2 = e.x * w.y > e.y * w.x;
+        if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) s = -s;
+        prev = v;
+    }
+    return saturate(0.5 - s * sqrt(d) * px);
+}
+
 // `frame` is (scale, origin), passed from the vertex stage.
 float clip_coverage(float2 device_pos, uint index, float3 frame) {
     float scale = frame.x;
@@ -77,7 +106,11 @@ float clip_coverage(float2 device_pos, uint index, float3 frame) {
     [loop] for (uint k = 0; k < 16 && index != 0; k++) {
         Clip c = clips[index];
         float2 local = float2(c.inverse.x * p.x + c.inverse.z * p.y, c.inverse.y * p.x + c.inverse.w * p.y) + c.t_parent_px.xy;
-        coverage *= box_coverage(local, c.bounds, c.radii, c.t_parent_px.w * scale);
+        if (c.radii.x < 0.0) {
+            coverage *= polygon_coverage(local, index + 1u, (uint)c.radii.y, c.t_parent_px.w * scale);
+        } else {
+            coverage *= box_coverage(local, c.bounds, c.radii, c.t_parent_px.w * scale);
+        }
         index = asuint(c.t_parent_px.z);
     }
     return coverage;

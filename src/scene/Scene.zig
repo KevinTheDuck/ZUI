@@ -282,6 +282,75 @@ pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p
     try self.clip_stack.append(gpa, @intCast(self.clips.items.len - 1));
 }
 
+/// Clips what follows to an ellipse centered at `center` with radii `r`, until `popClip`.
+pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: [2]f32) !void {
+    try self.ensureRoots(gpa);
+    const t = self.transforms.items[self.currentTransform()];
+    const parent = self.currentClip();
+    const rx = @max(r[0], 0);
+    const ry = @max(r[1], 0);
+    const box: p.Bounds = .{ .x = center[0] - rx, .y = center[1] - ry, .w = 2 * rx, .h = 2 * ry };
+    var rect = t.mapBounds(box).intersect(self.clip_rects.items[parent]);
+    // A circle of radius rx in a space stretched to make the ellipse one.
+    const stretch = if (ry > 0) rx / ry else 1;
+    const inv = if (t.invert()) |i|
+        Transform.scale(1, stretch).mul(.translate(-center[0], -center[1])).mul(i)
+    else blk: {
+        rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        break :blk Transform.identity;
+    };
+    try self.clips.append(gpa, .{
+        .inverse = .{ inv.a, inv.b, inv.c, inv.d },
+        .inverse_t = .{ inv.tx, inv.ty },
+        .parent = parent,
+        .px = t.scaleFactor() / @sqrt(@max(stretch, 1e-3)),
+        .bounds = .{ .x = -rx, .y = -rx, .w = 2 * rx, .h = 2 * rx },
+        .radii = .all(rx),
+    });
+    try self.clip_rects.append(gpa, rect);
+    try self.clip_stack.append(gpa, @intCast(self.clips.items.len - 1));
+}
+
+/// Clips what follows to the polygon through `points`, until `popClip`. Its points follow
+/// its entry in `clips`, eight to an entry, which nothing else takes for a clip.
+pub fn pushClipPolygon(self: *Scene, gpa: std.mem.Allocator, points: []const [2]f32) !void {
+    try self.ensureRoots(gpa);
+    const t = self.transforms.items[self.currentTransform()];
+    const parent = self.currentClip();
+    var lo: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
+    var hi: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
+    for (points) |q| for (0..2) |k| {
+        lo[k] = @min(lo[k], q[k]);
+        hi[k] = @max(hi[k], q[k]);
+    };
+    const box: p.Bounds = if (points.len < 3) .{ .x = 0, .y = 0, .w = 0, .h = 0 } else .{ .x = lo[0], .y = lo[1], .w = hi[0] - lo[0], .h = hi[1] - lo[1] };
+    var rect = t.mapBounds(box).intersect(self.clip_rects.items[parent]);
+    const inv = t.invert() orelse blk: {
+        rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        break :blk Transform.identity;
+    };
+    const n = if (points.len < 3) 0 else points.len;
+    // A negative first radius marks a polygon; the second is its point count.
+    try self.clips.append(gpa, .{
+        .inverse = .{ inv.a, inv.b, inv.c, inv.d },
+        .inverse_t = .{ inv.tx, inv.ty },
+        .parent = parent,
+        .px = t.scaleFactor(),
+        .bounds = box,
+        .radii = .{ .top_left = -1, .top_right = @floatFromInt(n), .bottom_right = 0, .bottom_left = 0 },
+    });
+    try self.clip_rects.append(gpa, rect);
+    const head: u32 = @intCast(self.clips.items.len - 1);
+    var i: usize = 0;
+    while (i < n) : (i += 8) {
+        var data: [16]f32 = @splat(0);
+        for (points[i..@min(n, i + 8)], 0..) |q, k| data[2 * k ..][0..2].* = q;
+        try self.clips.append(gpa, std.mem.bytesToValue(p.Clip, std.mem.asBytes(&data)));
+        try self.clip_rects.append(gpa, rect);
+    }
+    try self.clip_stack.append(gpa, head);
+}
+
 pub fn popClip(self: *Scene) void {
     _ = self.clip_stack.pop();
 }
@@ -346,6 +415,8 @@ pub const QuadOptions = struct {
     /// Per-side border colors `[top, right, bottom, left]`; overrides `border_color` when set.
     border_colors: ?[4]Color = null,
     border_widths: p.Edges = .{},
+    /// Per-side border styles `[top, right, bottom, left]`.
+    border_styles: [4]p.BorderStyle = @splat(.solid),
     corner_radii: p.Corners = .{},
     opacity: f32 = 1,
 };
@@ -369,6 +440,7 @@ pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: Qua
         .opacity = opts.opacity * self.opacity,
         .order = order,
     };
+    for (opts.border_styles, 0..) |st, i| quad.border_styles |= @as(u32, @backingInt(st)) << @intCast(i * 2);
     if (opts.gradient) |g| if (g.stops.len > 0) {
         quad.paint = @backingInt(g.paint) | if (g.repeating) p.repeating_flag else 0;
         quad.paint_geometry = g.geometry;
@@ -1126,6 +1198,36 @@ test "clipped-away primitives are dropped" {
     scene.popClip();
     try std.testing.expectEqual(@as(usize, 1), scene.quads.items.len);
     try std.testing.expectEqual(@as(u32, 1), scene.quads.items[0].clip);
+}
+
+test "polygon clips keep their points after them, and ellipses cull by their bounds" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    var pts: [10][2]f32 = undefined;
+    for (&pts, 0..) |*q, i| {
+        const a = @as(f32, @floatFromInt(i)) / 10 * std.math.tau;
+        q.* = .{ 50 + 40 * @cos(a), 50 + 40 * @sin(a) };
+    }
+    try scene.pushClipPolygon(gpa, &pts);
+    try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 100, .h = 100 }, .{});
+    scene.popClip();
+    // The clip, then its ten points in two entries; a quad after it has no clip.
+    try std.testing.expectEqual(@as(usize, 4), scene.clips.items.len);
+    try std.testing.expectEqual(scene.clips.items.len, scene.clip_rects.items.len);
+    try std.testing.expectEqual(@as(u32, 1), scene.quads.items[0].clip);
+    try std.testing.expectEqual(@as(f32, 10), scene.clips.items[1].radii.top_right);
+    const second = std.mem.bytesToValue([16]f32, std.mem.asBytes(&scene.clips.items[3]));
+    try std.testing.expectEqual(pts[9], second[2..4].*);
+
+    try scene.pushClipEllipse(gpa, .{ 50, 50 }, .{ 40, 10 });
+    // It spans 40 to 60 down: the first two miss it, the last crosses it.
+    try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 100, .h = 30 }, .{});
+    try scene.addQuad(gpa, .{ .x = 0, .y = 70, .w = 100, .h = 30 }, .{});
+    try scene.addQuad(gpa, .{ .x = 0, .y = 35, .w = 100, .h = 10 }, .{});
+    scene.popClip();
+    try std.testing.expectEqual(@as(usize, 2), scene.quads.items.len);
+    try std.testing.expectEqual(@as(u32, 4), scene.quads.items[1].clip);
 }
 
 test "sprites batch per texture" {

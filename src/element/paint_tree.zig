@@ -100,8 +100,8 @@ pub fn clipOf(c: *const style.Computed, b: scene.Bounds, scale: f32) ?Clip {
 /// and what paints after it.
 pub fn isContext(el: *const Element, in_flex_or_grid: bool) bool {
     const c = el.computed;
-    return (c.position != .static and c.z != null) or c.position == .fixed or
-        (in_flex_or_grid and c.z != null) or c.opacity < 1 or !c.transform.isIdentity() or c.backdrop_blur > 0;
+    return (c.position != .static and c.z != null) or c.position == .fixed or c.position == .sticky or
+        (in_flex_or_grid and c.z != null) or c.opacity < 1 or !c.transform.isIdentity() or c.backdrop_blur > 0 or c.clip_path != .none;
 }
 
 pub fn stacksItems(c: *const style.Computed) bool {
@@ -298,6 +298,13 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     }
     defer if (transformed) sc.popTransform();
     const inverse = here.transform.invert() orelse return;
+    const shaped = c.clip_path != .none;
+    if (shaped) {
+        const box = try paint_box.pushClipPath(sc, gpa, env.arena, c.clip_path, b);
+        const window = here.transform.mapBounds(box);
+        here.clip = if (here.clip) |outer| intersect(outer, window) else window;
+    }
+    defer if (shaped) sc.popClip();
     // Hidden, it is not there to the pointer or focus, and its children hang from its parent.
     const shown = c.visibility == .visible;
     if (shown) {
@@ -308,7 +315,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             .bounds = b,
             .radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h),
             .inverse = inverse,
-            .clip = at.clip,
+            .clip = here.clip,
         });
         el.hit = index;
         here.parent = index;
@@ -329,7 +336,14 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         const pl = c.padding.left.of(at.cb_width) + c.border.left;
         const pr = c.padding.right.of(at.cb_width) + c.border.right;
         const pt = c.padding.top.of(at.cb_width) + c.border.top;
-        const width = @max(0, el.bounds.w - pl - pr);
+        const pb = c.padding.bottom.of(at.cb_width) + c.border.bottom;
+        const content_h = @max(0, el.bounds.h - pt - pb);
+        const turned = text_boxes.turn(c.writing_mode, el.bounds.x + pl, el.bounds.y + pt, @max(0, el.bounds.w - pl - pr), content_h);
+        // Turned, its lines are laid out across a frame of their own at the origin.
+        if (turned) |t| try sc.pushTransform(gpa, .{ .a = t.a, .b = t.b, .c = t.c, .d = t.d, .tx = @round(t.tx * env.scale) / env.scale, .ty = @round(t.ty * env.scale) / env.scale });
+        defer if (turned != null) sc.popTransform();
+        const width = if (turned != null) content_h else @max(0, el.bounds.w - pl - pr);
+        const origin: [2]f32 = if (turned != null) .{ 0, 0 } else .{ el.bounds.x + pl, el.bounds.y + pt };
         const lines = try textLayout(el, env, width);
         el.lines = lines;
         const @"align": f32 = switch (c.text_align) {
@@ -337,7 +351,14 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             .right, .end => 1,
             else => 0,
         };
-        try lines.drawAligned(env.fonts, sc, gpa, atlas, .{ el.bounds.x + pl, el.bounds.y + pt }, c.color, width, @"align");
+        const at_text = origin;
+        var k = c.text_shadows.len;
+        while (k > 0) {
+            k -= 1;
+            const ts = c.text_shadows[k];
+            try lines.drawShadow(env.fonts, sc, gpa, atlas, at_text, .{ .offset = .{ ts.x, ts.y }, .blur = ts.blur, .color = ts.color }, width, @"align");
+        }
+        try lines.drawAligned(env.fonts, sc, gpa, atlas, at_text, c.color, width, @"align");
         if (c.text_decoration.any() and lines.lines.items.len > 0) {
             const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
             const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
@@ -347,9 +368,9 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             for (lines.lines.items) |line| {
                 if (line.width <= 0) continue;
                 const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
-                const lx = @round((el.bounds.x + pl + dx) * env.scale) / env.scale;
+                const lx = @round((origin[0] + dx) * env.scale) / env.scale;
                 const lw = @round(line.width * env.scale) / env.scale;
-                const base_y = el.bounds.y + pt + line.baseline;
+                const base_y = origin[1] + line.baseline;
                 if (c.text_decoration.under) {
                     const uy = @round((base_y + @max(1, descent * 0.25)) * env.scale) / env.scale;
                     try sc.addQuad(gpa, .{ .x = lx, .y = uy, .w = lw, .h = thick }, .{ .background = c.color });
@@ -414,7 +435,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     if (clip) |cl| {
         try sc.pushClip(gpa, cl.bounds, cl.radii);
         const window = here.transform.mapBounds(cl.bounds);
-        here.clip = if (at.clip) |outer| intersect(outer, window) else window;
+        here.clip = if (here.clip) |outer| intersect(outer, window) else window;
     }
     const stacks = stacksItems(c);
     var it = el.iterator();

@@ -29,9 +29,12 @@ min_height: Length = .auto_,
 /// Auto: none.
 max_width: Length = .auto_,
 max_height: Length = .auto_,
+/// Width over height for a box with one size auto; 0 for none.
+aspect_ratio: f32 = 0,
 padding: Sides(Length) = .all(.zero),
 margin: Sides(Length) = .all(.zero),
 border: Sides(f32) = .all(0),
+border_style: Sides(v.BorderStyle) = .all(.solid),
 
 flex_direction: v.FlexDirection = .row,
 flex_wrap: v.FlexWrap = .nowrap,
@@ -70,6 +73,7 @@ background_position: []const [2]Length = &.{},
 border_color: Sides(Color) = .all(.transparent),
 /// Top-left, top-right, bottom-right, bottom-left; percentages of the box.
 radius: [4]Length = @splat(.zero),
+clip_path: ClipPath = .none,
 shadows: []const Shadow = &.{},
 outline_width: f32 = 0,
 /// The text color when null.
@@ -81,6 +85,8 @@ transform_origin: [2]Length = .{ .{ .pct = 50, .rel = true }, .{ .pct = 50, .rel
 visibility: v.Visibility = .visible,
 backdrop_blur: f32 = 0,
 transitions: []const v.Transition = &.{},
+/// The style transitions start from when the box first shows (`@starting-style`).
+starting: ?*const Computed = null,
 /// Overrides the delays in `transitions` when set.
 transition_delay: ?v.Transition.Delay = null,
 animations: []const Style.Animation = &.{},
@@ -97,8 +103,10 @@ line_height: text.Layout.LineHeight = .normal,
 letter_spacing: f32 = 0,
 text_align: v.TextAlign = .start,
 white_space: v.WhiteSpace = .normal,
+writing_mode: v.WritingMode = .horizontal_tb,
 text_transform: v.TextTransform = .none,
 text_decoration: v.TextDecoration = .none,
+text_shadows: []const Shadow = &.{},
 cursor: v.Cursor = .default,
 pointer_events: bool = true,
 stroke_dasharray: []const f32 = &.{},
@@ -173,6 +181,16 @@ pub const Fill = union(enum) {
 
 pub const Shadow = struct { x: f32, y: f32, blur: f32, spread: f32, color: Color, inset: bool };
 
+/// A `clip-path` shape with its lengths resolved: radii are top-left, top-right, bottom-right,
+/// bottom-left; edges top, right, bottom, left.
+pub const ClipPath = union(enum) {
+    none,
+    inset: struct { edges: [4]Length, radius: [4]Length },
+    circle: struct { r: ?Length, at: [2]Length },
+    ellipse: struct { r: [2]?Length, at: [2]Length },
+    polygon: []const [2]Length,
+};
+
 pub const Transform = struct {
     x: Length = .zero,
     y: Length = .zero,
@@ -199,6 +217,7 @@ pub const Track = union(enum) {
     min_content,
     max_content,
     minmax: struct { min: Sizing, max: Sizing },
+    fit_content: Length,
 };
 
 pub const Context = struct {
@@ -223,8 +242,10 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.letter_spacing = p.letter_spacing;
         c.text_align = p.text_align;
         c.white_space = p.white_space;
+        c.writing_mode = p.writing_mode;
         c.text_transform = p.text_transform;
         c.text_decoration = p.text_decoration;
+        c.text_shadows = p.text_shadows;
         c.cursor = p.cursor;
         c.pointer_events = p.pointer_events;
         c.user_select = p.user_select;
@@ -255,6 +276,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (s.letter_spacing) |l| c.letter_spacing = length(l, em, cx).px;
     set(&c.text_align, s.text_align);
     set(&c.white_space, s.white_space);
+    set(&c.writing_mode, s.writing_mode);
     set(&c.text_transform, s.text_transform);
     set(&c.text_decoration, s.text_decoration);
     set(&c.cursor, s.cursor);
@@ -276,6 +298,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "flex_basis" }) |name| {
         if (@field(s, name)) |l| @field(c, name) = length(l, em, cx);
     }
+    set(&c.aspect_ratio, s.aspect_ratio);
     c.padding = sides(s.padding, c.padding, em, cx);
     c.margin = sides(s.margin, c.margin, em, cx);
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
@@ -312,10 +335,12 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (s.background_position) |l| c.background_position = try lengthPairs(l, em, cx);
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
         if (@field(s.border.color, side)) |col| @field(c.border_color, side) = resolveColor(col, c.color, cx.theme);
+        if (@field(s.border.style, side)) |st| @field(c.border_style, side) = st;
     }
     inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }, 0..) |corner, i| {
         if (@field(s.radius, corner)) |l| c.radius[i] = length(l, em, cx);
     }
+    if (s.text_shadow) |l| c.text_shadows = try shadowList(l, c.color, cx);
     if (s.shadow) |sh| c.shadows = try shadowList(switch (sh) {
         .list => |l| l,
         .token => |t| cx.theme.shadow(t),
@@ -329,6 +354,23 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.opacity, s.opacity);
     if (s.transform) |t| c.transform = resolveTransform(t, em, cx);
     if (s.transform_origin) |o| c.transform_origin = .{ length(o[0], em, cx), length(o[1], em, cx) };
+    if (s.clip_path) |cp| c.clip_path = switch (cp) {
+        .none => .none,
+        .inset => |i| .{ .inset = .{
+            .edges = .{ optLength(i.edges.top, em, cx), optLength(i.edges.right, em, cx), optLength(i.edges.bottom, em, cx), optLength(i.edges.left, em, cx) },
+            .radius = .{ optLength(i.radius.top_left, em, cx), optLength(i.radius.top_right, em, cx), optLength(i.radius.bottom_right, em, cx), optLength(i.radius.bottom_left, em, cx) },
+        } },
+        .circle => |ci| .{ .circle = .{ .r = if (ci.r) |r| length(r, em, cx) else null, .at = .{ length(ci.at[0], em, cx), length(ci.at[1], em, cx) } } },
+        .ellipse => |e| .{ .ellipse = .{
+            .r = .{ if (e.r[0]) |r| length(r, em, cx) else null, if (e.r[1]) |r| length(r, em, cx) else null },
+            .at = .{ length(e.at[0], em, cx), length(e.at[1], em, cx) },
+        } },
+        .polygon => |pts| blk: {
+            const out = try cx.arena.alloc([2]Length, pts.len);
+            for (pts, out) |q, *o| o.* = .{ length(q[0], em, cx), length(q[1], em, cx) };
+            break :blk .{ .polygon = out };
+        },
+    };
     set(&c.visibility, s.visibility);
     set(&c.backdrop_blur, s.backdrop_blur);
     // Kept as long as the computed style, which may outlive the style it came from.
@@ -349,16 +391,32 @@ fn lengthPairs(in: []const [2]v.Len, em: f32, cx: Context) error{OutOfMemory}![]
     return out;
 }
 
+fn optLength(l: ?v.Len, em: f32, cx: Context) Length {
+    return if (l) |x| length(x, em, cx) else .zero;
+}
+
 pub fn length(l: v.Len, em: f32, cx: Context) Length {
     return switch (l) {
         .auto => .auto_,
-        .calc => |c| .{
-            .px = c.px + c.d * cx.theme.density + c.em * em + c.rem * cx.root_font_size +
-                c.vw * cx.viewport[0] / 100 + c.vh * cx.viewport[1] / 100 +
-                if (c.token) |t| cx.theme.length(t) else 0,
-            .pct = c.pct,
-            .rel = c.rel or c.pct != 0,
+        .calc => |c| calc(c, em, cx),
+        .min_content => .{ .content = .min },
+        .max_content => .{ .content = .max },
+        .fit_content => .{ .content = .fit },
+        .fit_content_to => |c| blk: {
+            var out = calc(c, em, cx);
+            out.content = .fit_to;
+            break :blk out;
         },
+    };
+}
+
+fn calc(c: v.Len.Calc, em: f32, cx: Context) Length {
+    return .{
+        .px = c.px + c.d * cx.theme.density + c.em * em + c.rem * cx.root_font_size +
+            c.vw * cx.viewport[0] / 100 + c.vh * cx.viewport[1] / 100 +
+            if (c.token) |t| cx.theme.length(t) else 0,
+        .pct = c.pct,
+        .rel = c.rel or c.pct != 0,
     };
 }
 
@@ -488,12 +546,13 @@ fn tracks(list: []const v.Track, em: f32, cx: Context) error{OutOfMemory}![]cons
         .min_content => .min_content,
         .max_content => .max_content,
         .minmax => |m| .{ .minmax = .{ .min = sizing(m.min, em, cx), .max = sizing(m.max, em, cx) } },
+        .fit_content => |l| .{ .fit_content = length(l, em, cx) },
     };
     return out;
 }
 
 fn lengthEql(a: Length, b: Length) bool {
-    return a.px == b.px and a.pct == b.pct and a.auto == b.auto and a.rel == b.rel;
+    return a.px == b.px and a.pct == b.pct and a.auto == b.auto and a.rel == b.rel and a.content == b.content;
 }
 
 fn sidesLenEql(a: Sides(Length), b: Sides(Length)) bool {
@@ -520,6 +579,7 @@ fn trackEql(a: Track, b: Track) bool {
         .fr => |f| f == b.fr,
         .auto, .min_content, .max_content => true,
         .minmax => |m| sizingEql(m.min, b.minmax.min) and sizingEql(m.max, b.minmax.max),
+        .fit_content => |l| lengthEql(l, b.fit_content),
     };
 }
 
@@ -581,6 +641,7 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         a.box_sizing == b.box_sizing and
         sidesLenEql(a.inset, b.inset) and
         lengthEql(a.width, b.width) and
+        a.aspect_ratio == b.aspect_ratio and
         lengthEql(a.height, b.height) and
         lengthEql(a.min_width, b.min_width) and
         lengthEql(a.min_height, b.min_height) and
@@ -625,9 +686,16 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         lineHeightEql(a.line_height, b.line_height) and
         a.letter_spacing == b.letter_spacing and
         a.white_space == b.white_space and
+        a.writing_mode == b.writing_mode and
         a.text_transform == b.text_transform and
         a.text_overflow == b.text_overflow and
         a.line_clamp == b.line_clamp;
+}
+
+fn textShadowsEql(a: []const Shadow, b: []const Shadow) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x.x != y.x or x.y != y.y or x.blur != y.blur or !colorEql(x.color, y.color)) return false;
+    return true;
 }
 
 /// Whether all CSS-inherited properties match.
@@ -643,6 +711,8 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         a.white_space == b.white_space and
         a.text_transform == b.text_transform and
         a.text_decoration == b.text_decoration and
+        a.writing_mode == b.writing_mode and
+        textShadowsEql(a.text_shadows, b.text_shadows) and
         a.cursor == b.cursor and
         a.pointer_events == b.pointer_events and
         a.user_select == b.user_select and
@@ -676,6 +746,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @backingInt(c.font_style),
         @backingInt(c.text_align),
         @backingInt(c.white_space),
+        @backingInt(c.writing_mode),
         @backingInt(c.text_transform),
         @bitCast(c.text_decoration),
         @backingInt(c.cursor),
@@ -684,6 +755,11 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @backingInt(c.visibility),
     });
     hashColor(&h, c.color);
+    h.update(std.mem.asBytes(&@as(u64, c.text_shadows.len)));
+    for (c.text_shadows) |s| {
+        h.update(std.mem.asBytes(&[_]f32{ normF32(s.x), normF32(s.y), normF32(s.blur) }));
+        hashColor(&h, s.color);
+    }
     hashOptColor(&h, c.caret_color);
     hashOptColor(&h, c.placeholder_color);
     hashOptColor(&h, c.selection_color);

@@ -140,7 +140,7 @@ const Parser = struct {
             }
             p.pos += 1;
             if (prelude.len > 0 and prelude[0] == '@') {
-                if (std.mem.startsWith(u8, prelude, "@media") or std.mem.startsWith(u8, prelude, "@supports") or std.mem.startsWith(u8, prelude, "@container")) {
+                if (std.mem.startsWith(u8, prelude, "@media") or std.mem.startsWith(u8, prelude, "@supports") or std.mem.startsWith(u8, prelude, "@container") or std.mem.eql(u8, prelude, "@starting-style")) {
                     try p.block(prelude);
                 } else if (keyframesName(prelude)) |name| {
                     const first = p.rules.items.len;

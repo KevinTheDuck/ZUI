@@ -75,6 +75,8 @@ const Class = struct {
     states: std.EnumArray(State, Fields) = .initFill(.empty),
     /// Rules under `@media`, by condition as Zig fields (".max_width = 1280").
     media: std.StringArrayHashMapUnmanaged(Fields) = .empty,
+    /// Rules under `@starting-style`.
+    starting: Fields = .empty,
 };
 
 pub fn init(arena: std.mem.Allocator, root: []const u8) error{OutOfMemory}!Gen {
@@ -210,6 +212,10 @@ pub fn addSheet(g: *Gen, sheet: css.Sheet) error{OutOfMemory}!void {
     for (sheet.rules) |rule| {
         var media: ?[]const u8 = null;
         if (rule.at) |at| {
+            if (std.mem.eql(u8, at, "@starting-style")) {
+                for (rule.selectors) |sel| try g.addRule(sheet.file, rule, sel, starting_style);
+                continue;
+            }
             media = try mediaCondition(g.arena, at) orelse {
                 try g.note(sheet.file, rule.line, try std.mem.join(g.arena, ", ", rule.selectors), try std.fmt.allocPrint(g.arena, "inside {s}", .{at}));
                 continue;
@@ -369,10 +375,13 @@ fn mediaCondition(arena: std.mem.Allocator, at: []const u8) error{OutOfMemory}!?
     return try std.mem.join(arena, ", ", out.items);
 }
 
+/// The `media` `addRule` is given for a rule under `@starting-style`.
+const starting_style = "@starting-style";
+
 fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8, media: ?[]const u8) error{OutOfMemory}!void {
     const kind = try g.classify(sel);
     if (media != null and kind != .root and !(kind == .class and kind.class.state == .base))
-        return g.note(file, rule.line, sel, "only plain class rules inside @media");
+        return g.note(file, rule.line, sel, if (media.?.ptr == starting_style.ptr) "only plain class rules inside @starting-style" else "only plain class rules inside @media");
     switch (kind) {
         .other => |why| return g.note(file, rule.line, sel, why),
         .variant => |attrs| {
@@ -393,6 +402,7 @@ fn addRule(g: *Gen, file: []const u8, rule: css.Rule, sel: []const u8, media: ?[
             const entry = try g.classes.getOrPut(g.arena, name);
             if (!entry.found_existing) entry.value_ptr.* = .{};
             const fields = if (media) |m| blk: {
+                if (m.ptr == starting_style.ptr) break :blk &entry.value_ptr.starting;
                 const e = try entry.value_ptr.media.getOrPut(g.arena, m);
                 if (!e.found_existing) e.value_ptr.* = .empty;
                 break :blk e.value_ptr;
@@ -581,7 +591,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         .{ "border-box", ".border_box" }, .{ "content-box", ".content_box" },
     }));
     if (is(name, "position")) return set(cx, out, "position", try keyword(cx, v, &.{
-        .{ "static", ".static" }, .{ "relative", ".relative" }, .{ "absolute", ".absolute" }, .{ "fixed", ".fixed" },
+        .{ "static", ".static" }, .{ "relative", ".relative" }, .{ "absolute", ".absolute" }, .{ "fixed", ".fixed" }, .{ "sticky", ".sticky" },
     }));
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
         if (is(name, side)) return set(cx, out, "inset." ++ side, try values.len(cx, try one(cx, v)));
@@ -596,8 +606,23 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         if (is(name, p)) {
             const n = try one(cx, v);
             if (n == .ident and is(n.ident, "none") and std.mem.startsWith(u8, p, "max")) return;
+            if (n == .ident and is(n.ident, "min-content")) return set(cx, out, comptime under(p), ".min_content");
+            if (n == .ident and is(n.ident, "max-content")) return set(cx, out, comptime under(p), ".max_content");
+            if (n == .ident and is(n.ident, "fit-content")) return set(cx, out, comptime under(p), ".fit_content");
+            if (n == .func and is(n.func.name, "fit-content")) return set(cx, out, comptime under(p), try cx.print(".fitTo({s})", .{try values.len(cx, try fitArg(cx, n))}));
             return set(cx, out, comptime under(p), try values.len(cx, n));
         }
+    }
+    if (is(name, "aspect-ratio")) {
+        if (v.len != 1) return cx.fail("aspect-ratio", .{});
+        var n = v[0];
+        // `auto 16 / 9` keeps the content's own ratio where it has one; boxes here have none.
+        if (n.len > 0 and n[0] == .ident and is(n[0].ident, "auto")) n = n[1..];
+        if (n.len == 0) return;
+        const w = try values.plain(cx, n[0]);
+        const h = if (n.len == 3 and n[1] == .op and n[1].op == '/') try values.plain(cx, n[2]) else if (n.len == 1) 1 else return cx.fail("aspect-ratio", .{});
+        if (w <= 0 or h <= 0) return cx.fail("aspect-ratio", .{});
+        return set(cx, out, "aspect_ratio", try cx.print("{d}", .{w / h}));
     }
     inline for (.{ "padding", "margin" }) |p| {
         if (is(name, p)) return sides(cx, out, p, v);
@@ -698,10 +723,28 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         return;
     }
     if (is(name, "border-style")) {
-        const n = try one(cx, v);
-        if (n == .ident and is(n.ident, "solid")) return;
-        if (n == .ident and is(n.ident, "none")) return border(cx, out, v, &.{ "top", "right", "bottom", "left" });
-        return cx.fail("border style", .{});
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("border style", .{});
+        const n = v[0];
+        if (n.len == 1 and n[0] == .ident and is(n[0].ident, "none")) return border(cx, out, v, &.{ "top", "right", "bottom", "left" });
+        const idx: [4]usize = switch (n.len) {
+            1 => .{ 0, 0, 0, 0 },
+            2 => .{ 0, 1, 0, 1 },
+            3 => .{ 0, 1, 2, 1 },
+            else => .{ 0, 1, 2, 3 },
+        };
+        inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| {
+            const x = n[k];
+            const st = if (x == .ident) borderStyle(x.ident) else null;
+            try set(cx, out, "border.style." ++ side, st orelse return cx.fail("border style", .{}));
+        }
+        return;
+    }
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (is(name, "border-" ++ side ++ "-style")) {
+            const x = try one(cx, v);
+            const st = if (x == .ident) borderStyle(x.ident) else null;
+            return set(cx, out, "border.style." ++ side, st orelse return cx.fail("border style", .{}));
+        }
     }
     if (is(name, "border-radius")) {
         if (v.len != 1 or v[0].len == 0 or v[0].len > 4) return cx.fail("border-radius", .{});
@@ -719,6 +762,15 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     inline for (.{ "top-left", "top-right", "bottom-right", "bottom-left" }) |corner| {
         if (is(name, "border-" ++ corner ++ "-radius")) return set(cx, out, "radius." ++ comptime under(corner), try values.len(cx, try one(cx, v)));
     }
+    if (is(name, "writing-mode")) {
+        const n = try one(cx, v);
+        if (n == .ident and is(n.ident, "vertical-lr")) return cx.fail("vertical-lr: lines stack right to left here", .{});
+        return set(cx, out, "writing_mode", try keyword(cx, v, &.{
+            .{ "horizontal-tb", ".horizontal_tb" }, .{ "vertical-rl", ".vertical_rl" }, .{ "sideways-rl", ".vertical_rl" }, .{ "sideways-lr", ".sideways_lr" },
+        }));
+    }
+    if (is(name, "clip-path")) return set(cx, out, "clip_path", try values.clipPath(cx, v));
+    if (is(name, "text-shadow")) return set(cx, out, "text_shadow", try values.shadows(cx, v));
     if (is(name, "box-shadow")) {
         if (v.len == 1 and v[0].len == 1) if (cx.token(v[0][0], .shadow)) |t| return set(cx, out, "shadow", try cx.print(".{{ .token = tok.{s} }}", .{t.name}));
         return set(cx, out, "shadow", try cx.print(".{{ .list = {s} }}", .{try values.shadows(cx, v)}));
@@ -910,18 +962,25 @@ fn flex(cx: *Ctx, out: *std.ArrayList(Assign), v: Value) values.Error!void {
     try set(cx, out, "flex_basis", basis);
 }
 
+fn borderStyle(ident: []const u8) ?[]const u8 {
+    const styles = [_][2][]const u8{ .{ "solid", ".solid" }, .{ "dashed", ".dashed" }, .{ "dotted", ".dotted" }, .{ "double", ".double" } };
+    for (styles) |st| if (std.mem.eql(u8, ident, st[0])) return st[1];
+    return null;
+}
+
 fn border(cx: *Ctx, out: *std.ArrayList(Assign), v: Value, comptime which: []const []const u8) values.Error!void {
     if (v.len != 1) return cx.fail("border", .{});
     var width: f32 = 3;
     var none = false;
     var color: ?[]const u8 = null;
+    var style: ?[]const u8 = null;
     for (v[0]) |x| {
         if (x == .ident and (std.mem.eql(u8, x.ident, "none") or std.mem.eql(u8, x.ident, "hidden"))) {
             none = true;
-        } else if (x == .ident and std.mem.eql(u8, x.ident, "solid")) {} else if (x == .num) {
+        } else if (x == .num) {
             width = try values.px(cx, x);
-        } else if (x == .ident and (std.mem.eql(u8, x.ident, "dashed") or std.mem.eql(u8, x.ident, "dotted") or std.mem.eql(u8, x.ident, "double"))) {
-            return cx.fail("{s} borders", .{x.ident});
+        } else if (x == .ident and borderStyle(x.ident) != null) {
+            style = borderStyle(x.ident);
         } else {
             color = try values.colorRef(cx, x);
         }
@@ -931,6 +990,7 @@ fn border(cx: *Ctx, out: *std.ArrayList(Assign), v: Value, comptime which: []con
     inline for (which) |side| {
         try set(cx, out, "border.width." ++ side, w);
         if (color) |c| try set(cx, out, "border.color." ++ side, c);
+        if (style) |st| try set(cx, out, "border.style." ++ side, st);
     }
 }
 
@@ -961,7 +1021,13 @@ fn sizing(cx: *Ctx, n: Node) values.Error![]const u8 {
     return cx.print(".{{ .len = {s} }}", .{try values.len(cx, n)});
 }
 
+fn fitArg(cx: *Ctx, n: Node) values.Error!values.Node {
+    if (n.func.args.len != 1 or n.func.args[0].len != 1) return cx.fail("fit-content()", .{});
+    return n.func.args[0][0];
+}
+
 fn track(cx: *Ctx, n: Node) values.Error![]const u8 {
+    if (n == .func and std.mem.eql(u8, n.func.name, "fit-content")) return cx.print(".{{ .fit_content = {s} }}", .{try values.len(cx, try fitArg(cx, n))});
     if (n == .func and std.mem.eql(u8, n.func.name, "minmax")) {
         const a = n.func.args;
         if (a.len != 2 or a[0].len != 1 or a[1].len != 1) return cx.fail("minmax()", .{});
@@ -1249,7 +1315,7 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
         for (std.enums.values(State)) |s| {
             if (class.states.get(s).count() > 0) empty = false;
         }
-        if (class.media.count() > 0) empty = false;
+        if (class.media.count() > 0 or class.starting.count() > 0) empty = false;
         if (empty) continue;
         try w.print("    pub const {s}: Style = .{{\n        .name = \"{s}\",\n", .{ try zigName(g.arena, e.key_ptr.*), e.key_ptr.* });
         try writeFields(g.arena, w, class.states.get(.base), 2);
@@ -1258,6 +1324,11 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
             if (f.count() == 0) continue;
             try w.print("        .{s} = &.{{\n", .{@tagName(s)});
             try writeFields(g.arena, w, f, 3);
+            try w.writeAll("        },\n");
+        }
+        if (class.starting.count() > 0) {
+            try w.writeAll("        .starting = &.{\n");
+            try writeFields(g.arena, w, class.starting, 3);
             try w.writeAll("        },\n");
         }
         if (class.media.count() > 0) {
@@ -1626,6 +1697,52 @@ test "visibility, its transition, and transform-origin translate" {
     try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 }, .{ .props = .{ .visibility = true }, .ms = 200 } }", menu.get("transition").?);
     try std.testing.expectEqualStrings(".{ .pct(50), .pct(100) }", g.classes.get("tip").?.states.get(.base).get("transform_origin").?);
     try std.testing.expectEqualStrings(".{ .px(10), .pct(25) }", g.classes.get("at").?.states.get(.base).get("transform_origin").?);
+}
+
+test "the CSS extras translate: sizes from content, ratios, border styles, text shadows, clip paths and starting styles" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    const sheet = try css.parse(arena.allocator(), "x.css",
+        \\.a { width: fit-content; max-width: fit-content(240px); min-height: min-content; aspect-ratio: 16 / 9 }
+        \\.b { grid-template-columns: fit-content(100px) 1fr; aspect-ratio: auto 2; position: sticky }
+        \\.c { border: 1px dashed red; border-style: solid dotted; border-left-style: double }
+        \\.d { text-shadow: 0 1px 8px rgba(0, 0, 0, .18), 1px 1px red }
+        \\.e { clip-path: circle(40% at left 30%) }
+        \\.f { clip-path: polygon(50% 0, 100% 100%, 0 100%) }
+        \\.g { clip-path: inset(4px 8px round 6px) }
+        \\.h { clip-path: ellipse(closest-side 20px) }
+        \\.toast { opacity: 1; transition: opacity .2s; writing-mode: vertical-rl }
+        \\@starting-style { .toast { opacity: 0 } }
+    );
+    try g.addSheet(sheet);
+    for (g.report.items) |r| std.debug.print("{s}: {s}\n", .{ r.what, r.reason });
+    try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
+    const base = struct {
+        fn of(gen: *Gen, name: []const u8) Fields {
+            return gen.classes.get(name).?.states.get(.base);
+        }
+    }.of;
+    try std.testing.expectEqualStrings(".fit_content", base(&g, "a").get("width").?);
+    try std.testing.expectEqualStrings(".fitTo(.px(240))", base(&g, "a").get("max_width").?);
+    try std.testing.expectEqualStrings(".min_content", base(&g, "a").get("min_height").?);
+    try std.testing.expectEqualStrings("1.7777778", base(&g, "a").get("aspect_ratio").?);
+    try std.testing.expectEqualStrings("&.{ .{ .fit_content = .px(100) }, .{ .fr = 1 } }", base(&g, "b").get("grid_template_columns").?);
+    try std.testing.expectEqualStrings("2", base(&g, "b").get("aspect_ratio").?);
+    try std.testing.expectEqualStrings(".dotted", base(&g, "c").get("border.style.right").?);
+    try std.testing.expectEqualStrings(".solid", base(&g, "c").get("border.style.top").?);
+    try std.testing.expectEqualStrings(".double", base(&g, "c").get("border.style.left").?);
+    try std.testing.expect(std.mem.indexOf(u8, base(&g, "d").get("text_shadow").?, ".blur = 8") != null);
+    try std.testing.expectEqualStrings(".{ .circle = .{ .r = .pct(40), .at = .{ .pct(0), .pct(30) } } }", base(&g, "e").get("clip_path").?);
+    try std.testing.expectEqualStrings(".{ .polygon = &.{ .{ .pct(50), .zero }, .{ .pct(100), .pct(100) }, .{ .zero, .pct(100) } } }", base(&g, "f").get("clip_path").?);
+    try std.testing.expectEqualStrings(".{ .inset = .{ .edges = .sides(.px(4), .px(8), .px(4), .px(8)), .radius = .all(.px(6)) } }", base(&g, "g").get("clip_path").?);
+    try std.testing.expectEqualStrings(".{ .ellipse = .{ .r = .{ null, .px(20) }, .at = .{ .pct(50), .pct(50) } } }", base(&g, "h").get("clip_path").?);
+    try std.testing.expectEqualStrings("0", g.classes.get("toast").?.starting.get("opacity").?);
+    try std.testing.expectEqualStrings(".vertical_rl", base(&g, "toast").get("writing_mode").?);
+
+    var buf: std.Io.Writer.Allocating = .init(arena.allocator());
+    try g.write(&buf.writer);
+    try std.testing.expect(std.mem.indexOf(u8, buf.written(), ".starting = &.{") != null);
 }
 
 test "box-sizing translates" {

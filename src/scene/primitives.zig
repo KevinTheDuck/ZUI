@@ -125,6 +125,10 @@ pub const Stop = extern struct {
     _pad: [3]f32 = .{ 0, 0, 0 },
 };
 
+/// How a border side is drawn: a line, dashes three times its width long, round dots, or
+/// two lines a third of its width apart.
+pub const BorderStyle = enum(u2) { solid, dashed, dotted, double };
+
 pub const Quad = extern struct {
     bounds: Bounds,
     background: Rgba,
@@ -141,7 +145,8 @@ pub const Quad = extern struct {
     clip: u32 = 0,
     opacity: f32 = 1,
     order: u32 = 0,
-    _pad: u32 = 0,
+    /// Each side's border style, two bits a side from the top's lowest: see `BorderStyle`.
+    border_styles: u32 = 0,
     /// Where the gradient's tile is, relative to the padding box: offset x, y and size w, h;
     /// a zero size is the padding box.
     tile: [4]f32 = .{ 0, 0, 0, 0 },

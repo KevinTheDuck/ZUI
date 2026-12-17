@@ -12,6 +12,7 @@ const std = @import("std");
 const scene = @import("scene");
 const text = @import("text");
 const style = @import("style");
+const Length = style.Length;
 const layout = @import("layout");
 const Element = @import("Element.zig");
 const events = @import("events.zig");
@@ -446,7 +447,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     };
     const o = self.viewport.offset;
     const off: [2]f32 = .{ @round(o[0] * env.scale) / env.scale, @round(o[1] * env.scale) / env.scale };
-    self.place(root, .{ -off[0], -off[1] }, off, .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] }, env.scale);
+    const window_box: scene.Bounds = .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] };
+    self.place(root, .{ -off[0], -off[1] }, off, .{ .parent = window_box, .inner = window_box, .port = window_box }, env.scale);
 
     self.last_root = root;
     self.last_theme = env.theme;
@@ -498,10 +500,22 @@ fn handlersOf(self: *const Frame, gid: u64) ?*const Element.Handlers {
     return null;
 }
 
+/// Where a box is placed, in window coordinates.
+const Around = struct {
+    /// The parent's border box, which an overlay may go against.
+    parent: scene.Bounds,
+    /// The parent's content box, which a sticky box stays in: all of the content, for a
+    /// scroll container.
+    inner: scene.Bounds,
+    /// The nearest scroll container's visible area, which a sticky box sticks to.
+    port: scene.Bounds,
+};
+
 /// Makes bounds absolute. A scroll container moves its content by its offset, snapped to
 /// device pixels; `scrolled` is the sum of the containers' offsets so far, which a fixed box
-/// takes back. An overlay goes against its anchor, `parent` being its parent's border box.
-fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, parent: scene.Bounds, scale: f32) void {
+/// takes back. An overlay goes against its anchor; a sticky box moves into its scrollport.
+fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, around: Around, scale: f32) void {
+    const parent = around.parent;
     if (el.computed.display == .none) {
         el.bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         return;
@@ -512,6 +526,7 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, parent: s
         el.bounds.x += scrolled[0];
         el.bounds.y += scrolled[1];
     }
+    if (el.computed.position == .sticky) stick(el, around, scale);
     if (el.overlay) |o| {
         const anchor: ?scene.Bounds = switch (o.anchor) {
             .parent => parent,
@@ -531,8 +546,57 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, scrolled: [2]f32, parent: s
     }
     const traps_fixed = !el.computed.transform.isIdentity() or el.computed.backdrop_blur > 0;
     const child_scrolled: [2]f32 = if (traps_fixed) off else .{ scrolled[0] + off[0], scrolled[1] + off[1] };
+    const c = el.computed;
+    const b = el.bounds;
+    var inner: scene.Bounds = .{
+        .x = b.x + c.border.left + c.padding.left.of(b.w),
+        .y = b.y + c.border.top + c.padding.top.of(b.w),
+        .w = b.w - c.border.left - c.border.right - c.padding.left.of(b.w) - c.padding.right.of(b.w),
+        .h = b.h - c.border.top - c.border.bottom - c.padding.top.of(b.w) - c.padding.bottom.of(b.w),
+    };
+    var port = around.port;
+    if (isScroller(c)) {
+        const s = self.scrollOf(el);
+        port = .{ .x = b.x + c.border.left, .y = b.y + c.border.top, .w = s.client[0], .h = s.client[1] };
+        // All the content scrolls past, padding and all.
+        const content = self.tree.contentSize(el.node);
+        inner = .{
+            .x = port.x - off[0] + c.padding.left.of(b.w),
+            .y = port.y - off[1] + c.padding.top.of(b.w),
+            .w = @max(0, content[0] - c.padding.left.of(b.w) - c.padding.right.of(b.w)),
+            .h = @max(0, content[1] - c.padding.top.of(b.w) - c.padding.bottom.of(b.w)),
+        };
+    }
     var it = el.iterator();
-    while (it.next()) |c| self.place(c, .{ el.bounds.x - off[0], el.bounds.y - off[1] }, child_scrolled, el.bounds, scale);
+    while (it.next()) |ch| self.place(ch, .{ b.x - off[0], b.y - off[1] }, child_scrolled, .{ .parent = b, .inner = inner, .port = port }, scale);
+}
+
+/// Moves a sticky box as little as keeps it `inset` inside its scrollport, never out of its
+/// parent's content box. Percentages are of the scrollport.
+fn stick(el: *Element, around: Around, scale: f32) void {
+    const in = el.computed.inset;
+    const port = around.port;
+    const cb = around.inner;
+    var d: [2]f32 = .{ 0, 0 };
+    const sides = [2][2]Length{ .{ in.left, in.right }, .{ in.top, in.bottom } };
+    for (0..2) |i| {
+        const at = if (i == 0) el.bounds.x else el.bounds.y;
+        const size = if (i == 0) el.bounds.w else el.bounds.h;
+        const p0 = if (i == 0) port.x else port.y;
+        const p_len = if (i == 0) port.w else port.h;
+        const c0 = if (i == 0) cb.x else cb.y;
+        const c1 = c0 + if (i == 0) cb.w else cb.h;
+        if (!sides[i][0].auto) {
+            const want = p0 + sides[i][0].of(p_len);
+            if (at < want) d[i] = @min(want - at, @max(0, c1 - (at + size)));
+        }
+        if (!sides[i][1].auto) {
+            const want = p0 + p_len - sides[i][1].of(p_len);
+            if (at + size + d[i] > want) d[i] = @max(want - (at + size), @min(0, c0 - at));
+        }
+    }
+    el.bounds.x += @round(d[0] * scale) / scale;
+    el.bounds.y += @round(d[1] * scale) / scale;
 }
 
 const testing = std.testing;
