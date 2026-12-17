@@ -816,6 +816,13 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "white-space")) return set(cx, out, "white_space", try keyword(cx, v, &.{
         .{ "normal", ".normal" }, .{ "nowrap", ".nowrap" }, .{ "pre", ".pre" }, .{ "pre-wrap", ".pre_wrap" },
     }));
+    if (is(name, "object-fit")) return set(cx, out, "object_fit", try keyword(cx, v, &.{ .{ "fill", ".fill" }, .{ "contain", ".contain" }, .{ "cover", ".cover" }, .{ "none", ".none" }, .{ "scale-down", ".scale_down" } }));
+    if (is(name, "object-position")) {
+        if (v.len != 1 or v[0].len == 0 or v[0].len > 2) return cx.fail("object-position", .{});
+        const x = try values.position(cx, v[0][0]);
+        const y = if (v[0].len == 2) try values.position(cx, v[0][1]) else ".pct(50)";
+        return set(cx, out, "object_position", try cx.print(".{{ {s}, {s} }}", .{ x, y }));
+    }
     if (is(name, "text-overflow")) return set(cx, out, "text_overflow", try keyword(cx, v, &.{ .{ "clip", ".clip" }, .{ "ellipsis", ".ellipsis" } }));
     if (is(name, "-webkit-line-clamp") or is(name, "line-clamp")) return set(cx, out, "line_clamp", try values.num(cx, try values.plain(cx, try one(cx, v))));
     if (is(name, "text-transform")) return set(cx, out, "text_transform", try keyword(cx, v, &.{
