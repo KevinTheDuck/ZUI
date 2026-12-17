@@ -169,6 +169,9 @@ pub const Hit = struct {
     inverse: scene.Transform,
     /// Ancestors' overflow clips, in window coordinates.
     clip: ?scene.Bounds,
+    /// A text box's lines: their top-left in the box's coordinates and the width they align
+    /// in; null for other boxes and turned text.
+    text_at: ?[3]f32 = null,
 
     /// The point, in window coordinates, in the box's own coordinates.
     pub fn local(self: Hit, x: f32, y: f32) [2]f32 {
@@ -214,6 +217,8 @@ pub const Env = struct {
     /// The view the root comes from, whose memory leaving boxes may hold.
     root_view: u64 = 0,
     caret: Caret = .{},
+    /// The window's text selection, painted behind the text it covers.
+    selection: ?*const @import("selecting.zig").Highlight = null,
 };
 
 /// The input that has focus, by global id (0 for none), and whether its caret shows now.

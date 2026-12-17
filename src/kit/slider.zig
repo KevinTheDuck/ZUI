@@ -76,6 +76,7 @@ const Slider = struct {
 
     fn pressed(self: *Slider, cx: *EventCx, e: *element.MouseEvent) void {
         if (e.button != .left) return;
+        e.keepSelection();
         cx.focus(self.thumb);
         self.set(cx, self.at(e));
     }

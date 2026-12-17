@@ -61,6 +61,8 @@ pub const Handlers = struct {
     on_submit: ?events.Handler(events.SubmitEvent) = null,
     /// A click on a link in rich text inside it (see `ui.rich`).
     on_link: ?events.Handler(events.LinkEvent) = null,
+    /// A text selection ended or was cleared: see `SelectEvent`.
+    on_select: ?events.Handler(events.SelectEvent) = null,
     /// The capture phase, as `addEventListener(…, true)`: from the root down to the target,
     /// before any `on_key_down` or `on_mouse_down`. Stopping the event there ends it.
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,

@@ -38,6 +38,8 @@ pub const Options = struct {
     on_link: ?element.Handler(Link) = null,
     /// Shows fenced blocks its own way: a diagram for ```` ```mermaid ````, a runnable example.
     code: ?CodeHook = null,
+    /// Text selected in it, when the drag ends, or cleared: to act on, as "Ask about this".
+    on_select: ?element.Handler(element.SelectEvent) = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
@@ -96,6 +98,7 @@ pub fn markdown(cx: *RenderCx, opts: Options) *Element {
         .class = state.classes(cx, &.{&l.prose.root}, opts.class),
         .style = opts.style,
         .on_link = .on(cx, parsed, linked, .{}),
+        .on_select = opts.on_select,
     });
     const r: Render = .{ .cx = cx, .l = &l.prose, .doc = doc, .base = opts.base, .code = opts.code };
     r.blocks(root, doc.blocks);

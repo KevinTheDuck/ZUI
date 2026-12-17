@@ -4,6 +4,7 @@
 const std = @import("std");
 const core = @import("core");
 const ev = core.event;
+const scene = @import("scene");
 
 /// A callback with its context: `.of(app, App.onSave)`.
 pub fn Handler(comptime E: type) type {
@@ -55,10 +56,18 @@ pub const MouseEvent = struct {
     clicks: u8 = 1,
     mods: ev.Mods = .{},
     propagate: bool = true,
+    /// A press leaves the window's text selection as it is: see `keepSelection`.
+    keeps_selection: bool = false,
 
     /// Keeps the event from the element's ancestors.
     pub fn stop(self: *MouseEvent) void {
         self.propagate = false;
+    }
+
+    /// Keeps a press from starting or clearing a text selection, as `preventDefault` on
+    /// `mousedown` does in a browser: for a press that starts a drag of its own.
+    pub fn keepSelection(self: *MouseEvent) void {
+        self.keeps_selection = true;
     }
 };
 
@@ -140,6 +149,21 @@ pub const LinkEvent = struct {
     propagate: bool = true,
 
     pub fn stop(self: *LinkEvent) void {
+        self.propagate = false;
+    }
+};
+
+/// A text selection ended (the button came up, or all was selected) or was cleared. It goes
+/// to the text box the selection started in and up through what holds it.
+pub const SelectEvent = struct {
+    /// What is selected, as copying it gives it; empty when it was cleared. Valid during the
+    /// callback.
+    text: []const u8,
+    /// Around the highlight, in window coordinates; null when cleared.
+    bounds: ?scene.Bounds,
+    propagate: bool = true,
+
+    pub fn stop(self: *SelectEvent) void {
         self.propagate = false;
     }
 };

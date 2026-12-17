@@ -64,6 +64,22 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     if (!self.animating and motionShows(self, env.viewport, env.now_ms)) self.animating = true;
 }
 
+/// The part of a text box's lines a selection covers, snapped to device pixels, behind its
+/// glyphs.
+fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, @"align": f32, color: @import("core").Color) Error!void {
+    const len: u32 = @intCast(lines.text.items.len);
+    var rects: std.ArrayList(scene.Bounds) = .empty;
+    try lines.selectionRectsAligned(@min(r.start, len), @min(r.end, len), r.continues, width, @"align", &rects, env.arena);
+    const s = env.scale;
+    for (rects.items) |b| {
+        const x0 = @round((origin[0] + b.x) * s) / s;
+        const y0 = @round((origin[1] + b.y) * s) / s;
+        const x1 = @round((origin[0] + b.x + b.w) * s) / s;
+        const y1 = @round((origin[1] + b.y + b.h) * s) / s;
+        try sc.addQuad(env.gpa, .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 }, .{ .background = color });
+    }
+}
+
 /// A box its stacking context paints out of tree order: positioned, or a context itself.
 pub const Layered = struct {
     el: *Element,
@@ -359,11 +375,13 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             else => 0,
         };
         const at_text = origin;
+        if (turned == null and el.hit < self.hits.items.len and self.hits.items[el.hit].el == el) self.hits.items[el.hit].text_at = .{ origin[0], origin[1], width };
         if (el.kind == .rich) {
             // Where a turned box's lines are, the pointer finds no links.
             el.data.rich.origin = if (turned != null) .{ std.math.inf(f32), 0 } else origin;
             try rich_text.paintBackgrounds(el, env, sc, lines, origin);
         }
+        if (turned == null) if (env.selection) |h| if (h.of(el)) |r| try paintSelection(env, sc, lines, r, origin, width, @"align", c.selection_color orelse TextInput.default_selection);
         var k = c.text_shadows.len;
         while (k > 0) {
             k -= 1;

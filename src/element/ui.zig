@@ -91,6 +91,8 @@ pub const Options = struct {
     on_submit: ?events.Handler(events.SubmitEvent) = null,
     /// A click on a link span of rich text inside it.
     on_link: ?events.Handler(events.LinkEvent) = null,
+    /// A text selection started in it ended or was cleared.
+    on_select: ?events.Handler(events.SelectEvent) = null,
     /// For `ui.input`: shown while it is empty. Copied.
     placeholder: []const u8 = "",
     /// Its role, name and state for assistive technology, which also give controls their

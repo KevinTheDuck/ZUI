@@ -346,6 +346,7 @@ fn proseLook(comptime p: Palette) Prose {
     return .{
         .root = .{
             .name = "kit-markdown",
+            .user_select = true,
             .display = .flex,
             .flex_direction = .column,
             .gap = .px(14),
@@ -463,7 +464,7 @@ fn codeLook(comptime p: Palette) Code {
         },
         .lang = .{ .flex_grow = 1, .font = p.code_font },
         .copy = .{},
-        .body = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .hidden, .scrollbar = bars(p, true) },
+        .body = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .hidden, .scrollbar = bars(p, true), .user_select = true },
         .text = .{
             .flex_shrink = 0,
             .padding = .xy(.px(16), .px(12)),

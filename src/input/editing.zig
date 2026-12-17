@@ -106,6 +106,9 @@ pub fn bindDefaults(km: *Keymap) error{ InvalidKey, OutOfMemory }!void {
     const own = if (builtin.os.tag == .macos) &mac else &pc;
     for (shared ++ own.*) |b| try km.bind(b[0], b[1], context);
     for (area) |b| try km.bind(b[0], b[1], area_context);
+    // Selected text outside inputs.
+    try km.bind("primary-c", .of(Copy{}), element.selecting.context);
+    try km.bind("primary-a", .of(SelectAll{}), element.selecting.context);
 }
 
 /// Reads and writes the system clipboard.

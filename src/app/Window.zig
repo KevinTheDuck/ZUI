@@ -308,6 +308,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             .root_view = @backingInt(root_view),
             .caret = self.input.caretAt(self.now_ms),
         };
+        env.selection = try element.selecting.highlight(&self.input.text_selection, env.arena, root);
         const zl = trace.zone(@src(), "layout");
         defer zl.end();
         try self.frame.layoutTree(root, &env);

@@ -49,6 +49,7 @@ pub const Overlay = element.Overlay;
 pub const ChangeEvent = element.ChangeEvent;
 pub const SubmitEvent = element.SubmitEvent;
 pub const LinkEvent = element.LinkEvent;
+pub const SelectEvent = element.SelectEvent;
 /// A piece of `ui.rich` text.
 pub const Span = element.Span;
 /// What `ui.input` edits: keep one in the view, `name: zui.TextField = .{}`.

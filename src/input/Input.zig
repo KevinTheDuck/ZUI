@@ -70,7 +70,19 @@ caret_drawn: bool = false,
 /// A press in an input, whose drag selects: by words after a double click.
 selecting: ?Selecting = null,
 
+/// The window's text selection, outside inputs: see `element.selecting`.
+text_selection: text_select.State = .{},
+/// The selectable text of the selection's area, gathered from the frame when needed.
+text_items: text_select.Items = .{},
+/// A left press went to selectable text: its release tells `on_select`.
+text_pressed: bool = false,
+/// The text box `on_select` last told of a selection, which hears when it is cleared.
+text_told: u64 = 0,
+/// A selection dragged past the box that scrolls it: when it last scrolled, 0 when it is not.
+text_scrolled_ms: i64 = 0,
+
 const Selecting = struct { gid: u64, word: ?[2]u32 };
+const text_select = element.selecting;
 
 const blink_ms = 500;
 const blink_for_ms = 10_000;
@@ -118,6 +130,7 @@ pub fn deinit(self: *Input) void {
     self.active.deinit(self.gpa);
     self.focus_path.deinit(self.gpa);
     self.scratch.deinit(self.gpa);
+    self.text_items.deinit(self.gpa);
 }
 
 /// What the frame's style pass asks for each element's states.
@@ -151,6 +164,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 self.dragSelect(frame, s, p.x, p.y);
                 fx.redraw = true;
             };
+            if (self.text_selection.dragging and self.pressed == .left) {
+                fx.redraw = try self.dragText(frame, p.x, p.y) or fx.redraw;
+                fx.redraw = try self.scrollText(frame, .{ p.x, p.y }, now_ms) or fx.redraw;
+            }
             if (self.drag) |d| {
                 fx.redraw = dragThumb(frame, d, .{ p.x, p.y });
                 fx.cursor = .default;
@@ -198,8 +215,11 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     var menu = mouseEvent(b);
                     _ = bubble(frame, t, "on_context_menu", &menu);
                 }
-                if (b.button == .left) if (inputOf(frame, t)) |el| self.pressInput(el, b);
-            }
+                if (b.button == .left) if (inputOf(frame, t)) |el| {
+                    self.pressInput(el, b);
+                    try self.clearText(frame);
+                } else if (!me.keeps_selection) try self.pressText(frame, t, b);
+            } else if (b.button == .left) try self.clearText(frame);
         },
         .mouse_up => |b| {
             self.point(b.x, b.y);
@@ -237,6 +257,12 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.active.clearRetainingCapacity();
             self.pressed = null;
             self.selecting = null;
+            if (self.text_pressed and b.button == .left) {
+                self.text_pressed = false;
+                self.text_selection.dragging = false;
+                self.text_scrolled_ms = 0;
+                try self.tellSelect(frame);
+            }
         },
         .mouse_wheel => |w| {
             self.point(w.x, w.y);
@@ -303,6 +329,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.active.clearRetainingCapacity();
             self.pressed = null;
             self.selecting = null;
+            self.text_selection.dragging = false;
+            self.text_pressed = false;
             self.release(frame);
             self.clearPending();
         },
@@ -334,6 +362,10 @@ pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
         _ = self.glideHeld(frame, now_ms);
         return .{ .redraw = true, .cursor = self.cursor(frame) };
     };
+    if (self.text_scrolled_ms != 0) if (self.pointer) |p| {
+        const scrolled = self.scrollText(frame, p, now_ms) catch false;
+        if (scrolled) return .{ .redraw = true, .cursor = self.cursor(frame) };
+    };
     if (self.pending_len == 0 or now_ms < self.pending_deadline) return .{ .redraw = blinked, .cursor = self.cursor(frame) };
     const a = self.pending_action;
     self.clearPending();
@@ -345,6 +377,7 @@ pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
 pub fn deadline(self: *const Input) ?i64 {
     var at: ?i64 = if (self.held) |h| (if (h.started) null else h.since_ms + autoscroll_delay_ms) else null;
     if (self.pending_len > 0) at = earliest(at, self.pending_deadline);
+    if (self.text_scrolled_ms != 0) at = earliest(at, self.text_scrolled_ms + text_scroll_step_ms);
     if (self.caret_gid != 0) {
         const t = self.now_ms - self.caret_since;
         if (t < blink_for_ms) at = earliest(at, self.caret_since + (@divFloor(t, blink_ms) + 1) * blink_ms);
@@ -477,8 +510,10 @@ fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytyp
         const h = frame.hits.items[i];
         if (h.el.disabled) continue;
         if (@field(h.el.eventsOf(), field)) |handler| {
-            const p = h.local(e.x, e.y);
-            e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+            if (@hasField(@TypeOf(e.*), "local")) {
+                const p = h.local(e.x, e.y);
+                e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+            }
             if (@hasField(@TypeOf(e.*), "size")) e.size = .{ h.bounds.w, h.bounds.h };
             handler.call(e);
             ran = true;
@@ -691,7 +726,150 @@ fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
     const i = at orelse return .default;
     const el = frame.hits.items[i].el;
     if (self.pressed == null) if (self.pointer) |p| if (element.rich_text.linkAt(el, self.gpa, p[0], p[1]) != null) return .pointer;
+    // Over text that can be selected, as a browser's `cursor: auto` is.
+    if (el.computed.cursor == .default and el.computed.user_select and (el.kind == .text or el.kind == .rich)) return .text;
+    if (self.text_selection.dragging) return .text;
     return el.computed.cursor;
+}
+
+/// A left press on `hit` outside inputs: on selectable text it starts a selection, or with
+/// Shift extends the one there; elsewhere the selection stays.
+fn pressText(self: *Input, frame: *const Frame, hit: u32, b: ev.Button) Error!void {
+    const area = frame.hits.items[text_select.areaAt(frame, hit) orelse return].el;
+    const s = &self.text_selection;
+    try self.text_items.collect(self.gpa, frame, area);
+    const extend = b.mods.shift and s.area == area.gid and self.text_items.load(s);
+    self.text_items.sel.press(.{ b.x, b.y }, b.clicks, extend);
+    s.area = area.gid;
+    self.text_items.store(s);
+    self.text_pressed = true;
+}
+
+/// Moves the selection's focus with a drag; whether it changed.
+fn dragText(self: *Input, frame: *const Frame, x: f32, y: f32) Error!bool {
+    const s = &self.text_selection;
+    const area = hitOf(frame, s.area) orelse return false;
+    try self.text_items.collect(self.gpa, frame, frame.hits.items[area].el);
+    if (!self.text_items.load(s)) return false;
+    const before = s.focus;
+    self.text_items.sel.drag(.{ x, y });
+    self.text_items.store(s);
+    return s.focus.gid != before.gid or s.focus.index != before.index;
+}
+
+/// How often a selection dragged past its scroll box scrolls it, and how fast: per second, this
+/// many times how far past it the pointer is.
+const text_scroll_step_ms = 16;
+const text_scroll_rate = 10;
+
+/// Scrolls the box around the selection's start toward a pointer dragged past its edges, and
+/// extends the selection there; whether it scrolled.
+fn scrollText(self: *Input, frame: *Frame, p: [2]f32, now_ms: i64) Error!bool {
+    const s = &self.text_selection;
+    const start = if (s.dragging) hitOf(frame, s.anchor.gid) else null;
+    var i = start orelse {
+        self.text_scrolled_ms = 0;
+        return false;
+    };
+    const el, const box = while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
+        const h = frame.hits.items[i];
+        const c = h.el.computed;
+        if (Frame.isScroller(c) and (userScrolls(c.overflow_x) or userScrolls(c.overflow_y))) {
+            const t = h.inverse.invert() orelse break .{ h.el, h.bounds };
+            break .{ h.el, t.mapBounds(h.bounds) };
+        }
+    } else .{ null, frame.viewportBounds() };
+    const past: [2]f32 = .{ beyond(p[0], box.x, box.w), beyond(p[1], box.y, box.h) };
+    if (past[0] == 0 and past[1] == 0) {
+        self.text_scrolled_ms = 0;
+        return false;
+    }
+    const dt: f32 = if (self.text_scrolled_ms == 0) text_scroll_step_ms else @floatFromInt(std.math.clamp(now_ms - self.text_scrolled_ms, 0, 100));
+    self.text_scrolled_ms = @max(now_ms, 1);
+    const d: [2]f32 = .{ past[0] * text_scroll_rate * dt / 1000, past[1] * text_scroll_rate * dt / 1000 };
+    const target = if (el) |e| frame.scrollOf(e) else &frame.viewport;
+    const c = if (el) |e| e.computed else null;
+    const moved = target.by(if (c == null or userScrolls(c.?.overflow_x)) d[0] else 0, if (c == null or userScrolls(c.?.overflow_y)) d[1] else 0);
+    if (moved) _ = try self.dragText(frame, p[0], p[1]);
+    return moved;
+}
+
+/// How far `v` is outside `[at, at + len]`: negative before it, positive after.
+fn beyond(v: f32, at: f32, len: f32) f32 {
+    if (v < at) return v - at;
+    if (v > at + len) return v - (at + len);
+    return 0;
+}
+
+/// Ends the selection, telling the box told of it.
+fn clearText(self: *Input, frame: *const Frame) Error!void {
+    if (self.text_selection.area == 0) return;
+    self.text_selection.clear();
+    try self.tellSelect(frame);
+}
+
+/// The selected text, owned by the caller; empty when nothing is selected.
+pub fn selectedText(self: *Input, frame: *const Frame, gpa: std.mem.Allocator) Error![]u8 {
+    if (!try self.loadText(frame)) return gpa.alloc(u8, 0);
+    return self.text_items.sel.text(gpa);
+}
+
+/// Clears the text selection from code, as after acting on it.
+pub fn clearSelection(self: *Input) void {
+    self.text_selection.clear();
+    self.text_told = 0;
+    self.states_version +%= 1;
+}
+
+/// Gathers the selection's text from the frame; false when nothing is selected there.
+fn loadText(self: *Input, frame: *const Frame) Error!bool {
+    const s = &self.text_selection;
+    if (!s.active()) return false;
+    const area = hitOf(frame, s.area) orelse return false;
+    try self.text_items.collect(self.gpa, frame, frame.hits.items[area].el);
+    return self.text_items.load(s);
+}
+
+/// Tells `on_select` of the selection: from the text box it starts in, or, cleared, from the
+/// one told last.
+fn tellSelect(self: *Input, frame: *const Frame) Error!void {
+    if (try self.loadText(frame)) {
+        const txt = try self.text_items.sel.text(self.gpa);
+        defer self.gpa.free(txt);
+        var e: element.SelectEvent = .{ .text = txt, .bounds = try self.text_items.sel.bounds(self.gpa) };
+        const r = self.text_items.sel.range().?;
+        const from = self.text_items.gids.items[r[0].item];
+        self.text_told = from;
+        if (hitOf(frame, from)) |i| _ = bubble(frame, i, "on_select", &e);
+    } else if (self.text_told != 0) {
+        const told = self.text_told;
+        self.text_told = 0;
+        var e: element.SelectEvent = .{ .text = "", .bounds = null };
+        if (hitOf(frame, told)) |i| _ = bubble(frame, i, "on_select", &e);
+    }
+}
+
+/// The selection's keys, outside inputs: copy, and select all of its area.
+fn textKey(self: *Input, frame: *const Frame, k: ev.Key) bool {
+    const s = &self.text_selection;
+    if (s.area == 0) return false;
+    const b = self.keymap.match(&.{Keystroke.of(k)}, &.{text_select.context}).exact orelse return false;
+    if (b.action.as(editing.Copy) != null) {
+        const txt = self.selectedText(frame, self.gpa) catch return true;
+        defer self.gpa.free(txt);
+        if (txt.len > 0) if (self.clipboard) |cb| cb.set(cb.ctx, self.gpa, txt) catch {};
+        return txt.len > 0;
+    }
+    if (b.action.as(editing.SelectAll) != null) {
+        const area = hitOf(frame, s.area) orelse return false;
+        self.text_items.collect(self.gpa, frame, frame.hits.items[area].el) catch return false;
+        self.text_items.sel.selectAll();
+        self.text_items.store(s);
+        s.dragging = false;
+        self.tellSelect(frame) catch {};
+        return true;
+    }
+    return false;
 }
 
 /// A press focuses the nearest focusable box around it, or takes focus away.
@@ -995,7 +1173,7 @@ fn pageOf(frame: *Frame, start: u32) f32 {
 }
 
 fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
-    const target = self.focusTarget(frame) orelse return dismissTop(frame, k);
+    const target = self.focusTarget(frame) orelse return self.textKey(frame, k) or dismissTop(frame, k);
     var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
     var ran = capture(frame, target, "on_key_down_capture", &ke);
     if (!ke.propagate) return true;
@@ -1016,6 +1194,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         self.clearPending();
         return ran;
     }
+    if (inputOf(frame, target) == null and self.pending_len == 0 and self.textKey(frame, k)) return true;
     var buf: ContextPath = undefined;
     if (self.keystroke(frame, contextPath(frame, target, &buf), Keystroke.of(k), now_ms)) return true;
     if (dismissTop(frame, k)) return true;

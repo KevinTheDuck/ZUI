@@ -524,15 +524,27 @@ fn verticalMetrics(self: *Layout, fonts: *Fonts) void {
 
 /// The byte offset in `text` closest to the point, for carets and selection.
 pub fn indexAt(self: *const Layout, x: f32, y: f32) u32 {
+    return self.indexAtAligned(x, y, 0, 0);
+}
+
+/// As `indexAt`, with lines drawn moved by `align` of the room they leave in `width`, as
+/// `drawAligned` draws them.
+pub fn indexAtAligned(self: *const Layout, x: f32, y: f32, width: f32, @"align": f32) u32 {
     if (self.lines.items.len == 0) return 0;
     var row: usize = 0;
     while (row + 1 < self.lines.items.len and y >= self.lines.items[row + 1].top) row += 1;
     const line = self.lines.items[row];
+    const lx = x - shift(line, width, @"align");
     for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
         if (g.cluster >= line.text_end) break;
-        if (x < g.x + g.advance / 2) return g.cluster;
+        if (lx < g.x + g.advance / 2) return g.cluster;
     }
     return line.text_end;
+}
+
+/// How far `drawAligned` moves `line` across: `align` of the room it leaves in `width`.
+pub fn shift(line: Line, width: f32, @"align": f32) f32 {
+    return if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
 }
 
 /// The caret position before byte `index`: x and the line's top.
@@ -551,6 +563,11 @@ pub fn caret(self: *const Layout, index: u32) [2]f32 {
 /// line box, hanging spaces included, plus a space's width for a selected line break.
 /// `continues` says the selection goes on past this layout, selecting its last line break too.
 pub fn selectionRects(self: *const Layout, start: u32, end: u32, continues: bool, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
+    return self.selectionRectsAligned(start, end, continues, 0, 0, out, gpa);
+}
+
+/// As `selectionRects`, with lines moved as `indexAtAligned` says.
+pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continues: bool, width: f32, @"align": f32, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
     const len: u32 = @intCast(self.text.items.len);
     for (self.lines.items, 0..) |line, i| {
         if (start > line.text_end or end < line.text_start) continue;
@@ -563,7 +580,8 @@ pub fn selectionRects(self: *const Layout, start: u32, end: u32, continues: bool
         var x1 = self.xIn(line, b);
         if (newline) x1 += self.runs.items[self.runAt(line.text_end)].space;
         if (x1 <= x0) continue;
-        try out.append(gpa, .{ .x = x0, .y = line.top, .w = x1 - x0, .h = line.height });
+        const dx = shift(line, width, @"align");
+        try out.append(gpa, .{ .x = x0 + dx, .y = line.top, .w = x1 - x0, .h = line.height });
     }
 }
 
@@ -643,7 +661,7 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
         // A line's glyphs may reach past its box by about its height.
         const top = origin[1] + line.top;
         if (top + 2 * line.height + reach < vis.y or top - line.height - reach > vis.y + vis.h) continue;
-        const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
+        const dx = shift(line, width, @"align");
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (g.run != current) {
                 current = g.run;

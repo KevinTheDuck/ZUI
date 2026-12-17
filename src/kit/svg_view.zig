@@ -83,6 +83,7 @@ const View = struct {
 
     fn down(v: *View, _: *EventCx, e: *element.MouseEvent) void {
         if (e.button != .left or v.zoom == null) return;
+        e.keepSelection();
         v.drag = .{ .at = .{ e.x, e.y }, .from = v.scroll.offset };
     }
 

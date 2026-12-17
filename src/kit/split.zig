@@ -82,6 +82,7 @@ const Handlers = struct {
     fn grabbed(self: *Handlers, cx: *EventCx, e: *element.MouseEvent) void {
         if (e.button != .left) return;
         e.stop();
+        e.keepSelection();
         self.split.dragging = true;
         // The handle reaches 4 px before the divider.
         self.split.grab = e.local[self.axis] - 4;

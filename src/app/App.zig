@@ -546,6 +546,20 @@ pub const EventCx = struct {
         self.focus(.none);
     }
 
+    /// Clears the window's text selection, as after acting on it.
+    pub fn clearSelection(self: *const EventCx) void {
+        if (self.window) |w| {
+            w.input.clearSelection();
+            w.dirty = true;
+        }
+    }
+
+    /// The window's selected text, owned by the caller; empty when nothing is selected.
+    pub fn selectedText(self: *const EventCx, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const w = self.window orelse return gpa.alloc(u8, 0);
+        return w.input.selectedText(&w.frame, gpa);
+    }
+
     /// Scrolls the currently focused element into view on the next frame.
     pub fn scrollToFocus(self: *const EventCx) void {
         if (self.window) |w| {
@@ -2362,6 +2376,169 @@ test "rich text wraps its spans together, paints their backgrounds, and clicks i
     try testing.expectEqual(@as(?u32, null), v.get(app).?.clicked);
     try h.click(el.bounds.x + (read_w + guide_end) / 2, y);
     try testing.expectEqual(@as(?u32, 7), v.get(app).?.clicked);
+}
+
+const Reading = struct {
+    told: std.ArrayList(u8) = .empty,
+    bounds: ?@import("scene").Bounds = null,
+    events: u32 = 0,
+    pressed: u32 = 0,
+    const para: style.Style = .{ .width = .px(300), .font_size = .px(16) };
+    const centered: style.Style = .{ .width = .px(300), .font_size = .px(16), .text_align = .center };
+    const button: style.Style = .{ .width = .px(60), .height = .px(20), .user_select = false };
+
+    pub fn render(self: *Reading, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .user_select = false } }).children(.{
+            ui.div(cx, .{ .key = .of("reader"), .style = .{ .user_select = true, .padding = .all(.px(10)) }, .on_select = .on(cx, self, selected, .{}) }).children(.{
+                ui.text(cx, .{ .class = &.{&para} }, "First paragraph here."),
+                ui.rich(cx, .{ .class = &.{&para} }, &.{ .{ .text = "Second " }, .{ .text = "one", .weight = 700 }, .{ .text = " follows." } }),
+                ui.text(cx, .{ .class = &.{&centered} }, "Centered line"),
+            }),
+            ui.text(cx, .{ .class = &.{&para}, .style = .{ .margin = .{ .top = .px(20) } } }, "Chrome, not selectable."),
+            ui.div(cx, .{ .class = &.{&button}, .on_click = .on(cx, self, act, .{}) }),
+        });
+    }
+
+    fn selected(self: *Reading, e: *element.SelectEvent) void {
+        self.events += 1;
+        self.told.clearRetainingCapacity();
+        self.told.appendSlice(testing.allocator, e.text) catch {};
+        self.bounds = e.bounds;
+    }
+
+    fn act(self: *Reading, _: *element.MouseEvent) void {
+        self.pressed += 1;
+    }
+};
+
+test "text selects by dragging, words and paragraphs, copies, stays in its area, and tells on_select" {
+    const Clip = struct {
+        buf: std.ArrayList(u8) = .empty,
+        fn get(ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return gpa.dupe(u8, self.buf.items);
+        }
+        fn set(ctx: *anyopaque, _: std.mem.Allocator, t: []const u8) error{ Clipboard, OutOfMemory }!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.buf.clearRetainingCapacity();
+            try self.buf.appendSlice(testing.allocator, t);
+        }
+    };
+    var clip: Clip = .{};
+    defer clip.buf.deinit(testing.allocator);
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    app.clipboard = .{ .ctx = &clip, .get = Clip.get, .set = Clip.set };
+    const v = try app.view(Reading, .{});
+    defer v.get(app).?.told.deinit(testing.allocator);
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+
+    var boxes: [4]*const Element = undefined;
+    var n: usize = 0;
+    for (h.window.frame.hits.items) |hit| if (hit.el.kind == .text or hit.el.kind == .rich) {
+        boxes[n] = hit.el;
+        n += 1;
+    };
+    try testing.expectEqual(@as(usize, 4), n);
+    const first, const second, const centered, const chrome = boxes;
+    const r = v.get(app).?;
+    const mid = struct {
+        fn y(el: *const Element) f32 {
+            return el.bounds.y + el.bounds.h / 2;
+        }
+        fn x(el: *const Element, index: u32) f32 {
+            return el.bounds.x + el.lines.?.caret(index)[0];
+        }
+    };
+
+    // From "paragraph" to inside "one": across both, joined by a line break.
+    try h.pointer(mid.x(first, 6), mid.y(first), 1, .{}, .{ mid.x(second, 9), mid.y(second) });
+    try testing.expectEqualStrings("paragraph here.\nSecond on", r.told.items);
+    try testing.expectEqual(@as(u32, 1), r.events);
+    const b = r.bounds.?;
+    try testing.expect(b.y <= first.bounds.y + 1 and b.y + b.h >= second.bounds.y + second.bounds.h - 1);
+    // Painted behind the text: quads in the selection color.
+    var highlighted: usize = 0;
+    for (h.window.scene.quads.items) |q| {
+        if (q.background.b > 0.9 and q.background.a > 0.3 and q.background.a < 0.4) highlighted += 1;
+    }
+    try testing.expect(highlighted >= 2);
+
+    // A press on a box that turns selection off leaves it, so a button acts on it.
+    const btn = h.window.frame.hits.items[h.window.frame.hits.items.len - 1].el;
+    try h.click(btn.bounds.x + 5, btn.bounds.y + 5);
+    try testing.expectEqual(@as(u32, 1), r.pressed);
+    try h.press("ctrl-c");
+    try testing.expectEqualStrings("paragraph here.\nSecond on", clip.buf.items);
+
+    // Shift extends it.
+    try h.pointer(mid.x(second, 13), mid.y(second), 1, .{ .shift = true }, .{ mid.x(second, 13), mid.y(second) });
+    try testing.expectEqualStrings("paragraph here.\nSecond one fo", r.told.items);
+
+    // A double click selects a word, a triple click the paragraph.
+    try h.pointer(mid.x(second, 8), mid.y(second), 2, .{}, .{ mid.x(second, 8), mid.y(second) });
+    try testing.expectEqualStrings("one", r.told.items);
+    try h.pointer(mid.x(first, 2), mid.y(first), 3, .{}, .{ mid.x(first, 2), mid.y(first) });
+    try testing.expectEqualStrings("First paragraph here.", r.told.items);
+
+    // Centered text: hit where it is drawn, not from the box's left.
+    const line = centered.lines.?.lines.items[0];
+    const left = centered.bounds.x + (centered.bounds.w - line.width) / 2;
+    try h.pointer(left + centered.lines.?.caret(9)[0], mid.y(centered), 1, .{}, .{ left + line.width + 5, mid.y(centered) });
+    try testing.expectEqualStrings("line", r.told.items);
+
+    // Ctrl+A selects its area, not the text outside it.
+    try h.press("ctrl-a");
+    try testing.expectEqualStrings("First paragraph here.\nSecond one follows.\nCentered line", r.told.items);
+
+    // Text outside the area does not select; a click in it clears, and on_select hears.
+    try h.pointer(mid.x(chrome, 0), mid.y(chrome), 1, .{}, .{ mid.x(chrome, 10), mid.y(chrome) });
+    try testing.expectEqualStrings("First paragraph here.\nSecond one follows.\nCentered line", r.told.items);
+    const before = r.events;
+    try h.click(mid.x(first, 3), mid.y(first));
+    try testing.expectEqual(before + 1, r.events);
+    try testing.expectEqualStrings("", r.told.items);
+    try testing.expectEqual(@as(?@import("scene").Bounds, null), r.bounds);
+}
+
+const LongRead = struct {
+    pub fn render(_: *LongRead, cx: *RenderCx) *Element {
+        const box = ui.div(cx, .{ .style = .{ .height = .px(100), .width = .px(300), .overflow_y = .auto } });
+        for (0..20) |i| _ = box.child(ui.text(cx, .{ .style = .{ .font_size = .px(16) } }, if (i % 2 == 0) "An even line" else "An odd line"));
+        return ui.div(cx, .{ .style = .{ .padding = .all(.px(20)) } }).child(box);
+    }
+};
+
+test "a selection dragged past its scroll box scrolls it and grows" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(LongRead, .{});
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const down: core.event.Button = .{ .window = 0, .x = 30, .y = 30, .button = .left, .clicks = 1, .mods = .{} };
+    _ = try h.window.handle(.{ .mouse_moved = .{ .window = 0, .x = 30, .y = 30, .mods = .{} } }, h.now_ms);
+    _ = try h.window.handle(.{ .mouse_down = down }, h.now_ms);
+    try h.settle();
+    // 60 px below the box: it scrolls on while the pointer stays there.
+    _ = try h.window.handle(.{ .mouse_moved = .{ .window = 0, .x = 30, .y = 180, .mods = .{} } }, h.now_ms);
+    try h.settle();
+    const scroll = for (h.window.frame.hits.items) |x| {
+        if (x.el.computed.overflow_y == .auto) break h.window.frame.scrollOf(x.el);
+    } else return error.TestExpectedScroll;
+    const first = scroll.offset[1];
+    for (0..10) |_| try h.advance(50);
+    try testing.expect(scroll.offset[1] > first + 100);
+    var up = down;
+    up.y = 180;
+    _ = try h.window.handle(.{ .mouse_up = up }, h.now_ms);
+    try h.settle();
+    const got = try h.window.input.selectedText(&h.window.frame, testing.allocator);
+    defer testing.allocator.free(got);
+    try testing.expect(std.mem.count(u8, got, "\n") >= 6);
+    try testing.expect(std.mem.startsWith(u8, got, "n even line\nAn odd line"));
 }
 
 const Rerender = struct {

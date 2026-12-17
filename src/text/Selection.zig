@@ -8,6 +8,7 @@ const Color = @import("core").Color;
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
 const Bounds = scene_mod.Bounds;
+const Transform = scene_mod.Transform;
 const Layout = @import("Layout.zig");
 
 const Selection = @This();
@@ -22,8 +23,20 @@ dragging: bool = false,
 
 pub const Item = struct {
     layout: *const Layout,
-    /// The layout's top-left, in logical pixels.
+    /// The layout's top-left, in logical pixels, before `transform`.
     origin: [2]f32,
+    /// From where `origin` is to the window: a scrolled or transformed box's.
+    transform: Transform = .identity,
+    /// Lines drawn moved by `align` (0 left, 0.5 center, 1 right) of the room they leave in
+    /// `width`, as `Layout.drawAligned` draws them.
+    width: f32 = 0,
+    @"align": f32 = 0,
+
+    /// A point in the window, from the layout's top-left.
+    pub fn local(it: Item, point: [2]f32) [2]f32 {
+        const p = if (it.transform.invert()) |inv| inv.apply(point[0], point[1]) else point;
+        return .{ p[0] - it.origin[0], p[1] - it.origin[1] };
+    }
 };
 
 pub const Pos = struct {
@@ -59,18 +72,23 @@ pub fn add(self: *Selection, gpa: std.mem.Allocator, layout: *const Layout, orig
     try self.items.append(gpa, .{ .layout = layout, .origin = origin });
 }
 
+pub fn addItem(self: *Selection, gpa: std.mem.Allocator, item: Item) !void {
+    try self.items.append(gpa, item);
+}
+
 /// The position nearest a point: in the closest paragraph, at the closest caret.
 pub fn hit(self: *const Selection, point: [2]f32) ?Pos {
     var best: ?Pos = null;
     var best_d = std.math.inf(f32);
     for (self.items.items, 0..) |it, i| {
-        const box = itemBox(it);
-        const dx = @max(box.x - point[0], 0, point[0] - (box.x + box.w));
-        const dy = @max(box.y - point[1], 0, point[1] - (box.y + box.h));
+        const p = it.local(point);
+        const box = localBox(it);
+        const dx = @max(box.x - p[0], 0, p[0] - (box.x + box.w));
+        const dy = @max(box.y - p[1], 0, p[1] - (box.y + box.h));
         const d = dx * dx + dy * dy;
         if (d < best_d) {
             best_d = d;
-            best = .{ .item = @intCast(i), .index = it.layout.indexAt(point[0] - it.origin[0], point[1] - it.origin[1]) };
+            best = .{ .item = @intCast(i), .index = it.layout.indexAtAligned(p[0], p[1], it.width, it.@"align") };
         }
     }
     return best;
@@ -79,15 +97,23 @@ pub fn hit(self: *const Selection, point: [2]f32) ?Pos {
 /// Whether a point is over one of the paragraphs, for the text cursor.
 pub fn over(self: *const Selection, point: [2]f32) bool {
     for (self.items.items) |it| {
-        const b = itemBox(it);
-        if (point[0] >= b.x and point[0] < b.x + b.w and point[1] >= b.y and point[1] < b.y + b.h) return true;
+        const p = it.local(point);
+        const b = localBox(it);
+        if (p[0] >= b.x and p[0] < b.x + b.w and p[1] >= b.y and p[1] < b.y + b.h) return true;
     }
     return false;
 }
 
-/// The paragraph's box, as wide as its widest line.
+/// The paragraph's box in the window, as wide as its widest line.
 pub fn itemBox(it: Item) Bounds {
-    return .{ .x = it.origin[0], .y = it.origin[1], .w = it.layout.width, .h = it.layout.height };
+    const b = localBox(it);
+    return it.transform.mapBounds(.{ .x = b.x + it.origin[0], .y = b.y + it.origin[1], .w = b.w, .h = b.h });
+}
+
+/// The lines' box from the layout's top-left: across `width` when they are aligned in it.
+fn localBox(it: Item) Bounds {
+    const w = if (it.@"align" != 0) @max(it.width, it.layout.width) else it.layout.width;
+    return .{ .x = 0, .y = 0, .w = w, .h = it.layout.height };
 }
 
 /// Starts a selection at a point: one click places it, two select a word, three a paragraph;
@@ -176,10 +202,18 @@ pub fn text(self: *const Selection, gpa: std.mem.Allocator) ![]u8 {
         const t = self.items.items[i].layout.text.items;
         const a = if (i == r[0].item) r[0].index else 0;
         const b = if (i == r[1].item) r[1].index else t.len;
-        if (i != r[0].item) try out.append(gpa, '\n');
+        if (i != r[0].item) try out.append(gpa, if (sideBySide(self.items.items[i - 1], self.items.items[i])) '\t' else '\n');
         try out.appendSlice(gpa, t[a..b]);
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// Whether `b` starts on the row `a` is on, as the next cell in a table row: copied text
+/// joins them with a tab rather than a line break.
+fn sideBySide(a: Item, b: Item) bool {
+    const x = itemBox(a);
+    const y = itemBox(b);
+    return y.x >= x.x + x.w - 0.5 and y.y < x.y + x.h - 0.5;
 }
 
 /// The highlight rectangles in logical pixels.
@@ -191,10 +225,9 @@ pub fn rects(self: *const Selection, gpa: std.mem.Allocator, out: *std.ArrayList
         const a = if (i == r[0].item) r[0].index else 0;
         const b = if (i == r[1].item) r[1].index else len;
         const first = out.items.len;
-        try it.layout.selectionRects(a, b, i != r[1].item, out, gpa);
+        try it.layout.selectionRectsAligned(a, b, i != r[1].item, it.width, it.@"align", out, gpa);
         for (out.items[first..]) |*rect| {
-            rect.x += it.origin[0];
-            rect.y += it.origin[1];
+            rect.* = it.transform.mapBounds(.{ .x = rect.x + it.origin[0], .y = rect.y + it.origin[1], .w = rect.w, .h = rect.h });
         }
     }
 }
