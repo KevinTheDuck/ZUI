@@ -116,6 +116,9 @@ animation_delay: ?Animation.Delay = null,
 media: []const Media = &.{},
 
 hover: ?*const Style = null,
+/// While the nearest box around it marked `group` is hovered, as Tailwind's `group-hover`
+/// (`.row:hover .check` in CSS): a tab's close button showing as the pointer is on the tab.
+group_hover: ?*const Style = null,
 /// `:focus-within`: focus is on the box or inside it, however it came there.
 focus_within: ?*const Style = null,
 focus_visible: ?*const Style = null,
@@ -160,15 +163,16 @@ pub const Animation = struct {
 /// The states an element can be in; variants apply in this order, so `disabled` wins.
 pub const States = packed struct(u8) {
     hover: bool = false,
+    group_hover: bool = false,
     focus_within: bool = false,
     focus_visible: bool = false,
     selected: bool = false,
     active: bool = false,
     disabled: bool = false,
-    _: u2 = 0,
+    _: u1 = 0,
 };
 
-const variants = [_][]const u8{ "hover", "focus_within", "focus_visible", "selected", "active", "disabled" };
+const variants = [_][]const u8{ "hover", "group_hover", "focus_within", "focus_visible", "selected", "active", "disabled" };
 
 /// A viewport condition, as `@media (max-width: 1280px) and (min-width: 900px)` gives it.
 pub const Media = struct {

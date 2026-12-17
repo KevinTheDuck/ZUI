@@ -73,6 +73,8 @@ class: []const *const style_mod.Style = &.{},
 style: ?*const style_mod.Style = null,
 selected: bool = false,
 disabled: bool = false,
+/// While it is hovered, the `group_hover` styles of the boxes in it apply.
+group: bool = false,
 /// Set once `Frame` assigns `computed`, so reused view arenas detect stale pointers.
 styled: bool = false,
 /// True while the element is styled inside a leaving subtree (inert to pointer and focus).

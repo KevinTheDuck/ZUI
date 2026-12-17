@@ -43,7 +43,7 @@ pub const CachedStyle = struct {
 /// `replaced`: the box was styled again from scratch, so its parent links its new node.
 pub const SyncResult = enum { ok, replaced, rebuild };
 
-pub fn statesOf(el: *const Element, env: *const Env) style.Style.States {
+pub fn statesOf(self: *const Frame, el: *const Element, env: *const Env) style.Style.States {
     var s: style.Style.States = .{ .selected = el.selected, .disabled = el.disabled };
     if (el.leaving) return s;
     if (env.states) |st| {
@@ -52,6 +52,7 @@ pub fn statesOf(el: *const Element, env: *const Env) style.Style.States {
         s.active = got.active;
         s.focus_visible = got.focus_visible;
         s.focus_within = got.focus_within;
+        s.group_hover = self.in_group;
     }
     return s;
 }
@@ -82,7 +83,7 @@ pub fn syncRetained(
     el.gid = gid;
     el.order = self.next_order;
     self.next_order += 1;
-    const states = statesOf(el, env);
+    const states = statesOf(self, el, env);
     var child_inh_hash = slot.own_inh_hash;
     if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
         const rfs: f32 = if (parent == null) 16 else self.root_font_size;
@@ -146,6 +147,9 @@ pub fn syncRetained(
 /// Syncs `el`'s children in place against `inh_hash`, its inherited values. `.replaced` when
 /// some were styled afresh, whose new nodes it has linked.
 pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash: u64, layout_dirty: *bool) Error!SyncResult {
+    const group_was = self.in_group;
+    defer self.in_group = group_was;
+    if (el.group and statesOf(self, el, env).hover) self.in_group = true;
     var raw = el.first;
     var i: u32 = 0;
     var replaced = false;
@@ -293,7 +297,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     self.next_order += 1;
     el.leaving = self.in_leaver;
     const leaving_mode: u2 = if (!self.in_leaver) 0 else if (leaving_root) 2 else 1;
-    const states = statesOf(el, env);
+    const states = statesOf(self, el, env);
 
     const rfs: f32 = if (parent == null) 16 else self.root_font_size;
     var comp: *style.Computed = undefined;
@@ -393,6 +397,9 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         self.style_allocs += 1;
     }
     const ids = try env.arena.alloc(layout.NodeId, kids.len);
+    const group_was = self.in_group;
+    defer self.in_group = group_was;
+    if (el.group and states.hover) self.in_group = true;
     for (kids, ids) |k, *id| {
         const view_was = self.view_now;
         const leaver_was = self.in_leaver;

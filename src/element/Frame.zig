@@ -139,6 +139,8 @@ presence: Presence = .{},
 /// The view whose memory the boxes being styled live in, and whether they are leaving.
 view_now: u64 = 0,
 in_leaver: bool = false,
+/// While styling inside a hovered `group` box: what `group_hover` matches.
+in_group: bool = false,
 style_allocs: usize = 0,
 /// Layout nodes after the last full styling pass: views styled again since leave their old
 /// nodes behind, and past twice this many the next pass starts over.
@@ -306,6 +308,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         var layout_dirty = false;
         self.beginMotion();
         self.view_now = env.root_view;
+        self.in_group = false;
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
             self.pruneMotion();
             self.dropUnseenScrollers();
@@ -333,6 +336,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.presence.begin();
         self.view_now = env.root_view;
         self.in_leaver = false;
+        self.in_group = false;
         _ = try self.styleTree(root, null, 0, env, .none, 0, false);
         self.dropUnseenStyles();
         self.pruneMotion();

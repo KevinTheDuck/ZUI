@@ -25,6 +25,8 @@ const toast_mod = @import("toast.zig");
 const palette_mod = @import("palette.zig");
 const field_mod = @import("field.zig");
 const slider_mod = @import("slider.zig");
+const tabs_mod = @import("tabs.zig");
+const split_mod = @import("split.zig");
 pub const fuzzy = @import("fuzzy.zig");
 
 pub const ButtonOptions = button_mod.Options;
@@ -60,6 +62,12 @@ pub const TextFieldOptions = field_mod.Options;
 pub const textField = field_mod.textField;
 pub const SliderOptions = slider_mod.Options;
 pub const slider = slider_mod.slider;
+pub const Tab = tabs_mod.Tab;
+pub const TabsOptions = tabs_mod.Options;
+pub const tabs = tabs_mod.tabs;
+pub const tabList = tabs_mod.tabList;
+pub const SplitOptions = split_mod.Options;
+pub const splitPane = split_mod.splitPane;
 
 const Installed = struct { look: Signal(*const Look) = .init(&Look.dark) };
 
@@ -89,6 +97,8 @@ test {
     _ = palette_mod;
     _ = field_mod;
     _ = slider_mod;
+    _ = tabs_mod;
+    _ = split_mod;
     _ = fuzzy;
     _ = @import("popup.zig");
 }
@@ -624,4 +634,137 @@ test "text fields and sliders: label focus, clear, error, focus within; press, d
     try h.press("end left left");
     try testing.expectEqual(@as(f32, 150), form.zoom.peek());
     try testing.expect(try has(&h, "[slider \"Zoom\""));
+}
+
+test "tabs and split panes: pick, arrows, close, panel; drag, keys, limits, group hover" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Section = enum { general, advanced, about };
+    const Page = struct {
+        section: Section = .general,
+        open: [3]bool = .{ true, true, true },
+        closed: ?Section = null,
+        sidebar: f32 = 200,
+
+        fn close(self: *@This(), cx: *App.EventCx, e: *Change(Section)) void {
+            self.open[@backingInt(e.value)] = false;
+            self.closed = e.value;
+            if (self.section == e.value) for (std.enums.values(Section)) |s| if (self.open[@backingInt(s)]) {
+                self.section = s;
+                break;
+            };
+            cx.notify();
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            var list: [3]Tab(Section) = undefined;
+            var n: usize = 0;
+            for (std.enums.values(Section)) |s| if (self.open[@backingInt(s)]) {
+                list[n] = .{ .value = s, .text = @tagName(s) };
+                n += 1;
+            };
+            return splitPane(cx, .{ .bind = &self.sidebar, .min = 100, .max = 300, .min_end = 200, .label = "Sidebar", .style = .{ .height = .pct(100) } }, ui.text(cx, .{}, "side"), tabs(cx, Section, .{
+                .bind = &self.section,
+                .label = "Settings",
+                .tabs = list[0..n],
+                .on_close = .on(cx, self, close, .{}),
+            }, switch (self.section) {
+                .general => ui.text(cx, .{}, "General panel"),
+                .advanced => ui.text(cx, .{}, "Advanced panel"),
+                .about => ui.text(cx, .{}, "About panel"),
+            }));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 800, 400 });
+    defer h.deinit();
+    try h.settle();
+
+    const has = struct {
+        fn f(hh: *app_mod.Headless, what: []const u8) !bool {
+            const d = try hh.dumpAlloc(testing.allocator);
+            defer testing.allocator.free(d);
+            return std.mem.indexOf(u8, d, what) != null;
+        }
+    }.f;
+    const find = struct {
+        fn f(hh: *app_mod.Headless, role: element.A11y.Role, label: []const u8) @import("scene").Bounds {
+            for (hh.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.role == role) if (a.label) |lab| if (std.mem.eql(u8, lab, label)) return x.bounds;
+            unreachable;
+        }
+    }.f;
+
+    // A click picks a tab and shows its panel; arrows pick on along the row, wrapping.
+    try testing.expect(try has(&h, "General panel"));
+    try testing.expect(try has(&h, "[tab_panel \"general\"]"));
+    const adv = find(&h, .tab, "advanced");
+    try h.click(adv.x + 10, adv.y + adv.h / 2);
+    try testing.expectEqual(Section.advanced, p.section);
+    try testing.expect(try has(&h, "Advanced panel"));
+    try h.press("right");
+    try testing.expectEqual(Section.about, p.section);
+    try h.press("right");
+    try testing.expectEqual(Section.general, p.section);
+
+    // The close button is hidden until the pointer is on its tab, as group hover has it.
+    const closeOf = struct {
+        fn f(hh: *app_mod.Headless, tab: @import("scene").Bounds) *const element.Element {
+            for (hh.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.role == .button and x.bounds.x > tab.x and x.bounds.x < tab.x + tab.w) return x.el;
+            unreachable;
+        }
+    }.f;
+    const about = find(&h, .tab, "about");
+    try testing.expectEqual(@as(f32, 0), closeOf(&h, about).computed.opacity);
+    try h.move(about.x + 10, about.y + about.h / 2);
+    try testing.expectEqual(@as(f32, 1), closeOf(&h, about).computed.opacity);
+    // Its button closes it without picking it; Delete closes the focused one; so does a
+    // middle click.
+    for (h.window.frame.hits.items) |hit| if (hit.el.a11y) |a| if (a.role == .button and hit.bounds.x > about.x and hit.bounds.x < about.x + about.w) {
+        try h.click(hit.bounds.x + hit.bounds.w / 2, hit.bounds.y + hit.bounds.h / 2);
+        break;
+    };
+    try testing.expectEqual(Section.about, p.closed.?);
+    try testing.expectEqual(Section.general, p.section);
+    try testing.expect(!try has(&h, "\"about\""));
+    // A middle click closes a tab, leaving focus on the picked one.
+    p.open[2] = true;
+    v.notify(app);
+    try h.settle();
+    const ab = find(&h, .tab, "about");
+    const mid: @import("core").event.Button = .{ .window = 0, .x = ab.x + 10, .y = ab.y + 5, .button = .middle, .clicks = 1, .mods = .{} };
+    _ = try h.window.handle(.{ .mouse_down = mid }, 0);
+    _ = try h.window.handle(.{ .mouse_up = mid }, 0);
+    try h.settle();
+    try testing.expectEqual(Section.about, p.closed.?);
+    // Delete closes the focused tab; the app picks another and focus goes to it, so Delete
+    // goes on closing.
+    try h.press("delete");
+    try testing.expectEqual(Section.general, p.closed.?);
+    try testing.expectEqual(Section.advanced, p.section);
+    try h.press("delete");
+    try testing.expectEqual(Section.advanced, p.closed.?);
+    try testing.expect(!try has(&h, "[tab "));
+
+    // Dragging the divider resizes the first pane, within its limits and the second's least.
+    const div = find(&h, .separator, "Sidebar");
+    try testing.expectEqual(@as(f32, 200), div.x);
+    try h.pointer(div.x + 2, 50, 1, .{}, .{ 260, 50 });
+    try testing.expectApproxEqAbs(@as(f32, 258), p.sidebar, 1);
+    try h.pointer(258 + 1, 50, 1, .{}, .{ 20, 50 });
+    try testing.expectEqual(@as(f32, 100), p.sidebar);
+    try h.pointer(101, 50, 1, .{}, .{ 790, 50 });
+    try testing.expectEqual(@as(f32, 300), p.sidebar);
+    try testing.expectEqual(@as(f32, 300), find(&h, .separator, "Sidebar").x);
+    // Keys move it from where focus is, on the divider.
+    try h.press("left left");
+    try testing.expectEqual(@as(f32, 268), p.sidebar);
+    try h.press("home");
+    try testing.expectEqual(@as(f32, 100), p.sidebar);
+    // A move with no button held does not drag.
+    try h.move(400, 50);
+    try testing.expectEqual(@as(f32, 100), p.sidebar);
 }

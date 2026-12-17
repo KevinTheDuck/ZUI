@@ -45,6 +45,8 @@ pub const Options = struct {
     /// stack. SVG documents it draws are not copied and must outlive the view.
     style: ?style.Style = null,
     selected: bool = false,
+    /// While it is hovered, the `group_hover` styles of the boxes in it apply.
+    group: bool = false,
     /// Disabled elements still hover, but take no focus and run no handlers.
     disabled: bool = false,
     focus: Element.Key = .none,
@@ -206,6 +208,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         .class = class,
         .style = own,
         .selected = opts.selected,
+        .group = opts.group,
         .disabled = opts.disabled,
         .focus = opts.focus,
         .scroll = opts.scroll,
