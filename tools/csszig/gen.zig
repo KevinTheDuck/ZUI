@@ -163,8 +163,8 @@ fn tokenValue(g: *Gen, cx: *Ctx, kind: TokenKind, v: Value) values.Error![]const
             if (v.len != 1 or v[0].len != 1) return cx.fail("length token", .{});
             return values.num(cx, try values.px(cx, v[0][0]));
         },
-        .density => return values.num(cx, try values.plain(cx, v[0][0])),
-        .ease => return values.easing(cx, v[0][0]),
+        .density => return values.num(cx, try values.plain(cx, try one(cx, v))),
+        .ease => return values.easing(cx, try one(cx, v)),
         .font => return values.fontStack(cx, v),
         .shadow => return values.shadows(cx, v),
         .paint => {
@@ -821,6 +821,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         const n = try one(cx, v);
         if (n == .ident and is(n.ident, "none")) return set(cx, out, "backdrop_blur", "0");
         if (n != .func or !is(n.func.name, "blur")) return cx.fail("backdrop filter other than blur()", .{});
+        if (n.func.args.len != 1 or n.func.args[0].len != 1) return cx.fail("blur() takes one length", .{});
         return set(cx, out, "backdrop_blur", try values.num(cx, try values.px(cx, n.func.args[0][0])));
     }
     if (is(name, "stroke-dasharray")) {
@@ -1037,7 +1038,9 @@ fn tracks(cx: *Ctx, v: Value) values.Error![]const u8 {
         if (n == .func and std.mem.eql(u8, n.func.name, "repeat")) {
             const a = n.func.args;
             if (a.len != 2 or a[0].len != 1 or a[0][0] != .num) return cx.fail("repeat() with auto-fill or auto-fit", .{});
-            const times: usize = @intFromFloat(a[0][0].num.v);
+            const count = a[0][0].num.v;
+            if (!(count >= 1 and count <= 1000) or count != @floor(count)) return cx.fail("repeat() count of 1 to 1000", .{});
+            const times: usize = @intFromFloat(count);
             for (0..times) |_| for (a[1]) |t| try out.append(cx.arena, try track(cx, t));
         } else {
             try out.append(cx.arena, try track(cx, n));
@@ -1541,6 +1544,7 @@ fn formula(cx: *Ctx, n: Node) values.Error![]const u8 {
                 return cx.print("c.lengths[@intFromEnum(tok.{s})]", .{t.name});
             }
             if (std.mem.eql(u8, f.name, "calc") or f.name.len == 0) {
+                if (f.args.len == 0) return cx.fail("empty calc()", .{});
                 var out: std.ArrayList(u8) = .empty;
                 try out.append(cx.arena, '(');
                 for (f.args[0]) |x| {

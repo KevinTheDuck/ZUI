@@ -209,20 +209,26 @@ fn compoundMatches(c: Compound, s: *const Subject) bool {
 pub fn matches(sel: Selector, s: *const Subject) bool {
     const n = sel.compounds.len;
     if (!compoundMatches(sel.compounds[n - 1], s)) return false;
-    return matchUp(sel, n - 1, s);
+    // Backtracking over ancestors is bounded: a selector of many descendant parts over a
+    // deep tree would otherwise take exponential time.
+    var budget: u32 = 4096;
+    return matchUp(sel, n - 1, s, &budget);
 }
 
 /// Whether the compounds before `k` match up the ancestors of `s`, which matched `k`.
-fn matchUp(sel: Selector, k: usize, s: *const Subject) bool {
+fn matchUp(sel: Selector, k: usize, s: *const Subject, budget: *u32) bool {
     if (k == 0) return true;
+    if (budget.* == 0) return false;
+    budget.* -= 1;
     const want = sel.compounds[k - 1];
     if (sel.child[k - 1]) {
         const p = s.parent orelse return false;
-        return compoundMatches(want, p) and matchUp(sel, k - 1, p);
+        return compoundMatches(want, p) and matchUp(sel, k - 1, p, budget);
     }
     var p = s.parent;
     while (p) |a| : (p = a.parent) {
-        if (compoundMatches(want, a) and matchUp(sel, k - 1, a)) return true;
+        if (budget.* == 0) return false;
+        if (compoundMatches(want, a) and matchUp(sel, k - 1, a, budget)) return true;
     }
     return false;
 }

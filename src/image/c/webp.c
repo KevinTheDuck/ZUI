@@ -22,6 +22,9 @@ int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** 
       WebPFree(px);
       free(*pixels);
       free(*delays);
+      // The caller frees what these point at: nothing, now.
+      *pixels = NULL;
+      *delays = NULL;
       return 0;
     }
     memcpy(*pixels, px, n);
@@ -41,12 +44,24 @@ int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** 
     WebPAnimDecoderDelete(dec);
     return 0;
   }
+  // Every frame is kept whole: refuse what would not fit in 512 MB, or overflow on the way.
+  const size_t limit = (size_t)512 << 20;
+  if (info.canvas_width > 16384 || info.canvas_height > 16384) {
+    WebPAnimDecoderDelete(dec);
+    return 0;
+  }
   size_t n = (size_t)info.canvas_width * info.canvas_height * 4;
+  if (n == 0 || info.frame_count > limit / n) {
+    WebPAnimDecoderDelete(dec);
+    return 0;
+  }
   *pixels = (uint8_t*)malloc(n * info.frame_count);
   *delays = (int*)malloc(sizeof(int) * info.frame_count);
   if (!*pixels || !*delays) {
     free(*pixels);
     free(*delays);
+    *pixels = NULL;
+    *delays = NULL;
     WebPAnimDecoderDelete(dec);
     return 0;
   }

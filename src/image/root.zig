@@ -256,6 +256,9 @@ pub fn orientation(bytes: []const u8) u8 {
     var i: usize = 2;
     while (i + 4 <= bytes.len) {
         if (bytes[i] != 0xff) return 1;
+        // A marker may follow any number of 0xff fill bytes.
+        while (i + 1 < bytes.len and bytes[i + 1] == 0xff) i += 1;
+        if (i + 4 > bytes.len) return 1;
         const marker = bytes[i + 1];
         // Image data starts: no EXIF came before it.
         if (marker == 0xda or marker == 0xd9) return 1;
@@ -271,12 +274,13 @@ pub fn orientation(bytes: []const u8) u8 {
 fn tiffOrientation(t: []const u8) u8 {
     if (t.len < 8) return 1;
     const endian: std.builtin.Endian = if (std.mem.eql(u8, t[0..2], "II")) .little else if (std.mem.eql(u8, t[0..2], "MM")) .big else return 1;
-    const ifd = std.mem.readInt(u32, t[4..8], endian);
-    if (ifd + 2 > t.len) return 1;
+    // Offsets come from the file: as usize, so a huge one cannot wrap past the checks.
+    const ifd: usize = std.mem.readInt(u32, t[4..8], endian);
+    if (ifd > t.len or t.len - ifd < 2) return 1;
     const count = std.mem.readInt(u16, t[ifd..][0..2], endian);
     for (0..count) |k| {
         const e = ifd + 2 + k * 12;
-        if (e + 12 > t.len) return 1;
+        if (e > t.len or t.len - e < 12) return 1;
         if (std.mem.readInt(u16, t[e..][0..2], endian) != 0x0112) continue;
         const v = std.mem.readInt(u16, t[e + 8 ..][0..2], endian);
         return if (v >= 1 and v <= 8) @intCast(v) else 1;

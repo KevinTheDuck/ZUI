@@ -269,7 +269,13 @@ fn addProbe(self: *Fonts, name: []const u8, p: Probe, index: u32, path: ?[]const
 pub fn setFallbacks(self: *Fonts, fam: FamilyId, list: []const Fallback) Error!void {
     const copy = try self.gpa.alloc(Fallback, list.len);
     var n: usize = 0;
-    errdefer freeFallbacks(self.gpa, copy[0..n]);
+    errdefer {
+        for (copy[0..n]) |fb| switch (fb) {
+            .family => {},
+            .system => |name| self.gpa.free(name),
+        };
+        self.gpa.free(copy);
+    }
     for (list) |fb| {
         copy[n] = switch (fb) {
             .family => fb,
@@ -837,6 +843,8 @@ pub const subpixel_steps = 4;
 /// Outlines get FreeType's light hinting, which only snaps vertically, as fontconfig's
 /// `hintslight` makes Chromium do. Coverage is corrected for text of luminance level `lum`.
 pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, lum: u8) Error!?Atlas.Tile {
+    // Text at no size, as `font-size: 0`, draws nothing.
+    if (!(px > 0) or !std.math.isFinite(px)) return null;
     var h = std.hash.Wyhash.init(0x6c79);
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, lum }));
     const key: Atlas.Key = .{ .kind = .mono, .id = h.final() };
@@ -862,6 +870,7 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
 /// A glyph's coverage blurred by a Gaussian of `sigma` device pixels, for a text shadow: its
 /// bitmap grows by three sigmas on each side. Color glyphs have none.
 pub fn blurredGlyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, sigma: f32) Error!?Atlas.Tile {
+    if (!(px > 0) or !std.math.isFinite(px)) return null;
     var h = std.hash.Wyhash.init(0x626c7572);
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, @bitCast(sigma) }));
     const key: Atlas.Key = .{ .kind = .mono, .id = h.final() };
@@ -1100,7 +1109,10 @@ fn colorBitmap(self: *Fonts, f: *Font, gid: u32, strike: f32, px: f32) Error!?Co
         }
         // HarfBuzz gives the strike's bearings in font units, rounded from whole strike pixels.
         var ext: c.hb_glyph_extents_t = undefined;
-        if (c.hb_font_get_glyph_extents(f.hb, gid, &ext) == 0) return null;
+        if (c.hb_font_get_glyph_extents(f.hb, gid, &ext) == 0) {
+            self.gpa.free(img.pixels);
+            return null;
+        }
         const k = strike / f.upem;
         return .{
             .pixels = img.pixels,

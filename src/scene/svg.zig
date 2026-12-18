@@ -122,11 +122,18 @@ const Scanner = struct {
                 if (dot) break;
                 dot = true;
             } else if (c == 'e' or c == 'E') {
-                sc.i += 1;
-                if (sc.i < sc.s.len and (sc.s[sc.i] == '-' or sc.s[sc.i] == '+')) sc.i += 1;
+                // An exponent only with digits after it: "1e2", "1e-2". It ends the number.
+                var j = sc.i + 1;
+                if (j < sc.s.len and (sc.s[j] == '-' or sc.s[j] == '+')) j += 1;
+                if (j >= sc.s.len or !std.ascii.isDigit(sc.s[j])) break;
+                while (j < sc.s.len and std.ascii.isDigit(sc.s[j])) j += 1;
+                sc.i = j;
+                break;
             } else if (!std.ascii.isDigit(c)) break;
         }
-        return std.fmt.parseFloat(f32, sc.s[start..sc.i]) catch error.InvalidPath;
+        const v = std.fmt.parseFloat(f32, sc.s[start..sc.i]) catch return error.InvalidPath;
+        if (!std.math.isFinite(v)) return error.InvalidPath;
+        return v;
     }
 
     /// Arc flags are one digit and need no separator: "a1 1 0 011 1".
@@ -199,6 +206,16 @@ fn angle(ux: f32, uy: f32, vx: f32, vy: f32) f32 {
 }
 
 const testing = std.testing;
+
+test "numbers with exponents end there, and a lone e is no exponent" {
+    var p: Path = .{};
+    defer p.deinit(testing.allocator);
+    try testing.expectError(error.InvalidPath, parse(testing.allocator, "M1e+", &p));
+    var q: Path = .{};
+    defer q.deinit(testing.allocator);
+    try parse(testing.allocator, "M1e2.5", &q);
+    try testing.expectEqual([2]f32{ 100, 0.5 }, q.points.items[0]);
+}
 
 test "commands, relative forms and number packing" {
     var p: Path = .{};

@@ -56,9 +56,13 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
         // Its parent's entry, which keys, focus and actions go on to (see `pointerParent`).
         if (parent.hit < index and self.hits.items[parent.hit].el == parent) at.parent = parent.hit;
         try paintElement(self, o, env, sc, atlas, at, true);
-        if (self.hits.items.len > index) try self.overlay_hits.append(self.gpa, index);
+        // Only the overlay's own entry: a hidden overlay may still paint visible children.
+        if (self.hits.items.len > index and self.hits.items[index].el == o) try self.overlay_hits.append(self.gpa, index);
     }
-    for (self.adopted.items) |a| self.hits.items[a[0]].parent = a[1].hit;
+    for (self.adopted.items) |a| {
+        const p = a[1].hit;
+        self.hits.items[a[0]].parent = if (p < self.hits.items.len and p != a[0]) p else Frame.no_parent;
+    }
     try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, viewportBounds(self), .{}, env.scale, env.now_ms);
     // Motion out of sight waits: time moves it all the same once it shows again.
     if (!self.animating and motionShows(self, env.viewport, env.now_ms)) self.animating = true;
@@ -332,6 +336,8 @@ pub fn subtreeBounds(el: *const Element, scale: f32) scene.Bounds {
 
 pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas, at: Place, context: bool) Error!void {
     const c = el.computed;
+    // Unpainted until it is: a box skipped keeps no entry of an earlier frame.
+    el.hit = Frame.no_parent;
     if (c.display == .none) return;
     const gpa = env.gpa;
     const transformed = !c.transform.isIdentity();

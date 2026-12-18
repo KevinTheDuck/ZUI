@@ -232,7 +232,14 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
     _ = p.dialog.enter(cx, p.inputKey());
 
     const recent = cx.app.global(Recent) catch return error.OutOfMemory;
+    // With their strings: a command run later must not point at the caller's render stack.
     const commands = try arena.dupe(Command, opts.commands);
+    for (commands) |*c| {
+        c.text = try arena.dupe(u8, c.text);
+        c.group = try arena.dupe(u8, c.group);
+        c.keywords = try arena.dupe(u8, c.keywords);
+        if (c.shortcut) |sc| c.shortcut = try arena.dupe(u8, sc);
+    }
     const query = p.query.text();
     var found: std.ArrayList(Found) = .empty;
     var hay: [fuzzy.max_text]u8 = undefined;
@@ -315,10 +322,20 @@ fn stop(_: *Palette, e: *element.MouseEvent) void {
 
 /// "group: text", or the text alone, in `buf`.
 fn labelOf(c: *const Command, buf: *[fuzzy.max_text]u8) []const u8 {
-    if (c.group.len == 0) return c.text[0..@min(c.text.len, buf.len)];
+    if (c.group.len == 0) return wholeChars(c.text[0..@min(c.text.len, buf.len)]);
     var w: std.Io.Writer = .fixed(buf);
     w.print("{s}" ++ separator ++ "{s}", .{ c.group, c.text }) catch {};
-    return w.buffered();
+    return wholeChars(w.buffered());
+}
+
+/// `s` without a character cut short at its end.
+fn wholeChars(s: []const u8) []const u8 {
+    var i = s.len;
+    // Back over continuation bytes to the last character's start.
+    while (i > 0 and s[i - 1] & 0xc0 == 0x80) i -= 1;
+    if (i == 0) return s[0..0];
+    const want = std.unicode.utf8ByteSequenceLength(s[i - 1]) catch return s[0 .. i - 1];
+    return if (s.len - (i - 1) >= want) s else s[0 .. i - 1];
 }
 
 const label_row: style.Style = .{ .display = .flex, .min_width = .px(0), .overflow_x = .hidden };
@@ -339,7 +356,7 @@ fn highlighted(cx: *RenderCx, l: *const kit.Look, c: *const Command, at: []const
             if (j == text_start and j != i) break;
             const here = next < at.len and at[next] == j;
             if (here != lit) break;
-            j += std.unicode.utf8ByteSequenceLength(label[j]) catch 1;
+            j = @min(label.len, j + (std.unicode.utf8ByteSequenceLength(label[j]) catch 1));
             while (next < at.len and at[next] < j) next += 1;
         }
         const muted = i < text_start;

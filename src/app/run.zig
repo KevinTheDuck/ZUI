@@ -93,10 +93,10 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer device.destroy();
     app.clipboard = platformClipboard(&p);
     defer app.clipboard = null;
-    app.images.wake = wake;
-    defer app.images.wake = null;
-    app.tasks.wake = wake;
-    defer app.tasks.wake = null;
+    app.images.wake.store(wake, .release);
+    defer app.images.wake.store(null, .release);
+    app.tasks.setWake(wake);
+    defer app.tasks.setWake(null);
     var hosts: std.ArrayList(*Host) = .empty;
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
     defer app.dialogs = null;
@@ -119,6 +119,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         }
 
         _ = app.landImages(false);
+        app.advanceClock(p.now());
         _ = app.landTasks(false);
         var deadline = app.nextTimer();
         var pace_ms: ?i32 = null;

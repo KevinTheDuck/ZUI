@@ -164,8 +164,9 @@ const MdParser = extern struct {
 const MdAttribute = extern struct {
     text: ?[*]const u8,
     size: c_uint,
-    substr_types: [*]const c_int,
-    substr_offsets: [*]const c_uint,
+    /// Null for an empty attribute, as a link without a title.
+    substr_types: ?[*]const c_int,
+    substr_offsets: ?[*]const c_uint,
 };
 const UlDetail = extern struct { is_tight: c_int, mark: u8 };
 const OlDetail = extern struct { start: c_uint, is_tight: c_int, mark_delimiter: u8 };
@@ -215,10 +216,11 @@ const Builder = struct {
     stack: std.ArrayList(Open) = .empty,
     links: std.ArrayList(Link) = .empty,
     images: std.ArrayList(Image) = .empty,
-    strong: u8 = 0,
-    em: u8 = 0,
-    code: u8 = 0,
-    strike: u8 = 0,
+    /// How deep in each the text is: any depth, as `**` may nest hundreds deep.
+    strong: u32 = 0,
+    em: u32 = 0,
+    code: u32 = 0,
+    strike: u32 = 0,
     link_stack: std.ArrayList(u32) = .empty,
     /// While inside an image: its index, and its alt text so far.
     image: ?u32 = null,
@@ -392,12 +394,11 @@ const Builder = struct {
     }
 
     fn span(b: *Builder, kind: SpanType, detail: ?*anyopaque, in: bool) Error!void {
-        const step: i16 = if (in) 1 else -1;
         switch (kind) {
-            .strong => b.strong = @intCast(@as(i16, b.strong) + step),
-            .em, .u => b.em = @intCast(@as(i16, b.em) + step),
-            .code => b.code = @intCast(@as(i16, b.code) + step),
-            .del => b.strike = @intCast(@as(i16, b.strike) + step),
+            .strong => b.strong = if (in) b.strong +| 1 else b.strong -| 1,
+            .em, .u => b.em = if (in) b.em +| 1 else b.em -| 1,
+            .code => b.code = if (in) b.code +| 1 else b.code -| 1,
+            .del => b.strike = if (in) b.strike +| 1 else b.strike -| 1,
             .a => if (in) {
                 const d: *const ADetail = @ptrCast(@alignCast(detail.?));
                 try b.links.append(b.arena, .{ .href = try b.attribute(d.href), .title = try b.attribute(d.title) });
@@ -515,12 +516,14 @@ const Builder = struct {
     fn attribute(b: *Builder, a: MdAttribute) Error![]const u8 {
         const t = a.text orelse return "";
         if (a.size == 0) return "";
+        const offsets = a.substr_offsets orelse return t[0..a.size];
+        const types = a.substr_types orelse return t[0..a.size];
         var out: std.ArrayList(u8) = .empty;
         var k: usize = 0;
-        while (a.substr_offsets[k] < a.size) : (k += 1) {
-            const piece = t[a.substr_offsets[k]..a.substr_offsets[k + 1]];
+        while (offsets[k] < a.size) : (k += 1) {
+            const piece = t[offsets[k]..offsets[k + 1]];
             var buf: [8]u8 = undefined;
-            const kind: TextType = @fromBackingInt(@intCast(a.substr_types[k]));
+            const kind: TextType = @fromBackingInt(@intCast(types[k]));
             try out.appendSlice(b.arena, switch (kind) {
                 .entity => decodeEntity(piece, &buf),
                 .nullchar => "\u{FFFD}",

@@ -81,7 +81,9 @@ pub const Keystroke = struct {
         if (k == ' ') return w.writeAll("Space");
         if (k < 0x80) return w.writeByte(std.ascii.toUpper(@intCast(k)));
         var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(@intCast(k), &buf) catch return w.writeAll("?");
+        // Keys past Unicode are the platform's named keys: Insert, F13 and on, the keypad.
+        const cp = std.math.cast(u21, k) orelse return w.writeAll("?");
+        const n = std.unicode.utf8Encode(cp, &buf) catch return w.writeAll("?");
         try w.writeAll(buf[0..n]);
     }
 

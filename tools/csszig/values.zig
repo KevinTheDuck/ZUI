@@ -275,6 +275,7 @@ fn calcProduct(cx: *Ctx, nodes: []const Node, start: usize) Error!struct { value
         const rhs = try lin(cx, nodes[i + 1]);
         v = if (nodes[i].op == '*') try mul(cx, v, rhs) else blk: {
             const k = rhs.number orelse return cx.fail("division by a length", .{});
+            if (k == 0) return cx.fail("division by zero", .{});
             if (rhs.density or rhs.index) return cx.fail("division by a token", .{});
             break :blk try mul(cx, v, .{ .number = 1 / k });
         };
@@ -791,6 +792,8 @@ pub fn transform(cx: *Ctx, nodes: []const Node) Error![]const u8 {
         if (n != .func) return cx.fail("transform", .{});
         const f = n.func;
         const a = f.args;
+        if (a.len == 0 or a[0].len == 0) return cx.fail("{s}() without a value", .{f.name});
+        if (a.len > 1 and a[1].len == 0) return cx.fail("{s}() with an empty value", .{f.name});
         if (eql(f.name, "translate") or eql(f.name, "translateX") or eql(f.name, "translateY") or eql(f.name, "translate3d")) {
             if (order > 0) return cx.fail("translate after scale or rotate", .{});
             if (eql(f.name, "translateY")) {

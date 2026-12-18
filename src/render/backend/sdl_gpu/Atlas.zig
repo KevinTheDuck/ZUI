@@ -164,7 +164,7 @@ fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
     }
     var victim: ?usize = null;
     for (self.pages.items, 0..) |page, j| {
-        if (page.kind != kind or page.solo or page.holds > 0 or page.last_used >= self.frame) continue;
+        if (page.kind != kind or page.solo or page.holds > 0 or page.last_used >= self.frame or self.uploading(j)) continue;
         if (victim == null or page.last_used < self.pages.items[victim.?].last_used) victim = j;
     }
     const v = victim orelse return error.AtlasFull;
@@ -185,16 +185,24 @@ fn placeSolo(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
     for (self.pages.items, 0..) |page, j| {
         if (!page.solo) continue;
         count += 1;
-        if (page.holds > 0 or page.last_used >= self.frame) continue;
+        if (page.holds > 0 or page.last_used >= self.frame or self.uploading(j)) continue;
         if (victim == null or page.last_used < self.pages.items[victim.?].last_used) victim = j;
     }
+    const replace = count >= max_solo;
+    if (replace and victim == null) return error.AtlasFull;
+    if (!replace) try self.pages.ensureUnusedCapacity(self.gpa, 1);
+    // All that can fail before a page takes the texture: it is released once, by whoever has it.
     const tex = try self.createTexture(kind, w, h);
     errdefer c.SDL_ReleaseGPUTexture(self.device, tex);
-    const index = if (count < max_solo) blk: {
-        try self.pages.append(self.gpa, .{ .kind = kind, .texture = tex, .packer = .init(w, h), .last_used = self.frame, .size = .{ w, h }, .solo = true });
+    var packer: ShelfPacker = .init(w, h);
+    errdefer packer.deinit(self.gpa);
+    const xy = try packer.alloc(self.gpa, w, h) orelse return error.AtlasFull;
+    const fresh: Page = .{ .kind = kind, .texture = tex, .packer = packer, .last_used = self.frame, .size = .{ w, h }, .solo = true };
+    const index = if (!replace) blk: {
+        self.pages.appendAssumeCapacity(fresh);
         break :blk self.pages.items.len - 1;
     } else blk: {
-        const v = victim orelse return error.AtlasFull;
+        const v = victim.?;
         var it = self.tiles.iterator();
         while (it.next()) |entry| {
             if (entry.value_ptr.texture == v) self.tiles.removeByPtr(entry.key_ptr);
@@ -203,11 +211,16 @@ fn placeSolo(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
         // Released once the GPU is done with it.
         c.SDL_ReleaseGPUTexture(self.device, page.texture);
         page.packer.deinit(self.gpa);
-        page.* = .{ .kind = kind, .texture = tex, .packer = .init(w, h), .last_used = self.frame, .size = .{ w, h }, .solo = true };
+        page.* = fresh;
         break :blk v;
     };
-    const xy = try self.pages.items[index].packer.alloc(self.gpa, w, h) orelse return error.AtlasFull;
     return self.use(index, xy);
+}
+
+/// Whether bitmaps wait to be copied to page `j`: it is not to be given up before.
+fn uploading(self: *const Atlas, j: usize) bool {
+    for (self.uploads.items) |u| if (u.page == j) return true;
+    return false;
 }
 
 fn use(self: *Atlas, page: usize, xy: [2]u32) Spot {

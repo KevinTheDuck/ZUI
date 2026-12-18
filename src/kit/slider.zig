@@ -89,8 +89,10 @@ const Slider = struct {
     fn keys(self: *Slider, cx: *EventCx, e: *element.KeyEvent) void {
         if (@as(u8, @bitCast(e.mods)) != 0) return;
         const range = self.max - self.min;
-        const step = self.step orelse range / 100;
-        const big = @max(step, if (self.step) |s| @round(range / 10 / s) * s else range / 10);
+        // A step of nothing, or less, is no step: as `fit` takes it.
+        const given: ?f32 = if (self.step) |s| (if (s > 0) s else null) else null;
+        const step = given orelse range / 100;
+        const big = @max(step, if (given) |s| @round(range / 10 / s) * s else range / 10);
         switch (e.code) {
             .right, .up => self.set(cx, self.now + step),
             .left, .down => self.set(cx, self.now - step),

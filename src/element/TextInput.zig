@@ -256,7 +256,11 @@ pub fn pageRows(el: *const Element) i32 {
     const f = el.data.input.field;
     const lines = el.lines orelse return 1;
     const h = if (lines.lines.items.len > 0) lines.lines.items[0].height else return 1;
-    return @max(1, @as(i32, @intFromFloat(@floor(f.view.size[1] / h))));
+    // Lines of no height, as `line-height: 0`, page by one.
+    if (!(h > 0)) return 1;
+    const rows = @floor(f.view.size[1] / h);
+    if (!(rows >= 1)) return 1;
+    return @intFromFloat(@min(rows, 1 << 20));
 }
 
 /// Scrolls a text area by `dy`; whether it moved.

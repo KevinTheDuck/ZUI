@@ -111,6 +111,8 @@ fn revealClip(self: *Window) ?scene_mod.Bounds {
 
 pub fn deinit(self: *Window) void {
     if (self.app.active_window == self) self.app.active_window = null;
+    self.app.tasks.forgetWindow(self);
+    self.app.texts.forget(self.id);
     if (self.pending.title) |t| self.app.gpa.free(t);
     self.app.releaseWindowViews(self.id);
     self.size_signal.deinit(&self.app.graph);
@@ -172,6 +174,8 @@ pub fn setMaximized(self: *Window, maximized: bool) void {
 
 /// Handles one event; the result's cursor is for the platform to show.
 pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.Input.Effects {
+    self.app.busy += 1;
+    defer self.app.busy -= 1;
     const prev_window = self.app.active_window;
     self.app.active_window = self;
     defer self.app.active_window = prev_window;
@@ -242,6 +246,17 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     self.app.active_window = self;
     defer self.app.active_window = prev_window;
     const app = self.app;
+    app.busy += 1;
+    defer app.busy -= 1;
+    app.texts.beginWindow(self.id);
+    // A draw that fails partway leaves nothing pointing into trees it was replacing.
+    errdefer {
+        self.frame.hits.clearRetainingCapacity();
+        self.frame.overlay_hits.clearRetainingCapacity();
+        self.frame.observed.clearRetainingCapacity();
+        self.frame.scrollers.clearRetainingCapacity();
+        self.frame.tree_valid = false;
+    }
     const t0 = self.ticks();
     try app.graph.flush();
     self.frames = app.frames;
@@ -263,6 +278,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     _ = self.arena.reset(.retain_capacity);
     self.scene.clear();
     self.scene.scale = self.scale;
+    self.scene.view = .{ .x = 0, .y = 0, .w = self.size[0], .h = self.size[1] };
     const layouts = self.frame.layouts;
     var root: *element.Element = undefined;
     var env: Frame.Env = undefined;
@@ -308,10 +324,11 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             .root_view = @backingInt(root_view),
             .caret = self.input.caretAt(self.now_ms),
         };
-        env.selection = try element.selecting.highlight(&self.input.text_selection, env.arena, root);
         const zl = trace.zone(@src(), "layout");
         defer zl.end();
         try self.frame.layoutTree(root, &env);
+        // After layout: boxes rendered again get their ids there.
+        env.selection = try element.selecting.highlight(&self.input.text_selection, env.arena, root);
         if (!self.frame.again or tries == 2) break;
     }
     const t2 = self.ticks();
@@ -351,6 +368,8 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     const fx = try self.input.afterPaint(&self.frame);
     if (fx.redraw) self.dirty = true;
     self.syncIme();
+    // The frame just drawn no longer shows views released before it.
+    app.freeReleased();
     return fx;
 }
 

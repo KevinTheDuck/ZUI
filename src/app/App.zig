@@ -54,6 +54,12 @@ last_reveal: Reveal = .{},
 reveals: u64 = 0,
 /// Callbacks waiting for their time, from `after`; `now_ms` is the latest time a window ticked.
 timers: std.ArrayList(Timer) = .empty,
+/// Views released since the last draw, freed after the next: the frame drawn before still
+/// points into their trees, state and handlers while events of this batch go on.
+released: std.ArrayList(Released) = .empty,
+/// Above zero while a window handles an event or draws: views released then wait for the
+/// next draw.
+busy: u32 = 0,
 next_timer: u64 = 1,
 now_ms: i64 = 0,
 /// The window currently running handlers, ticks, or rendering.
@@ -115,6 +121,10 @@ pub const DefaultFont = union(enum) {
 
 pub const Options = struct {
     theme: *const style.Theme = &empty_theme,
+    /// The process's `Io` (`init.io` in `main`): background jobs run with it, and with its
+    /// environment for the processes they start. Without it they get an `Io` of the app's,
+    /// with no environment.
+    io: ?std.Io = null,
     default_font: DefaultFont = .system,
     text_cache: TextCache = .{},
 };
@@ -138,6 +148,8 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .system => try fonts.addSystemDefault() orelse return error.FontLoad,
         .bytes => |b| try fonts.addFamily(b.name, b.data),
     };
+    var tasks: Tasks = try .init(gpa, opts.io);
+    errdefer tasks.deinit();
     app.* = .{
         .gpa = gpa,
         .graph = .init(gpa),
@@ -145,7 +157,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .default_family = default_family,
         .keymap = .init(gpa),
         .images = .init(gpa),
-        .tasks = .init(gpa),
+        .tasks = tasks,
         .theme = opts.theme,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
@@ -156,10 +168,14 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
 }
 
 pub fn destroy(app: *App) void {
-    app.tasks.deinit();
+    // Jobs still running end first, then the views, which cancel what is left of theirs.
+    app.tasks.finish();
     var it = app.views.iterator();
     while (it.next()) |id| app.releaseId(id);
     app.views.deinit(app.gpa);
+    app.freeReleased();
+    app.released.deinit(app.gpa);
+    app.tasks.deinit();
     var ws = app.watchers.iterator();
     while (ws.next()) |id| app.unwatch(.{ .id = id });
     app.watchers.deinit(app.gpa);
@@ -222,10 +238,11 @@ pub fn cancel(app: *App, id: TimerId) void {
     };
 }
 
-/// Drops the callbacks whose context lies in `[start, start + len)`: a view's state, when the
-/// view is released, so none runs on freed memory.
+/// Drops the callbacks and background jobs whose context lies in `[start, start + len)`: a
+/// view's state, when the view is released, so none runs on freed memory.
 fn cancelWithin(app: *App, start: usize, len: usize) void {
     if (len == 0) return;
+    app.tasks.cancelWithin(start, len);
     var i: usize = 0;
     while (i < app.timers.items.len) {
         const at = @intFromPtr(app.timers.items[i].ctx);
@@ -247,7 +264,7 @@ pub fn nextTimer(app: *const App) ?i64 {
 
 /// Starts `job` on a thread of its own, then, back on the UI thread, calls `land` with
 /// `owner`, the view with id `view`, and the job with its result. See `Tasks`.
-pub fn spawn(app: *App, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
+pub fn spawn(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
     const J = @TypeOf(job);
     const O = @TypeOf(owner);
     const S = struct {
@@ -264,11 +281,12 @@ pub fn spawn(app: *App, view_id: core.Id, owner: anytype, job: anytype, comptime
         }
     };
     const j = try app.gpa.create(J);
-    errdefer app.gpa.destroy(j);
     j.* = job;
+    // The job is the task's from here, even if it never starts: its `deinit` runs.
+    errdefer S.destroy(app.gpa, j);
     const t = try app.gpa.create(Tasks.Task);
     errdefer app.gpa.destroy(t);
-    t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = j, .run = S.run, .land = S.landed, .destroy = S.destroy };
+    t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = j, .window = window orelse app.active_window, .run = S.run, .land = S.landed, .destroy = S.destroy };
     try app.tasks.start(t);
 }
 
@@ -279,7 +297,9 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
     const dialogs = app.dialogs orelse return error.Unsupported;
     const O = @TypeOf(owner);
     const Chosen = struct {
-        app: *App,
+        gpa: std.mem.Allocator,
+        /// What the answer goes through: it outlives the app while the dialog is open.
+        hub: *Tasks.Hub,
         task: *Tasks.Task,
         /// The dialog's strings, zero-terminated, which must last until it answers.
         strings: std.ArrayList([:0]u8) = .empty,
@@ -289,22 +309,23 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
         const Self = @This();
 
         fn z(self: *Self, v: []const u8) error{OutOfMemory}![*:0]const u8 {
-            const copy = try self.app.gpa.dupeSentinel(u8, v, 0);
-            errdefer self.app.gpa.free(copy);
-            try self.strings.append(self.app.gpa, copy);
+            const copy = try self.gpa.dupeSentinel(u8, v, 0);
+            errdefer self.gpa.free(copy);
+            try self.strings.append(self.gpa, copy);
             return copy.ptr;
         }
 
         fn answered(ctx: *anyopaque, paths: ?[]const [*:0]const u8) void {
             const self: *Self = @ptrCast(@alignCast(ctx));
+            // From any thread, and maybe after the app is gone: only the hub is touched.
             if (paths) |ps| for (ps) |p| {
-                const copy = self.app.gpa.dupe(u8, std.mem.span(p)) catch break;
-                self.paths.append(self.app.gpa, copy) catch {
-                    self.app.gpa.free(copy);
+                const copy = self.gpa.dupe(u8, std.mem.span(p)) catch break;
+                self.paths.append(self.gpa, copy) catch {
+                    self.gpa.free(copy);
                     break;
                 };
             };
-            self.app.tasks.post(self.task);
+            Tasks.answer(self.hub, self.task);
         }
 
         fn run(_: *anyopaque, _: std.Io) void {}
@@ -327,13 +348,17 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
     const t = try app.gpa.create(Tasks.Task);
     errdefer app.gpa.destroy(t);
     const chosen = try app.gpa.create(Chosen);
-    chosen.* = .{ .app = app, .task = t };
-    t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = chosen, .run = Chosen.run, .land = Chosen.landed, .destroy = Chosen.destroy };
+    chosen.* = .{ .gpa = app.gpa, .hub = app.tasks.hub, .task = t };
+    t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = chosen, .window = window orelse app.active_window, .run = Chosen.run, .land = Chosen.landed, .destroy = Chosen.destroy };
     errdefer Chosen.destroy(app.gpa, chosen);
     chosen.filters = try app.gpa.alloc(platform.Platform.FileDialog.Filter, opts.filters.len);
     for (opts.filters, chosen.filters) |f, *o| o.* = .{ .name = try chosen.z(f.name), .pattern = try chosen.z(f.extensions) };
     const default = if (opts.default) |d| try chosen.z(d) else null;
-    try dialogs.show(dialogs.ctx, window, .{ .kind = opts.kind, .filters = chosen.filters, .default = default, .many = opts.many }, Chosen.answered, chosen);
+    app.tasks.begin(t);
+    dialogs.show(dialogs.ctx, window, .{ .kind = opts.kind, .filters = chosen.filters, .default = default, .many = opts.many }, Chosen.answered, chosen) catch |err| {
+        app.tasks.abandon(t);
+        return err;
+    };
 }
 
 /// Opens `url` with the system: a web page in the browser. Whether it did.
@@ -348,25 +373,28 @@ pub fn openUrl(app: *App, url: []const u8) bool {
 /// whether any landed.
 pub fn landTasks(app: *App, wait: bool) bool {
     if (wait) app.tasks.finish();
-    var done: std.ArrayList(*Tasks.Task) = .empty;
-    defer done.deinit(app.gpa);
-    app.tasks.collect(&done) catch return false;
-    for (done.items) |t| {
-        if (app.views.get(t.view) != null) {
-            var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = app.active_window, .view = t.view };
+    var it = app.tasks.collect();
+    const any = it != null;
+    while (it) |t| {
+        it = t.done_next;
+        // Its owner may be state that went away with its view, or before it.
+        if (!t.cancelled and app.views.get(t.view) != null) {
+            const w: ?*Window = if (t.window) |p| @ptrCast(@alignCast(p)) else app.active_window;
+            var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = w, .view = t.view };
             t.land(t.owner, &cx, t.job);
             app.wantFrame();
         }
         app.tasks.drop(t);
     }
-    return done.items.len > 0;
+    return any;
 }
 
 /// Runs the callbacks due at `now_ms`, in the order they fall due, after landing the jobs
 /// that are done.
 pub fn runTimers(app: *App, now_ms: i64) void {
-    _ = app.landTasks(false);
+    // The clock first: what a job schedules as it lands counts from now.
     app.advanceClock(now_ms);
+    _ = app.landTasks(false);
     while (true) {
         var due: ?usize = null;
         for (app.timers.items, 0..) |t, i| if (t.at_ms <= app.now_ms and (due == null or t.at_ms < app.timers.items[due.?].at_ms)) {
@@ -535,14 +563,19 @@ fn GlobalError(comptime T: type) type {
 pub fn global(app: *App, comptime T: type) GlobalError(T)!*T {
     const key = typeId(T);
     if (app.globals.get(key)) |g| return @ptrCast(@alignCast(g.ptr));
-    try app.globals.ensureUnusedCapacity(app.gpa, 1);
     const ptr = try app.gpa.create(T);
-    errdefer app.gpa.destroy(ptr);
     ptr.* = if (@hasDecl(T, "init")) switch (@typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?)) {
-        .error_union => try T.init(app),
+        .error_union => T.init(app) catch |err| {
+            app.gpa.destroy(ptr);
+            return err;
+        },
         else => T.init(app),
     } else .{};
-    app.globals.putAssumeCapacity(key, .{ .ptr = ptr, .destroy = destroyer(T) });
+    // Room is made after `init`, which may itself make other globals.
+    app.globals.put(app.gpa, key, .{ .ptr = ptr, .destroy = destroyer(T) }) catch |err| {
+        destroyer(T)(app, ptr);
+        return err;
+    };
     return ptr;
 }
 
@@ -766,7 +799,7 @@ pub const EventCx = struct {
     /// Runs `job` off the UI thread, then calls `land` with `owner`, this handler's view,
     /// once it is done: `cx.spawn(self, Clone{ .url = url }, Library.cloned)`. See `Tasks`.
     pub fn spawn(self: *const EventCx, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
-        return self.app.spawn(self.view, owner, job, land);
+        return self.app.spawn(self.window, self.view, owner, job, land);
     }
 
     pub fn createView(self: *const EventCx, comptime T: type, value: T) error{OutOfMemory}!View(T) {
@@ -946,8 +979,11 @@ pub const RenderCx = struct {
                 const child_node = child_ptr.*;
                 if (@hasField(T, "props")) {
                     const v: *T = @ptrCast(@alignCast(child_node.ptr));
-                    if (!reactive.same(@FieldType(T, "props"), v.props, value.props)) {
-                        v.props = value.props;
+                    const changed = !reactive.same(@FieldType(T, "props"), v.props, value.props);
+                    // Taken even when alike: props may point into this render's memory, and
+                    // the last render's goes with it.
+                    v.props = value.props;
+                    if (changed) {
                         child_node.dirty = true;
                         cx.app.views_version +%= 1;
                     }
@@ -1035,6 +1071,8 @@ fn stateDestroyer(comptime T: type) *const fn (*App, *anyopaque) void {
             const t: *T = @ptrCast(@alignCast(p));
             if (@hasDecl(T, "deinit")) t.deinit(a);
             a.cancelWithin(@intFromPtr(t), @sizeOf(T));
+            a.unwatchWithin(@intFromPtr(t), @sizeOf(T));
+            reactive.release(&a.graph, t);
             a.gpa.destroy(t);
         }
     }.f;
@@ -1047,6 +1085,9 @@ const Memory = struct {
     arena: std.heap.ArenaAllocator,
     holds: u32 = 0,
     retired: bool = false,
+    /// State the tree in it used and the view dropped while leaving boxes still showed it,
+    /// freed with it: a scroll view's `Scroll` as the view fades out.
+    deferred: std.ArrayList(StateEntry) = .empty,
 
     fn create(gpa: std.mem.Allocator) error{OutOfMemory}!*Memory {
         const m = try gpa.create(Memory);
@@ -1054,14 +1095,16 @@ const Memory = struct {
         return m;
     }
 
-    /// Frees it now, or once nothing holds it.
-    fn retire(m: *Memory, gpa: std.mem.Allocator) void {
+    /// Frees it now, or once nothing holds it, with the state it kept.
+    fn retire(m: *Memory, app: *App) void {
         if (m.holds > 0) {
             m.retired = true;
             return;
         }
+        for (m.deferred.items) |e| e.destroy(app, e.ptr);
+        m.deferred.deinit(app.gpa);
         m.arena.deinit();
-        gpa.destroy(m);
+        app.gpa.destroy(m);
     }
 };
 
@@ -1105,7 +1148,7 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     const node = try gpa.create(ViewNode);
     errdefer gpa.destroy(node);
     const memory = try Memory.create(gpa);
-    errdefer memory.retire(gpa);
+    errdefer memory.retire(app);
     node.* = .{
         .app = app,
         .ptr = ptr,
@@ -1147,16 +1190,36 @@ pub fn releaseId(app: *App, id: core.Id) void {
     var mit = mounted.valueIterator();
     while (mit.next()) |e| app.releaseId(e.id);
     mounted.deinit(app.gpa);
-    var sit = node.states.valueIterator();
-    while (sit.next()) |e| e.destroy(app, e.ptr);
-    node.states.deinit(app.gpa);
     app.graph.remove(node.node);
     app.cancelWithin(@intFromPtr(node.ptr), node.size);
     app.unwatchWithin(@intFromPtr(node.ptr), node.size);
-    node.destroy(app, node.ptr);
-    node.memory.retire(app.gpa);
+    const r: Released = .{ .memory = node.memory, .states = node.states, .ptr = node.ptr, .destroy = node.destroy };
     app.gpa.destroy(node);
     app.views_version +%= 1;
+    if (app.busy == 0) return r.free(app);
+    app.released.append(app.gpa, r) catch r.free(app);
+}
+
+/// A view gone from the app whose memory waits for the frame that showed it to go.
+const Released = struct {
+    memory: *Memory,
+    states: std.AutoHashMapUnmanaged(MountedKey, StateEntry),
+    ptr: *anyopaque,
+    destroy: *const fn (app: *App, ptr: *anyopaque) void,
+
+    fn free(r: Released, app: *App) void {
+        var states = r.states;
+        var sit = states.valueIterator();
+        while (sit.next()) |e| e.destroy(app, e.ptr);
+        states.deinit(app.gpa);
+        r.destroy(app, r.ptr);
+        r.memory.retire(app);
+    }
+};
+
+/// Frees the views released before the frame just drawn, which no longer shows them.
+pub fn freeReleased(app: *App) void {
+    while (app.released.pop()) |r| r.free(app);
 }
 
 /// The frame's hook for view elements.
@@ -1182,7 +1245,7 @@ fn drop(ctx: *anyopaque, ptr: *anyopaque) void {
     const app: *App = @ptrCast(@alignCast(ctx));
     const m: *Memory = @ptrCast(@alignCast(ptr));
     m.holds -= 1;
-    if (m.holds == 0 and m.retired) m.retire(app.gpa);
+    if (m.holds == 0 and m.retired) m.retire(app);
 }
 
 fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
@@ -1195,11 +1258,15 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
     if (app.active_window) |w| app.claimView(id, w.id);
     if (node.dirty or node.root == null or app.graph.stale(node.node)) {
-        if (node.memory.holds > 0) {
+        // Leaving boxes of the last tree still show: it stays, with the state it points at.
+        const leaving: ?*Memory = if (node.memory.holds > 0) node.memory else null;
+        if (leaving) |old| {
             const fresh = try Memory.create(app.gpa);
-            node.memory.retire(app.gpa);
+            old.retire(app);
             node.memory = fresh;
         } else _ = node.memory.arena.reset(.retain_capacity);
+        // The last tree is gone with its memory, until this render makes the next.
+        node.root = null;
         node.mount_gen +%= 1;
         node.state_calls = 0;
         var b: ui.Build = .{ .arena = node.memory.arena.allocator(), .stack_top = if (builtin.mode == .debug) @frameAddress() else 0 };
@@ -1224,7 +1291,9 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
             if (kv.value_ptr.gen != node.mount_gen) {
                 const e = kv.value_ptr.*;
                 node.states.removeByPtr(kv.key_ptr);
-                e.destroy(app, e.ptr);
+                if (leaving) |old| {
+                    old.deferred.append(app.gpa, e) catch e.destroy(app, e.ptr);
+                } else e.destroy(app, e.ptr);
             }
         }
         node.root = root;

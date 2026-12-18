@@ -104,10 +104,12 @@ pub const List = struct {
     /// shows them: rows in view stay where they are, as a chat's do when older messages load
     /// above them. Rows added or taken at the end need no call.
     pub fn splice(self: *List, at: usize, removed: usize, added: usize) error{OutOfMemory}!void {
-        if (self.active) |a| {
-            if (a >= at + removed) self.active = a - removed + added else if (a >= at) self.active = null;
-        }
+        // Before its first render it holds no rows yet: there is nothing to keep in place.
+        if (at > self.count or removed > self.count - at) return;
         if (self.rows) |*v| try v.splice(@intCast(at), @intCast(removed), @intCast(added));
+        if (self.active) |a| {
+            if (a >= at and a - at >= removed) self.active = a - removed + added else if (a >= at) self.active = null;
+        }
         self.count = self.count - removed + added;
     }
 };
@@ -144,6 +146,13 @@ pub fn list(cx: *RenderCx, opts: Options, ctx: anytype, comptime row: fn (@TypeO
     if (@typeInfo(Ctx) != .pointer) @compileError("kit.list takes a pointer, as the view's `self`, for its rows");
     const ls = opts.list orelse cx.state(List, opts.key);
     const key = if (opts.key != .none) opts.key else Element.Key.of(@intFromPtr(ls));
+    // The list renders after this render returns, and alone as it scrolls: what the options
+    // point at is copied into this render's memory, which lasts until the next.
+    var kept = opts;
+    const arena = cx.build.arena;
+    kept.label = if (opts.label) |l| arena.dupe(u8, l) catch null else null;
+    kept.class = arena.dupe(*const style.Style, opts.class) catch &.{};
+    kept.style = if (opts.style) |st| style.deep_copy.copy(arena, st) catch null else null;
     return cx.mountHosted(key, ListView, .{
         .props = .{
             // First, so a render of the view that shows it tells at once.
@@ -152,7 +161,7 @@ pub fn list(cx: *RenderCx, opts: Options, ctx: anytype, comptime row: fn (@TypeO
             .row = S.build,
             .list = ls,
             .key = key,
-            .opts = opts,
+            .opts = kept,
         },
     });
 }

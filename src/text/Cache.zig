@@ -20,6 +20,9 @@ idle_entries: usize = default_idle_entries,
 lru_head: ?*Entry = null,
 lru_tail: ?*Entry = null,
 frame: u64 = 0,
+/// The window laying out now, as a bit: windows share the cache, and one not drawn for a
+/// while still points at the layouts it last drew with, which stay (`Entry.windows`).
+window_bit: u64 = 0,
 
 const StoredSpan = struct {
     len: u32,
@@ -38,6 +41,8 @@ const Entry = struct {
     key_spans: []StoredSpan,
     layout: Layout = .{},
     used: u64,
+    /// The windows (by `windowBit`) that used it in their latest frame.
+    windows: u64 = 0,
     prev: ?*Entry = null,
     next: ?*Entry = null,
 };
@@ -133,6 +138,7 @@ fn unlink(self: *Cache, e: *Entry) void {
 
 fn touch(self: *Cache, e: *Entry) void {
     e.used = self.frame;
+    e.windows |= self.window_bit;
     if (self.lru_head == e) return;
     self.unlink(e);
     self.linkFront(e);
@@ -184,6 +190,7 @@ pub fn getSpans(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, spans: []co
         .key_text = &.{},
         .key_spans = &.{},
         .used = self.frame,
+        .windows = self.window_bit,
     };
     errdefer if (entry.key_text.len > 0) gpa.free(entry.key_text);
     errdefer if (entry.key_spans.len > 0) gpa.free(entry.key_spans);
@@ -340,23 +347,85 @@ fn hashStyle(h: *std.hash.Wyhash, font: Fonts.FontId, size: f32, line_height: La
     h.update(std.mem.asBytes(&[_]f32{ @floatFromInt(@backingInt(font)), size, lh[0], lh[1], letter_spacing }));
 }
 
+fn windowBit(id: u64) u64 {
+    return @as(u64, 1) << @intCast(id % 64);
+}
+
+/// Window `id` starts laying out: the layouts it used last frame are its no more, until it
+/// uses them again.
+pub fn beginWindow(self: *Cache, id: u64) void {
+    const bit = windowBit(id);
+    var it = self.lru_head;
+    while (it) |e| : (it = e.next) e.windows &= ~bit;
+    self.window_bit = bit;
+}
+
+/// Forgets window `id`, closed.
+pub fn forget(self: *Cache, id: u64) void {
+    const bit = windowBit(id);
+    var it = self.lru_head;
+    while (it) |e| : (it = e.next) e.windows &= ~bit;
+    if (self.window_bit == bit) self.window_bit = 0;
+}
+
 /// Drops the least recently used layouts not used this frame or the last beyond
-/// `idle_entries`, and trims excess entries above `max_entries`.
+/// `idle_entries`, and trims excess entries above `max_entries`. Layouts any window used in
+/// its last frame stay, however long ago it drew.
 pub fn endFrame(self: *Cache, gpa: std.mem.Allocator) void {
-    // The idle ones are at the tail, least recently used first.
+    // The idle ones are at the tail, least recently used first; one a window still shows is
+    // skipped, not evicted.
     var idle: usize = 0;
     var at = self.lru_tail;
     while (at) |e| : (at = e.prev) {
         if (e.used + 1 >= self.frame) break;
-        idle += 1;
+        if (e.windows == 0) idle += 1;
     }
-    while (idle > self.idle_entries) : (idle -= 1) self.evictEntry(gpa, self.lru_tail.?);
-    while (self.entries.count() > self.max_entries) {
-        const tail = self.lru_tail orelse break;
-        if (tail.used >= self.frame) break;
-        self.evictEntry(gpa, tail);
+    at = self.lru_tail;
+    while (idle > self.idle_entries) {
+        const e = at orelse break;
+        at = e.prev;
+        if (e.windows != 0) continue;
+        self.evictEntry(gpa, e);
+        idle -= 1;
+    }
+    var over = self.entries.count() -| self.max_entries;
+    at = self.lru_tail;
+    while (over > 0) {
+        const e = at orelse break;
+        at = e.prev;
+        if (e.used >= self.frame) break;
+        if (e.windows != 0) continue;
+        self.evictEntry(gpa, e);
+        over -= 1;
     }
     self.frame += 1;
+}
+
+test "a window not drawn keeps the layouts it last drew with" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{ .idle_entries = 0 };
+    defer cache.deinit(gpa);
+    // Window 1 draws "idle" once; window 2 then draws "busy", and once "other", frame after
+    // frame.
+    cache.beginWindow(1);
+    _ = try cache.get(gpa, &fonts, "idle", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    for (0..4) |i| {
+        cache.beginWindow(2);
+        _ = try cache.get(gpa, &fonts, "busy", .{ .font = font }, .{});
+        if (i == 0) _ = try cache.get(gpa, &fonts, "other", .{ .font = font }, .{});
+        cache.endFrame(gpa);
+    }
+    // "other" went; "idle" stays while window 1 shows it.
+    try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
+    cache.forget(1);
+    cache.beginWindow(2);
+    _ = try cache.get(gpa, &fonts, "busy", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    try std.testing.expectEqual(@as(u32, 1), cache.entries.count());
 }
 
 test "layouts survive one unused frame and then go" {

@@ -58,10 +58,9 @@ const Row = struct {
     refocus: bool = false,
 
     fn tabKey(self: *const Row, value: anytype) Element.Key {
-        var h = std.hash.Wyhash.init(0x6b69742d746162);
-        h.update(std.mem.asBytes(&@intFromPtr(self)));
-        h.update(std.mem.asBytes(&value));
-        return @fromBackingInt(h.final() & ~@as(u64, 1) | 2);
+        // By the value's content: a string's text, not where it lies.
+        const k = Element.Key.of(@intFromPtr(self)).with(value);
+        return @fromBackingInt(@backingInt(k) & ~@as(u64, 1) | 2);
     }
 };
 
@@ -156,7 +155,8 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
 pub fn tabs(cx: *RenderCx, comptime T: type, opts: Options(T), content: anytype) *Element {
     const l = kit.look(cx);
     var row_opts = opts;
-    row_opts.key = .none;
+    // Its own key, within the caller's: its state then stays put as others come and go.
+    row_opts.key = if (opts.key != .none) opts.key.with("tab-row") else .none;
     row_opts.class = &.{};
     row_opts.style = null;
     const picked = state.State(T).of(opts).get(cx);

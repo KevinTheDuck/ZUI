@@ -161,6 +161,10 @@ const Walker = struct {
     parts: std.ArrayList(Document.Part) = .empty,
     /// Markers drawing, so one that uses itself stops.
     depth: u32 = 0,
+    /// Elements still to draw, and how deep they nest: `<use>` can repeat a subtree many
+    /// times over, and a hostile file nest without end.
+    budget: u32 = 200_000,
+    nesting: u32 = 0,
     pending: Pending = .{},
     /// Whether the text so far ends in a space, or there is none yet.
     space: bool = true,
@@ -377,7 +381,7 @@ const Walker = struct {
     fn length(w: *const Walker, parent: *const State, v: []const u8, basis: f32) ?f32 {
         const t = std.mem.trim(u8, v, " ");
         const units = [_]struct { []const u8, f32 }{ .{ "px", 1 }, .{ "pt", 4.0 / 3.0 }, .{ "pc", 16 }, .{ "mm", 96.0 / 25.4 }, .{ "cm", 96.0 / 2.54 }, .{ "in", 96 } };
-        for (units) |u| if (std.mem.endsWith(u8, t, u[0])) return num(t[0 .. t.len - u[0].len]) orelse null;
+        for (units) |u| if (std.mem.endsWith(u8, t, u[0])) return if (num(t[0 .. t.len - u[0].len])) |x| x * u[1] else null;
         if (std.mem.endsWith(u8, t, "em")) return if (num(t[0 .. t.len - 2])) |x| x * parent.size else null;
         if (std.mem.endsWith(u8, t, "ex")) return if (num(t[0 .. t.len - 2])) |x| x * parent.size / 2 else null;
         if (std.mem.endsWith(u8, t, "%")) return if (num(t[0 .. t.len - 1])) |x| x * (if (basis > 0) basis else w.view[2]) / 100 else null;
@@ -406,6 +410,10 @@ const Walker = struct {
     fn walk(w: *Walker, idx: u32, inherited: *const State, up: ?*const css.Subject, m: Transform) Error!void {
         const n = &w.nodes.items[idx];
         if (n.name.len == 0) return;
+        if (w.budget == 0 or w.nesting >= 256) return;
+        w.budget -= 1;
+        w.nesting += 1;
+        defer w.nesting -= 1;
         const subject = subjectOf(n, up);
         const s = try w.style(n, inherited, &subject);
         if (s.hidden) return;
@@ -566,6 +574,9 @@ const Walker = struct {
     }
 
     fn runs(w: *Walker, idx: u32, s: *const State, subject: *const css.Subject, m: Transform) Error!void {
+        if (w.nesting >= 256) return;
+        w.nesting += 1;
+        defer w.nesting -= 1;
         for (w.nodes.items[idx].children.items) |c| {
             const n = &w.nodes.items[c];
             if (n.name.len == 0) {
@@ -681,7 +692,9 @@ fn decode(arena: std.mem.Allocator, raw: []const u8) Error![]const u8 {
 }
 
 fn num(s: []const u8) ?f32 {
-    return std.fmt.parseFloat(f32, std.mem.trim(u8, s, " ")) catch null;
+    const v = std.fmt.parseFloat(f32, std.mem.trim(u8, s, " ")) catch return null;
+    // "nan" and "inf" parse, and are no lengths.
+    return if (std.math.isFinite(v)) v else null;
 }
 
 /// A length in px or without units; null for a percentage or other units.

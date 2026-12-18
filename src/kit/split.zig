@@ -46,6 +46,8 @@ pub const Options = struct {
 /// What it keeps between renders: its own size when the app keeps none, and a drag.
 const Split = struct {
     size: ?f32 = null,
+    /// How long the pane is along its axis, as last laid out: keys keep within it as drags do.
+    extent: ?[2]f32 = null,
     dragging: bool = false,
     /// Where in the divider the drag took it.
     grab: f32 = 0,
@@ -68,7 +70,10 @@ const Handlers = struct {
 
     fn set(self: *Handlers, cx: *EventCx, v: f32, extent: ?f32) void {
         var hi = self.max;
-        if (extent) |e| hi = @min(hi, e - self.min_end - 1);
+        const known = extent orelse if (self.split.extent) |e| e[self.axis] else null;
+        if (known) |e| hi = @min(hi, e - self.min_end - 1);
+        // An infinite most and no size yet: stay where it is.
+        if (!std.math.isFinite(v) and !std.math.isFinite(hi)) return;
         const x = @round(std.math.clamp(v, self.min, @max(self.min, hi)));
         if (x == self.now) return;
         self.now = x;
@@ -151,5 +156,10 @@ pub fn splitPane(cx: *RenderCx, opts: Options, first: anytype, second: anytype) 
         .style = opts.style,
         .on_mouse_down = .on(cx, h, Handlers.pressed, .{}),
         .on_mouse_move = .on(cx, h, Handlers.moved, .{}),
+        .on_resize = .on(cx, p, resized, .{}),
     }).children(.{ one, divider, two });
+}
+
+fn resized(self: *Split, e: *element.ResizeEvent) void {
+    self.extent = e.size;
 }

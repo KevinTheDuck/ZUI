@@ -186,6 +186,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .mouse_left => {
             self.pointer = null;
+            // Edge-scrolling a selection needs the pointer: it stops with it.
+            self.text_scrolled_ms = 0;
             if (self.held != null) _ = self.glideHeld(frame, now_ms);
             fx.redraw = try self.rehover(frame);
         },
@@ -206,6 +208,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             var me = mouseEvent(b);
             if (hit) |t| {
                 _ = capture(frame, t, "on_mouse_down_capture", &me);
+                // As in the DOM: stopping the press ends its propagation, not the click after.
                 if (!me.propagate) return fx;
             }
             self.focusAt(frame, hit);
@@ -324,6 +327,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             }
         },
         .focus_lost => {
+            self.text_scrolled_ms = 0;
             fx.redraw = self.active.items.len > 0 or self.pending_len > 0;
             if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
@@ -837,7 +841,8 @@ fn tellSelect(self: *Input, frame: *const Frame) Error!void {
         const txt = try self.text_items.sel.text(self.gpa);
         defer self.gpa.free(txt);
         var e: element.SelectEvent = .{ .text = txt, .bounds = try self.text_items.sel.bounds(self.gpa) };
-        const r = self.text_items.sel.range().?;
+        // The text may have shrunk under it, to an empty selection.
+        const r = self.text_items.sel.range() orelse return;
         const from = self.text_items.gids.items[r[0].item];
         self.text_told = from;
         if (hitOf(frame, from)) |i| _ = bubble(frame, i, "on_select", &e);
@@ -1276,7 +1281,10 @@ pub fn keepScope(self: *Input, frame: *const Frame) void {
 pub fn contextPath(frame: *const Frame, at: u32, buf: *ContextPath) []const []const u8 {
     var n: usize = 0;
     var i = at;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    // Inside a modal, the contexts end at it: what is bound behind it does not reach through.
+    const trap = modalOf(frame);
+    const in_modal = if (trap) |m| within(frame, at, m) else false;
+    while (i != Frame.no_parent) : (i = if (in_modal and i == trap.?) Frame.no_parent else frame.hits.items[i].parent) {
         const el = frame.hits.items[i].el;
         if (el.kind == .input and el.data.input.multiline and n < buf.len) {
             buf[n] = editing.area_context;

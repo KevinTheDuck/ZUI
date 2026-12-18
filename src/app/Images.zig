@@ -24,8 +24,8 @@ working: bool = false,
 worker: ?std.Thread = null,
 /// Counts loads that landed: a window that saw fewer lays out again.
 version: u64 = 0,
-/// Called on the worker when a load lands, to wake the event loop.
-wake: ?*const fn () void = null,
+/// Called on the worker when a load lands, to wake the event loop; set from the UI thread.
+wake: std.atomic.Value(?*const fn () void) = .init(null),
 /// The views that showed images which have landed since they rendered, for the app to render
 /// again.
 woken: std.ArrayList(core.Id) = .empty,
@@ -254,7 +254,7 @@ fn work(self: *Images) void {
         self.hold();
         self.done.push(s);
         self.release();
-        if (self.wake) |f| f();
+        if (self.wake.load(.acquire)) |f| f();
     }
 }
 

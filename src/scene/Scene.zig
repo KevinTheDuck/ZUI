@@ -25,6 +25,9 @@ transform_stack: std.ArrayList(u32) = .empty,
 transform_moving: std.ArrayList(bool) = .empty,
 clip_stack: std.ArrayList(u32) = .empty,
 layers: std.ArrayList(Layer) = .empty,
+/// What shows of the scene, in its coordinates: an offscreen layer is never larger, as a
+/// translucent box over a tall page would ask more of the GPU than a texture holds.
+view: p.Bounds = .everything,
 layer_stack: std.ArrayList(LayerFrame) = .empty,
 backdrops: std.ArrayList(Backdrop) = .empty,
 grid: BoundsGrid = .{},
@@ -164,7 +167,7 @@ pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity
     const t = self.transforms.items[self.currentTransform()];
     const parent = self.layers.items[self.currentLayer()].bounds;
     const parent_clip = self.currentClip();
-    const screen = t.mapBounds(bounds).intersect(self.clip_rects.items[parent_clip]).intersect(parent);
+    const screen = t.mapBounds(bounds).intersect(self.clip_rects.items[parent_clip]).intersect(parent).intersect(self.view);
     try self.layers.append(gpa, .{
         .bounds = self.snapOut(screen),
         .opacity = opacity,

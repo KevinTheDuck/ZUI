@@ -139,7 +139,11 @@ pub fn arrange(
         } else i += 1;
     }
     // Children gone since last pass start leaving, if they have a leave style.
-    for (p.kids.items) |k| {
+    // Each hold is let go or handed on once: cleared as it is, so a pass that fails partway
+    // and runs again releases none twice.
+    for (p.kids.items) |*kp| {
+        const k = kp.*;
+        kp.hold = null;
         if (has(children, k.child.gid)) {
             if (k.hold) |h| h.release();
             continue;

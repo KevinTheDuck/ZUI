@@ -56,21 +56,23 @@ pub fn setCount(self: *Virtual, n: u32) error{OutOfMemory}!void {
 /// anchor row keeps its place on screen, as a chat keeps its messages still when older ones
 /// load above them.
 pub fn splice(self: *Virtual, at: u32, removed: u32, added: u32) error{OutOfMemory}!void {
-    std.debug.assert(at + removed <= self.count);
+    std.debug.assert(at <= self.count and removed <= self.count - at);
+    // What can fail first: the count and the anchor change only once the heights have room.
+    if (!self.uniform) {
+        const fresh = try self.gpa.alloc(?f32, added);
+        defer self.gpa.free(fresh);
+        @memset(fresh, null);
+        try self.measured.replaceRange(self.gpa, at, removed, fresh);
+    }
     self.count = self.count - removed + added;
     if (self.anchor) |*a| {
-        if (a.index >= at + removed) {
+        if (a.index >= at and a.index - at >= removed) {
             a.index = a.index - removed + added;
         } else if (a.index >= at) {
             self.anchor = null;
         }
     }
-    if (self.uniform) return;
-    const fresh = try self.gpa.alloc(?f32, added);
-    defer self.gpa.free(fresh);
-    @memset(fresh, null);
-    try self.measured.replaceRange(self.gpa, at, removed, fresh);
-    try self.rebuild();
+    if (!self.uniform) try self.rebuild();
 }
 
 /// Forgets every measured height, as after the rows' width or font changed.

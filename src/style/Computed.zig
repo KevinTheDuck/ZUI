@@ -276,7 +276,8 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .len => |l| .{ .px = length(l, em, cx).of(em) },
     };
     if (s.letter_spacing) |l| c.letter_spacing = length(l, em, cx).px;
-    if (s.font_features) |f| c.font_features = f;
+    // Copied, as the style it comes from may be a view's, gone when the view renders again.
+    if (s.font_features) |f| c.font_features = try cx.arena.dupe(v.FontFeature, f);
     set(&c.text_align, s.text_align);
     set(&c.white_space, s.white_space);
     set(&c.writing_mode, s.writing_mode);

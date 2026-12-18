@@ -70,10 +70,12 @@ pub const Toasts = struct {
         errdefer app.gpa.free(copy.description);
         if (t.action) |a| copy.action = .{ .text = try app.gpa.dupe(u8, a.text), .on_click = a.on_click };
         errdefer if (copy.action) |a| app.gpa.free(a.text);
-        try self.items.append(app.gpa, .{ .id = self.next, .toast = copy, .until = if (t.ms > 0) app.now_ms + t.ms else null });
+        // Everything that can fail first: once the toast is in the list, it owns its strings.
+        try self.items.ensureUnusedCapacity(app.gpa, 1);
+        if (t.ms > 0) _ = try app.after(t.ms, self, expire);
+        self.items.appendAssumeCapacity(.{ .id = self.next, .toast = copy, .until = if (t.ms > 0) app.now_ms +| t.ms else null });
         self.next += 1;
         while (self.items.items.len > max_shown) free(app, self.items.orderedRemove(0).toast);
-        if (t.ms > 0) _ = try app.after(t.ms, self, expire);
         self.bump(app);
     }
 
