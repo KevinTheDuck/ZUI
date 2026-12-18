@@ -96,6 +96,9 @@ pub const Options = struct {
     on_select: ?events.Handler(events.SelectEvent) = null,
     /// For `ui.input`: shown while it is empty. Copied.
     placeholder: []const u8 = "",
+    /// For an input: shows bullets for its text and keeps it from being copied (sets the
+    /// field's `secret`), as a password field.
+    secret: bool = false,
     /// Its role, name and state for assistive technology, which also give controls their
     /// keyboard behavior: `.a11y = .{ .role = .checkbox, .toggled = .on }`. Copied.
     a11y: ?A11y = null,
@@ -412,6 +415,7 @@ fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool
         b.failed = true;
         return @constCast(none);
     };
+    field.secret = opts.secret;
     spec.* = .{ .field = field, .multiline = multiline, .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
         b.failed = true;
         return @constCast(none);

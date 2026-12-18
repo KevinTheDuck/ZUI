@@ -30,6 +30,7 @@ pub fn deinit(self: *Headless) void {
 pub fn settle(self: *Headless) Error!void {
     try self.window.app.graph.flush();
     _ = self.window.app.landImages(false);
+    _ = self.window.app.landTasks(false);
     var i: u8 = 0;
     while (self.window.needsFrame() and i < 4) : (i += 1) _ = try self.window.draw(null_atlas);
 }
@@ -115,6 +116,12 @@ pub fn dropFile(self: *Headless, x: f32, y: f32, path: []const u8) Error!void {
 /// Waits for the images asked for to load, and draws with them.
 pub fn loadImages(self: *Headless) Error!void {
     _ = self.window.app.landImages(true);
+    try self.settle();
+}
+
+/// Waits for the jobs running off the UI thread, lands them, and draws.
+pub fn finishTasks(self: *Headless) Error!void {
+    _ = self.window.app.landTasks(true);
     try self.settle();
 }
 

@@ -95,7 +95,11 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer app.clipboard = null;
     app.images.wake = wake;
     defer app.images.wake = null;
+    app.tasks.wake = wake;
+    defer app.tasks.wake = null;
     var hosts: std.ArrayList(*Host) = .empty;
+    app.dialogs = .{ .ctx = &hosts, .show = showDialog };
+    defer app.dialogs = null;
     defer {
         for (hosts.items) |h| h.close();
         hosts.deinit(app.gpa);
@@ -113,6 +117,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         }
 
         _ = app.landImages(false);
+        _ = app.landTasks(false);
         var deadline = app.nextTimer();
         var pace_ms: ?i32 = null;
         var backing_off = false;
@@ -155,6 +160,16 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             }
         }
     }
+}
+
+/// Shows a system file dialog over the host of `window`.
+fn showDialog(ctx: *anyopaque, window: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void {
+    const hosts: *std.ArrayList(*Host) = @ptrCast(@alignCast(ctx));
+    var parent: ?*const platform.Window = null;
+    if (window) |w| for (hosts.items) |h| if (&h.window == w) {
+        parent = &h.pw;
+    };
+    try platform.Platform.showFileDialog(parent, d, done, done_ctx);
 }
 
 fn platformClipboard(p: *platform.Platform) App.Clipboard {

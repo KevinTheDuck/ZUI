@@ -180,7 +180,7 @@ pub fn paint(el: *Element, env: *const Env, sc: *scene.Scene, gpa: std.mem.Alloc
     try lines.draw(env.fonts, sc, gpa, atlas, .{ ox, oy }, color);
     if (f.composing.items.len > 0) {
         var rects: std.ArrayList(scene.Bounds) = .empty;
-        try lines.selectionRects(f.head, f.head + @as(u32, @intCast(f.composing.items.len)), false, &rects, env.arena);
+        try lines.selectionRects(f.masked(f.head), f.masked(f.head + @as(u32, @intCast(f.composing.items.len))), false, &rects, env.arena);
         const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
         for (rects.items) |q| try sc.addQuad(gpa, .{ .x = ox + q.x, .y = oy + q.y + q.h - thick, .w = q.w, .h = thick }, .{ .background = c.color });
     }

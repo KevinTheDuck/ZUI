@@ -22,8 +22,10 @@ const style = @import("style");
 const element = @import("element");
 const input = @import("input");
 const Window = @import("Window.zig");
+const platform = @import("platform");
 const image_mod = @import("image");
 pub const Images = @import("Images.zig");
+pub const Tasks = @import("Tasks.zig");
 const ui = element.ui;
 const Element = element.Element;
 
@@ -35,6 +37,8 @@ views: core.SlotMap(*ViewNode) = .empty,
 fonts: text.Fonts,
 /// Images by where they come from (see `image`).
 images: Images,
+/// Jobs running off the UI thread: see `spawn`.
+tasks: Tasks,
 texts: text.Cache = .{},
 /// Default family when `Style.font` matches no registered or system family.
 default_family: text.Fonts.FamilyId,
@@ -66,8 +70,27 @@ views_version: u64 = 0,
 globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
 watchers: core.SlotMap(Watcher) = .empty,
 clipboard: ?Clipboard = null,
+/// Shows the system's file dialogs; null where there are none, as in tests.
+dialogs: ?Dialogs = null,
 
 pub const Clipboard = input.editing.Clipboard;
+
+/// What a file dialog asks for: files to open, a folder, or where to save a file.
+pub const FileDialog = struct {
+    kind: platform.Platform.FileDialog.Kind = .open,
+    /// Named sets of extensions without dots: `.{ .name = "Course", .extensions = "b2c;zip" }`.
+    filters: []const Filter = &.{},
+    /// The folder it starts in, or for `save` the path it suggests.
+    default: ?[]const u8 = null,
+    many: bool = false,
+
+    pub const Filter = struct { name: []const u8, extensions: []const u8 };
+};
+
+pub const Dialogs = struct {
+    ctx: *anyopaque,
+    show: *const fn (ctx: *anyopaque, window: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void,
+};
 
 /// Something the app made and frees: a store.
 const Owned = struct {
@@ -120,6 +143,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .default_family = default_family,
         .keymap = .init(gpa),
         .images = .init(gpa),
+        .tasks = .init(gpa),
         .theme = opts.theme,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
@@ -130,6 +154,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
 }
 
 pub fn destroy(app: *App) void {
+    app.tasks.deinit();
     var it = app.views.iterator();
     while (it.next()) |id| app.releaseId(id);
     app.views.deinit(app.gpa);
@@ -218,8 +243,119 @@ pub fn nextTimer(app: *const App) ?i64 {
     return at;
 }
 
-/// Runs the callbacks due at `now_ms`, in the order they fall due.
+/// Starts `job` on a thread of its own, then, back on the UI thread, calls `land` with
+/// `owner`, the view with id `view`, and the job with its result. See `Tasks`.
+pub fn spawn(app: *App, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
+    const J = @TypeOf(job);
+    const O = @TypeOf(owner);
+    const S = struct {
+        fn run(p: *anyopaque, io: std.Io) void {
+            J.run(@ptrCast(@alignCast(p)), io);
+        }
+        fn landed(o: *anyopaque, cx: *anyopaque, p: *anyopaque) void {
+            land(@ptrCast(@alignCast(o)), @ptrCast(@alignCast(cx)), @ptrCast(@alignCast(p)));
+        }
+        fn destroy(gpa: std.mem.Allocator, p: *anyopaque) void {
+            const j: *J = @ptrCast(@alignCast(p));
+            if (@hasDecl(J, "deinit")) j.deinit(gpa);
+            gpa.destroy(j);
+        }
+    };
+    const j = try app.gpa.create(J);
+    errdefer app.gpa.destroy(j);
+    j.* = job;
+    const t = try app.gpa.create(Tasks.Task);
+    errdefer app.gpa.destroy(t);
+    t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = j, .run = S.run, .land = S.landed, .destroy = S.destroy };
+    try app.tasks.start(t);
+}
+
+/// Shows the system's file dialog over `window`, then, back on the UI thread, calls `land`
+/// with `owner`, the view with id `view_id`, and the paths chosen: none when cancelled or when
+/// the dialog failed. `error.Unsupported` where there are no dialogs, as in tests.
+pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, opts: FileDialog, comptime land: fn (@TypeOf(owner), *EventCx, []const []const u8) void) error{ OutOfMemory, Unsupported }!void {
+    const dialogs = app.dialogs orelse return error.Unsupported;
+    const O = @TypeOf(owner);
+    const Chosen = struct {
+        app: *App,
+        task: *Tasks.Task,
+        /// The dialog's strings, zero-terminated, which must last until it answers.
+        strings: std.ArrayList([:0]u8) = .empty,
+        filters: []platform.Platform.FileDialog.Filter = &.{},
+        paths: std.ArrayList([]const u8) = .empty,
+
+        const Self = @This();
+
+        fn z(self: *Self, v: []const u8) error{OutOfMemory}![*:0]const u8 {
+            const copy = try self.app.gpa.dupeSentinel(u8, v, 0);
+            errdefer self.app.gpa.free(copy);
+            try self.strings.append(self.app.gpa, copy);
+            return copy.ptr;
+        }
+
+        fn answered(ctx: *anyopaque, paths: ?[]const [*:0]const u8) void {
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            if (paths) |ps| for (ps) |p| {
+                const copy = self.app.gpa.dupe(u8, std.mem.span(p)) catch break;
+                self.paths.append(self.app.gpa, copy) catch {
+                    self.app.gpa.free(copy);
+                    break;
+                };
+            };
+            self.app.tasks.post(self.task);
+        }
+
+        fn run(_: *anyopaque, _: std.Io) void {}
+
+        fn landed(o: *anyopaque, cx: *anyopaque, p: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(p));
+            land(@ptrCast(@alignCast(o)), @ptrCast(@alignCast(cx)), self.paths.items);
+        }
+
+        fn destroy(gpa: std.mem.Allocator, p: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(p));
+            for (self.strings.items) |v| gpa.free(v);
+            self.strings.deinit(gpa);
+            gpa.free(self.filters);
+            for (self.paths.items) |v| gpa.free(v);
+            self.paths.deinit(gpa);
+            gpa.destroy(self);
+        }
+    };
+    const t = try app.gpa.create(Tasks.Task);
+    errdefer app.gpa.destroy(t);
+    const chosen = try app.gpa.create(Chosen);
+    chosen.* = .{ .app = app, .task = t };
+    t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = chosen, .run = Chosen.run, .land = Chosen.landed, .destroy = Chosen.destroy };
+    errdefer Chosen.destroy(app.gpa, chosen);
+    chosen.filters = try app.gpa.alloc(platform.Platform.FileDialog.Filter, opts.filters.len);
+    for (opts.filters, chosen.filters) |f, *o| o.* = .{ .name = try chosen.z(f.name), .pattern = try chosen.z(f.extensions) };
+    const default = if (opts.default) |d| try chosen.z(d) else null;
+    try dialogs.show(dialogs.ctx, window, .{ .kind = opts.kind, .filters = chosen.filters, .default = default, .many = opts.many }, Chosen.answered, chosen);
+}
+
+/// Hands jobs that are done to their views, waiting for those still running when `wait`;
+/// whether any landed.
+pub fn landTasks(app: *App, wait: bool) bool {
+    if (wait) app.tasks.finish();
+    var done: std.ArrayList(*Tasks.Task) = .empty;
+    defer done.deinit(app.gpa);
+    app.tasks.collect(&done) catch return false;
+    for (done.items) |t| {
+        if (app.views.get(t.view) != null) {
+            var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = app.active_window, .view = t.view };
+            t.land(t.owner, &cx, t.job);
+            app.wantFrame();
+        }
+        app.tasks.drop(t);
+    }
+    return done.items.len > 0;
+}
+
+/// Runs the callbacks due at `now_ms`, in the order they fall due, after landing the jobs
+/// that are done.
 pub fn runTimers(app: *App, now_ms: i64) void {
+    _ = app.landTasks(false);
     app.advanceClock(now_ms);
     while (true) {
         var due: ?usize = null;
@@ -603,6 +739,19 @@ pub const EventCx = struct {
 
     pub fn after(self: *const EventCx, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
         return self.app.after(ms, ctx, f);
+    }
+
+    /// Asks for files to open, a folder, or where to save, in the system's dialog; `land`
+    /// gets the paths chosen, none when cancelled, back on the UI thread with `owner`, this
+    /// handler's view. See `App.chooseFiles`.
+    pub fn chooseFiles(self: *const EventCx, owner: anytype, opts: FileDialog, comptime land: fn (@TypeOf(owner), *EventCx, []const []const u8) void) error{ OutOfMemory, Unsupported }!void {
+        return self.app.chooseFiles(self.window, self.view, owner, opts, land);
+    }
+
+    /// Runs `job` off the UI thread, then calls `land` with `owner`, this handler's view,
+    /// once it is done: `cx.spawn(self, Clone{ .url = url }, Library.cloned)`. See `Tasks`.
+    pub fn spawn(self: *const EventCx, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
+        return self.app.spawn(self.view, owner, job, land);
     }
 
     pub fn createView(self: *const EventCx, comptime T: type, value: T) error{OutOfMemory}!View(T) {
@@ -1917,6 +2066,147 @@ const Fit = struct {
         return ui.div(cx, .{}).child(row);
     }
 };
+
+/// Key caps: text in its own flex box, centered as the browser centers its anonymous item.
+const Caps = struct {
+    const cap: style.Style = .{ .display = .inline_flex, .align_items = .center, .justify_content = .center, .width = .px(60), .height = .px(40) };
+    const top: style.Style = .{ .display = .flex, .width = .px(60), .height = .px(40) };
+
+    pub fn render(_: *Caps, cx: *RenderCx) *Element {
+        return ui.div(cx, .{}).children(.{
+            ui.text(cx, .{ .class = &.{&cap} }, "F"),
+            ui.text(cx, .{ .class = &.{&top} }, "F"),
+        });
+    }
+};
+
+test "text in a flex box of its own is centered by the box's alignment" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Caps, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    var found: [2]?[3]f32 = .{ null, null };
+    var n: usize = 0;
+    for (h.window.frame.hits.items) |hit| if (hit.el.kind == .text) {
+        found[n] = hit.text_at;
+        n += 1;
+    };
+    const centered = found[0].?;
+    const stretched = found[1].?;
+    // Centered both ways in the first box, at the top: the line's own width, and as far from
+    // its top as from its bottom.
+    try testing.expect(centered[0] > 20 and centered[2] < 20);
+    try testing.expect(centered[1] > 5);
+    // In the second, below it, the defaults keep the text at the top-left, its own width.
+    try testing.expectEqual(@as(f32, 0), stretched[0]);
+    try testing.expectEqual(@as(f32, 40), stretched[1]);
+    try testing.expectEqual(centered[2], stretched[2]);
+}
+
+/// Counts in the background: a job's result lands in the view that started it.
+const Counting = struct {
+    total: u64 = 0,
+    landed: u32 = 0,
+
+    const Sum = struct {
+        upto: u64,
+        result: u64 = 0,
+        on_worker: bool = false,
+        ui: std.Thread.Id,
+
+        pub fn run(job: *Sum, _: std.Io) void {
+            for (1..job.upto + 1) |i| job.result += i;
+            job.on_worker = std.Thread.getCurrentId() != job.ui;
+        }
+    };
+
+    fn clicked(self: *Counting, cx: *EventCx) void {
+        cx.spawn(self, Sum{ .upto = 100, .ui = std.Thread.getCurrentId() }, summed) catch {};
+    }
+
+    fn summed(self: *Counting, cx: *EventCx, job: *Sum) void {
+        self.total = if (job.on_worker) job.result else 0;
+        self.landed += 1;
+        cx.notify();
+    }
+
+    pub fn render(self: *Counting, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .width = .px(100), .height = .px(40) }, .on_click = .on(cx, self, clicked, .{}) })
+            .child(ui.textf(cx, .{}, "{d}", .{self.total}));
+    }
+};
+
+test "a job runs off the UI thread and lands in the view that started it" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Counting, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    try h.click(20, 20);
+    try h.finishTasks();
+    const c = v.get(app).?;
+    try testing.expectEqual(@as(u64, 5050), c.total);
+    try testing.expectEqual(@as(u32, 1), c.landed);
+    try h.finishTasks();
+    try testing.expectEqual(@as(u32, 1), c.landed);
+}
+
+/// Opens a course file: the system dialog's answer lands in the view.
+const Picking = struct {
+    count: usize = 0,
+    first: [64]u8 = undefined,
+    first_len: usize = 0,
+    unsupported: bool = false,
+
+    fn clicked(self: *Picking, cx: *EventCx) void {
+        cx.chooseFiles(self, .{ .filters = &.{.{ .name = "Course", .extensions = "b2c;zip" }} }, picked) catch |err| {
+            self.unsupported = err == error.Unsupported;
+        };
+    }
+
+    fn picked(self: *Picking, _: *EventCx, paths: []const []const u8) void {
+        self.count = paths.len;
+        if (paths.len > 0) {
+            self.first_len = paths[0].len;
+            @memcpy(self.first[0..paths[0].len], paths[0]);
+        }
+    }
+
+    pub fn render(self: *Picking, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .width = .px(100), .height = .px(40) }, .on_click = .on(cx, self, clicked, .{}) });
+    }
+};
+
+/// Answers at once, with one file, if asked for course files.
+const StubDialogs = struct {
+    fn show(_: *anyopaque, _: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void {
+        const pattern = std.mem.span(d.filters[0].pattern);
+        const paths = [_][*:0]const u8{"/tmp/course.b2c"};
+        done(done_ctx, if (std.mem.eql(u8, pattern, "b2c;zip")) &paths else &.{});
+    }
+};
+
+test "a file dialog's answer lands in the view that asked, and none is unsupported" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Picking, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    try h.click(20, 20);
+    const p = v.get(app).?;
+    try testing.expect(p.unsupported);
+
+    var ctx: u8 = 0;
+    app.dialogs = .{ .ctx = &ctx, .show = StubDialogs.show };
+    try h.click(20, 20);
+    try h.finishTasks();
+    try testing.expectEqual(@as(usize, 1), p.count);
+    try testing.expectEqualStrings("/tmp/course.b2c", p.first[0..p.first_len]);
+}
 
 test "a box told its content width renders as many cells as fit, and is told again only when it changes" {
     const app = try App.create(testing.allocator, .{});

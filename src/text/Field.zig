@@ -23,6 +23,9 @@ last: Edit = .none,
 last_end: u32 = 0,
 /// Changes whenever what shows does: the value or the composition.
 version: u32 = 0,
+/// Shows each character as a bullet, as a password field does; copying and cutting take
+/// nothing. `display` and the index mappings go through the mask.
+secret: bool = false,
 /// How it was last shown, kept as it paints.
 view: View = .{},
 
@@ -63,10 +66,10 @@ pub const Unit = enum {
 };
 
 pub fn deinit(self: *Field, gpa: std.mem.Allocator) void {
+    if (self.secret) std.crypto.secureZero(u8, self.value.items);
     self.value.deinit(gpa);
     self.composing.deinit(gpa);
-    for (self.undos.items) |s| gpa.free(s.value);
-    for (self.redos.items) |s| gpa.free(s.value);
+    self.clearHistory(gpa);
     self.undos.deinit(gpa);
     self.redos.deinit(gpa);
     self.* = .{};
@@ -79,6 +82,7 @@ pub fn text(self: *const Field) []const u8 {
 /// Replaces the value from code, with the caret at its end. Undo history is cleared, as a
 /// browser does when a script sets an input's value.
 pub fn set(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
+    if (self.secret) std.crypto.secureZero(u8, self.value.items);
     try self.value.resize(gpa, s.len);
     @memcpy(self.value.items, s);
     self.anchor = @intCast(s.len);
@@ -90,8 +94,15 @@ pub fn set(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemor
 }
 
 fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
-    for (self.undos.items) |s| gpa.free(s.value);
-    for (self.redos.items) |s| gpa.free(s.value);
+    // A secret's old values are wiped, not only let go.
+    for (self.undos.items) |s| {
+        if (self.secret) std.crypto.secureZero(u8, s.value);
+        gpa.free(s.value);
+    }
+    for (self.redos.items) |s| {
+        if (self.secret) std.crypto.secureZero(u8, s.value);
+        gpa.free(s.value);
+    }
     self.undos.clearRetainingCapacity();
     self.redos.clearRetainingCapacity();
     self.last = .none;
@@ -249,30 +260,98 @@ pub fn commit(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMe
     try self.insert(gpa, s);
 }
 
-/// What shows: the value with the composition at the caret.
+/// A secret field's character, as browsers show them.
+pub const bullet = "\u{2022}";
+
+/// What shows: the value with the composition at the caret, masked when `secret`.
 pub fn display(self: *const Field, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
-    if (self.composing.items.len == 0) return self.value.items;
-    return std.mem.concat(arena, u8, &.{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] });
+    const plain = if (self.composing.items.len == 0)
+        self.value.items
+    else
+        try std.mem.concat(arena, u8, &.{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] });
+    if (!self.secret) return plain;
+    const n = chars(plain);
+    const out = try arena.alloc(u8, n * bullet.len);
+    for (0..n) |i| @memcpy(out[i * bullet.len ..][0..bullet.len], bullet);
+    return out;
 }
 
 /// Where byte `index` of the value is in `display`.
 pub fn displayIndex(self: *const Field, index: u32) u32 {
-    return if (index > self.head) index + @as(u32, @intCast(self.composing.items.len)) else index;
+    const plain = if (index > self.head) index + @as(u32, @intCast(self.composing.items.len)) else index;
+    return self.masked(plain);
 }
 
 /// The caret's byte in `display`: within the composition while there is one.
 pub fn displayCaret(self: *const Field) u32 {
-    return self.head + if (self.composing.items.len > 0) self.composing_cursor else 0;
+    return self.masked(self.head + if (self.composing.items.len > 0) self.composing_cursor else 0);
 }
 
 /// Where byte `index` of `display` is in the value; inside the composition counts as the caret.
 pub fn valueIndex(self: *const Field, index: u32) u32 {
+    const plain = if (self.secret) self.unmasked(index / bullet.len) else index;
     const n: u32 = @intCast(self.composing.items.len);
-    if (index <= self.head) return index;
-    return if (index < self.head + n) self.head else index - n;
+    if (plain <= self.head) return plain;
+    return if (plain < self.head + n) self.head else plain - n;
+}
+
+/// The byte in `display` of byte `plain` of the unmasked display: three per character
+/// before it, when secret.
+pub fn masked(self: *const Field, plain: u32) u32 {
+    if (!self.secret) return plain;
+    var n: usize = 0;
+    var at: u32 = 0;
+    const parts = [_][]const u8{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] };
+    for (parts) |part| {
+        const take = @min(part.len, plain - at);
+        n += chars(part[0..take]);
+        at += @intCast(take);
+        if (at >= plain) break;
+    }
+    return @intCast(n * bullet.len);
+}
+
+/// The byte of the unmasked display where its character `char` starts.
+fn unmasked(self: *const Field, char: usize) u32 {
+    var left = char;
+    var at: u32 = 0;
+    const parts = [_][]const u8{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] };
+    for (parts) |part| {
+        var i: usize = 0;
+        while (i < part.len) {
+            if (left == 0) return at + @as(u32, @intCast(i));
+            i += std.unicode.utf8ByteSequenceLength(part[i]) catch 1;
+            left -= 1;
+        }
+        at += @intCast(part.len);
+    }
+    return at;
+}
+
+fn chars(s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+    return n;
 }
 
 const testing = std.testing;
+
+test "a secret field shows a bullet a character, and maps carets through them" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var f: Field = .{ .secret = true };
+    defer f.deinit(gpa);
+    try f.insert(gpa, "a\u{e9}b");
+    try testing.expectEqualStrings("\u{2022}\u{2022}\u{2022}", try f.display(arena.allocator()));
+    try testing.expectEqual(@as(u32, 9), f.displayCaret());
+    // After "a\u{e9}", three bytes in, is two bullets in.
+    try testing.expectEqual(@as(u32, 6), f.displayIndex(3));
+    try testing.expectEqual(@as(u32, 3), f.valueIndex(6));
+    try testing.expectEqual(@as(u32, 1), f.valueIndex(3));
+    try testing.expectEqual(@as(u32, 0), f.valueIndex(0));
+}
 
 test "typing joins into one undo step, a move starts the next" {
     const gpa = testing.allocator;

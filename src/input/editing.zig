@@ -138,7 +138,8 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
     } else if (action.as(SelectAll) != null) {
         f.selectAll();
     } else if (action.as(Copy) != null or action.as(Cut) != null) {
-        if (f.anchor == f.head) return out;
+        // A secret field's text stays in it, as a password field's does.
+        if (f.anchor == f.head or f.secret) return out;
         if (clipboard) |cb| cb.set(cb.ctx, gpa, f.selected()) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Clipboard => return out,

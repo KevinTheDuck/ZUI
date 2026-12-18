@@ -238,6 +238,13 @@ pub const Action = struct {
         return .{ .id = .of(T), .name = @typeName(T), .data = &Static.v, .size = @sizeOf(T) };
     }
 
+    /// An action made at run time, whose value `ptr` points to: dispatched from a handler,
+    /// `cx.dispatch(.at(&OpenCourse{ .id = id }))`, the value need only last the call.
+    pub fn at(ptr: anytype) Action {
+        const T = @typeInfo(@TypeOf(ptr)).pointer.child;
+        return .{ .id = .of(T), .name = @typeName(T), .data = ptr, .size = @sizeOf(T) };
+    }
+
     /// Whether both are the same type with the same value.
     pub fn eql(a: Action, b: Action) bool {
         if (a.id != b.id or a.size != b.size) return false;

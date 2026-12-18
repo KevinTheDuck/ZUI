@@ -114,6 +114,61 @@ pub fn sleepNs(ns: u64) void {
     c.SDL_DelayPrecise(ns);
 }
 
+/// What a system file dialog asks for: files to open, a folder, or where to save.
+pub const FileDialog = struct {
+    kind: Kind = .open,
+    /// Named sets of extensions without dots, `b2c;zip`. They and `default` must last until
+    /// `done` is called.
+    filters: []const Filter = &.{},
+    /// The folder it starts in, or for `save` the path it suggests.
+    default: ?[*:0]const u8 = null,
+    many: bool = false,
+
+    pub const Kind = enum { open, folder, save };
+    pub const Filter = struct { name: [*:0]const u8, pattern: [*:0]const u8 };
+};
+
+/// Gets the paths chosen, none when cancelled, null when the dialog failed; it may be called
+/// on another thread, and the paths last only as long as the call.
+pub const FileDialogDone = *const fn (ctx: *anyopaque, paths: ?[]const [*:0]const u8) void;
+
+/// Shows a system file dialog over `parent`, without waiting for it.
+pub fn showFileDialog(parent: ?*const @import("Window.zig"), d: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
+    const gpa = std.heap.c_allocator;
+    const pending = try gpa.create(PendingDialog);
+    errdefer gpa.destroy(pending);
+    const filters = try gpa.alloc(c.SDL_DialogFileFilter, d.filters.len);
+    for (d.filters, filters) |f, *o| o.* = .{ .name = f.name, .pattern = f.pattern };
+    pending.* = .{ .done = done, .ctx = ctx, .filters = filters };
+    const w = if (parent) |pw| pw.handle else null;
+    switch (d.kind) {
+        .open => c.SDL_ShowOpenFileDialog(PendingDialog.answered, pending, w, filters.ptr, @intCast(filters.len), d.default, d.many),
+        .save => c.SDL_ShowSaveFileDialog(PendingDialog.answered, pending, w, filters.ptr, @intCast(filters.len), d.default),
+        .folder => c.SDL_ShowOpenFolderDialog(PendingDialog.answered, pending, w, d.default, d.many),
+    }
+}
+
+const PendingDialog = struct {
+    done: FileDialogDone,
+    ctx: *anyopaque,
+    filters: []c.SDL_DialogFileFilter,
+
+    fn answered(userdata: ?*anyopaque, list: [*c]const [*c]const u8, _: c_int) callconv(.c) void {
+        const self: *PendingDialog = @ptrCast(@alignCast(userdata.?));
+        defer {
+            std.heap.c_allocator.free(self.filters);
+            std.heap.c_allocator.destroy(self);
+        }
+        if (list == null) return self.done(self.ctx, null);
+        var n: usize = 0;
+        while (list[n] != null) n += 1;
+        var buf: [64][*:0]const u8 = undefined;
+        n = @min(n, buf.len);
+        for (0..n) |i| buf[i] = @ptrCast(list[i]);
+        self.done(self.ctx, buf[0..n]);
+    }
+};
+
 /// Wakes a sleeping `waitEvent` / `waitEventTimeout` from any thread.
 pub fn wake() void {
     var e = std.mem.zeroes(c.SDL_Event);

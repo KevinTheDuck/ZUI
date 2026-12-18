@@ -35,6 +35,10 @@ const markdown_mod = @import("markdown.zig");
 const svg_view_mod = @import("svg_view.zig");
 pub const fuzzy = @import("fuzzy.zig");
 pub const icons = @import("icons.zig");
+/// What menus and selects are built on, for an app's own: `Popup`, kept with `cx.state`,
+/// opens and closes with focus moving as the APG describes; `toggle`, `buttonKeys`,
+/// `dismissed`, `tabOut` and `closing` are the handlers its button, list and items take.
+pub const popup = @import("popup.zig");
 
 pub const ButtonOptions = button_mod.Options;
 pub const button = button_mod.button;
@@ -43,6 +47,11 @@ pub const checkbox = check_mod.checkbox;
 pub const toggleSwitch = check_mod.toggleSwitch;
 pub const ChoiceOptions = choice_mod.Options;
 pub const Option = choice_mod.Option;
+/// A control's options: `given`, or for an enum left without any, its fields named.
+pub const optionsOf = choice_mod.optionsOf;
+/// Where a control's value lives (`bind`, `signal`, or `value` with `on_change`), for an
+/// app's own controls to take as the kit's do.
+pub const State = state.State;
 pub const radioGroup = choice_mod.radioGroup;
 pub const segmented = choice_mod.segmented;
 pub const MenuItem = menu_mod.Item;

@@ -222,6 +222,15 @@ pub const Key = enum(u64) {
         }
         return @fromBackingInt(h.final() | 1);
     }
+
+    /// A key within this one, for boxes repeated in each of a list's items: a card's
+    /// buttons, `Key.of(course.id).with("start")`.
+    pub fn with(self: Key, v: anytype) Key {
+        const part = of(v);
+        var h = std.hash.Wyhash.init(@backingInt(self));
+        h.update(std.mem.asBytes(&@backingInt(part)));
+        return @fromBackingInt(h.final() | 1);
+    }
 };
 
 fn asElement(self: *Element, item: anytype) ?*const Element {
@@ -324,6 +333,14 @@ pub const Iterator = struct {
         return null;
     }
 };
+
+test "keys within another differ by item and by part" {
+    const a = Key.of("go-web").with("start");
+    try std.testing.expectEqual(a, Key.of("go-web").with("start"));
+    try std.testing.expect(a != Key.of("rust-intro").with("start"));
+    try std.testing.expect(a != Key.of("go-web").with("overview"));
+    try std.testing.expect(a != .none);
+}
 
 test "Element stays compact with Computed and Handlers stored out of line" {
     // Debug builds check which `data` field is read with a hidden tag.

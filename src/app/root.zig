@@ -13,4 +13,5 @@ test {
     _ = Inspector;
     _ = @import("run.zig");
     _ = @import("Images.zig");
+    _ = @import("Tasks.zig");
 }
