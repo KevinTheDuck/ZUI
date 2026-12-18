@@ -36,6 +36,8 @@ pub const Handlers = struct {
     on_wheel: ?events.Handler(events.WheelEvent) = null,
     /// Its scroll position changed.
     on_scroll: ?events.Handler(events.ScrollEvent) = null,
+    /// Its content box was laid out at a new size: see `ResizeEvent`.
+    on_resize: ?events.Handler(events.ResizeEvent) = null,
     /// It got or lost focus (its `.focus` key).
     on_focus: ?events.Handler(events.FocusEvent) = null,
     on_blur: ?events.Handler(events.FocusEvent) = null,

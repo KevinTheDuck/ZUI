@@ -22,6 +22,12 @@ pub const Scroller = struct {
     seen: u32 = 0,
 };
 
+/// A box with `on_resize`, and the pass that last found it, as a `Scroller`.
+pub const Observed = struct {
+    el: *Element,
+    seen: u32 = 0,
+};
+
 pub fn dropUnseenScrollers(self: *Frame) void {
     var n: usize = 0;
     for (self.scrollers.items) |sc| if (sc.seen == self.visit_gen) {
@@ -29,6 +35,12 @@ pub fn dropUnseenScrollers(self: *Frame) void {
         n += 1;
     };
     self.scrollers.shrinkRetainingCapacity(n);
+    n = 0;
+    for (self.observed.items) |o| if (o.seen == self.visit_gen) {
+        self.observed.items[n] = o;
+        n += 1;
+    };
+    self.observed.shrinkRetainingCapacity(n);
 }
 
 pub fn touchScrollers(self: *Frame) error{OutOfMemory}!void {

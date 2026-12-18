@@ -105,6 +105,13 @@ pub const ScrollEvent = struct {
     offset: [2]f32,
 };
 
+/// A box's content box changed size, or was laid out for the first time, as a
+/// `ResizeObserver` tells it: after the frame is painted, so a view that renders again to
+/// fit draws its next frame.
+pub const ResizeEvent = struct {
+    size: [2]f32,
+};
+
 /// What closes an overlay: a press outside it and its anchor, or Escape that nothing inside
 /// handled, for the topmost one.
 pub const DismissEvent = struct {

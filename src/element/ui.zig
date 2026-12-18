@@ -75,6 +75,7 @@ pub const Options = struct {
     on_mouse_leave: ?events.Handler(events.MouseEvent) = null,
     on_wheel: ?events.Handler(events.WheelEvent) = null,
     on_scroll: ?events.Handler(events.ScrollEvent) = null,
+    on_resize: ?events.Handler(events.ResizeEvent) = null,
     on_focus: ?events.Handler(events.FocusEvent) = null,
     on_blur: ?events.Handler(events.FocusEvent) = null,
     on_focus_in: ?events.Handler(events.FocusEvent) = null,

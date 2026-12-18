@@ -78,6 +78,10 @@ next_order: u32 = 0,
 scrolls: std.AutoHashMapUnmanaged(u64, Kept) = .empty,
 /// This frame's scroll containers, in tree order.
 scrollers: std.ArrayList(Scroller) = .empty,
+/// This frame's boxes with `on_resize`, and the content box size each was last told, by
+/// global id.
+observed: std.ArrayList(scrolling.Observed) = .empty,
+sizes: std.AutoHashMapUnmanaged(u64, [2]f32) = .empty,
 /// Computed styles and text measures, kept across frames until the theme or viewport changes
 /// or `style_allocs` reaches its limit.
 style_arena: std.heap.ArenaAllocator,
@@ -249,6 +253,8 @@ pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
     self.scrolls.deinit(self.gpa);
     self.scrollers.deinit(self.gpa);
+    self.observed.deinit(self.gpa);
+    self.sizes.deinit(self.gpa);
     self.adopted.deinit(self.gpa);
     self.overlays.deinit(self.gpa);
     self.overlay_hits.deinit(self.gpa);
@@ -386,6 +392,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             self.style_allocs = 0;
         }
         self.scrollers.clearRetainingCapacity();
+        self.observed.clearRetainingCapacity();
         self.tree.reset();
         self.beginMotion();
         self.presence.begin();
@@ -465,8 +472,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.tree_valid = true;
 }
 
-/// After a paint: tells boxes that scrolled, and boxes whose transitions and animations
-/// ended, in that order; whether a handler ran.
+/// After a paint: tells boxes that scrolled, boxes laid out at a new size, and boxes whose
+/// transitions and animations ended, in that order; whether a handler ran.
 pub fn tellEvents(self: *Frame) bool {
     var ran = false;
     for (self.scrollers.items) |sc| {
@@ -484,6 +491,7 @@ pub fn tellEvents(self: *Frame) bool {
             ran = true;
         }
     }
+    if (self.tellResized()) ran = true;
     for (self.transitions.ended.items) |gid| if (self.handlersOf(gid)) |hs| if (hs.on_transition_end) |h| {
         var e: events.MotionEvent = .{};
         h.call(&e);
@@ -496,6 +504,35 @@ pub fn tellEvents(self: *Frame) bool {
         ran = true;
     };
     self.animations.ended.clearRetainingCapacity();
+    return ran;
+}
+
+fn tellResized(self: *Frame) bool {
+    var ran = false;
+    for (self.observed.items) |o| {
+        const el = o.el;
+        if (el.computed.display == .none) continue;
+        const size = self.tree.contentBox(el.node);
+        const e = self.sizes.getOrPut(self.gpa, el.gid) catch continue;
+        if (e.found_existing and e.value_ptr[0] == size[0] and e.value_ptr[1] == size[1]) continue;
+        e.value_ptr.* = size;
+        if (el.disabled) continue;
+        if (el.eventsOf().on_resize) |h| {
+            var ev: events.ResizeEvent = .{ .size = size };
+            h.call(&ev);
+            ran = true;
+        }
+    }
+    // Forget boxes gone from the tree, now and then.
+    if (self.sizes.count() > 2 * self.observed.items.len + 16) {
+        var it = self.sizes.iterator();
+        while (it.next()) |kv| {
+            const kept = for (self.observed.items) |o| {
+                if (o.el.gid == kv.key_ptr.*) break true;
+            } else false;
+            if (!kept) self.sizes.removeByPtr(kv.key_ptr);
+        }
+    }
     return ran;
 }
 

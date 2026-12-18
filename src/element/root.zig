@@ -19,6 +19,7 @@ pub const DropFileEvent = events.DropFileEvent;
 pub const WheelEvent = events.WheelEvent;
 pub const FocusEvent = events.FocusEvent;
 pub const ScrollEvent = events.ScrollEvent;
+pub const ResizeEvent = events.ResizeEvent;
 pub const MotionEvent = events.MotionEvent;
 pub const DismissEvent = events.DismissEvent;
 pub const ChangeEvent = events.ChangeEvent;

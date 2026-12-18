@@ -43,6 +43,7 @@ pub const DropFileEvent = element.DropFileEvent;
 pub const WheelEvent = element.WheelEvent;
 pub const FocusEvent = element.FocusEvent;
 pub const ScrollEvent = element.ScrollEvent;
+pub const ResizeEvent = element.ResizeEvent;
 pub const MotionEvent = element.MotionEvent;
 pub const DismissEvent = element.DismissEvent;
 pub const Overlay = element.Overlay;

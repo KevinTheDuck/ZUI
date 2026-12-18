@@ -150,6 +150,13 @@ pub fn rect(t: *const Tree, id: NodeId) Rect {
     return t.nodes.items(.rect)[id];
 }
 
+/// The size of `id`'s content box: its border box less padding, border and scrollbar gutters.
+pub fn contentBox(t: *const Tree, id: NodeId) [2]f32 {
+    const r = t.rect(id);
+    const pb = paddingBorder(t.nodes.items(.style)[id], t.nodes.items(.placed)[id].cb[0]);
+    return .{ @max(0, r.w - pb[1] - pb[3]), @max(0, r.h - pb[0] - pb[2]) };
+}
+
 /// The size of `id`'s content measured from its padding box, which scrolling reaches.
 pub fn contentSize(t: *const Tree, id: NodeId) [2]f32 {
     return t.nodes.items(.content)[id];

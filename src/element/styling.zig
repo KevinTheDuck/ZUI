@@ -138,6 +138,9 @@ pub fn syncRetained(
             sc.seen = self.visit_gen;
         };
     }
+    if (el.eventsOf().on_resize != null) for (self.observed.items) |*o| if (o.el == el) {
+        o.seen = self.visit_gen;
+    };
     if (el.computed.display == .none) {
         el.lines = null;
         return .ok;
@@ -374,6 +377,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         setGutter(comp, scrollOf(self, el));
         try self.scrollers.append(self.gpa, .{ .el = el, .computed = comp, .seen = self.visit_gen });
     }
+    if (el.eventsOf().on_resize != null) try self.observed.append(self.gpa, .{ .el = el, .seen = self.visit_gen });
     el.node = try self.tree.add(comp, switch (el.kind) {
         .text, .rich => text_boxes.measureOf(el),
         .input => TextInput.measureOf(el),

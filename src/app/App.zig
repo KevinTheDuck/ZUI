@@ -1893,6 +1893,58 @@ const Ends = struct {
     }
 };
 
+/// Fits as many 20-px cells as its width holds, as B2Course's activity heatmap does: it
+/// learns its width from `on_resize` and renders again.
+const Fit = struct {
+    cells: u32 = 1,
+    told: u32 = 0,
+    padded: bool = false,
+
+    fn resized(self: *Fit, cx: *EventCx, e: *element.ResizeEvent) void {
+        self.told += 1;
+        self.cells = @intFromFloat(@floor(e.size[0] / 20));
+        cx.notify();
+    }
+
+    const cell: style.Style = .{ .width = .px(20), .height = .px(20), .flex_shrink = 0 };
+
+    pub fn render(self: *Fit, cx: *RenderCx) *Element {
+        const row = ui.div(cx, .{
+            .style = .{ .display = .flex, .padding = .{ .left = .px(if (self.padded) 30 else 10), .right = .px(10) }, .border = .{ .width = .all(2) } },
+            .on_resize = .on(cx, self, resized, .{}),
+        });
+        for (0..self.cells) |_| row.add(ui.div(cx, .{ .class = &.{&cell} }));
+        return ui.div(cx, .{}).child(row);
+    }
+};
+
+test "a box told its content width renders as many cells as fit, and is told again only when it changes" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Fit, .{});
+    var h: Headless = .init(app, v, .{ 224, 100 });
+    defer h.deinit();
+    try h.settle();
+    const f = v.get(app).?;
+    // 224 less 2 × 2 border and 2 × 10 padding is 200: ten cells, told once.
+    try testing.expectEqual(@as(u32, 10), f.cells);
+    try testing.expectEqual(@as(u32, 1), f.told);
+    try h.advance(16);
+    try testing.expectEqual(@as(u32, 1), f.told);
+
+    h.window.resize(.{ 284, 100 }, 1);
+    try h.settle();
+    try testing.expectEqual(@as(u32, 13), f.cells);
+    try testing.expectEqual(@as(u32, 2), f.told);
+
+    // Padding changes the content box though the border box stays.
+    f.padded = true;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(u32, 12), f.cells);
+    try testing.expectEqual(@as(u32, 3), f.told);
+}
+
 test "transitions and animations that end and boxes that scroll tell their elements once" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();
