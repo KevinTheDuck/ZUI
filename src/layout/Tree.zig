@@ -594,7 +594,11 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         const clips = (if (ma == 0) cs.overflow_x else cs.overflow_y) != .visible;
         if (min_len.auto and !clips) {
             probe_avail[ma] = .min_content;
-            var auto_min = (try t.layout(it.id, cross_size, inner, probe_avail, .size))[ma];
+            // The content's min-content size, not the box's: a percentage of the line, as an
+            // input's `width: 100%`, does not resolve while sizing content, as in CSS.
+            var probe_cb = inner;
+            probe_cb[ma] = null;
+            var auto_min = (try t.layout(it.id, cross_size, probe_cb, probe_avail, .size))[ma];
             if (sizeAt(cs, ma, inner[ma], it.pb)) |spec| auto_min = @min(auto_min, spec);
             it.main_mm[0] = @min(auto_min, it.main_mm[1]);
         }
@@ -1610,6 +1614,24 @@ test "flex wrap, space-between and auto margins" {
     try expectRect(&t, ids[1], 50, 0, 40, 10);
     // Wrapped to the second line, pushed right by its auto margin.
     try expectRect(&t, ids[2], 70, 10, 20, 10);
+}
+
+test "items as wide as their line shrink to share it, by their bases" {
+    // The clone bar: a field `width: 100%; flex: 1 1 auto` beside one `flex: 0 1 220px`.
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{ .display = .flex, .width = .{ .px = 600 } };
+    const wide: Computed = .{ .width = .{ .pct = 100 }, .height = .{ .px = 10 }, .flex_grow = 1 };
+    const token: Computed = .{ .width = .{ .pct = 100 }, .height = .{ .px = 10 }, .flex_basis = .{ .px = 200 } };
+    const root = try t.add(&root_s, null);
+    var ids: [2]NodeId = undefined;
+    ids[0] = try t.add(&wide, null);
+    ids[1] = try t.add(&token, null);
+    try t.setChildren(root, &ids);
+    try t.compute(root, .{ 800, 500 }, null);
+    // 200 over, shared as 600 to 200: 150 and 50 off.
+    try expectRect(&t, ids[0], 0, 0, 450, 10);
+    try expectRect(&t, ids[1], 450, 0, 150, 10);
 }
 
 test "block flow collapses sibling margins and centers with auto margins" {

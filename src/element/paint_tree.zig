@@ -66,6 +66,35 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
 
 /// The part of a text box's lines a selection covers, snapped to device pixels, behind its
 /// glyphs.
+/// Where a flex box's text goes in its content box, and how wide it is: as in CSS, the text is
+/// one anonymous flex item, its own size unless stretched across, which `justify-content` and
+/// `align-items` place. Other boxes' text fills the content box.
+fn anonymousItem(c: *const style.Computed, box: [2]f32, size: [2]f32) struct { at: [2]f32, width: f32 } {
+    if (c.display != .flex and c.display != .inline_flex) return .{ .at = .{ 0, 0 }, .width = box[0] };
+    const row = c.flex_direction == .row or c.flex_direction == .row_reverse;
+    const reverse = c.flex_direction == .row_reverse or c.flex_direction == .column_reverse;
+    const main: usize = if (row) 0 else 1;
+    const cross = 1 - main;
+    var justify: f32 = switch (c.justify_content) {
+        .center, .space_around, .space_evenly => 0.5,
+        .end => 1,
+        else => 0,
+    };
+    if (reverse and justify != 0.5) justify = 1 - justify;
+    const @"align": f32 = switch (c.align_items) {
+        .center => 0.5,
+        .end => 1,
+        else => 0,
+    };
+    const stretched = c.align_items == .stretch or c.align_items == .auto;
+    var item = size;
+    if (stretched) item[cross] = box[cross];
+    var at: [2]f32 = undefined;
+    at[main] = (box[main] - item[main]) * justify;
+    at[cross] = (box[cross] - item[cross]) * @"align";
+    return .{ .at = at, .width = item[0] };
+}
+
 fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, @"align": f32, color: @import("core").Color) Error!void {
     const len: u32 = @intCast(lines.text.items.len);
     var rects: std.ArrayList(scene.Bounds) = .empty;
@@ -365,10 +394,17 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         // Turned, its lines are laid out across a frame of their own at the origin.
         if (turned) |t| try sc.pushTransform(gpa, .{ .a = t.a, .b = t.b, .c = t.c, .d = t.d, .tx = @round(t.tx * env.scale) / env.scale, .ty = @round(t.ty * env.scale) / env.scale });
         defer if (turned != null) sc.popTransform();
-        const width = if (turned != null) content_h else @max(0, el.bounds.w - pl - pr);
-        const origin: [2]f32 = if (turned != null) .{ 0, 0 } else .{ el.bounds.x + pl, el.bounds.y + pt };
-        const lines = try textLayout(el, env, width);
+        const box_w = if (turned != null) content_h else @max(0, el.bounds.w - pl - pr);
+        var origin: [2]f32 = if (turned != null) .{ 0, 0 } else .{ el.bounds.x + pl, el.bounds.y + pt };
+        const lines = try textLayout(el, env, box_w);
         el.lines = lines;
+        var width = box_w;
+        if (turned == null) {
+            const item = anonymousItem(c, .{ box_w, content_h }, .{ text_boxes.layoutUnit(lines.width), lines.height });
+            origin[0] += item.at[0];
+            origin[1] += item.at[1];
+            width = item.width;
+        }
         const @"align": f32 = switch (c.text_align) {
             .center => 0.5,
             .right, .end => 1,

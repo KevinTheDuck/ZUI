@@ -22,6 +22,9 @@ gap: f32 = 0,
 /// by the anchor's other edge when that fits and this one does not, then slid along to stay
 /// `margin` from the edges.
 fit: bool = true,
+/// Whether fitting may line the box up by the anchor's other edge; when off it only slides
+/// along, as Floating UI's `shift` alone.
+flip_align: bool = true,
 margin: f32 = 0,
 
 pub const Anchor = union(enum) {
@@ -73,7 +76,7 @@ pub fn position(self: Overlay, anchor: scene.Bounds, size: [2]f32, viewport: [2]
         !fits_before and (fits_after or room_after > room_before);
     at[main] = if (use_after) after else before;
     const end_aligned = a_pos[cross] + a_size[cross] - size[cross];
-    switch (self.@"align") {
+    if (self.flip_align) switch (self.@"align") {
         .start => if (at[cross] + size[cross] > hi[cross] and end_aligned >= lo) {
             at[cross] = end_aligned;
         },
@@ -81,7 +84,7 @@ pub fn position(self: Overlay, anchor: scene.Bounds, size: [2]f32, viewport: [2]
             at[cross] = a_pos[cross];
         },
         .center => {},
-    }
+    };
     for ([_]u1{ main, cross }) |axis| at[axis] = @max(lo, @min(at[axis], hi[axis] - size[axis]));
     return at;
 }
@@ -128,6 +131,14 @@ test "with room on neither side, the box takes the roomier one and stays in the 
     // Asked for above, anchor at 10: 10 above, 80 below.
     const up: Overlay = .{ .side = .top };
     try testing.expectEqual([2]f32{ 0, 20 }, up.position(box(0, 10, 10, 10), .{ 50, 100 }, .{ 400, 120 }));
+}
+
+test "without flipping its alignment a box slides in from the window's edge" {
+    const a = box(700, 100, 75, 28);
+    const o: Overlay = .{ .gap = 4, .margin = 8, .flip_align = false };
+    try testing.expectEqual([2]f32{ 612, 132 }, o.position(a, .{ 180, 97 }, .{ 800, 600 }));
+    const flipping: Overlay = .{ .gap = 4, .margin = 8 };
+    try testing.expectEqual([2]f32{ 595, 132 }, flipping.position(a, .{ 180, 97 }, .{ 800, 600 }));
 }
 
 test "a point anchor places a context menu at the pointer, flipping at the window's edges" {
