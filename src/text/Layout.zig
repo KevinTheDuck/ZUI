@@ -28,6 +28,8 @@ width: f32 = 0,
 /// Trailing spaces count in a line's width, as `pre` has them; elsewhere they hang past
 /// its end, as CSS does.
 keep_spaces: bool = false,
+/// The paragraph's OpenType features, which its ellipsis shapes with too.
+features: Fonts.Features = .{},
 height: f32 = 0,
 
 pub const WhiteSpace = enum {
@@ -64,6 +66,8 @@ pub const Style = struct {
     line_height: LineHeight = .normal,
     letter_spacing: f32 = 0,
     white_space: WhiteSpace = .normal,
+    /// OpenType features for all of the text.
+    features: Fonts.Features = .{},
 };
 
 /// A piece of a paragraph; unset fields inherit the paragraph's style.
@@ -154,6 +158,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     self.runs.clearRetainingCapacity();
     self.scale = opts.scale;
     self.keep_spaces = style.white_space == .pre;
+    self.features = style.features;
 
     try self.runs.ensureTotalCapacity(gpa, spans.len + 1);
     self.runs.appendAssumeCapacity(makeRun(fonts, style, .{ .text = "" }, 0, opts.scale));
@@ -203,7 +208,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
         while (sub < seg_end) {
             const item = try itemize(fonts, a.font, shaped_text, sub, seg_end, &found);
             shaped.clearRetainingCapacity();
-            try fonts.shape(item.font, shaped_text[sub..item.end], &shaped);
+            try fonts.shape(item.font, shaped_text[sub..item.end], style.features.slice(), &shaped);
             const item_font = fonts.get(item.font);
             const k = a.px / item_font.upem / opts.scale;
             // Bitmap fonts advance by the strike's whole-pixel advance, scaled, as Skia measures them.
@@ -462,7 +467,7 @@ fn addEllipsis(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, line: *Line
         try fonts.fallback(root.font, 0x2026, &found) orelse root.font;
     var shaped: std.ArrayList(Fonts.Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(ellipsis_font, "\u{2026}", &shaped);
+    try fonts.shape(ellipsis_font, "\u{2026}", self.features.slice(), &shaped);
     if (shaped.items.len == 0) return;
     const k = root.px / fonts.get(ellipsis_font).upem;
     const g = shaped.items[0];

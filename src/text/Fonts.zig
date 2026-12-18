@@ -677,15 +677,65 @@ fn tag(comptime s: *const [4]u8) u32 {
     return @as(u32, s[0]) << 24 | @as(u32, s[1]) << 16 | @as(u32, s[2]) << 8 | s[3];
 }
 
-/// Shapes `text` as one left-to-right run, appending glyphs in font units to `out`.
-pub fn shape(self: *Fonts, id: FontId, text: []const u8, out: *std.ArrayList(Shaped)) Error!void {
+/// An OpenType feature and its value, as `font-feature-settings` gives them: `tnum` 1 for
+/// tabular figures, `liga` 0 to turn ligatures off.
+pub const Feature = struct {
+    tag: [4]u8,
+    value: u16 = 1,
+
+    pub fn on(name: *const [4]u8) Feature {
+        return .{ .tag = name.* };
+    }
+    pub fn off(name: *const [4]u8) Feature {
+        return .{ .tag = name.*, .value = 0 };
+    }
+};
+
+/// Up to `max` features, held by value: a layout keeps them past the style they came from.
+pub const Features = struct {
+    pub const max = 8;
+    items: [max]Feature = undefined,
+    len: u8 = 0,
+
+    /// The first `max` of `list`.
+    pub fn of(list: []const Feature) Features {
+        var f: Features = .{};
+        for (list[0..@min(list.len, max)]) |x| {
+            f.items[f.len] = x;
+            f.len += 1;
+        }
+        return f;
+    }
+
+    pub fn slice(self: *const Features) []const Feature {
+        return self.items[0..self.len];
+    }
+
+    pub fn eql(a: Features, b: Features) bool {
+        if (a.len != b.len) return false;
+        for (a.slice(), b.slice()) |x, y| if (!std.mem.eql(u8, &x.tag, &y.tag) or x.value != y.value) return false;
+        return true;
+    }
+};
+
+/// Shapes `text` as one left-to-right run with `features` on all of it, appending glyphs in
+/// font units to `out`.
+pub fn shape(self: *Fonts, id: FontId, text: []const u8, features: []const Feature, out: *std.ArrayList(Shaped)) Error!void {
     const f = self.get(id);
     const buf = self.buffer;
     c.hb_buffer_clear_contents(buf);
     c.hb_buffer_add_utf8(buf, text.ptr, @intCast(text.len), 0, @intCast(text.len));
     c.hb_buffer_guess_segment_properties(buf);
     c.hb_buffer_set_direction(buf, c.HB_DIRECTION_LTR);
-    c.hb_shape(f.hb, buf, null, 0);
+    var hb_features: [Features.max]c.hb_feature_t = undefined;
+    const count = @min(features.len, Features.max);
+    for (features[0..count], hb_features[0..count]) |x, *h| h.* = .{
+        .tag = std.mem.readInt(u32, &x.tag, .big),
+        .value = x.value,
+        .start = 0,
+        .end = std.math.maxInt(c_uint),
+    };
+    c.hb_shape(f.hb, buf, &hb_features, @intCast(count));
     var n: c_uint = 0;
     const infos = c.hb_buffer_get_glyph_infos(buf, &n);
     const positions = c.hb_buffer_get_glyph_positions(buf, &n);
@@ -1208,8 +1258,8 @@ test "a variable font shapes and gets heavier with weight" {
     defer a.deinit(gpa);
     var b: std.ArrayList(Shaped) = .empty;
     defer b.deinit(gpa);
-    try fonts.shape(regular, "Hello", &a);
-    try fonts.shape(bold, "Hello", &b);
+    try fonts.shape(regular, "Hello", &.{}, &a);
+    try fonts.shape(bold, "Hello", &.{}, &b);
     try std.testing.expectEqual(@as(usize, 5), a.items.len);
     var wa: f32 = 0;
     var wb: f32 = 0;
@@ -1219,6 +1269,23 @@ test "a variable font shapes and gets heavier with weight" {
         wb += y.advance;
     }
     try std.testing.expect(wb > wa);
+}
+
+test "tabular figures give every digit the same advance" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 500);
+    var plain: std.ArrayList(Shaped) = .empty;
+    defer plain.deinit(gpa);
+    var tabular: std.ArrayList(Shaped) = .empty;
+    defer tabular.deinit(gpa);
+    try fonts.shape(outfit, "10", &.{}, &plain);
+    try fonts.shape(outfit, "10", &.{.on("tnum")}, &tabular);
+    try std.testing.expect(plain.items[0].advance < plain.items[1].advance);
+    try std.testing.expectEqual(tabular.items[1].advance, tabular.items[0].advance);
+    try std.testing.expect(Features.of(&.{.on("tnum")}).eql(.of(&.{.on("tnum")})));
+    try std.testing.expect(!Features.of(&.{.on("tnum")}).eql(.of(&.{.off("tnum")})));
 }
 
 /// An atlas in memory that keeps the last bitmap inserted, for tests.
@@ -1249,7 +1316,7 @@ test "a blurred glyph grows by three sigmas, keeps its ink and softens its edges
     const f = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
     var shaped: std.ArrayList(Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(f, "H", &shaped);
+    try fonts.shape(f, "H", &.{}, &shaped);
     const gid = shaped.items[0].id;
     var mem: TestAtlas = .{ .gpa = gpa };
     defer if (mem.last) |l| gpa.free(l);
@@ -1280,7 +1347,7 @@ test "color emoji scale from their bitmap strike into the color atlas" {
     const f = try fonts.emojiFont(outfit, 0x1F600) orelse return error.SkipZigTest;
     var shaped: std.ArrayList(Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(f, "\u{1F600}", &shaped);
+    try fonts.shape(f, "\u{1F600}", &.{}, &shaped);
     var mem: TestAtlas = .{ .gpa = gpa };
     defer if (mem.last) |l| gpa.free(l);
     const tile = try fonts.glyph(mem.atlas(), f, shaped.items[0].id, 20, 1, 0) orelse return error.TestUnexpectedResult;
@@ -1310,7 +1377,7 @@ test "COLRv1 glyphs are painted with their gradients" {
     // A repeating linear gradient, a sweep, and a radial gradient.
     for ([_][]const u8{ "\u{F0100}", "\u{F0200}", "\u{F0503}" }) |text| {
         shaped.clearRetainingCapacity();
-        try fonts.shape(f, text, &shaped);
+        try fonts.shape(f, text, &.{}, &shaped);
         const tile = try fonts.glyph(mem.atlas(), f, shaped.items[0].id, 64, 0, 0) orelse return error.TestUnexpectedResult;
         try std.testing.expectEqual(Atlas.Kind.poly, tile.kind);
         try std.testing.expect(tile.size[0] > 20 and tile.size[1] > 20);
@@ -1342,8 +1409,8 @@ test "bold a family cannot reach is synthesized by stroking its outlines" {
     // The outline grows evenly on every side, while the advance stays.
     var shaped: std.ArrayList(Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(regular, "\u{2654}", &shaped);
-    try fonts.shape(bold, "\u{2654}", &shaped);
+    try fonts.shape(regular, "\u{2654}", &.{}, &shaped);
+    try fonts.shape(bold, "\u{2654}", &.{}, &shaped);
     try std.testing.expectEqual(shaped.items[0].advance, shaped.items[1].advance);
     var mem: TestAtlas = .{ .gpa = gpa };
     defer if (mem.last) |l| gpa.free(l);
@@ -1380,7 +1447,7 @@ test "fontStyled synthesizes oblique for non-italic faces and caches distinct Fo
 
     var shaped: std.ArrayList(Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(italic, "I", &shaped);
+    try fonts.shape(italic, "I", &.{}, &shaped);
     var mem: TestAtlas = .{ .gpa = gpa };
     defer if (mem.last) |l| gpa.free(l);
     const tile = try fonts.glyph(mem.atlas(), italic, shaped.items[0].id, 24, 0, 0) orelse return error.TestUnexpectedResult;
@@ -1431,7 +1498,7 @@ test "loadMatch handles owned font memory bytes and deduplicates by path and ind
     const font_id = try fonts.font(f1, 400);
     var shaped: std.ArrayList(Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(font_id, "A", &shaped);
+    try fonts.shape(font_id, "A", &.{}, &shaped);
     try std.testing.expectEqual(@as(usize, 1), shaped.items.len);
 }
 
@@ -1492,7 +1559,7 @@ test "glyphs with no pixels are remembered, not loaded again" {
     const f = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
     var shaped: std.ArrayList(Shaped) = .empty;
     defer shaped.deinit(gpa);
-    try fonts.shape(f, " a", &shaped);
+    try fonts.shape(f, " a", &.{}, &shaped);
     var mem: TestAtlas = .{ .gpa = gpa };
     defer if (mem.last) |l| gpa.free(l);
     for (0..3) |_| try std.testing.expectEqual(@as(?Atlas.Tile, null), try fonts.glyph(mem.atlas(), f, shaped.items[0].id, 16, 0, 0));

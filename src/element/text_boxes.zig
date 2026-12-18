@@ -105,6 +105,7 @@ pub fn layoutString(el: *const Element, env: *const Env, s: []const u8, width: ?
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,
+        .features = .of(c.font_features),
         .white_space = white_space,
     };
     return env.texts.get(env.gpa, env.fonts, s, st, .{

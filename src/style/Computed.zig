@@ -101,6 +101,7 @@ font_style: v.FontStyle = .normal,
 color: Color = .black,
 line_height: text.Layout.LineHeight = .normal,
 letter_spacing: f32 = 0,
+font_features: []const v.FontFeature = &.{},
 text_align: v.TextAlign = .start,
 white_space: v.WhiteSpace = .normal,
 writing_mode: v.WritingMode = .horizontal_tb,
@@ -240,6 +241,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.color = p.color;
         c.line_height = p.line_height;
         c.letter_spacing = p.letter_spacing;
+        c.font_features = p.font_features;
         c.text_align = p.text_align;
         c.white_space = p.white_space;
         c.writing_mode = p.writing_mode;
@@ -274,6 +276,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .len => |l| .{ .px = length(l, em, cx).of(em) },
     };
     if (s.letter_spacing) |l| c.letter_spacing = length(l, em, cx).px;
+    if (s.font_features) |f| c.font_features = f;
     set(&c.text_align, s.text_align);
     set(&c.white_space, s.white_space);
     set(&c.writing_mode, s.writing_mode);
@@ -685,11 +688,18 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         a.font_style == b.font_style and
         lineHeightEql(a.line_height, b.line_height) and
         a.letter_spacing == b.letter_spacing and
+        featuresEql(a.font_features, b.font_features) and
         a.white_space == b.white_space and
         a.writing_mode == b.writing_mode and
         a.text_transform == b.text_transform and
         a.text_overflow == b.text_overflow and
         a.line_clamp == b.line_clamp;
+}
+
+fn featuresEql(a: []const v.FontFeature, b: []const v.FontFeature) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!std.mem.eql(u8, &x.tag, &y.tag) or x.value != y.value) return false;
+    return true;
 }
 
 fn textShadowsEql(a: []const Shadow, b: []const Shadow) bool {
@@ -707,6 +717,7 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         colorEql(a.color, b.color) and
         lineHeightEql(a.line_height, b.line_height) and
         a.letter_spacing == b.letter_spacing and
+        featuresEql(a.font_features, b.font_features) and
         a.text_align == b.text_align and
         a.white_space == b.white_space and
         a.text_transform == b.text_transform and
@@ -741,6 +752,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
     };
     h.update(std.mem.asBytes(&[_]f32{ normF32(c.font_size), lh_val, normF32(c.letter_spacing) }));
     h.update(std.mem.asBytes(&[_]u16{c.weight}));
+    for (c.font_features) |f| h.update(std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
     h.update(&.{
         lh_tag,
         @backingInt(c.font_style),

@@ -84,6 +84,9 @@ font_style: ?v.FontStyle = null,
 color: ?v.ColorRef = null,
 line_height: ?v.LineHeight = null,
 letter_spacing: ?v.Len = null,
+/// OpenType features, inherited: `font-feature-settings`, and `font-variant-numeric` as the
+/// features it names (`tabular-nums` is `tnum`). The list replaces the parent's.
+font_features: ?[]const v.FontFeature = null,
 text_align: ?v.TextAlign = null,
 white_space: ?v.WhiteSpace = null,
 text_overflow: ?v.TextOverflow = null,

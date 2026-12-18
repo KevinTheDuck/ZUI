@@ -519,6 +519,7 @@ pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
 /// height to fit; boxes around it still flow across.
 pub const WritingMode = enum { horizontal_tb, vertical_rl, sideways_lr };
 pub const FontStyle = text.Fonts.Slant;
+pub const FontFeature = text.Fonts.Feature;
 pub const TextDecoration = packed struct(u8) {
     under: bool = false,
     through: bool = false,

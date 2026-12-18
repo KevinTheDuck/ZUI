@@ -529,6 +529,13 @@ const silent = [_][]const u8{
     "-webkit-appearance",
 };
 
+/// `font-variant-numeric`'s keywords and the OpenType features they turn on.
+const numeric_features = [_]struct { []const u8, []const u8 }{
+    .{ "lining-nums", "lnum" },  .{ "oldstyle-nums", "onum" },      .{ "proportional-nums", "pnum" },
+    .{ "tabular-nums", "tnum" }, .{ "diagonal-fractions", "frac" }, .{ "stacked-fractions", "afrc" },
+    .{ "ordinal", "ordn" },      .{ "slashed-zero", "zero" },
+};
+
 fn set(cx: *Ctx, out: *std.ArrayList(Assign), path: []const u8, value: []const u8) values.Error!void {
     try out.append(cx.arena, .{ .path = path, .value = value });
 }
@@ -861,6 +868,34 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         const n = try one(cx, v);
         if (n == .ident and is(n.ident, "normal")) return set(cx, out, "letter_spacing", ".zero");
         return set(cx, out, "letter_spacing", try values.len(cx, n));
+    }
+    // Both write `font_features`: the later declaration wins, where CSS would combine them.
+    if (is(name, "font-variant-numeric")) {
+        if (v.len != 1) return cx.fail("expected one value", .{});
+        if (v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "normal")) return set(cx, out, "font_features", "&.{}");
+        var list: std.ArrayList(u8) = .empty;
+        for (v[0]) |n| {
+            if (n != .ident) return cx.fail("keyword", .{});
+            const tag = for (numeric_features) |m| {
+                if (is(n.ident, m[0])) break m[1];
+            } else return cx.fail("keyword", .{});
+            try list.print(cx.arena, ".on(\"{s}\"), ", .{tag});
+        }
+        return set(cx, out, "font_features", try cx.print("&.{{ {s}}}", .{list.items}));
+    }
+    if (is(name, "font-feature-settings")) {
+        if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "normal")) return set(cx, out, "font_features", "&.{}");
+        var list: std.ArrayList(u8) = .empty;
+        for (v) |group| {
+            if (group.len < 1 or group.len > 2 or group[0] != .string or group[0].string.len != 4) return cx.fail("a four-letter feature tag", .{});
+            const value: u16 = if (group.len == 1) 1 else switch (group[1]) {
+                .num => |x| if (x.unit.len == 0 and x.v >= 0 and x.v <= 65535) @intFromFloat(x.v) else return cx.fail("a feature value", .{}),
+                .ident => |x| if (is(x, "on")) 1 else if (is(x, "off")) 0 else return cx.fail("a feature value", .{}),
+                else => return cx.fail("a feature value", .{}),
+            };
+            try list.print(cx.arena, ".{{ .tag = \"{s}\".*, .value = {d} }}, ", .{ group[0].string, value });
+        }
+        return set(cx, out, "font_features", try cx.print("&.{{ {s}}}", .{list.items}));
     }
     if (is(name, "text-align")) return set(cx, out, "text_align", try keyword(cx, v, &.{
         .{ "start", ".start" }, .{ "left", ".left" }, .{ "center", ".center" }, .{ "right", ".right" }, .{ "end", ".end" },

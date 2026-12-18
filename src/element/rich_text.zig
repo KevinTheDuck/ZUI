@@ -47,6 +47,7 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,
+        .features = .of(c.font_features),
         .white_space = c.white_space,
     };
     const spans = try env.arena.alloc(text.Layout.Span, rich.spans.len);

@@ -45,6 +45,7 @@ pub const TextOverflow = values.TextOverflow;
 pub const FieldSizing = values.FieldSizing;
 pub const TextTransform = values.TextTransform;
 pub const FontStyle = values.FontStyle;
+pub const FontFeature = values.FontFeature;
 pub const TextDecoration = values.TextDecoration;
 pub const WhiteSpace = values.WhiteSpace;
 pub const Cursor = values.Cursor;
