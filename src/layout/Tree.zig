@@ -21,6 +21,9 @@ children: std.ArrayList(NodeId) = .empty,
 scratch: std.heap.ArenaAllocator,
 /// What `compute` was given for the measures, while it runs.
 cx: ?*const anyopaque = null,
+/// The strut of a block's lines, for inline-level boxes: the ascent and descent its own font
+/// and line height give a line, from `cx`. Without it, from the font size alone.
+strut: ?*const fn (cx: ?*const anyopaque, s: *const Computed) [2]f32 = null,
 
 pub const NodeId = u32;
 pub const no_node: NodeId = std.math.maxInt(NodeId);
@@ -429,6 +432,21 @@ fn blockLevel(d: style.Display) bool {
     return d == .block or d == .flex or d == .grid;
 }
 
+/// An atomic inline: a box that sits on its parent's line, by its baseline.
+fn inlineLevel(d: style.Display) bool {
+    return d == .inline_block or d == .inline_flex or d == .inline_grid;
+}
+
+fn strutOf(t: *const Tree, s: *const Computed) [2]f32 {
+    if (t.strut) |f| return f(t.cx, s);
+    const lh = switch (s.line_height) {
+        .normal => s.font_size * 1.2,
+        .px => |v| v,
+        .factor => |k| k * s.font_size,
+    };
+    return .{ lh * 0.8, lh * 0.2 };
+}
+
 /// Moves a relatively positioned box by its insets.
 fn offsetRelative(r: *Rect, s: *const Computed, cb: [2]f32) void {
     if (s.position != .relative) return;
@@ -451,9 +469,25 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     var widest: f32 = 0;
     var prev_margin: ?f32 = null;
     if (mode == .place) t.nodes.items(.baseline)[id] = null;
-    for (t.childrenOf(id)) |child| {
+    const kids = t.childrenOf(id);
+    var k: usize = 0;
+    while (k < kids.len) : (k += 1) {
+        const child = kids[k];
         const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
+        if (inlineLevel(cs.display)) {
+            // A run of inline-level boxes sits on lines, as an anonymous block of them.
+            var end = k;
+            while (end < kids.len) : (end += 1) {
+                const ks = t.nodes.items(.style)[kids[end]];
+                if (inFlow(ks) and !inlineLevel(ks.display)) break;
+            }
+            y += prev_margin orelse 0;
+            prev_margin = 0;
+            try t.inlineLines(id, kids[k..end], s, pb, .{ inner_w, inner_h }, child_avail_w, mode, &y, &widest);
+            k = end - 1;
+            continue;
+        }
         const m = margins(cs, inner_w);
         const fills = blockLevel(cs.display) and cs.width.auto;
         const child_known: [2]?f32 = .{
@@ -487,6 +521,65 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     const h = height orelse finish(s, 1, y, pb, cb);
     if (mode == .place) t.setContent(id, pb, .{ w, h });
     return .{ w, h };
+}
+
+/// Lays inline-level boxes on lines, as CSS lays atomic inlines: each line at least the
+/// block's strut, its boxes on one baseline (one without a baseline by its bottom margin
+/// edge), wrapping at the block's width and lined up by its `text-align`.
+fn inlineLines(t: *Tree, id: NodeId, kids: []const NodeId, s: *const Computed, pb: [4]f32, inner: [2]?f32, avail_w: Avail, mode: Mode, y: *f32, widest: *f32) Error!void {
+    const Atom = struct { id: NodeId, size: [2]f32, m: [4]f32, asc: f32, desc: f32, base: f32 };
+    var items: std.ArrayList(Atom) = .empty;
+    for (kids) |child| {
+        const cs = t.nodes.items(.style)[child];
+        if (!inFlow(cs)) continue;
+        const mm = margins(cs, inner[0]);
+        const m: [4]f32 = .{ mm[top] orelse 0, mm[right] orelse 0, mm[bottom] orelse 0, mm[left] orelse 0 };
+        const child_avail: [2]Avail = .{ avail_w.minus(m[left] + m[right]), .max_content };
+        const size = try t.layout(child, .{ null, null }, inner, child_avail, mode);
+        // Its baseline is known once placed: a pass that only sizes places it to find it.
+        if (mode == .size) _ = try t.layout(child, .{ null, null }, inner, child_avail, .place);
+        const base = t.nodes.items(.baseline)[child] orelse size[1];
+        try items.append(t.scratch.allocator(), .{ .id = child, .size = size, .m = m, .base = base, .asc = m[top] + base, .desc = size[1] - base + m[bottom] });
+    }
+    const strut = t.strutOf(s);
+    const limit: f32 = inner[0] orelse (avail_w.value() orelse std.math.inf(f32));
+    const shift: f32 = switch (s.text_align) {
+        .center => 0.5,
+        .right, .end => 1,
+        else => 0,
+    };
+    var first: usize = 0;
+    while (first < items.items.len) {
+        // As many as fit, and always one.
+        var end = first;
+        var line_w: f32 = 0;
+        while (end < items.items.len) : (end += 1) {
+            const it = items.items[end];
+            const outer = it.size[0] + it.m[left] + it.m[right];
+            if (end > first and line_w + outer > limit) break;
+            line_w += outer;
+        }
+        var asc = strut[0];
+        var desc = strut[1];
+        for (items.items[first..end]) |it| {
+            asc = @max(asc, it.asc);
+            desc = @max(desc, it.desc);
+        }
+        widest.* = @max(widest.*, line_w);
+        if (mode == .place) {
+            var x: f32 = if (inner[0]) |w| @max(0, w - line_w) * shift else 0;
+            for (items.items[first..end]) |it| {
+                x += it.m[left];
+                var r: Rect = .{ .x = pb[left] + x, .y = pb[top] + y.* + asc - it.base, .w = it.size[0], .h = it.size[1] };
+                offsetRelative(&r, t.nodes.items(.style)[it.id], .{ inner[0] orelse 0, inner[1] orelse 0 });
+                t.nodes.items(.rect)[it.id] = r;
+                x += it.size[0] + it.m[right];
+            }
+            if (t.nodes.items(.baseline)[id] == null) t.nodes.items(.baseline)[id] = pb[top] + y.* + asc;
+        }
+        y.* += asc + desc;
+        first = end;
+    }
 }
 
 /// The reach of `id`'s in-flow children from its padding box, padding included.
@@ -788,11 +881,14 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
                 t.nodes.items(.rect)[it.id].y += low - (b + (it.margin[top] orelse 0));
             };
         };
-        // The container's baseline is its first item's.
+        // The container's baseline is its first item's, or, as CSS synthesizes one for an
+        // item without, that item's bottom edge: a button holding only an icon sits on a line
+        // by the icon's bottom.
         t.nodes.items(.baseline)[id] = null;
-        if (items.len > 0) if (t.nodes.items(.baseline)[items[0].id]) |b| {
-            t.nodes.items(.baseline)[id] = t.nodes.items(.rect)[items[0].id].y + b;
-        };
+        if (items.len > 0) {
+            const r = t.nodes.items(.rect)[items[0].id];
+            t.nodes.items(.baseline)[id] = r.y + (t.nodes.items(.baseline)[items[0].id] orelse r.h);
+        }
         t.setContent(id, pb, out);
     }
     return out;
@@ -1632,6 +1728,32 @@ test "items as wide as their line shrink to share it, by their bases" {
     // 200 over, shared as 600 to 200: 150 and 50 off.
     try expectRect(&t, ids[0], 0, 0, 450, 10);
     try expectRect(&t, ids[1], 450, 0, 150, 10);
+}
+
+test "inline-level boxes sit on lines of the block's strut, by their bottom when they have no baseline" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    // A strut of 14 above and 4 below, as 14 px Outfit gives.
+    t.strut = struct {
+        fn f(_: ?*const anyopaque, _: *const Computed) [2]f32 {
+            return .{ 14, 4 };
+        }
+    }.f;
+    const root_s: Computed = .{};
+    const block_s: Computed = .{ .width = .{ .px = 100 }, .text_align = .center };
+    const box: Computed = .{ .display = .inline_flex, .width = .{ .px = 40 }, .height = .{ .px = 16 } };
+    const root = try t.add(&root_s, null);
+    const blk = try t.add(&block_s, null);
+    try t.setChildren(root, &.{blk});
+    var ids: [3]NodeId = undefined;
+    for (&ids) |*i| i.* = try t.add(&box, null);
+    try t.setChildren(blk, &ids);
+    try t.compute(root, .{ 500, 500 }, null);
+    // Two fit a line, the third wraps. Each line is 16 above the baseline and 4 below.
+    try expectRect(&t, ids[0], 10, 0, 40, 16);
+    try expectRect(&t, ids[1], 50, 0, 40, 16);
+    try expectRect(&t, ids[2], 30, 20, 40, 16);
+    try testing.expectEqual(@as(f32, 40), t.rect(blk).h);
 }
 
 test "block flow collapses sibling margins and centers with auto margins" {

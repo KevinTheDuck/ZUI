@@ -46,6 +46,22 @@ fn linesOf(ctx: *anyopaque, cx: ?*const anyopaque, width: ?f32) layout.Tree.Erro
     };
 }
 
+/// The strut of a block's lines: its own font's ascent and descent at its line height, as a
+/// line of its text would have them, for the inline-level boxes on it.
+pub fn strut(cx: ?*const anyopaque, c: *const style.Computed) [2]f32 {
+    const plain: [2]f32 = .{ c.font_size * 0.96, c.font_size * 0.24 };
+    const env: *const Env = @ptrCast(@alignCast(cx orelse return plain));
+    const fam = env.fonts.resolveFamily(c.font, c.weight, env.default_family) catch return plain;
+    const id = env.fonts.fontStyled(fam, c.weight, c.font_style) catch return plain;
+    // Rounded in CSS pixels, at any scale: Chromium's line boxes keep the same height at 2x.
+    const lh: ?f32 = switch (c.line_height) {
+        .normal => null,
+        .px => |v| v,
+        .factor => |k| k * c.font_size,
+    };
+    return text.Layout.lineMetrics(env.fonts.get(id), c.font_size, lh);
+}
+
 /// Blink sizes text in LayoutUnits of 1/64 px, rounding widths up.
 pub fn layoutUnit(v: f32) f32 {
     return @ceil(v * 64) / 64;

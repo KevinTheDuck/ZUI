@@ -27,6 +27,7 @@ const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
 const svg_outlines = @import("svg_outlines.zig");
 const paint_tree = @import("paint_tree.zig");
+const text_boxes = @import("text_boxes.zig");
 
 const CachedStyle = styling.CachedStyle;
 const syncRetained = styling.syncRetained;
@@ -246,7 +247,9 @@ pub const States = struct {
 };
 
 pub fn init(gpa: std.mem.Allocator) Frame {
-    return .{ .gpa = gpa, .tree = .init(gpa), .style_arena = .init(gpa) };
+    var tree: layout.Tree = .init(gpa);
+    tree.strut = text_boxes.strut;
+    return .{ .gpa = gpa, .tree = tree, .style_arena = .init(gpa) };
 }
 
 pub fn deinit(self: *Frame) void {

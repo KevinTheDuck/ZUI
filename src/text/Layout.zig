@@ -336,6 +336,12 @@ fn joinsPrevious(cp: u21) bool {
 }
 
 // Blink rounds ascent and descent to device pixels and puts half the leading, floored, above.
+/// A line's height above and below its baseline, in device pixels at `px` per em, rounded
+/// as Blink rounds font metrics: a `line_height` of null is the font's own.
+pub fn lineMetrics(f: *const Fonts.Font, px: f32, line_height: ?f32) [2]f32 {
+    return boxMetrics(f, px, line_height);
+}
+
 fn boxMetrics(f: *const Fonts.Font, px: f32, line_height: ?f32) [2]f32 {
     const k = px / f.upem;
     const ascent = @round(f.ascent * k);
