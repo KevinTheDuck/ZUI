@@ -1404,9 +1404,23 @@ fn types(k: ev.Key) bool {
 
 /// Dismisses each overlay the press at `hit` is outside of, its anchor counting as inside:
 /// pressing a menu's button closes it through the button's own handler, not twice.
+/// A press dismisses the overlays it is outside of that are stacked above the topmost one it
+/// is in, as the HTML popover API's light dismiss does: a press in a dialog's confirmation
+/// leaves the dialog under it open.
 fn dismissOutside(frame: *const Frame, hit: ?u32) bool {
     var ran = false;
-    for (frame.overlay_hits.items) |o| {
+    var from: usize = 0;
+    if (hit) |t| {
+        var i = frame.overlay_hits.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (within(frame, t, frame.overlay_hits.items[i])) {
+                from = i + 1;
+                break;
+            }
+        }
+    }
+    for (frame.overlay_hits.items[from..]) |o| {
         const el = frame.hits.items[o].el;
         if (el.disabled or el.leaving) continue;
         const h = el.eventsOf().on_dismiss orelse continue;

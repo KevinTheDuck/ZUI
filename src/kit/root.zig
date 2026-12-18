@@ -324,6 +324,45 @@ test "menus and selects: open by keys, move, pick, submenus, Escape and focus ba
     try testing.expect(std.mem.indexOf(u8, dump, "[menu]") == null);
 }
 
+test "a press on a confirmation's backdrop closes it and leaves the dialog under it open" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const ui = @import("element").ui;
+    const Element = @import("element").Element;
+    const Page = struct {
+        dialog: bool = true,
+        confirm: bool = true,
+
+        fn closeDialog(self: *@This(), cx: *App.EventCx) void {
+            self.dialog = false;
+            cx.notify();
+        }
+        fn closeConfirm(self: *@This(), cx: *App.EventCx) void {
+            self.confirm = false;
+            cx.notify();
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .height = .pct(100) } }).children(.{
+                if (self.dialog) modal(cx, .{ .key = .of("dialog"), .title = "Set up", .on_close = .on0(cx, self, closeDialog) }, .{"Everything it needs."}) else null,
+                if (self.confirm) modal(cx, .{ .key = .of("confirm"), .title = "Free space?", .size = .sm, .on_close = .on0(cx, self, closeConfirm) }, .{"Frees it."}) else null,
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 800, 500 });
+    defer h.deinit();
+    try h.settle();
+    // The window's corner is backdrop of both: the confirmation is on top.
+    try h.click(5, 5);
+    try testing.expect(!p.confirm);
+    try testing.expect(p.dialog);
+    try h.click(5, 5);
+    try testing.expect(!p.dialog);
+}
+
 test "tooltips, modals and toasts: delays, focus trap and return, Escape, expiry" {
     const testing = std.testing;
     const app_mod = @import("app");

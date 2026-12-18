@@ -100,6 +100,8 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     var hosts: std.ArrayList(*Host) = .empty;
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
     defer app.dialogs = null;
+    app.open_url = platform.Platform.openUrl;
+    defer app.open_url = null;
     defer {
         for (hosts.items) |h| h.close();
         hosts.deinit(app.gpa);

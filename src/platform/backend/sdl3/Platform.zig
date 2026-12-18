@@ -114,6 +114,11 @@ pub fn sleepNs(ns: u64) void {
     c.SDL_DelayPrecise(ns);
 }
 
+/// Opens `url` with the system: a web page in the browser, a file in its app. Whether it did.
+pub fn openUrl(url: [*:0]const u8) bool {
+    return c.SDL_OpenURL(url);
+}
+
 /// What a system file dialog asks for: files to open, a folder, or where to save.
 pub const FileDialog = struct {
     kind: Kind = .open,

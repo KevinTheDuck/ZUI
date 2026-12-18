@@ -72,6 +72,8 @@ watchers: core.SlotMap(Watcher) = .empty,
 clipboard: ?Clipboard = null,
 /// Shows the system's file dialogs; null where there are none, as in tests.
 dialogs: ?Dialogs = null,
+/// Opens a URL with the system; null where it cannot, as in tests.
+open_url: ?*const fn (url: [*:0]const u8) bool = null,
 
 pub const Clipboard = input.editing.Clipboard;
 
@@ -332,6 +334,14 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
     for (opts.filters, chosen.filters) |f, *o| o.* = .{ .name = try chosen.z(f.name), .pattern = try chosen.z(f.extensions) };
     const default = if (opts.default) |d| try chosen.z(d) else null;
     try dialogs.show(dialogs.ctx, window, .{ .kind = opts.kind, .filters = chosen.filters, .default = default, .many = opts.many }, Chosen.answered, chosen);
+}
+
+/// Opens `url` with the system: a web page in the browser. Whether it did.
+pub fn openUrl(app: *App, url: []const u8) bool {
+    const open = app.open_url orelse return false;
+    const z = app.gpa.dupeSentinel(u8, url, 0) catch return false;
+    defer app.gpa.free(z);
+    return open(z);
 }
 
 /// Hands jobs that are done to their views, waiting for those still running when `wait`;
@@ -739,6 +749,11 @@ pub const EventCx = struct {
 
     pub fn after(self: *const EventCx, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
         return self.app.after(ms, ctx, f);
+    }
+
+    /// Opens `url` with the system, as a link does: a web page in the browser. Whether it did.
+    pub fn openUrl(self: *const EventCx, url: []const u8) bool {
+        return self.app.openUrl(url);
     }
 
     /// Asks for files to open, a folder, or where to save, in the system's dialog; `land`
