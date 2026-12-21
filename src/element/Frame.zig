@@ -623,9 +623,20 @@ fn tellResized(self: *Frame) bool {
     return ran;
 }
 
-/// The handlers of the painted box `gid`, unless it is disabled.
+/// The handlers of the box `gid`, unless it is disabled. Motion may end as its box hides,
+/// which leaves it out of the painted ones.
 fn handlersOf(self: *const Frame, gid: u64) ?*const Element.Handlers {
-    for (self.hits.items) |h| if (h.el.gid == gid) return if (h.el.disabled) null else h.el.eventsOf();
+    const el = for (self.hits.items) |h| {
+        if (h.el.gid == gid) break h.el;
+    } else boxIn(self.last_root orelse return null, gid) orelse return null;
+    return if (el.disabled) null else el.eventsOf();
+}
+
+fn boxIn(el: *const Element, gid: u64) ?*const Element {
+    if (el.gid == gid) return el;
+    if (el.computed.display == .none) return null;
+    var it = el.iterator();
+    while (it.next()) |child| if (boxIn(child, gid)) |found| return found;
     return null;
 }
 

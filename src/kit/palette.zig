@@ -95,8 +95,18 @@ const Palette = struct {
         return @fromBackingInt(h.final() & ~@as(u64, 1) | 2);
     }
 
+    /// The first command that can run from row `i` on, going down or up, around the ends if
+    /// `wrap`; the lit one when there is none.
+    fn enabledFrom(self: *const Palette, i: usize, down: bool, wrap: bool) usize {
+        const n = self.shown.len;
+        for (0..if (wrap) n else if (down) n - i else i + 1) |k| {
+            const at = if (down) (i + k) % n else (i + n - k) % n;
+            if (!self.shown[at].disabled) return at;
+        }
+        return self.active;
+    }
+
     fn moveTo(self: *Palette, cx: *EventCx, i: usize) void {
-        if (self.shown.len == 0) return;
         self.active = i;
         cx.scrollTo(self.rowKey(i));
         cx.notify();
@@ -107,17 +117,18 @@ const Palette = struct {
         const plain = @as(u8, @bitCast(e.mods)) == 0;
         const ctrl_only = @as(u8, @bitCast(e.mods)) == @as(u8, @bitCast(@TypeOf(e.mods){ .ctrl = true }));
         switch (e.code) {
-            .down => if (plain and n > 0) self.moveTo(cx, (self.active + 1) % n) else return,
-            .up => if (plain and n > 0) self.moveTo(cx, (self.active + n - 1) % n) else return,
-            .page_down => if (plain and n > 0) self.moveTo(cx, @min(self.active + page, n - 1)) else return,
-            .page_up => if (plain and n > 0) self.moveTo(cx, self.active -| page) else return,
+            .down => if (plain and n > 0) self.moveTo(cx, self.enabledFrom((self.active + 1) % n, true, true)) else return,
+            .up => if (plain and n > 0) self.moveTo(cx, self.enabledFrom((self.active + n - 1) % n, false, true)) else return,
+            // At an end, back to the nearest that can run.
+            .page_down => if (plain and n > 0) self.moveTo(cx, self.enabledFrom(@min(self.active + page, n - 1), false, false)) else return,
+            .page_up => if (plain and n > 0) self.moveTo(cx, self.enabledFrom(self.active -| page, true, false)) else return,
             .enter => if (plain) {
                 if (self.active < n) self.run(cx, self.shown[self.active]);
             } else return,
             else => if (ctrl_only and e.code == KeyCode.char('n') and n > 0)
-                self.moveTo(cx, (self.active + 1) % n)
+                self.moveTo(cx, self.enabledFrom((self.active + 1) % n, true, true))
             else if (ctrl_only and e.code == KeyCode.char('p') and n > 0)
-                self.moveTo(cx, (self.active + n - 1) % n)
+                self.moveTo(cx, self.enabledFrom((self.active + n - 1) % n, false, true))
             else
                 return,
         }
@@ -241,7 +252,7 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
         c.keywords = try arena.dupe(u8, c.keywords);
         if (c.shortcut) |sc| c.shortcut = try arena.dupe(u8, sc);
     }
-    const query = p.query.text();
+    const query = std.mem.trim(u8, p.query.text(), &std.ascii.whitespace);
     var found: std.ArrayList(Found) = .empty;
     var hay: [fuzzy.max_text]u8 = undefined;
     var at: [fuzzy.max_query]u16 = undefined;
@@ -262,7 +273,8 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
     const shown = try arena.alloc(*const Command, found.items.len);
     for (found.items, shown) |f, *s| s.* = f.command;
     p.shown = shown;
-    if (p.active >= shown.len) p.active = if (shown.len == 0) 0 else shown.len - 1;
+    if (p.active >= shown.len) p.active = shown.len -| 1;
+    if (shown.len > 0) p.active = p.enabledFrom(p.active, true, true);
 
     // Text lines up past an icon column when any command shown has an icon.
     var icons = false;

@@ -34,6 +34,7 @@ pub const Options = struct {
 
 /// Fitted until zoomed; then its zoom, and the height it had fitted, which it keeps.
 const View = struct {
+    doc: ?*const scene.Svg = null,
     zoom: ?f32 = null,
     height: f32 = 0,
     scroll: element.Scroll = .{},
@@ -46,7 +47,7 @@ const View = struct {
 
     /// The zoom that fits its width, no larger than the image.
     fn fit(v: *const View) f32 {
-        if (v.size[0] <= 0 or v.scroll.client[0] <= 0) return 1;
+        if (!(v.size[0] > 0) or !(v.scroll.client[0] > 0)) return 1;
         return @min(1, v.scroll.client[0] / v.size[0]);
     }
 
@@ -126,9 +127,16 @@ const View = struct {
 pub fn svgView(cx: *RenderCx, opts: Options) *Element {
     const l = kit.look(cx);
     const v = cx.state(View, opts.key);
+    // Another image starts fitted.
+    if (v.doc != opts.doc) {
+        v.zoom = null;
+        v.drag = null;
+        v.scroll.to(0, 0);
+    }
+    v.doc = opts.doc;
     v.size = opts.doc.size;
-    v.min = opts.min_zoom;
-    v.max = opts.max_zoom;
+    v.min = @max(opts.min_zoom, 0.01);
+    v.max = @max(opts.max_zoom, v.min);
     const doc = opts.doc;
     const fills = cx.build.arena.dupe(style.Paint, &.{.{ .svg = doc }}) catch {
         cx.build.failed = true;

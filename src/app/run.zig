@@ -98,13 +98,14 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     app.tasks.setWake(wake);
     defer app.tasks.setWake(null);
     var hosts: std.ArrayList(*Host) = .empty;
+    defer hosts.deinit(app.gpa);
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
-    defer app.dialogs = null;
     app.open_url = platform.Platform.openUrl;
     defer app.open_url = null;
     defer {
-        for (hosts.items) |h| h.close();
-        hosts.deinit(app.gpa);
+        // No dialog opens over a window on its way out.
+        app.dialogs = null;
+        while (hosts.pop()) |h| h.close();
     }
     try hosts.ensureUnusedCapacity(app.gpa, 1);
     hosts.appendAssumeCapacity(try Host.open(app, device, root.id, opts, opts.title, false));
@@ -115,7 +116,13 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             defer app.gpa.free(o.title);
             if (app.views.get(o.root) == null) continue;
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            hosts.appendAssumeCapacity(try Host.open(app, device, o.root, o.opts, o.title, true));
+            const h = Host.open(app, device, o.root, o.opts, o.title, true) catch |err| {
+                // The windows there are go on without it.
+                std.log.err("a window could not open ({s})", .{@errorName(err)});
+                finishClose(app, o.root, o.opts, true);
+                continue;
+            };
+            hosts.appendAssumeCapacity(h);
         }
 
         _ = app.landImages(false);
@@ -137,7 +144,13 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         else
             p.waitEvent();
         while (next) |e| : (next = p.pollEvent()) {
-            if (e == .quit) return;
+            if (e == .quit) {
+                // As closing each would: a window that refuses keeps them all.
+                for (hosts.items) |h| {
+                    if (!allowClose(app, &h.window, h.opts)) break;
+                } else return;
+                continue;
+            }
             const id = e.window() orelse {
                 var hi: usize = 0;
                 while (hi < hosts.items.len) {
@@ -356,7 +369,7 @@ const Pacer = struct {
     /// A refresh, less a little, so the swapchain and not this sets the rhythm while it waits.
     fn spacing(hz: f32) u64 {
         if (!(hz > 0)) return 0;
-        return @intFromFloat(1e9 / @as(f64, hz) * 0.875);
+        return @intFromFloat(1e9 / @as(f64, @max(hz, 1)) * 0.875);
     }
 
     /// Nanoseconds until the next frame may start.

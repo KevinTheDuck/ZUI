@@ -577,7 +577,13 @@ fn hitOf(frame: *const Frame, gid: u64) ?u32 {
 /// handler ran.
 fn tellFocus(self: *Input, frame: *const Frame) bool {
     var ran = false;
-    const caret_gid = if (self.focused == .none) 0 else if (focusedHit(frame, self.focused)) |el| (if (el.kind == .input and !el.disabled) el.gid else 0) else self.caret_gid;
+    const caret_gid = if (self.focused == .none) 0 else if (focusedHit(frame, self.focused)) |el|
+        (if (el.kind == .input and !el.disabled) el.gid else 0)
+    else if (hitOf(frame, self.caret_gid) != null)
+        // Focus is on its way to a box not painted yet.
+        self.caret_gid
+    else
+        0;
     if (caret_gid != self.caret_gid) {
         // What an IME was composing in the input left goes with it.
         if (self.caret_gid != 0) if (hitOf(frame, self.caret_gid)) |i| if (frame.hits.items[i].el.kind == .input) {
@@ -705,6 +711,15 @@ fn codepointsToBytes(s: []const u8, n: i32) u32 {
 fn focusedIndex(frame: *const Frame, key: Element.Key) ?u32 {
     for (frame.hits.items, 0..) |h, i| if (h.el.focusKey() == key) return @intCast(i);
     return null;
+}
+
+/// Whether focus is on another box in the parent of the one with focus key `key`: a button
+/// beside an input in the box drawn around both.
+pub fn focusBeside(self: *const Input, frame: *const Frame, key: Element.Key) bool {
+    if (self.focused == .none or self.focused == key) return false;
+    const box = frame.hits.items[focusedIndex(frame, key) orelse return false].parent;
+    const at = focusedIndex(frame, self.focused) orelse return false;
+    return box != Frame.no_parent and at != box and within(frame, at, box);
 }
 
 /// Calls `field` on hit `start` and the boxes around it, as focus events bubble.
@@ -944,15 +959,13 @@ fn scrollFrom(self: *const Input, frame: *Frame, start: u32, d: [2]f32, kind: el
     var i = start;
     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const el = frame.hits.items[i].el;
-        // Nothing behind a modal box scrolls.
-        if (el.a11y != null and el.a11y.?.modal) {
-            if (Frame.isScroller(el.computed)) return self.scrollBy(frame.scrollOf(el), d, kind, now_ms);
-            return false;
+        if (Frame.isScroller(el.computed)) {
+            const dx = if (userScrolls(el.computed.overflow_x)) d[0] else 0;
+            const dy = if (userScrolls(el.computed.overflow_y)) d[1] else 0;
+            if (self.scrollBy(frame.scrollOf(el), .{ dx, dy }, kind, now_ms)) return true;
         }
-        if (!Frame.isScroller(el.computed)) continue;
-        const dx = if (userScrolls(el.computed.overflow_x)) d[0] else 0;
-        const dy = if (userScrolls(el.computed.overflow_y)) d[1] else 0;
-        if (self.scrollBy(frame.scrollOf(el), .{ dx, dy }, kind, now_ms)) return true;
+        // Nothing behind a modal box scrolls.
+        if (el.a11y != null and el.a11y.?.modal) return false;
     }
     if (modalOf(frame) != null) return false;
     // Then the page.
@@ -977,7 +990,8 @@ fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
         return true;
     }
     var i = frame.hitTest(x, y) orelse return false;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    // An overlay covers the bars of the boxes it is in.
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const h = frame.hits.items[i];
         if (!Frame.isScroller(h.el.computed)) continue;
         if (self.pressScrollbar(barsOf(frame, h.el.gid).?, h.el.gid, x, y, frame.scale, now_ms)) return true;
@@ -990,7 +1004,7 @@ fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
 fn wakeBars(frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
     var woke = false;
     var i = frame.hitTest(x, y) orelse return false;
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const el = frame.hits.items[i].el;
         if (!Frame.isScroller(el.computed) or !el.computed.scrollbar.auto_hide) continue;
         const s = frame.scrollOf(el);
@@ -1009,6 +1023,8 @@ const Bars = struct {
     b: scene.Bounds,
     e: scene.Edges,
     sb: style.Computed.Scrollbar,
+    /// From the window's coordinates to the container's, which `b` is in.
+    inverse: scene.Transform = .identity,
 
     fn bar(self: Bars, axis: u1) ?element.Scroll.Bar {
         return self.s.bar(axis, self.b, self.e, self.sb);
@@ -1018,12 +1034,13 @@ const Bars = struct {
 fn barsOf(frame: *Frame, gid: u64) ?Bars {
     if (gid == viewport_gid) return .{ .s = &frame.viewport, .b = frame.viewportBounds(), .e = .{}, .sb = frame.viewport_scrollbar };
     for (frame.hits.items) |h| if (h.el.gid == gid)
-        return .{ .s = frame.scrollOf(h.el), .b = h.bounds, .e = edges(h.el), .sb = h.el.computed.scrollbar };
+        return .{ .s = frame.scrollOf(h.el), .b = h.bounds, .e = edges(h.el), .sb = h.el.computed.scrollbar, .inverse = h.inverse };
     return null;
 }
 
-fn pressScrollbar(self: *Input, bars: Bars, gid: u64, x: f32, y: f32, scale: f32, now_ms: i64) bool {
+fn pressScrollbar(self: *Input, bars: Bars, gid: u64, wx: f32, wy: f32, scale: f32, now_ms: i64) bool {
     const s = bars.s;
+    const x, const y = bars.inverse.apply(wx, wy);
     // Hidden bars let presses through to the content under them.
     if (s.shown(bars.sb, now_ms) <= 0) return false;
     for ([_]u1{ 1, 0 }) |axis| {
@@ -1075,7 +1092,8 @@ fn glideHeld(self: *Input, frame: *Frame, now_ms: i64) bool {
     h.started = true;
     const bars = barsOf(frame, h.gid) orelse return false;
     const s = bars.s;
-    const p = self.pointer orelse return stopGlide(s);
+    const w = self.pointer orelse return stopGlide(s);
+    const p = bars.inverse.apply(w[0], w[1]);
     const bar = bars.bar(h.axis) orelse return stopGlide(s);
     const first = bar.buttons[0];
     const last = bar.buttons[1];
@@ -1125,8 +1143,9 @@ fn release(self: *Input, frame: *Frame) void {
 }
 
 /// Moves a dragged thumb's container so the thumb follows the pointer.
-fn dragThumb(frame: *Frame, d: Drag, p: [2]f32) bool {
+fn dragThumb(frame: *Frame, d: Drag, w: [2]f32) bool {
     const bars = barsOf(frame, d.gid) orelse return false;
+    const p = bars.inverse.apply(w[0], w[1]);
     const s = bars.s;
     const bar = bars.bar(d.axis) orelse return false;
     if (bar.travel <= 0) return false;
@@ -1213,6 +1232,8 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         self.clearPending();
         return ran;
     }
+    // AltGr is no modifier of a binding's: what it types is not the key bound alone.
+    if (k.typed and !k.mods.alt) return ran;
     if (inputOf(frame, target) == null and self.pending_len == 0 and self.textKey(frame, k)) return true;
     var buf: ContextPath = undefined;
     if (self.keystroke(frame, contextPath(frame, target, &buf), Keystroke.of(k), now_ms)) return true;
@@ -1327,7 +1348,8 @@ fn controlKey(self: *Input, frame: *Frame, target: u32, k: ev.Key) bool {
     const role = el.role();
     if (k.code == .enter or k.code == ev.KeyCode.char(' ')) {
         if (!role.activatedBy(if (k.code == .enter) .enter else .space)) return false;
-        activate(frame, target);
+        // Held down, it clicks once.
+        if (!k.repeat) activate(frame, target);
         return true;
     }
     const g = role.itemsIn() orelse return false;
@@ -1343,18 +1365,26 @@ fn controlKey(self: *Input, frame: *Frame, target: u32, k: ev.Key) bool {
         .end => .last,
         else => return false,
     };
-    var items: [256]u32 = undefined;
-    const n = groupItems(frame, box, g, &items);
-    if (n == 0) return false;
-    const at = std.mem.indexOfScalar(u32, items[0..n], target) orelse 0;
-    const to = items[
-        switch (step) {
-            .prev => (at + n - 1) % n,
-            .next => (at + 1) % n,
-            .first => 0,
-            .last => n - 1,
-        }
-    ];
+    const here = el.order;
+    var first: ?u32 = null;
+    var last: ?u32 = null;
+    var before: ?u32 = null;
+    var after: ?u32 = null;
+    var items: GroupItems = .{ .frame = frame, .box = box, .group = g };
+    while (items.next()) |j| {
+        const o = orderOf(frame, j);
+        if (first == null or o < orderOf(frame, first.?)) first = j;
+        if (last == null or o > orderOf(frame, last.?)) last = j;
+        if (o < here and (before == null or o > orderOf(frame, before.?))) before = j;
+        if (o > here and (after == null or o < orderOf(frame, after.?))) after = j;
+    }
+    // Past an end it goes around.
+    const to = switch (step) {
+        .prev => before orelse last,
+        .next => after orelse first,
+        .first => first,
+        .last => last,
+    } orelse return false;
     const next = frame.hits.items[to].el;
     if (self.focused != next.focusKey() or !self.focus_visible) self.states_version +%= 1;
     self.focused = next.focusKey();
@@ -1380,23 +1410,29 @@ fn groupOf(frame: *const Frame, i: u32, g: element.A11y.Role.Group) ?u32 {
     return null;
 }
 
-/// The enabled items of the group at hit `box`, in tree order.
-fn groupItems(frame: *const Frame, box: u32, g: element.A11y.Role.Group, out: []u32) usize {
-    var n: usize = 0;
-    for (frame.hits.items, 0..) |h, j| {
-        if (n == out.len) break;
-        if (h.el.disabled or h.el.focusKey() == .none) continue;
-        const ig = h.el.role().itemsIn() orelse continue;
-        if (ig.roles.ptr != g.roles.ptr or groupOf(frame, @intCast(j), ig) != box) continue;
-        out[n] = @intCast(j);
-        n += 1;
-    }
-    std.mem.sortUnstable(u32, out[0..n], frame, struct {
-        fn less(f: *const Frame, a: u32, b: u32) bool {
-            return f.hits.items[a].el.order < f.hits.items[b].el.order;
+/// The enabled items of the group at hit `box`, as painted: `orderOf` puts them in tree order.
+const GroupItems = struct {
+    frame: *const Frame,
+    box: u32,
+    group: element.A11y.Role.Group,
+    at: u32 = 0,
+
+    fn next(self: *GroupItems) ?u32 {
+        const hits = self.frame.hits.items;
+        while (self.at < hits.len) {
+            const j = self.at;
+            self.at += 1;
+            const el = hits[j].el;
+            if (el.disabled or el.focusKey() == .none) continue;
+            const g = el.role().itemsIn() orelse continue;
+            if (g.roles.ptr == self.group.roles.ptr and groupOf(self.frame, j, g) == self.box) return j;
         }
-    }.less);
-    return n;
+        return null;
+    }
+};
+
+fn orderOf(frame: *const Frame, i: u32) u32 {
+    return frame.hits.items[i].el.order;
 }
 
 /// Whether Tab stops at hit `i`: once in a group of items, at the one last focused, else the
@@ -1404,21 +1440,23 @@ fn groupItems(frame: *const Frame, box: u32, g: element.A11y.Role.Group, out: []
 fn tabStop(self: *const Input, frame: *const Frame, i: u32) bool {
     const g = frame.hits.items[i].el.role().itemsIn() orelse return true;
     const box = groupOf(frame, i, g) orelse return true;
-    var items: [256]u32 = undefined;
-    const n = groupItems(frame, box, g, &items);
-    if (n == 0) return true;
+    var first: ?u32 = null;
     var picked: ?u32 = null;
-    for (items[0..n]) |j| {
+    var items: GroupItems = .{ .frame = frame, .box = box, .group = g };
+    while (items.next()) |j| {
         const el = frame.hits.items[j].el;
         if (self.focused != .none and el.focusKey() == self.focused) return j == i;
         const on = el.selected or (if (el.a11y) |a| a.toggled == .on else false);
-        if (on and picked == null) picked = j;
+        if (on and (picked == null or el.order < orderOf(frame, picked.?))) picked = j;
+        if (first == null or el.order < orderOf(frame, first.?)) first = j;
     }
-    return i == (picked orelse items[0]);
+    return i == (picked orelse first orelse return true);
 }
 
-/// Whether the key types a character: a printable key with no modifier but Shift.
+/// Whether the key types a character: a printable key with no modifier but Shift, or one
+/// that AltGr or Option makes another character of.
 fn types(k: ev.Key) bool {
+    if (k.typed) return true;
     if (k.mods.ctrl or k.mods.alt or k.mods.super) return false;
     const c = @backingInt(k.code);
     return c >= 0x20 and c < 0x7f or c >= 0xa0 and c < 0x40000000;
@@ -1499,9 +1537,10 @@ fn keystroke(self: *Input, frame: *Frame, path: []const []const u8, ks: Keystrok
         return true;
     }
     if (m.exact) |b| {
+        const sequence = self.pending_len > 0;
         self.clearPending();
-        _ = self.dispatch(frame, b.action);
-        return true;
+        // One key bound to what nothing here handles does what it does unbound.
+        if (self.dispatch(frame, b.action) or sequence) return true;
     }
     if (self.pending_len > 0) {
         // The sequence went nowhere: its keys do what they do alone, then this key starts over.

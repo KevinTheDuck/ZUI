@@ -48,9 +48,9 @@ const Resolved = struct {
 
 entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
 resolved: std.AutoHashMapUnmanaged(u64, Resolved) = .empty,
-/// Keyframes' content ids by address, for `epoch`: memory keyframes live in is not used for
+/// Keyframes' content ids by address and count, for `epoch`: memory keyframes live in is not used for
 /// others until styles' memory is reset, which changes the epoch.
-ids: std.AutoHashMapUnmanaged(usize, u64) = .empty,
+ids: std.AutoHashMapUnmanaged([2]usize, u64) = .empty,
 ids_epoch: u64 = 0,
 /// Boxes with an animation still to play after the last `show`s.
 running: u32 = 0,
@@ -79,7 +79,7 @@ fn idOf(self: *Animations, gpa: std.mem.Allocator, a: Animation) error{OutOfMemo
         self.ids.clearRetainingCapacity();
         self.ids_epoch = self.epoch;
     }
-    const got = try self.ids.getOrPut(gpa, @intFromPtr(a.keyframes.ptr));
+    const got = try self.ids.getOrPut(gpa, .{ @intFromPtr(a.keyframes.ptr), a.keyframes.len });
     if (!got.found_existing) got.value_ptr.* = style.deep_hash.of(a.keyframes);
     return got.value_ptr.*;
 }
@@ -299,8 +299,9 @@ fn apply(self: *Animations, gpa: std.mem.Allocator, gen: u32, a: Animation, p: f
         var hi: struct { at: f32, v: *const Animated } = .{ .at = 1, .v = &own };
         var found_hi = false;
         for (kf, 0..) |k, i| if (sets[i].contains(prop)) {
+            // In any order, as CSS takes them; of two at one place the later wins.
             if (k.at <= p) {
-                lo = .{ .at = k.at, .v = &frames[i], .ease = k.ease orelse a.ease };
+                if (k.at >= lo.at) lo = .{ .at = k.at, .v = &frames[i], .ease = k.ease orelse a.ease };
             } else if (!found_hi or k.at < hi.at) {
                 hi = .{ .at = k.at, .v = &frames[i] };
                 found_hi = true;
@@ -457,4 +458,22 @@ test "infinite animations keep playing; reduced motion jumps to the end once" {
     const c = try showAt(&b, al, &fade, 0, 0, true);
     try testing.expectEqual(@as(f32, 1), c.opacity);
     try testing.expectEqual(@as(u32, 0), b.running);
+}
+
+test "keyframes play in the order of their offsets, however listed, and part of a list is another animation" {
+    var a: Animations = .{};
+    defer a.deinit(testing.allocator);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const frames = [_]Keyframe{
+        .{ .at = 0.5, .style = .{ .opacity = 0.2 } },
+        .{ .at = 0, .style = .{ .opacity = 0 } },
+        .{ .at = 1, .style = .{ .opacity = 1 } },
+    };
+    var base: Computed = .{};
+    base.animations = &.{.{ .keyframes = &frames, .ms = 100, .ease = .{ .easing = .linear } }};
+    try testing.expectApproxEqAbs(@as(f32, 0), (try showAt(&a, arena.allocator(), &base, 0, 0, false)).opacity, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.6), (try showAt(&a, arena.allocator(), &base, 0, 75, false)).opacity, 0.01);
+    const some = Animation{ .keyframes = frames[0..2], .ms = 100 };
+    try testing.expect(try a.idOf(testing.allocator, some) != try a.idOf(testing.allocator, base.animations[0]));
 }

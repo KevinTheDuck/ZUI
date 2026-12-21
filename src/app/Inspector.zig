@@ -54,6 +54,7 @@ pub fn paint(self: *Inspector, app_frame: *const Frame, pointer: ?[2]f32, stats:
     const arena = self.arena.allocator();
     var lines: std.ArrayList([]const u8) = .empty;
     self.target = 0;
+    self.lines = &.{};
     if (pointer) |p| if (app_frame.hitTest(p[0], p[1])) |i| {
         const h = app_frame.hits.items[i];
         self.target = h.el.gid;
@@ -164,7 +165,7 @@ const Hex = struct {
         try w.writeByte('#');
         for (ch, 0..) |v, i| {
             if (i == 3 and v >= 1) break;
-            try w.print("{x:0>2}", .{@as(u8, @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255)))});
+            try w.print("{x:0>2}", .{@as(u8, std.math.lossyCast(u8, @round(@min(v, 1) * 255)))});
         }
     }
 };

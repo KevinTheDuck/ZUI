@@ -241,16 +241,22 @@ pub const Source = union(enum) {
     /// A file, read and decoded on a thread.
     path: []const u8,
     /// An encoded image the app keeps alive while it shows, as `@embedFile` gives one;
-    /// decoded on a thread.
+    /// decoded on a thread, from a copy.
     bytes: []const u8,
     /// One the app decoded or made, which it keeps alive while it shows.
     image: *const Image,
 
-    /// Names it in the app's images: a file by its path, bytes and images by where they are.
+    /// Names it in the app's images: a file by its path, bytes by where they are and a
+    /// sample of them, as other bytes may come to be there, and images by where they are.
     pub fn key(self: Source) u64 {
         return switch (self) {
             .path => |p| std.hash.Wyhash.hash(1, p),
-            .bytes => |b| std.hash.Wyhash.hash(2, std.mem.asBytes(&[2]usize{ @intFromPtr(b.ptr), b.len })),
+            .bytes => |b| blk: {
+                var h = std.hash.Wyhash.init(2);
+                h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(b.ptr), b.len }));
+                if (b.len <= 1024) h.update(b) else for ([_]usize{ 0, b.len / 2, b.len - 128 }) |at| h.update(b[at..][0..128]);
+                break :blk h.final();
+            },
             .image => |i| std.hash.Wyhash.hash(3, std.mem.asBytes(&@intFromPtr(i))),
         };
     }

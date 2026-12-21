@@ -1034,14 +1034,106 @@ test "images: hold a box while loading, take their size and aspect, fit, fade in
     try testing.expectEqual(b[2].y + 25, sprites[2].y);
     // The broken one keeps its box, and draws nothing.
     try testing.expectEqual(@as(f32, 25), b[3].h);
-    // The avatar's picture covers its circle, its initials under it.
+    // The avatar's picture covers its circle; its initials went once it had faded in.
     try testing.expectEqual(@as(f32, 40), sprites[3].h);
     try testing.expectEqual(@as(f32, 80), sprites[3].w);
     {
         const d = try h.dumpAlloc(testing.allocator);
         defer testing.allocator.free(d);
         try testing.expect(std.mem.indexOf(u8, d, "\"AL\"") != null);
+        try testing.expect(std.mem.indexOf(u8, d, "\"GH\"") == null);
     }
+}
+
+test "what cannot be used is passed over: disabled options, headings, commands; and a field's own buttons keep focus" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Key = element.Element.Key;
+    const Page = struct {
+        size: u8 = 1,
+        name: @import("text").Field = .{},
+        off: @import("text").Field = .{},
+        palette: bool = false,
+        ran: u32 = 0,
+
+        fn run(self: *@This(), _: *CommandRun) void {
+            self.ran += 1;
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.col(cx, .{}).children(.{
+                select(cx, u8, .{ .focus = .of("size"), .bind = &self.size, .options = &.{
+                    .{ .value = 0, .text = "Small" },
+                    .{ .value = 1, .text = "Medium", .disabled = true },
+                    .{ .value = 2, .text = "Large" },
+                } }),
+                menuButton(cx, .{ .button = .{ .text = "Edit", .focus = .of("edit") }, .items = &.{
+                    .{ .text = "Sort", .submenu = &.{ .heading("By"), .{ .text = "Gone", .disabled = true }, .{ .text = "Date" } } },
+                } }),
+                textField(cx, .{ .label = "Name", .focus = .of("name"), .end = button(cx, .{ .text = "Go", .focus = .of("go") }) }, &self.name),
+                textField(cx, .{ .label = "Off", .focus = .of("off"), .disabled = true }, &self.off),
+                if (self.palette) commandPalette(cx, .{ .commands = &.{
+                    .{ .text = "First", .disabled = true },
+                    .{ .text = "Second", .on_run = .on(cx, self, run, .{}) },
+                    .{ .text = "Third", .disabled = true },
+                } }) else null,
+            });
+        }
+        pub fn deinit(self: *@This(), a: *App) void {
+            self.name.deinit(a.gpa);
+            self.off.deinit(a.gpa);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 500, 500 });
+    defer h.deinit();
+    try h.settle();
+    const S = struct {
+        fn press(hh: *app_mod.Headless, key: Key) !void {
+            for (hh.window.frame.hits.items) |x| if (x.el.focusKey() == key) return hh.click(x.bounds.x + x.bounds.w / 2, x.bounds.y + x.bounds.h / 2);
+            return error.TestUnexpectedResult;
+        }
+        fn focused(hh: *app_mod.Headless) []const u8 {
+            for (hh.window.frame.hits.items) |x| if (x.el.focusKey() == hh.window.input.focused) return textIn(x.el);
+            return "";
+        }
+        fn textIn(el: *const element.Element) []const u8 {
+            if (el.kind == .text) return el.data.text;
+            var it = el.iterator();
+            while (it.next()) |c| if (textIn(c).len > 0) return textIn(c);
+            return "";
+        }
+        fn click(hh: *app_mod.Headless, label: []const u8) !void {
+            for (hh.window.frame.hits.items) |x| if (x.el.kind == .text and std.mem.eql(u8, x.el.data.text, label)) return hh.click(x.bounds.x + 2, x.bounds.y + 2);
+            return error.TestUnexpectedResult;
+        }
+    };
+
+    // The picked option cannot take focus: it opens on the first that can, and arrows go on.
+    h.window.input.focus(.of("size"));
+    try h.press("enter down enter");
+    try testing.expectEqual(@as(u8, 2), p.size);
+    h.window.input.focus(.of("edit"));
+    try h.press("enter right");
+    try testing.expectEqualStrings("Date", S.focused(&h));
+    try h.press("escape escape");
+
+    try S.press(&h, .of("go"));
+    try testing.expectEqual(Key.of("go"), h.window.input.focused);
+    try S.click(&h, "Name");
+    try testing.expectEqual(Key.of("name"), h.window.input.focused);
+    try S.click(&h, "Off");
+    try testing.expect(h.window.input.focused != Key.of("off"));
+
+    p.palette = true;
+    v.notify(app);
+    try h.settle();
+    try h.press("down up pagedown pageup enter");
+    try testing.expectEqual(@as(u32, 1), p.ran);
 }
 
 test "an animated image asks for a frame when its next one is due, unless motion is reduced" {
@@ -1365,13 +1457,15 @@ test "svg view: fits its width, zooms by its buttons and by Ctrl and the wheel a
     const ui = element.ui;
     const doc: scene.Svg = .{ .size = .{ 400, 200 }, .view = .{ 0, 0, 400, 200 }, .parts = &.{.{ .d = "M0 0h400v200h-400z", .fill = .black }} };
     const Diagram = struct {
-        pub fn render(_: *@This(), cx: *App.RenderCx) *element.Element {
-            return ui.div(cx, .{ .style = .{ .width = .px(200) } }).child(svgView(cx, .{ .doc = &doc }));
+        doc: *const scene.Svg,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .width = .px(200) } }).child(svgView(cx, .{ .doc = self.doc, .min_zoom = 0 }));
         }
     };
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();
-    const v = try app.view(Diagram, .{});
+    const v = try app.view(Diagram, .{ .doc = &doc });
     var h: app_mod.Headless = .init(app, v, .{ 300, 300 });
     defer h.deinit();
     try h.settle();
@@ -1414,6 +1508,14 @@ test "svg view: fits its width, zooms by its buttons and by Ctrl and the wheel a
     try h.pointer(100, 50, 1, .{}, .{ 80, 40 });
     try testing.expectApproxEqAbs(from[0] + 20, pan.offset[0], 0.01);
     try testing.expectApproxEqAbs(@min(from[1] + 10, pan.max[1]), pan.offset[1], 0.01);
+
+    // Another image starts fitted.
+    var other = doc;
+    other.size = doc.size;
+    v.get(app).?.doc = &other;
+    v.notify(app);
+    try h.settle();
+    try testing.expectApproxEqAbs(@as(f32, 200), S.canvas(&h).w, 0.01);
 }
 
 test "a toast's timer goes with it, and an action bound in a render outlives it" {

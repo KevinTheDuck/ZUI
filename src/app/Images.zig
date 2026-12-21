@@ -47,14 +47,19 @@ const Slot = struct {
     entry: image.Entry = .{},
     /// What it loads from; a path is the slot's own copy.
     source: image.Source,
+    /// The copy of the app's bytes the worker decodes, while it does.
+    bytes: ?[]u8 = null,
     /// What the worker made of it, which `collect` hands to `entry`.
     made: ?*image.Image = null,
     failure: ?anyerror = null,
+    /// A hash of what it was decoded from: other content gets another atlas id.
+    hash: u64 = 0,
     next: ?*Slot = null,
     /// The views that showed it while it loaded.
     views: std.ArrayList(core.Id) = .empty,
     /// Its atlas id once loaded, kept when it loads again so the GPU's copy still serves.
     id: ?u64 = null,
+    id_hash: u64 = 0,
     /// Queued or loading on the worker.
     busy: bool = false,
 };
@@ -96,6 +101,7 @@ fn free(self: *Images, s: *Slot) void {
     if (s.source != .image) if (s.entry.image) |im| @constCast(im).destroy(self.gpa);
     if (s.made) |im| im.destroy(self.gpa);
     if (s.source == .path) self.gpa.free(s.source.path);
+    if (s.bytes) |b| self.gpa.free(b);
     s.views.deinit(self.gpa);
     self.gpa.destroy(s);
 }
@@ -120,7 +126,10 @@ pub fn getFor(self: *Images, source: image.Source, view: core.Id, now_ms: i64) *
 
 fn getOrLoad(self: *Images, source: image.Source) error{OutOfMemory}!*const image.Entry {
     const key = source.key();
-    if (self.slots.get(key)) |s| return &s.entry;
+    if (self.slots.get(key)) |s| {
+        if (source == .image) show(s, source.image);
+        return &s.entry;
+    }
     try self.slots.ensureUnusedCapacity(self.gpa, 1);
     const s = try self.gpa.create(Slot);
     errdefer self.gpa.destroy(s);
@@ -130,21 +139,33 @@ fn getOrLoad(self: *Images, source: image.Source) error{OutOfMemory}!*const imag
     } };
     errdefer if (s.source == .path) self.gpa.free(s.source.path);
     if (source == .image) {
-        const im = source.image;
-        s.entry = .{ .state = .ready, .image = im, .natural = .{ @floatFromInt(im.width), @floatFromInt(im.height) } };
+        show(s, source.image);
         self.slots.putAssumeCapacityNoClobber(key, s);
         return &s.entry;
     }
     s.entry.reload = .{ .ctx = self, .f = reloadEntry };
+    if (source == .bytes) s.bytes = try self.gpa.dupe(u8, source.bytes);
     self.slots.putAssumeCapacityNoClobber(key, s);
     self.enqueue(s);
     return &s.entry;
 }
 
+/// Points an entry at an image of the app's; another may have come to be where one was.
+fn show(s: *Slot, im: *const image.Image) void {
+    if (s.id != im.id) s.entry.started_ms = null;
+    s.id = im.id;
+    s.entry.state = .ready;
+    s.entry.image = im;
+    s.entry.natural = .{ @floatFromInt(im.width), @floatFromInt(im.height) };
+}
+
 fn reloadEntry(ctx: *anyopaque, e: *image.Entry) void {
     const self: *Images = @ptrCast(@alignCast(ctx));
     const s: *Slot = @fieldParentPtr("entry", e);
-    if (!s.busy) self.enqueue(s);
+    if (s.busy) return;
+    // Without the memory for it, the next draw asks again.
+    if (s.source == .bytes) s.bytes = self.gpa.dupe(u8, s.source.bytes) catch return;
+    self.enqueue(s);
 }
 
 fn enqueue(self: *Images, s: *Slot) void {
@@ -196,8 +217,11 @@ pub fn collect(self: *Images) bool {
         if (s.id != null and s.views.items.len == 0) self.reloaded = true;
         s.views.clearAndFree(self.gpa);
         s.busy = false;
+        if (s.bytes) |b| self.gpa.free(b);
+        s.bytes = null;
         if (s.made) |im| {
-            if (s.id) |id| im.id = id else s.id = im.id;
+            if (s.id != null and s.id_hash == s.hash) im.id = s.id.? else s.id = im.id;
+            s.id_hash = s.hash;
             s.entry.state = .ready;
             s.entry.image = im;
             s.entry.natural = .{ @floatFromInt(im.width), @floatFromInt(im.height) };
@@ -250,7 +274,7 @@ fn work(self: *Images) void {
             return;
         };
         self.release();
-        if (load(self.gpa, io, s.source)) |im| s.made = im else |err| s.failure = err;
+        if (load(self.gpa, io, s)) |im| s.made = im else |err| s.failure = err;
         self.hold();
         self.done.push(s);
         self.release();
@@ -258,14 +282,15 @@ fn work(self: *Images) void {
     }
 }
 
-fn load(gpa: std.mem.Allocator, io: std.Io, source: image.Source) !*image.Image {
-    return switch (source) {
+fn load(gpa: std.mem.Allocator, io: std.Io, s: *Slot) !*image.Image {
+    return switch (s.source) {
         .path => |p| {
             const bytes = try std.Io.Dir.cwd().readFileAlloc(io, p, gpa, .limited(max_file));
             defer gpa.free(bytes);
+            s.hash = std.hash.Wyhash.hash(0, bytes);
             return image.Image.decode(gpa, bytes);
         },
-        .bytes => |b| image.Image.decode(gpa, b),
+        .bytes => image.Image.decode(gpa, s.bytes.?),
         .image => unreachable,
     };
 }
@@ -341,4 +366,52 @@ test "past the budget, images undrawn for a while are let go, and load again whe
     images.trim(6000);
     try testing.expectEqual(image.Entry.State.loading, b.state);
     try testing.expectEqual(image.Entry.State.ready, a.state);
+}
+
+test "a file that changed while let go shows its new content, and bytes may be freed or reused" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const encode = struct {
+        fn f(shade: u8) !std.Io.Writer.Allocating {
+            var out: std.Io.Writer.Allocating = .init(gpa);
+            errdefer out.deinit();
+            const px: [16]u8 = @splat(shade);
+            try core.png.writeRgba(&out.writer, 2, 2, &px);
+            return out;
+        }
+    }.f;
+    var one = try encode(10);
+    defer one.deinit();
+    var two = try encode(200);
+    defer two.deinit();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = one.written() });
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/a.png", .{&tmp.sub_path});
+    defer gpa.free(path);
+
+    var images: Images = .init(gpa);
+    defer images.deinit();
+    const e = images.get(.{ .path = path }, 0);
+    _ = images.finish();
+    const id = e.image.?.id;
+    images.budget = 0;
+    images.trim(5000);
+    e.touch(5000);
+    _ = images.finish();
+    try testing.expectEqual(id, e.image.?.id);
+    images.trim(10000);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = two.written() });
+    e.touch(10000);
+    _ = images.finish();
+    try testing.expect(id != e.image.?.id);
+
+    // The app's buffer is its own again at once, and other bytes in it are another image.
+    const buf = try gpa.dupe(u8, one.written());
+    defer gpa.free(buf);
+    const a = images.get(.{ .bytes = buf }, 0);
+    @memset(buf, 0);
+    _ = images.finish();
+    try testing.expectEqual(image.Entry.State.ready, a.state);
+    try testing.expect(a != images.get(.{ .bytes = buf }, 0));
 }

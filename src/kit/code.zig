@@ -105,19 +105,23 @@ fn settle(copy: *Copy) void {
 pub fn colored(cx: *RenderCx, colors: *const Look.Syntax, lang: ?*const syntax.Language, text: []const u8) []const element.Span {
     const arena = cx.build.arena;
     var tokens: std.ArrayList(syntax.Token) = .empty;
-    syntax.tokenize(arena, lang, text, &tokens) catch {
+    var spans: std.ArrayList(element.Span) = .empty;
+    fill(arena, colors, lang, text, &tokens, &spans) catch {
         cx.build.failed = true;
         return &.{};
     };
-    var spans: std.ArrayList(element.Span) = .empty;
+    return spans.items;
+}
+
+fn fill(arena: std.mem.Allocator, colors: *const Look.Syntax, lang: ?*const syntax.Language, text: []const u8, tokens: *std.ArrayList(syntax.Token), spans: *std.ArrayList(element.Span)) error{OutOfMemory}!void {
+    try syntax.tokenize(arena, lang, text, tokens);
     var at: u32 = 0;
     for (tokens.items) |t| {
-        if (t.start > at) spans.append(arena, .{ .text = text[at..t.start] }) catch break;
-        spans.append(arena, tokenSpan(colors, t.kind, text[t.start..t.end])) catch break;
+        if (t.start > at) try spans.append(arena, .{ .text = text[at..t.start] });
+        try spans.append(arena, tokenSpan(colors, t.kind, text[t.start..t.end]));
         at = t.end;
     }
-    if (at < text.len) spans.append(arena, .{ .text = text[at..] }) catch {};
-    return spans.items;
+    if (at < text.len) try spans.append(arena, .{ .text = text[at..] });
 }
 
 fn tokenSpan(c: *const Look.Syntax, kind: syntax.Kind, s: []const u8) element.Span {

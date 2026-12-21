@@ -58,8 +58,8 @@ pub fn select(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         if (first == null) first = i;
         last = i;
     }
-    // Opening puts focus on the picked option, as a native select does.
-    const start = at orelse first orelse 0;
+    // Opening puts focus on the picked option, as a native select does, if it can take it.
+    const start = (if (at) |i| (if (options[i].disabled) null else i) else null) orelse first orelse 0;
     const parts = [_]*const style.Style{
         &l.button,
         &l.variant.secondary,

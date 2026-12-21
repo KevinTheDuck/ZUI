@@ -72,10 +72,11 @@ pub const Popup = struct {
         cx.notify();
     }
 
-    pub fn openSub(self: *Popup, cx: *EventCx, depth: u8, i: u16, focus_first: bool) void {
+    /// Opens the submenu of item `i`, with focus on its item `first` if given.
+    pub fn openSub(self: *Popup, cx: *EventCx, depth: u8, i: u16, first: ?usize) void {
         self.path[depth] = i;
         self.depth = depth + 1;
-        if (focus_first) cx.focus(self.itemKey(depth + 1, 0));
+        if (first) |f| cx.focus(self.itemKey(depth + 1, f));
         cx.notify();
     }
 };

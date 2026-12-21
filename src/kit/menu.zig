@@ -135,6 +135,9 @@ fn item(cx: *RenderCx, l: *const Look, p: *Popup, it: Item, depth: u8, i: u16, l
     const has_sub = it.submenu.len > 0 and depth + 1 < popup_mod.max_depth;
     const open = has_sub and p.subOpen(depth, i);
     const parts = [_]*const style.Style{ &l.menu_item, if (it.danger) &l.menu_item_danger else &none, if (open) &l.menu_item_open else &none };
+    // One with nothing to pick keeps focus on the item that opens it.
+    const first = firstLast(it.submenu)[0];
+    const enter: ?usize = if (has_sub and it.submenu[first].focusable()) first else null;
     const row = ui.div(cx, .{
         .focus = p.itemKey(depth, i),
         .class = &parts,
@@ -144,9 +147,9 @@ fn item(cx: *RenderCx, l: *const Look, p: *Popup, it: Item, depth: u8, i: u16, l
             .toggled = if (it.checked) |c| (if (c) .on else .off) else null,
             .expanded = if (has_sub) open else null,
         },
-        .on_click = if (has_sub) .on(cx, p, openSub, .{ depth, i }) else popup_mod.closing(cx, p, it.on_click),
+        .on_click = if (has_sub) .on(cx, p, openSub, .{ depth, i, enter }) else popup_mod.closing(cx, p, it.on_click),
         .on_mouse_enter = .on(cx, p, hovered, .{ depth, i, has_sub }),
-        .on_key_down = if (has_sub) .on(cx, p, subKeys, .{ depth, i }) else null,
+        .on_key_down = if (has_sub) .on(cx, p, subKeys, .{ depth, i, enter }) else null,
     });
     if (lead) {
         const slot = ui.div(cx, .{ .class = &.{&l.menu_lead} });
@@ -167,8 +170,8 @@ fn stop(_: *Popup, e: *MouseEvent) void {
     e.stop();
 }
 
-fn openSub(p: *Popup, cx: *EventCx, e: *MouseEvent, depth: u8, i: u16) void {
-    p.openSub(cx, depth, i, true);
+fn openSub(p: *Popup, cx: *EventCx, e: *MouseEvent, depth: u8, i: u16, first: ?usize) void {
+    p.openSub(cx, depth, i, first);
     e.stop();
 }
 
@@ -177,14 +180,14 @@ fn openSub(p: *Popup, cx: *EventCx, e: *MouseEvent, depth: u8, i: u16) void {
 fn hovered(p: *Popup, cx: *EventCx, depth: u8, i: u16, has_sub: bool) void {
     cx.focus(p.itemKey(depth, i));
     if (has_sub) {
-        if (!p.subOpen(depth, i)) p.openSub(cx, depth, i, false);
+        if (!p.subOpen(depth, i)) p.openSub(cx, depth, i, null);
     } else p.closeFrom(cx, depth);
 }
 
 /// Right opens an item's submenu, with focus on its first item.
-fn subKeys(p: *Popup, cx: *EventCx, e: *KeyEvent, depth: u8, i: u16) void {
+fn subKeys(p: *Popup, cx: *EventCx, e: *KeyEvent, depth: u8, i: u16, first: ?usize) void {
     if (e.code != .right or @as(u8, @bitCast(e.mods)) != 0) return;
-    p.openSub(cx, depth, i, true);
+    p.openSub(cx, depth, i, first);
     e.stop();
 }
 

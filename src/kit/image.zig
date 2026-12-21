@@ -32,21 +32,37 @@ pub const Options = struct {
     style: ?style.Style = null,
 };
 
-/// Whether it was still loading when its box first showed: then it fades in as it lands.
-const Seen = struct { waited: ?bool = null };
+/// Whether the picture was still loading when its box first showed it: then it fades in as
+/// it lands.
+const Seen = struct {
+    src: u64 = 0,
+    waited: bool = false,
+    /// The fade is over.
+    landed: bool = false,
+
+    fn note(self: *Seen, src: image_mod.Source, entry: *const image_mod.Entry) void {
+        const key = src.key();
+        if (self.src != key) self.* = .{ .src = key, .waited = entry.state == .loading };
+    }
+
+    fn land(self: *Seen, cx: *App.EventCx) void {
+        self.landed = true;
+        cx.notify();
+    }
+};
 
 pub fn image(cx: *RenderCx, opts: Options) *Element {
-    return build(cx, opts, cx.state(Seen, opts.key));
+    return build(cx, opts, cx.state(Seen, opts.key), null);
 }
 
-fn build(cx: *RenderCx, opts: Options, seen: *Seen) *Element {
+fn build(cx: *RenderCx, opts: Options, seen: *Seen, on_landed: ?element.Handler(element.MotionEvent)) *Element {
     const l = kit.look(cx);
     const entry = cx.image(opts.src);
-    if (seen.waited == null) seen.waited = entry.state == .loading;
+    seen.note(opts.src, entry);
     const shown: *const style.Style = switch (entry.state) {
         .loading => &l.image_loading,
         .failed => &l.image_failed,
-        .ready => if (seen.waited.?) &l.image_landed else &l.image_ready,
+        .ready => if (seen.waited) &l.image_landed else &l.image_ready,
     };
     var own = opts.style orelse style.Style{};
     own.object_fit = opts.fit;
@@ -54,6 +70,7 @@ fn build(cx: *RenderCx, opts: Options, seen: *Seen) *Element {
         .key = opts.key,
         .class = state.classes(cx, &.{ &l.image, shown }, opts.class),
         .style = own,
+        .on_animation_end = on_landed,
         .a11y = if (opts.alt) |a| .{ .label = ui.fmt(cx, "{s}", .{a}) } else null,
     }, entry);
     if (e.kind == .image) if (opts.ratio) |r| {
@@ -93,14 +110,15 @@ pub fn avatar(cx: *RenderCx, opts: AvatarOptions) *Element {
     const seen = cx.state(Seen, opts.key);
     const picture: ?*const image_mod.Entry = if (opts.src) |s| cx.image(s) else null;
     const ready = picture != null and picture.?.state == .ready;
-    if (picture != null and seen.waited == null) seen.waited = picture.?.state == .loading;
+    if (picture) |p| seen.note(opts.src.?, p);
     // Initials until a picture shows, and under it as it fades in.
-    if (!ready or seen.waited == true) {
+    const fading = ready and seen.waited and !seen.landed;
+    if (!ready or fading) {
         var buf: [8]u8 = undefined;
         const tint = &l.avatar_tints[std.hash.Wyhash.hash(0, opts.name) % l.avatar_tints.len];
         box.add(ui.div(cx, .{ .class = &.{ &l.avatar_initials, tint } }).child(ui.fmt(cx, "{s}", .{initials(opts.name, &buf)})));
     }
-    if (picture != null and picture.?.state != .failed) box.add(build(cx, .{ .src = opts.src.?, .class = &.{&l.avatar_image} }, seen));
+    if (picture != null and picture.?.state != .failed) box.add(build(cx, .{ .key = .of("picture"), .src = opts.src.?, .class = &.{&l.avatar_image} }, seen, if (fading) .on(cx, seen, Seen.land, .{}) else null));
     return box;
 }
 

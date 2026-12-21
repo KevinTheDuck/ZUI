@@ -60,6 +60,12 @@ const Field = struct {
         cx.focus(self.input);
     }
 
+    fn press(self: *const Field, cx: *EventCx, e: *element.MouseEvent) void {
+        // A button of the app's in the box keeps the focus the press gave it.
+        if (cx.window) |w| if (w.input.focusBeside(&w.frame, self.input)) return e.stop();
+        self.focusInput(cx, e);
+    }
+
     fn clear(self: *const Field, cx: *EventCx, e: *element.MouseEvent) void {
         e.stop();
         self.field.set(cx.app.gpa, "") catch return;
@@ -123,7 +129,7 @@ pub fn textField(cx: *RenderCx, opts: Options, field: *text.Field) *Element {
     const box = ui.div(cx, .{
         .class = box_classes,
         .disabled = opts.disabled,
-        .on_mouse_down = .on(cx, f, Field.focusInput, .{}),
+        .on_mouse_down = .on(cx, f, Field.press, .{}),
     }).children(.{
         if (opts.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,
         if (opts.multiline) ui.textArea(cx, input_opts, field) else ui.input(cx, input_opts, field),
@@ -144,7 +150,7 @@ pub fn textField(cx: *RenderCx, opts: Options, field: *text.Field) *Element {
         .class = kit.state.classes(cx, &.{&l.field}, opts.class),
         .style = opts.style,
     }).children(.{
-        if (opts.label) |label| ui.div(cx, .{ .class = &.{&l.field_label}, .on_click = .on(cx, f, Field.focusInput, .{}) }).child(label) else null,
+        if (opts.label) |label| ui.div(cx, .{ .class = &.{&l.field_label}, .on_click = if (opts.disabled) null else .on(cx, f, Field.focusInput, .{}) }).child(label) else null,
         box,
         if (under) |s| ui.div(cx, .{
             .class = &.{if (invalid) &l.field_error else &l.field_description},

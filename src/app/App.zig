@@ -986,14 +986,16 @@ pub const RenderCx = struct {
 
     /// Keyed child view mounting scoped to this parent view's renders: creates `T` on first
     /// render, reuses and updates `.props` when reused with the same `(key, T)`, and releases
-    /// children absent from a subsequent render automatically.
+    /// children absent from a subsequent render automatically. Mounted twice in a render, the
+    /// same `(key, T)` is two views, told apart by their order.
     pub fn mount(cx: *RenderCx, key: Element.Key, comptime T: type, value: T) *Element {
         const parent = (cx.app.views.get(cx.view) orelse {
             cx.build.failed = true;
             return @constCast(ui.none);
         }).*;
-        const mk: MountedKey = .{ .key = key, .type_id = typeId(T) };
-        if (parent.mounted.getPtr(mk)) |entry| {
+        var mk: MountedKey = .{ .key = key, .type_id = typeId(T) };
+        while (parent.mounted.getPtr(mk)) |entry| : (mk.nth += 1) {
+            if (entry.gen == parent.mount_gen) continue;
             if (cx.app.views.get(entry.id)) |child_ptr| {
                 entry.gen = parent.mount_gen;
                 const child_node = child_ptr.*;
@@ -1008,9 +1010,10 @@ pub const RenderCx = struct {
                         cx.app.views_version +%= 1;
                     }
                 }
-                return ui.viewElement(cx, key, @backingInt(entry.id));
+                return ui.viewElement(cx, mk.element(), @backingInt(entry.id));
             }
             _ = parent.mounted.remove(mk);
+            break;
         }
         const v = cx.app.view(T, value) catch {
             cx.build.failed = true;
@@ -1021,7 +1024,7 @@ pub const RenderCx = struct {
             cx.build.failed = true;
             return @constCast(ui.none);
         };
-        return ui.viewElement(cx, key, @backingInt(v.id));
+        return ui.viewElement(cx, mk.element(), @backingInt(v.id));
     }
 
     /// A `T` this view keeps across its renders, for a component's own state (whether its
@@ -1082,7 +1085,17 @@ pub const RenderCx = struct {
     }
 };
 
-const MountedKey = struct { key: Element.Key, type_id: usize };
+const MountedKey = struct {
+    key: Element.Key,
+    type_id: usize,
+    /// How many of the same came before it in the render.
+    nth: u32 = 0,
+
+    /// Its box's key, which siblings must not share.
+    fn element(self: MountedKey) Element.Key {
+        return if (self.key == .none or self.nth == 0) self.key else self.key.with(self.nth);
+    }
+};
 const StateEntry = struct { ptr: *anyopaque, destroy: *const fn (*App, *anyopaque) void, gen: u64 };
 
 fn stateDestroyer(comptime T: type) *const fn (*App, *anyopaque) void {
@@ -4307,8 +4320,10 @@ test "roles: controls take focus, Enter and Space click them, arrows move in a g
     try testing.expectEqual(@as(u32, 0), p.size);
     try h.press("end");
     try testing.expectEqual(@as(u32, 2), p.size);
-    // Out of the group in one Tab; Space checks, Enter does not.
+    // Out of the group in one Tab; Space checks, Enter does not. Held, it checks once.
     try h.press("tab space");
+    try testing.expect(p.wrap);
+    _ = try h.window.handle(.{ .key_down = .{ .window = 0, .code = .char(' '), .mods = .{}, .repeat = true } }, h.now_ms);
     try testing.expect(p.wrap);
     try h.press("enter");
     try testing.expect(p.wrap);
@@ -4465,4 +4480,142 @@ test "pointer, carets, fixed boxes and overlays are where they show" {
     // A text area sized by its content wraps in the room it has.
     const notes = Places.boxOf(&h, "notes").?;
     try testing.expect(notes.w <= 120 and notes.h > 40);
+}
+
+test "one component mounted twice under one key is two views" {
+    const Leaf = struct {
+        props: struct { n: u32 },
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .height = .px(@floatFromInt(self.props.n)) } });
+        }
+    };
+    const Host = struct {
+        count: u32 = 3,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const box = ui.div(cx, .{ .style = .{ .position = .absolute } });
+            for (0..self.count) |i| box.add(cx.mount(.of("leaf"), Leaf, .{ .props = .{ .n = @intCast(10 * (i + 1)) } }));
+            return ui.div(cx, .{}).child(box);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const host = try app.view(Host, .{});
+    var h: Headless = .init(app, host, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(@as(u32, 4), app.views.len);
+    try testing.expectEqual(@as(f32, 60), h.window.frame.hits.items[1].el.bounds.h);
+    host.get(app).?.count = 2;
+    host.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(u32, 3), app.views.len);
+    try testing.expectEqual(@as(f32, 30), h.window.frame.hits.items[1].el.bounds.h);
+}
+
+test "a menu in a box scaled to nothing still shows, and motion that ends as its box goes is told" {
+    const Screen = struct {
+        gone: reactive.Signal(bool) = .init(false),
+        ended: u32 = 0,
+
+        fn end(self: *@This()) void {
+            self.ended += 1;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const gone = self.gone.get(cx);
+            return ui.div(cx, .{}).children(.{
+                ui.div(cx, .{ .style = .{ .transform = .scale(0) } }).child(
+                    ui.div(cx, .{}).child(ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .anchor = .window }, .style = .{ .width = .px(50), .height = .px(20) } })),
+                ),
+                ui.div(cx, .{
+                    .on_transition_end = .on0(cx, self, end),
+                    .style = .{
+                        .opacity = if (gone) 0 else 1,
+                        .visibility = if (gone) .hidden else .visible,
+                        .transition = &.{.{ .ms = 100, .props = .{ .opacity = true, .visibility = true } }},
+                    },
+                }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Screen, .{});
+    var h: Headless = .init(app, v, .{ 200, 200 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(@as(usize, 1), h.window.frame.overlay_hits.items.len);
+    v.get(app).?.gone.set(app, true);
+    try h.settle();
+    try h.advance(150);
+    try testing.expect(v.get(app).?.ended > 0);
+}
+
+test "scroll bars answer where they show, under no overlay; keys bound to nothing here scroll; AltGr types" {
+    const Lost = struct {};
+    const Screen = struct {
+        scroll: element.Scroll = .{},
+        field: text.Field = .{},
+        menu: bool = false,
+        form: bool = true,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            // Half size from the corner: 200 by 100 shows in 100 by 50.
+            const box = ui.div(cx, .{ .scroll = &self.scroll, .focus = .of("box"), .style = .{
+                .width = .px(200),
+                .height = .px(100),
+                .overflow_y = .scroll,
+                .transform = .scale(0.5),
+                .transform_origin = .{ .pct(0), .pct(0) },
+            } }).child(ui.div(cx, .{ .style = .{ .height = .px(400) } }));
+            if (self.menu) box.add(ui.div(cx, .{ .overlay = .{ .anchor = .{ .point = .{ 60, 0 } } }, .style = .{ .width = .px(60), .height = .px(60) } }));
+            return ui.div(cx, .{}).children(.{ box, if (self.form) ui.input(cx, .{ .focus = .of("field") }, &self.field) else null });
+        }
+        pub fn deinit(self: *@This(), a: *App) void {
+            self.field.deinit(a.gpa);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    try app.keymap.bind("pagedown", .of(Lost{}), "");
+    try app.keymap.bind("alt-q", .of(Lost{}), "");
+    const v = try app.view(Screen, .{});
+    const p = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    h.window.input.smooth_scroll = false;
+    try h.settle();
+    try testing.expectEqual(@as(f32, 300), p.scroll.max[1]);
+
+    // The bar shows at the right of the 100 px, where dragging its thumb to the end scrolls to it.
+    try h.pointer(97, 6, 1, .{}, .{ 97, 60 });
+    try testing.expectEqual(@as(f32, 300), p.scroll.offset[1]);
+    p.scroll.to(0, 0);
+    p.menu = true;
+    v.notify(app);
+    try h.settle();
+    try h.pointer(97, 6, 1, .{}, .{ 97, 60 });
+    try testing.expectEqual(@as(f32, 0), p.scroll.offset[1]);
+
+    p.menu = false;
+    v.notify(app);
+    try h.settle();
+    h.window.input.focus(.of("box"));
+    try h.settle();
+    try h.press("pagedown");
+    try testing.expect(p.scroll.offset[1] > 0);
+
+    // The key is no shortcut there: its text comes on its own.
+    h.window.input.focus(.of("field"));
+    try h.settle();
+    _ = try h.window.handle(.{ .key_down = .{ .window = 0, .code = .char('q'), .mods = .{ .alt = true }, .repeat = false, .typed = true } }, h.now_ms);
+    try h.textInput("@");
+    try testing.expectEqualStrings("@", p.field.text());
+    // Gone, the input leaves no caret blinking.
+    try testing.expect(h.window.input.caret_gid != 0);
+    p.form = false;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(u64, 0), h.window.input.caret_gid);
 }

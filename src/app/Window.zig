@@ -376,6 +376,11 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     return fx;
 }
 
+/// A transform may put a caret anywhere: as near as an integer goes.
+fn pixel(v: f32) i32 {
+    return std.math.lossyCast(i32, v);
+}
+
 /// Turns the platform's text input on while an input has focus, with the IME's window at
 /// its caret, and off after.
 fn syncIme(self: *Window) void {
@@ -386,7 +391,7 @@ fn syncIme(self: *Window) void {
         self.ime_area = null;
     }
     const r = rect orelse return;
-    const area: TextInputArea = .{ .x = @intFromFloat(@floor(r.x)), .y = @intFromFloat(@floor(r.y)), .w = @max(1, @as(i32, @intFromFloat(@ceil(r.w)))), .h = @intFromFloat(@ceil(r.h)) };
+    const area: TextInputArea = .{ .x = pixel(@floor(r.x)), .y = pixel(@floor(r.y)), .w = @max(1, pixel(@ceil(r.w))), .h = pixel(@ceil(r.h)) };
     if (self.ime_area == null or !std.meta.eql(self.ime_area.?, area)) {
         self.ime_area = area;
         self.pending.text_input_area = area;

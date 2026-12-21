@@ -18,6 +18,8 @@ comptime {
 }
 
 pub fn init() Error!Platform {
+    // The last window's close is its own to refuse: SDL would quit the app besides.
+    _ = c.SDL_SetHint(c.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.PlatformInit;
     return .{};
 }
@@ -146,9 +148,10 @@ pub fn showFileDialog(parent: ?*const @import("Window.zig"), d: FileDialog, done
     for (d.filters, filters) |f, *o| o.* = .{ .name = f.name, .pattern = f.pattern };
     pending.* = .{ .done = done, .ctx = ctx, .filters = filters };
     const w = if (parent) |pw| pw.handle else null;
+    const list: ?[*]const c.SDL_DialogFileFilter = if (filters.len > 0) filters.ptr else null;
     switch (d.kind) {
-        .open => c.SDL_ShowOpenFileDialog(PendingDialog.answered, pending, w, filters.ptr, @intCast(filters.len), d.default, d.many),
-        .save => c.SDL_ShowSaveFileDialog(PendingDialog.answered, pending, w, filters.ptr, @intCast(filters.len), d.default),
+        .open => c.SDL_ShowOpenFileDialog(PendingDialog.answered, pending, w, list, @intCast(filters.len), d.default, d.many),
+        .save => c.SDL_ShowSaveFileDialog(PendingDialog.answered, pending, w, list, @intCast(filters.len), d.default),
         .folder => c.SDL_ShowOpenFolderDialog(PendingDialog.answered, pending, w, d.default, d.many),
     }
 }
@@ -167,10 +170,8 @@ const PendingDialog = struct {
         if (list == null) return self.done(self.ctx, null);
         var n: usize = 0;
         while (list[n] != null) n += 1;
-        var buf: [64][*:0]const u8 = undefined;
-        n = @min(n, buf.len);
-        for (0..n) |i| buf[i] = @ptrCast(list[i]);
-        self.done(self.ctx, buf[0..n]);
+        const paths: [*]const [*:0]const u8 = @ptrCast(list);
+        self.done(self.ctx, paths[0..n]);
     }
 };
 
@@ -251,7 +252,8 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_MOUSE_WHEEL => blk: {
             const w = e.wheel;
             const p = logical(w.windowID, w.mouse_x, w.mouse_y);
-            const flip: f32 = if (w.direction == c.SDL_MOUSEWHEEL_FLIPPED) -1 else 1;
+            // With natural scrolling SDL gives what the system wants scrolled, flipped already:
+            // `w.direction` only tells which way the fingers went.
             // A notch scrolls 120 px, as Chromium does on Linux and Windows; SDL reports
             // touchpads in fractions of a notch.
             const step: f32 = 120;
@@ -259,8 +261,8 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
                 .window = w.windowID,
                 .x = p[0],
                 .y = p[1],
-                .dx = w.x * flip * step,
-                .dy = -w.y * flip * step,
+                .dx = w.x * step,
+                .dy = -w.y * step,
                 .mods = mods(c.SDL_GetModState()),
             } };
         },
@@ -269,6 +271,7 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             .code = @fromBackingInt(@intCast(e.key.key)),
             .mods = mods(e.key.mod),
             .repeat = e.key.repeat,
+            .typed = typesOther(e.key.scancode, e.key.mod),
         } },
         c.SDL_EVENT_KEY_UP => .{ .key_up = .{
             .window = e.key.windowID,
@@ -306,6 +309,14 @@ fn logical(id: c.SDL_WindowID, x: f32, y: f32) [2]f32 {
     const scale = c.SDL_GetWindowDisplayScale(window);
     const k = if (scale > 0) c.SDL_GetWindowPixelDensity(window) / scale else 1;
     return .{ x * k, y * k };
+}
+
+/// Whether AltGr, or Option on macOS, makes the key type another character than it does alone.
+fn typesOther(code: c.SDL_Scancode, m: c.SDL_Keymod) bool {
+    if (m & (c.SDL_KMOD_MODE | c.SDL_KMOD_ALT) == 0 or m & (c.SDL_KMOD_CTRL | c.SDL_KMOD_GUI) != 0) return false;
+    const k = c.SDL_GetKeyFromScancode(code, m, false);
+    return k >= 0x20 and k != 0x7f and k < 0x40000000 and
+        k != c.SDL_GetKeyFromScancode(code, @intCast(m & (c.SDL_KMOD_SHIFT | c.SDL_KMOD_CAPS)), false);
 }
 
 fn mods(m: c.SDL_Keymod) event.Mods {

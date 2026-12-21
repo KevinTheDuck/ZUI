@@ -99,6 +99,9 @@ pub const Key = struct {
     code: KeyCode,
     mods: Mods,
     repeat: bool,
+    /// AltGr, or Option on macOS, makes it type another character than it does alone: in an
+    /// input that character is typed, whatever is bound to the keys.
+    typed: bool = false,
 };
 
 /// The key as the keyboard layout names it: printable keys are their lowercase codepoint.

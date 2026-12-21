@@ -70,7 +70,8 @@ pub const Fills = struct {
 };
 
 pub const Shadows = struct {
-    /// More than `max_shadows`: they jump instead of moving.
+    /// More than `max_shadows`: they jump instead of moving, and only the first ones show
+    /// until the motion is over.
     n: u8 = 0,
     items: [max_shadows]Computed.Shadow = @splat(.{ .x = 0, .y = 0, .blur = 0, .spread = 0, .color = .transparent, .inset = false }),
 };
@@ -128,7 +129,10 @@ pub fn of(c: *const Computed) Animated {
     if (c.shadows.len <= max_shadows) {
         a.shadow.n = @intCast(c.shadows.len);
         @memcpy(a.shadow.items[0..c.shadows.len], c.shadows);
-    } else a.shadow.n = max_shadows + 1;
+    } else {
+        a.shadow.n = max_shadows + 1;
+        a.shadow.items = c.shadows[0..max_shadows].*;
+    }
     return a;
 }
 

@@ -385,7 +385,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         here.transform = at.transform.mul(t);
     }
     defer if (transformed) sc.popTransform();
-    const inverse = here.transform.invert() orelse return;
+    const inverse = here.transform.invert() orelse return keepOverlays(self, el);
     const shaped = c.clip_path != .none;
     if (shaped) {
         const box = try paint_box.pushClipPath(sc, gpa, env.arena, c.clip_path, b);
@@ -562,6 +562,17 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     if (shown and isScroller(c)) try paintBars(scrollOf(self, el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale, env.now_ms);
     if (shown) try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
+}
+
+/// Scaled to nothing, a box shows none of what is in it but overlays, which are outside its
+/// transform.
+fn keepOverlays(self: *Frame, el: *const Element) Error!void {
+    var it = el.iterator();
+    while (it.next()) |child| {
+        child.hit = Frame.no_parent;
+        if (child.computed.display == .none) continue;
+        if (child.overlay != null) try self.overlays.append(self.gpa, .{ child, el }) else try keepOverlays(self, child);
+    }
 }
 
 /// A container's scrollbars: the track, then the thumb inset from its part and rounded, and
