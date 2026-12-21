@@ -121,12 +121,12 @@ pub fn clear(self: *Scene) void {
 
 /// Room for `n` more in each of `lists`, which grow together: lists of one length stay so when
 /// memory runs out.
-fn reserve(gpa: std.mem.Allocator, n: usize, lists: anytype) !void {
+fn reserve(gpa: std.mem.Allocator, n: usize, lists: anytype) error{OutOfMemory}!void {
     inline for (lists) |list| try list.ensureUnusedCapacity(gpa, n);
 }
 
 // Index 0 of transforms and clips is the identity and "no clip".
-fn ensureRoots(self: *Scene, gpa: std.mem.Allocator) !void {
+fn ensureRoots(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     if (self.transforms.items.len > 0) return;
     try reserve(gpa, 1, .{ &self.transforms, &self.transform_moving, &self.clips, &self.clip_rects, &self.layers });
     self.transforms.appendAssumeCapacity(.identity);
@@ -164,7 +164,7 @@ fn snapOut(self: *const Scene, b: p.Bounds) p.Bounds {
 
 /// Draws everything added until the matching `popLayer` offscreen, then composites it with
 /// `opacity`, as CSS group opacity. `bounds` must cover the content, shadows included.
-pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity: f32) !void {
+pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity: f32) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     if (self.reduced_effects or opacity <= 0 or self.opacity <= 0 or self.layers.items.len >= 1 << (32 - layer_shift - 1)) {
         try self.layer_stack.append(gpa, .{ .layer = null, .opacity = self.opacity });
@@ -187,13 +187,13 @@ pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity
 
 /// Folds `opacity` into primitives drawn until the matching `popLayer` without allocating
 /// an offscreen render target.
-pub fn pushOpacity(self: *Scene, gpa: std.mem.Allocator, opacity: f32) !void {
+pub fn pushOpacity(self: *Scene, gpa: std.mem.Allocator, opacity: f32) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     try self.layer_stack.append(gpa, .{ .layer = null, .opacity = self.opacity });
     self.opacity = if (opacity <= 0 or self.opacity <= 0) 0 else self.opacity * opacity;
 }
 
-pub fn popLayer(self: *Scene, gpa: std.mem.Allocator) !void {
+pub fn popLayer(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     const frame = self.layer_stack.pop() orelse return;
     self.opacity = frame.opacity;
     const index = frame.layer orelse return;
@@ -212,7 +212,7 @@ pub fn popLayer(self: *Scene, gpa: std.mem.Allocator) !void {
 }
 
 /// The frame captured by the renderer's `freezeFrame`, drawn over `bounds` (the window).
-pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) !void {
+pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0) return;
     const order = try self.place(gpa, bounds) orelse return;
@@ -230,7 +230,7 @@ pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) !v
 
 /// CSS `backdrop-filter: blur(<sigma>)` behind a rounded box. Draw the box's own background
 /// after it. Only what shows in `view` is blurred.
-pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners, sigma: f32) !void {
+pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners, sigma: f32) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     if (self.reduced_effects or self.opacity <= 0) return;
     const t = self.transforms.items[self.currentTransform()];
@@ -254,14 +254,14 @@ pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, r
 }
 
 /// Applies `t` to everything added until the matching `popTransform`, inside the current one.
-pub fn pushTransform(self: *Scene, gpa: std.mem.Allocator, t: Transform) !void {
+pub fn pushTransform(self: *Scene, gpa: std.mem.Allocator, t: Transform) error{OutOfMemory}!void {
     return self.pushTransformMoving(gpa, t, false);
 }
 
 /// `pushTransform` for a transform an animation may change every frame (`moving`): what draws
 /// under it is rasterized once and moved by fractions of a pixel as the GPU samples it, as a
 /// compositor moves a layer, rather than rasterized again at each new position.
-pub fn pushTransformMoving(self: *Scene, gpa: std.mem.Allocator, t: Transform, moving: bool) !void {
+pub fn pushTransformMoving(self: *Scene, gpa: std.mem.Allocator, t: Transform, moving: bool) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     const parent = self.currentTransform();
     const combined = self.transforms.items[parent].mul(t);
@@ -277,7 +277,7 @@ pub fn popTransform(self: *Scene) void {
 
 /// Clips everything added until the matching `popClip` to a rounded rectangle, as
 /// `overflow: hidden`, intersected with the current clip.
-pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners) !void {
+pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     const t = self.transforms.items[self.currentTransform()];
     const parent = self.currentClip();
@@ -300,7 +300,7 @@ pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p
 }
 
 /// Clips what follows to an ellipse centered at `center` with radii `r`, until `popClip`.
-pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: [2]f32) !void {
+pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: [2]f32) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     const t = self.transforms.items[self.currentTransform()];
     const parent = self.currentClip();
@@ -333,7 +333,7 @@ pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: 
 
 /// Clips what follows to the polygon through `points`, until `popClip`. Its points follow
 /// its entry in `clips`, eight to an entry, which nothing else takes for a clip.
-pub fn pushClipPolygon(self: *Scene, gpa: std.mem.Allocator, points: []const [2]f32) !void {
+pub fn pushClipPolygon(self: *Scene, gpa: std.mem.Allocator, points: []const [2]f32) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     const t = self.transforms.items[self.currentTransform()];
     const parent = self.currentClip();
@@ -399,7 +399,7 @@ pub fn popClip(self: *Scene) void {
 
 /// The draw order for a primitive covering `local`, or null when it is clipped away. The layer
 /// index sits in the high bits, so sorting by order also groups by layer.
-fn place(self: *Scene, gpa: std.mem.Allocator, local: p.Bounds) !?u32 {
+fn place(self: *Scene, gpa: std.mem.Allocator, local: p.Bounds) error{OutOfMemory}!?u32 {
     const t = self.transforms.items[self.currentTransform()];
     // Flattened to a line or a point, it shows nothing.
     if (!t.isInvertible()) return null;
@@ -407,7 +407,7 @@ fn place(self: *Scene, gpa: std.mem.Allocator, local: p.Bounds) !?u32 {
     return self.placeScreen(gpa, t.mapBounds(local.outset(pad)), self.currentClip());
 }
 
-fn placeScreen(self: *Scene, gpa: std.mem.Allocator, screen: p.Bounds, clip: u32) !?u32 {
+fn placeScreen(self: *Scene, gpa: std.mem.Allocator, screen: p.Bounds, clip: u32) error{OutOfMemory}!?u32 {
     const layer = self.currentLayer();
     const visible = screen.intersect(self.clip_rects.items[clip]).intersect(self.layers.items[layer].bounds);
     if (visible.isEmpty()) return null;
@@ -465,7 +465,7 @@ pub const QuadOptions = struct {
     opacity: f32 = 1,
 };
 
-pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: QuadOptions) !void {
+pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: QuadOptions) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or opts.opacity <= 0) return;
     const order = try self.place(gpa, bounds) orelse return;
@@ -515,7 +515,7 @@ pub const ShadowOptions = struct {
     inset: bool = false,
 };
 
-pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOptions) !void {
+pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOptions) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or opts.color.a <= 0) return;
     const radii = box.radii.fit(box.bounds.w, box.bounds.h);
@@ -556,7 +556,7 @@ pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOpt
 }
 
 /// Atlas coverage in `tile` tinted with `color`, as a glyph or a mask icon.
-pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) !void {
+pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) error{OutOfMemory}!void {
     std.debug.assert(tile.kind == .mono);
     try self.ensureRoots(gpa);
     if (self.opacity <= 0) return;
@@ -581,13 +581,16 @@ pub const PathStroke = struct {
     style: stroke.Style = .{},
 };
 
+/// `Upload` when the GPU does not take a mask; one the atlas has no room for is left out.
+pub const MaskError = error{ OutOfMemory, Upload };
+
 /// Fills `path`, in local coordinates, with a solid color.
-pub fn fillPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathFill) !void {
+pub fn fillPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathFill) MaskError!void {
     try self.addPath(gpa, atlas, path, .{ .fill = opts.rule }, opts.color);
 }
 
 /// Strokes `path`, in local coordinates; the width scales with the transform.
-pub fn strokePath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathStroke) !void {
+pub fn strokePath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathStroke) MaskError!void {
     try self.addPath(gpa, atlas, path, .{ .stroke = opts.style }, opts.color);
 }
 
@@ -598,7 +601,7 @@ const PathStyle = union(enum) {
 
 // Paths rasterize to coverage masks in device pixels, cached in the mono atlas by shape, style,
 // transform and position within a sixteenth of a pixel, and draw as mono sprites.
-fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, style: PathStyle, color: Color) !void {
+fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, style: PathStyle, color: Color) MaskError!void {
     try self.ensureRoots(gpa);
     if (path.verbs.items.len == 0) return;
     const ops = [_]MaskOp{.{ .path = path, .style = style }};
@@ -630,12 +633,12 @@ pub const Dash = struct {
 };
 
 /// Draws `icon` scaled to `bounds`.
-pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color) !void {
+pub fn addIcon(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color) MaskError!void {
     return self.addIconDashed(gpa, atlas, icon, bounds, color, .{});
 }
 
 /// Draws `icon` scaled to `bounds`, its strokes dashed.
-pub fn addIconDashed(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color, dash_in: Dash) !void {
+pub fn addIconDashed(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *const Icon, bounds: p.Bounds, color: Color, dash_in: Dash) MaskError!void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or bounds.w <= 0 or bounds.h <= 0) return;
     const local = Transform.translate(bounds.x, bounds.y).mul(.scale(bounds.w / icon.view, bounds.h / icon.view));
@@ -691,14 +694,14 @@ fn tilesAcross(origin: f32, size: f32, area: f32, area_len: f32, near: f32, near
 pub const Svg = svg.Document;
 
 /// Draws `doc` fitted into `bounds`.
-pub fn addSvg(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, bounds: p.Bounds) !void {
+pub fn addSvg(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, bounds: p.Bounds) MaskError!void {
     try self.addSvgTiles(gpa, atlas, doc, bounds, bounds);
 }
 
 /// Draws `doc` fitted into `tile`, repeated across and down by the tile's size to cover
 /// `area`, as a repeating background image. Shapes painted one after another in the same
 /// color draw as one mask.
-pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, tile: p.Bounds, area: p.Bounds) !void {
+pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *const Svg, tile: p.Bounds, area: p.Bounds) MaskError!void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or tile.w <= 0 or tile.h <= 0 or area.w <= 0 or area.h <= 0) return;
     if (doc.view[2] <= 0 or doc.view[3] <= 0) return;
@@ -966,7 +969,7 @@ const MaskOp = struct {
     cut: bool = false,
 };
 
-fn addPathMask(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const MaskOp, local: Transform, color: Color) !void {
+fn addPathMask(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const MaskOp, local: Transform, color: Color) MaskError!void {
     const t = Transform.scale(self.scale, self.scale).mul(self.transforms.items[self.currentTransform()]).mul(local);
     const ix = @floor(t.tx);
     const iy = @floor(t.ty);
@@ -1011,7 +1014,7 @@ pub fn deviceOrigin(self: *Scene) ?[2]f32 {
 }
 
 /// A mono tile drawn pixel for pixel with its origin at whole device pixel `at`, as glyphs are.
-pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, color: Color) !void {
+pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, color: Color) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
     if (self.opacity <= 0) return;
     const s = self.scale;
@@ -1025,7 +1028,7 @@ pub fn addMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Til
 
 /// A color tile drawn pixel for pixel with its origin at whole device pixel `at`, as color glyphs
 /// are, at `opacity`.
-pub fn addColorMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, opacity: f32) !void {
+pub fn addColorMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atlas.Tile, opacity: f32) error{OutOfMemory}!void {
     std.debug.assert(tile.kind == .poly);
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or opacity <= 0) return;
@@ -1049,7 +1052,7 @@ pub fn addColorMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atla
     });
 }
 
-fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) !void {
+fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) error{OutOfMemory}!void {
     const clip = self.currentClip();
     try self.mono_sprites.append(gpa, .{
         .bounds = bounds,
@@ -1084,7 +1087,7 @@ fn maskKey(ops: []const MaskOp, m: Transform) u64 {
 const max_path_size = 4096;
 
 /// The device-pixel outline of one op.
-fn outlineOf(gpa: std.mem.Allocator, op: MaskOp, m: Transform, tolerance: f32, lines: *Path.Polylines) !Path.FillRule {
+fn outlineOf(gpa: std.mem.Allocator, op: MaskOp, m: Transform, tolerance: f32, lines: *Path.Polylines) error{OutOfMemory}!Path.FillRule {
     switch (op.style) {
         .fill => |rule| {
             try op.path.flatten(gpa, m, tolerance, lines);
@@ -1106,12 +1109,12 @@ fn outlineOf(gpa: std.mem.Allocator, op: MaskOp, m: Transform, tolerance: f32, l
 
 /// Coverage of the ops together: drawn layers add up as overlapping shapes do, cut layers
 /// take away. The tile covers the drawn layers.
-fn rasterizeMask(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform) !?Atlas.Tile {
+fn rasterizeMask(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform) MaskError!?Atlas.Tile {
     return rasterizeMaskIn(gpa, atlas, key, ops, m, null);
 }
 
 /// The mask of `ops` at `m`, only within `window` (left, top, right, bottom) when given.
-fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform, window: ?[4]f32) !?Atlas.Tile {
+fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform, window: ?[4]f32) MaskError!?Atlas.Tile {
     const tolerance = 0.25;
     const outlines = try gpa.alloc(Path.Polylines, ops.len);
     defer gpa.free(outlines);
@@ -1162,7 +1165,7 @@ pub const ImageOptions = struct {
 };
 
 /// The image in `tile` stretched over `bounds`.
-pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, opts: ImageOptions) !void {
+pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, opts: ImageOptions) error{OutOfMemory}!void {
     std.debug.assert(tile.kind == .poly);
     try self.ensureRoots(gpa);
     if (self.opacity <= 0 or opts.opacity <= 0) return;
@@ -1200,7 +1203,7 @@ fn items(self: *Scene, comptime kind: Kind) []Item(kind) {
 }
 
 /// Sorts primitives by draw order and groups them into batches. Call once after the last add.
-pub fn finish(self: *Scene, gpa: std.mem.Allocator) !void {
+pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     inline for (kinds) |kind| std.mem.sortUnstable(Item(kind), self.items(kind), {}, less(Item(kind)));
     self.batches.clearRetainingCapacity();
     var next: [kinds.len]usize = @splat(0);

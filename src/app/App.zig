@@ -87,7 +87,7 @@ pub const Clipboard = input.editing.Clipboard;
 /// What a file dialog asks for: files to open, a folder, or where to save a file.
 pub const FileDialog = struct {
     kind: platform.Platform.FileDialog.Kind = .open,
-    /// Named sets of extensions without dots: `.{ .name = "Course", .extensions = "b2c;zip" }`.
+    /// Named sets of extensions without dots: `.{ .name = "Archive", .extensions = "zip;tar" }`.
     filters: []const Filter = &.{},
     /// The folder it starts in, or for `save` the path it suggests.
     default: ?[]const u8 = null,
@@ -98,7 +98,7 @@ pub const FileDialog = struct {
 
 pub const Dialogs = struct {
     ctx: *anyopaque,
-    show: *const fn (ctx: *anyopaque, window: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void,
+    show: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, window: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void,
 };
 
 /// Something the app made and frees: a store.
@@ -363,7 +363,7 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
     for (opts.filters, chosen.filters) |f, *o| o.* = .{ .name = try chosen.z(f.name), .pattern = try chosen.z(f.extensions) };
     const default = if (opts.default) |d| try chosen.z(d) else null;
     app.tasks.begin(t);
-    dialogs.show(dialogs.ctx, window, .{ .kind = opts.kind, .filters = chosen.filters, .default = default, .many = opts.many }, Chosen.answered, chosen) catch |err| {
+    dialogs.show(dialogs.ctx, app.gpa, window, .{ .kind = opts.kind, .filters = chosen.filters, .default = default, .many = opts.many }, Chosen.answered, chosen) catch |err| {
         app.tasks.abandon(t);
         return err;
     };
@@ -1030,11 +1030,6 @@ pub const RenderCx = struct {
         return ui.viewElement(cx, mk.element(), @backingInt(v.id));
     }
 
-    /// A `T` this view keeps across its renders, for a component's own state (whether its
-    /// menu is open): made from `T`'s field defaults on first use, and released, after its
-    /// `deinit(self, app)` if it has one, by a render that does not ask for it. `key` tells
-    /// apart those of one type; with `.none` they go by the order they are asked for.
-    /// Handlers bound to it re-render this view on `cx.notify()`.
     /// The image from `source`, loading it the first time: `ui.image(cx, .{},
     /// cx.image(.{ .path = "cover.jpg" }))`. Its `state` says whether it is ready.
     pub fn image(cx: *RenderCx, source: image_mod.Source) *const image_mod.Entry {
@@ -2366,7 +2361,7 @@ const Ends = struct {
     }
 };
 
-/// Fits as many 20-px cells as its width holds, as B2Course's activity heatmap does: it
+/// Fits as many 20-px cells as its width holds, as an activity heatmap does: it
 /// learns its width from `on_resize` and renders again.
 const Fit = struct {
     cells: u32 = 1,
@@ -2478,7 +2473,7 @@ test "a job runs off the UI thread and lands in the view that started it" {
     try testing.expectEqual(@as(u32, 1), c.landed);
 }
 
-/// Opens a course file: the system dialog's answer lands in the view.
+/// Opens an archive: the system dialog's answer lands in the view.
 const Picking = struct {
     count: usize = 0,
     first: [64]u8 = undefined,
@@ -2486,7 +2481,7 @@ const Picking = struct {
     unsupported: bool = false,
 
     fn clicked(self: *Picking, cx: *EventCx) void {
-        cx.chooseFiles(self, .{ .filters = &.{.{ .name = "Course", .extensions = "b2c;zip" }} }, picked) catch |err| {
+        cx.chooseFiles(self, .{ .filters = &.{.{ .name = "Archive", .extensions = "zip;tar" }} }, picked) catch |err| {
             self.unsupported = err == error.Unsupported;
         };
     }
@@ -2504,12 +2499,12 @@ const Picking = struct {
     }
 };
 
-/// Answers at once, with one file, if asked for course files.
+/// Answers at once, with one file, if asked for archives.
 const StubDialogs = struct {
-    fn show(_: *anyopaque, _: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void {
+    fn show(_: *anyopaque, _: std.mem.Allocator, _: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void {
         const pattern = std.mem.span(d.filters[0].pattern);
-        const paths = [_][*:0]const u8{"/tmp/course.b2c"};
-        done(done_ctx, if (std.mem.eql(u8, pattern, "b2c;zip")) &paths else &.{});
+        const paths = [_][*:0]const u8{"/tmp/notes.zip"};
+        done(done_ctx, if (std.mem.eql(u8, pattern, "zip;tar")) &paths else &.{});
     }
 };
 
@@ -2529,7 +2524,7 @@ test "a file dialog's answer lands in the view that asked, and none is unsupport
     try h.click(20, 20);
     try h.finishTasks();
     try testing.expectEqual(@as(usize, 1), p.count);
-    try testing.expectEqualStrings("/tmp/course.b2c", p.first[0..p.first_len]);
+    try testing.expectEqualStrings("/tmp/notes.zip", p.first[0..p.first_len]);
 }
 
 test "a box told its content width renders as many cells as fit, and is told again only when it changes" {

@@ -1,6 +1,5 @@
-//! A set of 24-unit line icons, stroked in the text color with round ends, as B2Course draws
-//! them (its `AppIcon` names, where they differ, follow each). Use one directly, or by name
-//! when icons come from data:
+//! A set of 24-unit line icons, stroked in the text color with round ends. Use one
+//! directly, or by name when icons come from data:
 //!
 //!   ui.icon(cx, .{}, &kit.icons.search, 16)
 //!   kit.button(cx, .{ .icon = &kit.icons.trash, .label = "Delete", .variant = .ghost })

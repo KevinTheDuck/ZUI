@@ -3,7 +3,7 @@
 //! show something else). An avatar is a round picture of someone,
 //! or their initials on a color their name picks when there is no picture.
 //!
-//!   kit.image(cx, .{ .src = .{ .path = "covers/zig.jpg" }, .alt = "Course cover", .ratio = 16.0 / 9.0 })
+//!   kit.image(cx, .{ .src = .{ .path = "covers/zig.jpg" }, .alt = "Album cover", .ratio = 16.0 / 9.0 })
 //!   kit.avatar(cx, .{ .name = "Ada Lovelace", .src = .{ .path = "ada.png" } })
 
 const std = @import("std");

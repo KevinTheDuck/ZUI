@@ -83,12 +83,17 @@ test {
     _ = anim;
     _ = reactive;
     _ = scene;
+    _ = image;
+    _ = markdown;
+    _ = syntax;
+    _ = trace;
     _ = text;
     _ = style;
     _ = layout;
     _ = element;
     _ = input;
     _ = app;
+    _ = kit;
 }
 
 const Todos = struct {

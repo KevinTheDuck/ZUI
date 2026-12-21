@@ -101,7 +101,7 @@ pub const Shown = struct {
 
 /// What box `gid` shows at `now_ms`: `base` (its style, transitions applied) or a copy from
 /// `cx.arena` with its animations' values. `reduced` plays every animation once, instantly,
-/// as B2Course's reduced-motion rule does.
+/// as the usual `prefers-reduced-motion` rule does.
 pub fn show(
     self: *Animations,
     gpa: std.mem.Allocator,

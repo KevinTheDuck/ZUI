@@ -264,7 +264,7 @@ fn addProbe(self: *Fonts, name: []const u8, p: Probe, index: u32, path: ?[]const
 }
 
 /// Sets the families tried for characters `fam` lacks, in order, before the system's choice per
-/// character. B2Course's `'Outfit', system-ui, sans-serif` is Outfit with
+/// character. CSS's `'Outfit', system-ui, sans-serif` is Outfit with
 /// `&.{ .{ .system = "system-ui" }, .{ .system = "sans-serif" } }`.
 pub fn setFallbacks(self: *Fonts, fam: FamilyId, list: []const Fallback) Error!void {
     const copy = try self.gpa.alloc(Fallback, list.len);

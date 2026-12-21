@@ -45,6 +45,8 @@ test {
     _ = @import("image_boxes.zig");
     _ = @import("svg_outlines.zig");
     _ = @import("paint_tree.zig");
+    _ = rich_text;
+    _ = selecting;
     _ = Element;
     _ = Frame;
     _ = Scroll;

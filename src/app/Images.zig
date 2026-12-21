@@ -15,6 +15,8 @@ const Images = @This();
 
 gpa: std.mem.Allocator,
 slots: std.AutoHashMapUnmanaged(u64, *Slot) = .empty,
+/// Stands for one there was no memory to ask for.
+out_of_memory: image.Entry = .{ .state = .failed, .failure = error.OutOfMemory },
 /// Guards `queue`, `done` and `working`, which the worker shares.
 lock: std.atomic.Mutex = .unlocked,
 /// Loads to make, first asked first, and those made; linked through their slots.
@@ -82,9 +84,6 @@ const List = struct {
     }
 };
 
-/// The entry that stands for one there was no memory to ask for.
-var out_of_memory: image.Entry = .{ .state = .failed, .failure = error.OutOfMemory };
-
 pub fn init(gpa: std.mem.Allocator) Images {
     return .{ .gpa = gpa };
 }
@@ -108,7 +107,7 @@ fn free(self: *Images, s: *Slot) void {
 
 /// The image from `source`, loading it if it is new or was let go; asked for at `now_ms`.
 pub fn get(self: *Images, source: image.Source, now_ms: i64) *const image.Entry {
-    const e = self.getOrLoad(source) catch return &out_of_memory;
+    const e = self.getOrLoad(source) catch return &self.out_of_memory;
     e.touch(now_ms);
     return e;
 }

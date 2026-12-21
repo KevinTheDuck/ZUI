@@ -269,7 +269,7 @@ pub const EaseRef = union(enum) {
     token: EaseToken,
 };
 
-/// CSS `transform` as B2Course writes it: `translate(x, y) scale(sx, sy) rotate(deg)`, applied
+/// CSS `transform` in one order: `translate(x, y) scale(sx, sy) rotate(deg)`, applied
 /// in that order around the box's center.
 pub const Transform = struct {
     x: Len = .zero,

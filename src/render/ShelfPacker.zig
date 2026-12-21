@@ -25,7 +25,7 @@ pub fn reset(self: *ShelfPacker) void {
 }
 
 /// The top-left corner of a free w × h area, or null when the page is full.
-pub fn alloc(self: *ShelfPacker, gpa: std.mem.Allocator, w: u32, h: u32) !?[2]u32 {
+pub fn alloc(self: *ShelfPacker, gpa: std.mem.Allocator, w: u32, h: u32) error{OutOfMemory}!?[2]u32 {
     if (w > self.width or h > self.height) return null;
     var best: ?*Shelf = null;
     for (self.shelves.items) |*s| {

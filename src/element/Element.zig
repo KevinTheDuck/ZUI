@@ -243,7 +243,7 @@ pub const Key = enum(u64) {
     }
 
     /// A key within this one, for boxes repeated in each of a list's items: a card's
-    /// buttons, `Key.of(course.id).with("start")`.
+    /// buttons, `Key.of(item.id).with("start")`.
     pub fn with(self: Key, v: anytype) Key {
         const part = of(v);
         var h = std.hash.Wyhash.init(@backingInt(self));

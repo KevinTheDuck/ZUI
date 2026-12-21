@@ -17,28 +17,28 @@ pub fn deinit(self: *Path, gpa: std.mem.Allocator) void {
     self.points.deinit(gpa);
 }
 
-pub fn moveTo(self: *Path, gpa: std.mem.Allocator, x: f32, y: f32) !void {
+pub fn moveTo(self: *Path, gpa: std.mem.Allocator, x: f32, y: f32) error{OutOfMemory}!void {
     try self.push(gpa, .move, &.{.{ x, y }});
 }
 
-pub fn lineTo(self: *Path, gpa: std.mem.Allocator, x: f32, y: f32) !void {
+pub fn lineTo(self: *Path, gpa: std.mem.Allocator, x: f32, y: f32) error{OutOfMemory}!void {
     try self.push(gpa, .line, &.{.{ x, y }});
 }
 
-pub fn quadTo(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, x: f32, y: f32) !void {
+pub fn quadTo(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, x: f32, y: f32) error{OutOfMemory}!void {
     try self.push(gpa, .quad, &.{ .{ cx, cy }, .{ x, y } });
 }
 
-pub fn cubicTo(self: *Path, gpa: std.mem.Allocator, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) !void {
+pub fn cubicTo(self: *Path, gpa: std.mem.Allocator, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) error{OutOfMemory}!void {
     try self.push(gpa, .cubic, &.{ .{ c1x, c1y }, .{ c2x, c2y }, .{ x, y } });
 }
 
-pub fn close(self: *Path, gpa: std.mem.Allocator) !void {
+pub fn close(self: *Path, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     try self.push(gpa, .close, &.{});
 }
 
 /// A circle as four cubic arcs.
-pub fn circle(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, r: f32) !void {
+pub fn circle(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, r: f32) error{OutOfMemory}!void {
     const k = 0.5522847498 * r;
     try self.moveTo(gpa, cx + r, cy);
     try self.cubicTo(gpa, cx + r, cy + k, cx + k, cy + r, cx, cy + r);
@@ -48,7 +48,7 @@ pub fn circle(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, r: f32) !vo
     try self.close(gpa);
 }
 
-fn push(self: *Path, gpa: std.mem.Allocator, verb: Verb, pts: []const [2]f32) !void {
+fn push(self: *Path, gpa: std.mem.Allocator, verb: Verb, pts: []const [2]f32) error{OutOfMemory}!void {
     // Both or neither: a verb without its points would read past the end.
     try self.verbs.ensureUnusedCapacity(gpa, 1);
     try self.points.appendSlice(gpa, pts);
@@ -79,7 +79,7 @@ pub const Polylines = struct {
     }
 
     /// Ends the contour started at `start`, dropping it when empty.
-    pub fn finish(self: *Polylines, gpa: std.mem.Allocator, start: usize, closed: bool) !void {
+    pub fn finish(self: *Polylines, gpa: std.mem.Allocator, start: usize, closed: bool) error{OutOfMemory}!void {
         const n = self.points.items.len - start;
         if (n == 0) return;
         try self.contours.append(gpa, .{ .start = @intCast(start), .len = @intCast(n), .closed = closed });
@@ -94,7 +94,7 @@ pub const Polylines = struct {
 };
 
 /// Flattens into polylines under `m`, within `tolerance` target units of the curves.
-pub fn flatten(self: *const Path, gpa: std.mem.Allocator, m: Transform, tolerance: f32, out: *Polylines) !void {
+pub fn flatten(self: *const Path, gpa: std.mem.Allocator, m: Transform, tolerance: f32, out: *Polylines) error{OutOfMemory}!void {
     const pts = &out.points;
     var i: usize = 0;
     var start: usize = pts.items.len;

@@ -128,7 +128,7 @@ pub fn openUrl(url: [*:0]const u8) bool {
 /// What a system file dialog asks for: files to open, a folder, or where to save.
 pub const FileDialog = struct {
     kind: Kind = .open,
-    /// Named sets of extensions without dots, `b2c;zip`. They and `default` must last until
+    /// Named sets of extensions without dots, `zip;tar`. They and `default` must last until
     /// `done` is called.
     filters: []const Filter = &.{},
     /// The folder it starts in, or for `save` the path it suggests.
@@ -143,14 +143,14 @@ pub const FileDialog = struct {
 /// on another thread, and the paths last only as long as the call.
 pub const FileDialogDone = *const fn (ctx: *anyopaque, paths: ?[]const [*:0]const u8) void;
 
-/// Shows a system file dialog over `parent`, without waiting for it.
-pub fn showFileDialog(parent: ?*const Window, d: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
-    const gpa = std.heap.c_allocator;
+/// Shows a system file dialog over `parent`, without waiting for it. `gpa` is used again as
+/// it answers, maybe on another thread.
+pub fn showFileDialog(gpa: std.mem.Allocator, parent: ?*const Window, d: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
     const pending = try gpa.create(PendingDialog);
     errdefer gpa.destroy(pending);
     const filters = try gpa.alloc(c.SDL_DialogFileFilter, d.filters.len);
     for (d.filters, filters) |f, *o| o.* = .{ .name = f.name, .pattern = f.pattern };
-    pending.* = .{ .done = done, .ctx = ctx, .filters = filters };
+    pending.* = .{ .gpa = gpa, .done = done, .ctx = ctx, .filters = filters };
     const w = if (parent) |pw| pw.handle else null;
     const list: ?[*]const c.SDL_DialogFileFilter = if (filters.len > 0) filters.ptr else null;
     switch (d.kind) {
@@ -161,6 +161,7 @@ pub fn showFileDialog(parent: ?*const Window, d: FileDialog, done: FileDialogDon
 }
 
 const PendingDialog = struct {
+    gpa: std.mem.Allocator,
     done: FileDialogDone,
     ctx: *anyopaque,
     filters: []c.SDL_DialogFileFilter,
@@ -168,8 +169,9 @@ const PendingDialog = struct {
     fn answered(userdata: ?*anyopaque, list: [*c]const [*c]const u8, _: c_int) callconv(.c) void {
         const self: *PendingDialog = @ptrCast(@alignCast(userdata.?));
         defer {
-            std.heap.c_allocator.free(self.filters);
-            std.heap.c_allocator.destroy(self);
+            const gpa = self.gpa;
+            gpa.free(self.filters);
+            gpa.destroy(self);
         }
         if (list == null) return self.done(self.ctx, null);
         var n: usize = 0;

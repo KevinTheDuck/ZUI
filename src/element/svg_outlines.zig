@@ -101,7 +101,7 @@ pub fn svgWithText(self: *Frame, doc: *const scene.Svg, env: *const Env) error{O
 }
 
 /// Sets `t` in `set`.
-fn setRun(env: *const Env, t: scene.Svg.Text, set: *text.Layout) !void {
+fn setRun(env: *const Env, t: scene.Svg.Text, set: *text.Layout) text.Fonts.Error!void {
     var names: [8][]const u8 = undefined;
     var n: usize = 0;
     var it = std.mem.splitScalar(u8, t.family, ',');
@@ -117,13 +117,13 @@ fn setRun(env: *const Env, t: scene.Svg.Text, set: *text.Layout) !void {
     try set.build(env.gpa, env.fonts, t.content, .{ .font = font, .size = t.size, .white_space = .pre }, .{});
 }
 
-fn runWidth(env: *const Env, t: scene.Svg.Text, set: *text.Layout) !f32 {
+fn runWidth(env: *const Env, t: scene.Svg.Text, set: *text.Layout) text.Fonts.Error!f32 {
     try setRun(env, t, set);
     return if (set.lines.items.len > 0) set.lines.items[0].width else 0;
 }
 
 /// The outlines of SVG text `t`'s glyphs, starting at `at` on the line its baseline gives.
-pub fn textOutlines(env: *const Env, t: scene.Svg.Text, at: [2]f32, set: *text.Layout, a: std.mem.Allocator, d: *std.ArrayList(u8)) !void {
+pub fn textOutlines(env: *const Env, t: scene.Svg.Text, at: [2]f32, set: *text.Layout, a: std.mem.Allocator, d: *std.ArrayList(u8)) text.Fonts.Error!void {
     try setRun(env, t, set);
     if (set.lines.items.len == 0) return;
     const line = set.lines.items[0];

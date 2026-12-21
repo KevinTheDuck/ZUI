@@ -261,7 +261,7 @@ pub const Action = struct {
     }
 
     /// An action made at run time, whose value `ptr` points to: dispatched from a handler,
-    /// `cx.dispatch(.at(&OpenCourse{ .id = id }))`, the value need only last the call.
+    /// `cx.dispatch(.at(&OpenFile{ .id = id }))`, the value need only last the call.
     pub fn at(ptr: anytype) Action {
         const T = @typeInfo(@TypeOf(ptr)).pointer.child;
         return .{ .id = .of(T), .name = @typeName(T), .data = ptr, .same = Same(T).f };

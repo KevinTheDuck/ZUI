@@ -21,7 +21,7 @@ pub const Style = struct {
 const V = [2]f32;
 
 /// Appends the stroke of `lines` to `out`, flattening round parts within `tolerance`.
-pub fn stroke(gpa: std.mem.Allocator, lines: *const Polylines, style: Style, tolerance: f32, out: *Polylines) !void {
+pub fn stroke(gpa: std.mem.Allocator, lines: *const Polylines, style: Style, tolerance: f32, out: *Polylines) error{OutOfMemory}!void {
     if (!(style.width > 0)) return;
     var s: Stroker = .{ .gpa = gpa, .out = out, .h = style.width / 2, .style = style, .tolerance = tolerance };
     defer s.run.deinit(gpa);
@@ -69,7 +69,7 @@ const Stroker = struct {
     tolerance: f32,
     run: std.ArrayList(V) = .empty,
 
-    fn line(self: *Stroker, pts: []const V, closed: bool) !void {
+    fn line(self: *Stroker, pts: []const V, closed: bool) error{OutOfMemory}!void {
         if (pts.len == 0) return;
         if (pts.len == 1) return self.point(pts[0], .{ 1, 0 });
         const n = pts.len;
@@ -90,7 +90,7 @@ const Stroker = struct {
     }
 
     /// A zero-length subpath: only round and square caps draw it.
-    fn point(self: *Stroker, v: V, d: V) !void {
+    fn point(self: *Stroker, v: V, d: V) error{OutOfMemory}!void {
         switch (self.style.cap) {
             .butt => {},
             .round => try self.arc(v, .{ self.h, 0 }, .{ 0, self.h }, 2 * std.math.pi, false),
@@ -103,7 +103,7 @@ const Stroker = struct {
     }
 
     /// The cap at `v` for a line leaving it along `d`.
-    fn cap(self: *Stroker, v: V, d: V) !void {
+    fn cap(self: *Stroker, v: V, d: V) error{OutOfMemory}!void {
         const nm = scale(normal(d), self.h);
         switch (self.style.cap) {
             .butt => {},
@@ -116,7 +116,7 @@ const Stroker = struct {
     }
 
     /// The wedge on the outer side of the turn at `v` from direction `d0` to `d1`.
-    fn join(self: *Stroker, v: V, d0: V, d1: V) !void {
+    fn join(self: *Stroker, v: V, d0: V, d1: V) error{OutOfMemory}!void {
         const cr = cross(d0, d1);
         const dt = dot(d0, d1);
         if (@abs(cr) < 1e-6 and dt > 0) return;
@@ -141,7 +141,7 @@ const Stroker = struct {
     }
 
     /// Points v + a·cos t + b·sin t for t in [0, angle], with `v` first when `wedge`.
-    fn arc(self: *Stroker, v: V, a: V, b: V, angle: f32, wedge: bool) !void {
+    fn arc(self: *Stroker, v: V, a: V, b: V, angle: f32, wedge: bool) error{OutOfMemory}!void {
         const step = 2 * std.math.acos(@max(-1, 1 - self.tolerance / self.h));
         const n: usize = @intFromFloat(std.math.clamp(@ceil(angle / @max(step, 1e-3)), 1, 256));
         const pts = &self.out.points;
@@ -155,14 +155,14 @@ const Stroker = struct {
         try self.close(start);
     }
 
-    fn polygon(self: *Stroker, pts: []const V) !void {
+    fn polygon(self: *Stroker, pts: []const V) error{OutOfMemory}!void {
         const start = self.out.points.items.len;
         try self.out.points.appendSlice(self.gpa, pts);
         try self.close(start);
     }
 
     // Keeps every polygon wound positively, dropping degenerate ones.
-    fn close(self: *Stroker, start: usize) !void {
+    fn close(self: *Stroker, start: usize) error{OutOfMemory}!void {
         const pts = self.out.points.items[start..];
         var area: f32 = 0;
         for (pts, 0..) |a, i| area += cross(a, pts[(i + 1) % pts.len]);
@@ -174,7 +174,7 @@ const Stroker = struct {
         try self.out.finish(self.gpa, start, true);
     }
 
-    fn dashed(self: *Stroker, pts: []const V, closed: bool, pattern: Pattern) !void {
+    fn dashed(self: *Stroker, pts: []const V, closed: bool, pattern: Pattern) error{OutOfMemory}!void {
         if (pts.len == 0) return;
         const n = pts.len;
         const segs = if (closed) n else n - 1;
@@ -216,7 +216,7 @@ const Stroker = struct {
         if (on and self.run.items.len > 0) try self.flushRun(dir(pts[(segs + n - 1) % n], pts[segs % n]));
     }
 
-    fn flushRun(self: *Stroker, d: V) !void {
+    fn flushRun(self: *Stroker, d: V) error{OutOfMemory}!void {
         var k: usize = 0;
         for (self.run.items) |q| {
             if (k == 0 or !near(self.run.items[k - 1], q)) {
@@ -277,7 +277,7 @@ fn polygonArea(lines: *const Polylines) f32 {
     return total;
 }
 
-fn strokeOf(gpa: std.mem.Allocator, pts: []const V, closed: bool, style: Style, out: *Polylines) !void {
+fn strokeOf(gpa: std.mem.Allocator, pts: []const V, closed: bool, style: Style, out: *Polylines) error{OutOfMemory}!void {
     var lines: Polylines = .{};
     defer lines.deinit(gpa);
     try lines.points.appendSlice(gpa, pts);

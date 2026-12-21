@@ -44,7 +44,7 @@ const Unit = struct {
 
 /// Appends the opportunities in `text`, in order. The end of the text is not included unless it
 /// follows a line break, where it is mandatory.
-pub fn find(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Break)) !void {
+pub fn find(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Break)) error{OutOfMemory}!void {
     var units: std.ArrayList(Unit) = .empty;
     defer units.deinit(gpa);
     try segment(gpa, text, &units);
@@ -94,7 +94,7 @@ fn decode(text: []const u8, pos: u32, n: u32) u21 {
 }
 
 /// Splits `text` into units, with their resolved classes.
-fn segment(gpa: std.mem.Allocator, text: []const u8, units: *std.ArrayList(Unit)) !void {
+fn segment(gpa: std.mem.Allocator, text: []const u8, units: *std.ArrayList(Unit)) error{OutOfMemory}!void {
     try units.ensureTotalCapacity(gpa, text.len);
     var pos: u32 = 0;
     while (pos < text.len) {
@@ -214,7 +214,7 @@ const fast_pairs = blk: {
 };
 
 /// The opportunities of UAX #14 alone, as ICU's line breaker finds them for `line-break: normal`.
-fn uax14(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Break)) !void {
+fn uax14(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Break)) error{OutOfMemory}!void {
     var units: std.ArrayList(Unit) = .empty;
     defer units.deinit(gpa);
     try segment(gpa, text, &units);
@@ -372,7 +372,7 @@ fn decide(u: []const Unit, k: usize) Rule {
     return .allowed;
 }
 
-fn indices(text: []const u8) ![]const u32 {
+fn indices(text: []const u8) error{OutOfMemory}![]const u32 {
     const S = struct {
         var buf: [32]u32 = undefined;
     };

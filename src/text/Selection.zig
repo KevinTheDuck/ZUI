@@ -68,11 +68,11 @@ pub fn begin(self: *Selection) void {
     self.items.clearRetainingCapacity();
 }
 
-pub fn add(self: *Selection, gpa: std.mem.Allocator, layout: *const Layout, origin: [2]f32) !void {
+pub fn add(self: *Selection, gpa: std.mem.Allocator, layout: *const Layout, origin: [2]f32) error{OutOfMemory}!void {
     try self.items.append(gpa, .{ .layout = layout, .origin = origin });
 }
 
-pub fn addItem(self: *Selection, gpa: std.mem.Allocator, item: Item) !void {
+pub fn addItem(self: *Selection, gpa: std.mem.Allocator, item: Item) error{OutOfMemory}!void {
     try self.items.append(gpa, item);
 }
 
@@ -207,7 +207,7 @@ fn clamp(self: *const Selection, p: Pos) Pos {
 }
 
 /// The selected text, paragraphs joined by newlines, owned by the caller.
-pub fn text(self: *const Selection, gpa: std.mem.Allocator) ![]u8 {
+pub fn text(self: *const Selection, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     const r = self.range() orelse return out.toOwnedSlice(gpa);
@@ -230,7 +230,7 @@ fn sideBySide(a: Item, b: Item) bool {
 }
 
 /// The highlight rectangles in logical pixels.
-pub fn rects(self: *const Selection, gpa: std.mem.Allocator, out: *std.ArrayList(Bounds)) !void {
+pub fn rects(self: *const Selection, gpa: std.mem.Allocator, out: *std.ArrayList(Bounds)) error{OutOfMemory}!void {
     const r = self.range() orelse return;
     for (r[0].item..r[1].item + 1) |i| {
         const it = self.items.items[i];
@@ -246,7 +246,7 @@ pub fn rects(self: *const Selection, gpa: std.mem.Allocator, out: *std.ArrayList
 }
 
 /// The union of the highlight, where "Ask about this" floats; null when nothing is selected.
-pub fn bounds(self: *const Selection, gpa: std.mem.Allocator) !?Bounds {
+pub fn bounds(self: *const Selection, gpa: std.mem.Allocator) error{OutOfMemory}!?Bounds {
     var list: std.ArrayList(Bounds) = .empty;
     defer list.deinit(gpa);
     try self.rects(gpa, &list);
@@ -265,7 +265,7 @@ pub fn bounds(self: *const Selection, gpa: std.mem.Allocator) !?Bounds {
 }
 
 /// Adds the highlight to `scene`, snapped to device pixels; draw it before the text.
-pub fn draw(self: *const Selection, scene: *Scene, gpa: std.mem.Allocator, color: Color) !void {
+pub fn draw(self: *const Selection, scene: *Scene, gpa: std.mem.Allocator, color: Color) error{OutOfMemory}!void {
     var list: std.ArrayList(Bounds) = .empty;
     defer list.deinit(gpa);
     try self.rects(gpa, &list);
