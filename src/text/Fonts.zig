@@ -838,13 +838,22 @@ const load_target_light = 1 << 16;
 /// Subpixel positions per pixel for unhinted glyphs.
 pub const subpixel_steps = 4;
 
+/// The largest text, in pixels an em, and the widest or tallest bitmap of a glyph: past them
+/// no atlas takes one.
+const max_px = 16384;
+const max_glyph = 4096;
+
+fn drawable(px: f32) bool {
+    return px > 0 and px <= max_px;
+}
+
 /// The coverage of glyph `id` at `px` device pixels per em, shifted right by `sub` quarters of a
 /// pixel, from the atlas or rasterized into it. Null for glyphs with no pixels, such as spaces.
 /// Outlines get FreeType's light hinting, which only snaps vertically, as fontconfig's
 /// `hintslight` makes Chromium do. Coverage is corrected for text of luminance level `lum`.
 pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, lum: u8) Error!?Atlas.Tile {
     // Text at no size, as `font-size: 0`, draws nothing.
-    if (!(px > 0) or !std.math.isFinite(px)) return null;
+    if (!drawable(px)) return null;
     var h = std.hash.Wyhash.init(0x6c79);
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, lum }));
     const key: Atlas.Key = .{ .kind = .mono, .id = h.final() };
@@ -870,7 +879,7 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
 /// A glyph's coverage blurred by a Gaussian of `sigma` device pixels, for a text shadow: its
 /// bitmap grows by three sigmas on each side. Color glyphs have none.
 pub fn blurredGlyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, spread: f32) Error!?Atlas.Tile {
-    if (!(px > 0) or !std.math.isFinite(px) or !std.math.isFinite(spread)) return null;
+    if (!drawable(px) or !std.math.isFinite(spread)) return null;
     const sigma = @min(spread, max_blur);
     var h = std.hash.Wyhash.init(0x626c7572);
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, @bitCast(sigma) }));
@@ -919,6 +928,9 @@ fn coverage(self: *Fonts, f: *Font, gid: u32, px: f32, sub: u8) Error!?Coverage 
         c.FT_Outline_Transform(&slot.*.outline, &mat);
     }
     if (sub != 0) c.FT_Outline_Translate(&slot.*.outline, @as(c.FT_Pos, sub) * (64 / subpixel_steps), 0);
+    var box: c.FT_BBox = undefined;
+    c.FT_Outline_Get_CBox(&slot.*.outline, &box);
+    if (box.xMax - box.xMin > max_glyph * 64 or box.yMax - box.yMin > max_glyph * 64) return null;
     if (c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL) != 0) return null;
     const bm = slot.*.bitmap;
     if (bm.width == 0 or bm.rows == 0) return null;
@@ -1018,6 +1030,7 @@ fn colorGlyph(self: *Fonts, atlas: Atlas, f: *Font, id: FontId, gid: u32, px: f3
 
     const shift = @as(f32, @floatFromInt(sub)) / subpixel_steps;
     const strike = self.strikeFor(id, px) orelse px;
+    if (!(strike > 0)) return null;
     const bitmap = (try self.colorBitmap(f, gid, strike, px)) orelse return null;
     defer self.gpa.free(bitmap.pixels);
     const src = bitmap.pixels;
@@ -1048,9 +1061,11 @@ fn colorGlyph(self: *Fonts, atlas: Atlas, f: *Font, id: FontId, gid: u32, px: f3
 
     const x0 = @floor(left * scale + shift);
     const y0 = @floor(-top * scale);
-    const dw: usize = @intFromFloat(@ceil((left + @as(f32, @floatFromInt(w))) * scale + shift) - x0);
-    const dh: usize = @intFromFloat(@ceil((-top + @as(f32, @floatFromInt(rows))) * scale) - y0);
-    if (dw == 0 or dh == 0) return null;
+    const across = @ceil((left + @as(f32, @floatFromInt(w))) * scale + shift) - x0;
+    const down = @ceil((-top + @as(f32, @floatFromInt(rows))) * scale) - y0;
+    if (!(across >= 1 and down >= 1 and across <= max_glyph and down <= max_glyph)) return null;
+    const dw: usize = @intFromFloat(across);
+    const dh: usize = @intFromFloat(down);
     const dst = try self.gpa.alloc(u8, dw * dh * 4);
     defer self.gpa.free(dst);
     const fw: f32 = @floatFromInt(w);
@@ -1169,6 +1184,7 @@ fn paintGlyph(self: *Fonts, f: *Font, gid: u32, px: f32) Error!?ColorBitmap {
     c.hb_raster_paint_set_transform(p, k, 0, 0, k, 0, 0);
     var ext: c.hb_glyph_extents_t = undefined;
     if (c.hb_font_get_glyph_extents(f.hb, gid, &ext) == 0) return null;
+    if (@abs(@as(f32, @floatFromInt(ext.width))) * k > max_glyph or @abs(@as(f32, @floatFromInt(ext.height))) * k > max_glyph) return null;
     if (c.hb_raster_paint_set_glyph_extents(p, &ext) == 0) return null;
     if (c.hb_raster_paint_glyph_or_fail(p, f.hb, gid) == 0) {
         c.hb_raster_paint_clear(p);
@@ -1596,4 +1612,15 @@ test "openSystemSoon followed immediately by finishOpening and deinit joins clea
     var fonts2 = try Fonts.init(gpa);
     fonts2.openSystemSoon();
     fonts2.deinit();
+}
+
+test "text of an absurd size draws nothing" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    var mem: TestAtlas = .{ .gpa = gpa };
+    defer if (mem.last) |l| gpa.free(l);
+    const id = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    for ([_]f32{ 0, -4, 9000, 1e9, std.math.inf(f32), std.math.nan(f32) }) |px|
+        try std.testing.expectEqual(null, try fonts.glyph(mem.atlas(), id, 40, px, 0, 0));
 }

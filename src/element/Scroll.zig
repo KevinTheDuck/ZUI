@@ -277,13 +277,15 @@ pub fn bar(self: *const Scroll, axis: u1, b: scene.Bounds, border: scene.Edges, 
     if (!self.bars[axis]) return null;
     const x0 = b.x + border.left;
     const y0 = b.y + border.top;
+    // Its thickness, as much as the box has room for inside its border.
+    const size = @min(sb.size, @max(0, if (axis == 1) b.w - border.left - border.right else b.h - border.top - border.bottom));
     // Overlay bars leave the corner where they would meet.
     const corner: f32 = if (sb.overlay and self.bars[1 - axis]) sb.size else 0;
     // A box smaller than its bars shows none of them.
     const track: scene.Bounds = if (axis == 1)
-        .{ .x = b.x + b.w - border.right - sb.size, .y = y0, .w = sb.size, .h = @max(0, self.client[1] - corner) }
+        .{ .x = b.x + b.w - border.right - size, .y = y0, .w = size, .h = @max(0, self.client[1] - corner) }
     else
-        .{ .x = x0, .y = b.y + b.h - border.bottom - sb.size, .w = @max(0, self.client[0] - corner), .h = sb.size };
+        .{ .x = x0, .y = b.y + b.h - border.bottom - size, .w = @max(0, self.client[0] - corner), .h = size };
     const whole = if (axis == 1) track.h else track.w;
     const button = @min(sb.buttons, whole / 2);
     const len = whole - 2 * button;
@@ -377,4 +379,14 @@ test "a smooth scroll ends a glide, stays in the content, and ignores what is no
     s.bars = .{ true, true };
     const got = s.bar(1, .{ .x = 0, .y = 0, .w = 4, .h = 4 }, .{}, .{ .overlay = true, .size = 10 }).?;
     try std.testing.expect(got.track.h == 0 and got.thumb.h >= 0 and got.travel >= 0);
+}
+
+test "a bar in a box narrower than it is as narrow as the box" {
+    var s: Scroll = .{};
+    s.bars = .{ false, true };
+    s.client = .{ 0, 40 };
+    s.max = .{ 0, 100 };
+    const got = s.bar(1, .{ .x = 0, .y = 0, .w = 6, .h = 44 }, .all(2), .{ .size = 10 }).?;
+    try std.testing.expectEqual(@as(f32, 2), got.track.w);
+    try std.testing.expectEqual(@as(f32, 2), got.track.x);
 }

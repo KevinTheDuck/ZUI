@@ -7,7 +7,10 @@ struct Shadow {
     float4 box;
     float4 box_radii;
     float4 color;
-    float4 params; // blur, inset bits, transform bits, clip bits
+    float blur;
+    uint inset;
+    uint transform;
+    uint clip;
     uint4 misc;
 };
 
@@ -22,17 +25,18 @@ struct VsOut {
     nointerpolation float4 box : TEXCOORD3;
     nointerpolation float4 box_radii : TEXCOORD4;
     nointerpolation float4 color : TEXCOORD5;
-    nointerpolation float4 extra : TEXCOORD6; // sigma, px, inset, clip bits
+    nointerpolation float2 extra : TEXCOORD6; // sigma, px
     nointerpolation float3 frame : TEXCOORD7;
+    nointerpolation uint2 flags : TEXCOORD8; // inset, clip
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     Shadow s = shadows[first_instance + instance_id];
-    Transform t = transforms[asuint(s.params.z)];
+    Transform t = transforms[s.transform];
     float px = pixel_scale(t);
     // CSS blur radius is twice the Gaussian's standard deviation.
-    float sigma = s.params.x * 0.5;
-    bool inset = asuint(s.params.y) != 0;
+    float sigma = s.blur * 0.5;
+    bool inset = s.inset != 0u;
     float4 area = inset ? s.box : s.bounds;
     float margin = (inset ? 0.0 : 3.0 * sigma) + 1.0 / px;
     float2 local = area.xy - margin + unit_corners[vertex_id] * (area.zw + 2.0 * margin);
@@ -44,7 +48,8 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.box = s.box;
     o.box_radii = s.box_radii;
     o.color = premultiply(s.color);
-    o.extra = float4(sigma, px, inset ? 1.0 : 0.0, s.params.w);
+    o.extra = float2(sigma, px);
+    o.flags = uint2(s.inset, s.clip);
     o.frame = float3(scale, origin);
     return o;
 }
@@ -95,6 +100,6 @@ float4 ps_main(VsOut i) : SV_Target0 {
     float px = i.extra.y;
     float shape = blurred_box(i.local, i.bounds, i.corner_radii, sigma, px);
     float box = box_coverage(i.local, i.box, i.box_radii, px);
-    float alpha = i.extra.z > 0.5 ? (1.0 - shape) * box : shape * (1.0 - box);
-    return i.color * (alpha * clip_coverage(i.position.xy, asuint(i.extra.w), i.frame));
+    float alpha = i.flags.x != 0u ? (1.0 - shape) * box : shape * (1.0 - box);
+    return i.color * (alpha * clip_coverage(i.position.xy, i.flags.y, i.frame));
 }

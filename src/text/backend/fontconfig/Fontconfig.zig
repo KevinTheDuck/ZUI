@@ -17,6 +17,8 @@ locale_buf: [32]u8 = undefined,
 locale_len: u8 = 0,
 /// All fonts sorted for the text locale and for the emoji script, made on first use.
 sorted: [2]?*FontSet = .{ null, null },
+/// Whether each was asked for: one fontconfig could not make is not asked for again.
+asked: [2]bool = .{ false, false },
 
 const Fns = struct {
     FcInitLoadConfigAndFonts: *const fn () callconv(.c) ?*Config,
@@ -56,6 +58,7 @@ pub fn open() ?Fontconfig {
     return self;
 }
 
+// Read while the caller of `open` holds the environment's lock.
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
 fn initLocale(self: *Fontconfig) void {
@@ -107,7 +110,8 @@ pub fn close(self: *Fontconfig) void {
 pub fn find(self: *Fontconfig, gpa: std.mem.Allocator, cp: u21, kind: Kind, _: u16) !?Match {
     const f = &self.fn_;
     const set = try self.sortedFor(kind != .text) orelse return null;
-    for (set.fonts[0..@intCast(set.nfont)]) |font| {
+    const fonts = set.fonts orelse return null;
+    for (fonts[0..@intCast(@max(0, set.nfont))]) |font| {
         if (!self.usable(font)) continue;
         var cs: ?*CharSet = null;
         if (f.FcPatternGetCharSet(font, "charset", 0, &cs) != result_match) continue;
@@ -119,7 +123,7 @@ pub fn find(self: *Fontconfig, gpa: std.mem.Allocator, cp: u21, kind: Kind, _: u
 
 fn sortedFor(self: *Fontconfig, emoji: bool) !?*FontSet {
     const slot = &self.sorted[@intFromBool(emoji)];
-    if (slot.*) |set| return set;
+    if (slot.* != null or self.asked[@intFromBool(emoji)]) return slot.*;
     const f = &self.fn_;
     const pattern = f.FcPatternCreate() orelse return error.OutOfMemory;
     defer f.FcPatternDestroy(pattern);
@@ -129,6 +133,7 @@ fn sortedFor(self: *Fontconfig, emoji: bool) !?*FontSet {
     _ = f.FcConfigSubstitute(self.config, pattern, match_pattern);
     f.FcDefaultSubstitute(pattern);
     var result: c_int = 0;
+    self.asked[@intFromBool(emoji)] = true;
     slot.* = f.FcFontSort(self.config, pattern, 0, null, &result);
     return slot.*;
 }
@@ -192,7 +197,7 @@ const Config = opaque {};
 const FontSet = extern struct {
     nfont: c_int,
     sfont: c_int,
-    fonts: [*]*Pattern,
+    fonts: ?[*]*Pattern,
 };
 const match_pattern = 0;
 const result_match = 0;

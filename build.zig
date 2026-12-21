@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "demo", zui, target, optimize);
     addExample(b, "windows", zui, target, optimize);
     addExample(b, "kit", zui, target, optimize);
+    addExample(b, "extras", zui, target, optimize);
     addShaderStep(b);
     const csszig = addCsszig(b, zui, target, optimize, test_step);
     addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });

@@ -73,6 +73,9 @@ gpa: std.mem.Allocator,
 tree: layout.Tree,
 /// The painted boxes, in paint order: the last one containing a point is on top.
 hits: std.ArrayList(Hit) = .empty,
+/// The clips with a shape that `hits` are in, and their polygons' points.
+shapes: std.ArrayList(HitShape) = .empty,
+shape_points: std.ArrayList([2]f32) = .empty,
 next_order: u32 = 0,
 /// Scroll positions of the containers without a handle of their own, by global id; dropped
 /// when a layout no longer has the container.
@@ -174,6 +177,9 @@ pub const Hit = struct {
     inverse: scene.Transform,
     /// Ancestors' overflow clips, in window coordinates.
     clip: ?scene.Bounds,
+    /// The innermost clip with a shape of its own, in `shapes`: a clip path, or rounded or
+    /// turned overflow.
+    shape: u32 = no_shape,
     /// A text box's lines: their top-left in the box's coordinates and the width they align
     /// in; null for other boxes and turned text.
     text_at: ?[3]f32 = null,
@@ -183,12 +189,64 @@ pub const Hit = struct {
         return self.inverse.apply(x, y);
     }
 
+    /// Whether the point is on the box, before clips with a shape: see `Frame.onHit`.
     pub fn contains(self: Hit, x: f32, y: f32) bool {
         if (self.clip) |cl| if (x < cl.x or y < cl.y or x >= cl.x + cl.w or y >= cl.y + cl.h) return false;
         const p = self.local(x, y);
         return roundedContains(self.bounds, self.radii, p[0], p[1]);
     }
 };
+
+/// A clip that is not a rectangle in the window.
+pub const HitShape = struct {
+    inverse: scene.Transform,
+    kind: union(enum) {
+        box: struct { bounds: scene.Bounds, radii: scene.Corners },
+        ellipse: struct { center: [2]f32, r: [2]f32 },
+        /// Its first point in `shape_points` and how many.
+        polygon: [2]u32,
+    },
+    /// The next one out.
+    parent: u32,
+};
+
+pub const no_shape = std.math.maxInt(u32);
+
+/// Whether the point is on box `h` where its clips let it show.
+pub fn onHit(self: *const Frame, h: Hit, x: f32, y: f32) bool {
+    if (!h.contains(x, y)) return false;
+    var i = h.shape;
+    while (i != no_shape) {
+        const s = self.shapes.items[i];
+        const p = s.inverse.apply(x, y);
+        const inside = switch (s.kind) {
+            .box => |b| roundedContains(b.bounds, b.radii, p[0], p[1]),
+            .ellipse => |e| e.r[0] > 0 and e.r[1] > 0 and blk: {
+                const dx = (p[0] - e.center[0]) / e.r[0];
+                const dy = (p[1] - e.center[1]) / e.r[1];
+                break :blk dx * dx + dy * dy <= 1;
+            },
+            .polygon => |span| inPolygon(self.shape_points.items[span[0]..][0..span[1]], p),
+        };
+        if (!inside) return false;
+        i = s.parent;
+    }
+    return true;
+}
+
+/// By the nonzero rule, as clip paths fill.
+fn inPolygon(pts: []const [2]f32, p: [2]f32) bool {
+    if (pts.len < 3) return false;
+    var winding: i32 = 0;
+    var a = pts[pts.len - 1];
+    for (pts) |b| {
+        const side = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        if (a[1] <= p[1] and b[1] > p[1] and side > 0) winding += 1;
+        if (a[1] > p[1] and b[1] <= p[1] and side < 0) winding -= 1;
+        a = b;
+    }
+    return winding != 0;
+}
 
 pub const no_parent = std.math.maxInt(u32);
 
@@ -257,6 +315,8 @@ pub fn init(gpa: std.mem.Allocator) Frame {
 
 pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
+    self.shapes.deinit(self.gpa);
+    self.shape_points.deinit(self.gpa);
     self.scrolls.deinit(self.gpa);
     self.scrollers.deinit(self.gpa);
     self.observed.deinit(self.gpa);
@@ -285,6 +345,8 @@ pub fn deinit(self: *Frame) void {
 /// the next paint, and the next layout starts afresh.
 pub fn forgetTree(self: *Frame) void {
     self.hits.clearRetainingCapacity();
+    self.shapes.clearRetainingCapacity();
+    self.shape_points.clearRetainingCapacity();
     self.overlay_hits.clearRetainingCapacity();
     self.observed.clearRetainingCapacity();
     self.scrollers.clearRetainingCapacity();
@@ -352,6 +414,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     defer self.env = null;
 
     self.hits.clearRetainingCapacity();
+    self.shapes.clearRetainingCapacity();
+    self.shape_points.clearRetainingCapacity();
     self.next_order = 0;
     self.animating = false;
     self.wake_ms = null;
@@ -1380,4 +1444,47 @@ test "visibility hidden paints no outline" {
     try frame.layoutTree(visible, &env);
     try frame.paint(visible, &env, &sc, null_atlas);
     try testing.expect(sc.quads.items.len > 0);
+}
+
+test "clip paths and rounded overflow take the pointer by their shape" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{ .gpa = gpa, .arena = arena.allocator(), .theme = &theme, .fonts = &fonts, .texts = &texts, .default_family = outfit, .viewport = .{ 400, 100 } };
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const star: []const [2]style.Len = &.{ .{ .pct(50), .pct(0) }, .{ .pct(79), .pct(95) }, .{ .pct(2), .pct(36) }, .{ .pct(98), .pct(36) }, .{ .pct(21), .pct(95) } };
+    const box: style.Style = .{ .width = .px(100), .height = .px(100) };
+    const fill: style.Style = .{ .width = .pct(100), .height = .pct(100) };
+    const root = ui.div(&b, .{ .style = .{ .display = .flex } });
+    root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .clip_path = .{ .polygon = star } } }).child(ui.div(&b, .{ .class = &.{&fill} })));
+    root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .clip_path = .{ .circle = .{} } } }).child(ui.div(&b, .{ .class = &.{&fill} })));
+    root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .overflow = .hidden, .radius = .all(.px(50)) } }).child(ui.div(&b, .{ .class = &.{&fill} })));
+    try testing.expect(!b.failed);
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(root, &env);
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    try frame.paint(root, &env, &sc, null_test_atlas);
+    const under = struct {
+        fn f(fr: *const Frame, x: f32, y: f32) *const Element {
+            return fr.hits.items[fr.hitTest(x, y).?].el;
+        }
+    }.f;
+    const first = root.first.?;
+    // The star's middle, which its sides go around twice, and a corner outside it.
+    try testing.expectEqual(first.first.?, under(&frame, 50, 50));
+    try testing.expectEqual(root, under(&frame, 10, 10));
+    try testing.expectEqual(root, under(&frame, 50, 95));
+    try testing.expectEqual(first.next.?.first.?, under(&frame, 150, 50));
+    try testing.expectEqual(root, under(&frame, 105, 5));
+    try testing.expectEqual(root.last.?.first.?, under(&frame, 250, 50));
+    try testing.expectEqual(root, under(&frame, 205, 5));
 }

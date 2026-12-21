@@ -249,17 +249,50 @@ pub fn cascade(classes: []const *const Style, own: ?*const Style, states: States
 }
 
 /// The style a box with this cascade starts from (`@starting-style`), or null when none of
-/// its classes or own style has one.
+/// its classes or own style, or what of their media queries and variants applies, has one.
 pub fn cascadeStarting(classes: []const *const Style, own: ?*const Style, states: States, viewport: [2]f32) ?Style {
+    var starts: Starts = .{ .states = states, .viewport = viewport };
     const any = for (classes) |c| {
-        if (c.starting != null) break true;
-    } else if (own) |s| s.starting != null else false;
+        if (starts.of(c)) break true;
+    } else if (own) |s| starts.of(s) else false;
     if (!any) return null;
     var out = cascade(classes, own, states, viewport);
-    for (classes) |c| if (c.starting) |st| out.merge(st);
-    if (own) |s| if (s.starting) |st| out.merge(st);
+    starts.into = &out;
+    for (classes) |c| _ = starts.of(c);
+    if (own) |s| _ = starts.of(s);
     return out;
 }
+
+/// The starting styles that apply, merged `into` a style in cascade order.
+const Starts = struct {
+    states: States,
+    viewport: [2]f32,
+    into: ?*Style = null,
+
+    /// Whether `s` has any.
+    fn of(self: Starts, s: *const Style) bool {
+        var any = self.one(s);
+        for (s.media) |m| if (m.matches(self.viewport) and self.one(m.style)) {
+            any = true;
+        };
+        inline for (variants) |name| if (@field(self.states, name)) {
+            if (@field(s, name)) |variant| if (self.one(variant)) {
+                any = true;
+            };
+        };
+        return any;
+    }
+
+    fn one(self: Starts, s: *const Style) bool {
+        const st = s.starting orelse return false;
+        if (self.into) |out| {
+            out.merge(st);
+            for (st.media) |m| if (m.matches(self.viewport)) out.merge(m.style);
+            out.mergeVariants(st, self.states);
+        }
+        return true;
+    }
+};
 
 fn mergeVariants(self: *Style, s: *const Style, states: States) void {
     inline for (variants) |name| {
@@ -309,4 +342,13 @@ test "media rules apply when the viewport matches, under state variants" {
     try std.testing.expectEqual(v.Display.none, narrow.display.?);
     try std.testing.expectEqual(@as(f32, 0.8), narrow.opacity.?);
     try std.testing.expectEqual(@as(f32, 0.5), cascade(&.{&label}, null, .{ .hover = true }, wide).opacity.?);
+}
+
+test "starting styles of media queries and variants apply with them" {
+    const wide_start: Style = .{ .starting = &.{ .opacity = 0.25 } };
+    const hover_start: Style = .{ .starting = &.{ .opacity = 0.5 } };
+    const box: Style = .{ .opacity = 1, .media = &.{.{ .min_width = 1000, .style = &wide_start }}, .hover = &hover_start };
+    try std.testing.expectEqual(@as(?f32, 0.25), cascadeStarting(&.{&box}, null, .{}, .{ 1280, 800 }).?.opacity);
+    try std.testing.expectEqual(@as(?f32, 0.5), cascadeStarting(&.{&box}, null, .{ .hover = true }, .{ 1280, 800 }).?.opacity);
+    try std.testing.expectEqual(@as(?Style, null), cascadeStarting(&.{&box}, null, .{}, .{ 600, 800 }));
 }

@@ -92,7 +92,10 @@ const Range = struct { x0: usize, y0: usize, x1: usize, y1: usize };
 
 // Bounds past the grid clamp to its edge cells, which keeps every overlap in a shared cell.
 fn range(b: Bounds) Range {
-    return .{ .x0 = cellOf(b.x), .y0 = cellOf(b.y), .x1 = cellOf(b.x + b.w), .y1 = cellOf(b.y + b.h) };
+    const x0 = cellOf(b.x);
+    const y0 = cellOf(b.y);
+    // Never before its start, however little sense the bounds make.
+    return .{ .x0 = x0, .y0 = y0, .x1 = @max(x0, cellOf(b.x + b.w)), .y1 = @max(y0, cellOf(b.y + b.h)) };
 }
 
 fn cellOf(v: f32) usize {
@@ -133,4 +136,14 @@ test "large quads stay out of grid cells while still ordering overlaps accuratel
     try std.testing.expectEqual(@as(u32, 0), grid.large_max);
     for (grid.cells) |cell| try std.testing.expectEqual(@as(usize, 0), cell.items.len);
     try std.testing.expectEqual(@as(u32, 1), try grid.insert(gpa, .{ .x = 20, .y = 20, .w = 40, .h = 40 }));
+}
+
+test "bounds that make no sense are kept, not a crash" {
+    const gpa = std.testing.allocator;
+    var grid: BoundsGrid = .{};
+    defer grid.deinit(gpa);
+    const nan = std.math.nan(f32);
+    _ = try grid.insert(gpa, .{ .x = 900, .y = 900, .w = -800, .h = -800 });
+    _ = try grid.insert(gpa, .{ .x = nan, .y = nan, .w = nan, .h = nan });
+    _ = try grid.insert(gpa, .{ .x = 10, .y = 10, .w = nan, .h = std.math.inf(f32) });
 }

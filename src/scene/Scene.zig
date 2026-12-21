@@ -1,7 +1,7 @@
 const std = @import("std");
 const Color = @import("core").Color;
 const p = @import("primitives.zig");
-const Transform = @import("Transform.zig");
+const Transform = @import("Transform.zig").Transform;
 const BoundsGrid = @import("BoundsGrid.zig");
 const Atlas = @import("Atlas.zig");
 const Path = @import("Path.zig");
@@ -119,14 +119,21 @@ pub fn clear(self: *Scene) void {
     self.grid.clear();
 }
 
+/// Room for `n` more in each of `lists`, which grow together: lists of one length stay so when
+/// memory runs out.
+fn reserve(gpa: std.mem.Allocator, n: usize, lists: anytype) !void {
+    inline for (lists) |list| try list.ensureUnusedCapacity(gpa, n);
+}
+
 // Index 0 of transforms and clips is the identity and "no clip".
 fn ensureRoots(self: *Scene, gpa: std.mem.Allocator) !void {
     if (self.transforms.items.len > 0) return;
-    try self.transforms.append(gpa, .identity);
-    try self.transform_moving.append(gpa, false);
-    try self.clips.append(gpa, std.mem.zeroes(p.Clip));
-    try self.clip_rects.append(gpa, .everything);
-    try self.layers.append(gpa, .{ .bounds = .everything, .opacity = 1, .parent_clip = 0, .clip_base = 0 });
+    try reserve(gpa, 1, .{ &self.transforms, &self.transform_moving, &self.clips, &self.clip_rects, &self.layers });
+    self.transforms.appendAssumeCapacity(.identity);
+    self.transform_moving.appendAssumeCapacity(false);
+    self.clips.appendAssumeCapacity(std.mem.zeroes(p.Clip));
+    self.clip_rects.appendAssumeCapacity(.everything);
+    self.layers.appendAssumeCapacity(.{ .bounds = .everything, .opacity = 1, .parent_clip = 0, .clip_base = 0 });
 }
 
 fn currentLayer(self: *const Scene) u32 {
@@ -168,13 +175,14 @@ pub fn pushLayer(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opacity
     const parent = self.layers.items[self.currentLayer()].bounds;
     const parent_clip = self.currentClip();
     const screen = t.mapBounds(bounds).intersect(self.clip_rects.items[parent_clip]).intersect(parent).intersect(self.view);
-    try self.layers.append(gpa, .{
+    try reserve(gpa, 1, .{ &self.layers, &self.layer_stack });
+    self.layers.appendAssumeCapacity(.{
         .bounds = self.snapOut(screen),
         .opacity = opacity,
         .parent_clip = parent_clip,
         .clip_base = self.clip_stack.items.len,
     });
-    try self.layer_stack.append(gpa, .{ .layer = @intCast(self.layers.items.len - 1), .opacity = self.opacity });
+    self.layer_stack.appendAssumeCapacity(.{ .layer = @intCast(self.layers.items.len - 1), .opacity = self.opacity });
 }
 
 /// Folds `opacity` into primitives drawn until the matching `popLayer` without allocating
@@ -221,20 +229,24 @@ pub fn addFrozenFrame(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds) !v
 }
 
 /// CSS `backdrop-filter: blur(<sigma>)` behind a rounded box. Draw the box's own background
-/// after it.
+/// after it. Only what shows in `view` is blurred.
 pub fn addBackdropBlur(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p.Corners, sigma: f32) !void {
     try self.ensureRoots(gpa);
     if (self.reduced_effects or self.opacity <= 0) return;
     const t = self.transforms.items[self.currentTransform()];
     const layer = self.currentLayer();
-    const region = self.snapOut(t.mapBounds(bounds).intersect(self.layers.items[layer].bounds));
+    const box = self.snapOut(t.mapBounds(bounds));
+    const region = self.snapOut(box.intersect(self.layers.items[layer].bounds).intersect(self.view));
     if (region.isEmpty()) return;
     const order = try self.placeScreen(gpa, region, self.currentClip()) orelse return;
-    try self.backdrops.append(gpa, .{ .region = region, .sigma = sigma, .layer = layer });
-    try self.poly_sprites.append(gpa, .{
-        .bounds = region,
-        .corner_radii = radii.fit(region.w, region.h),
-        .uv = .{ 0, 0, 1, 1 },
+    try reserve(gpa, 1, .{ &self.backdrops, &self.poly_sprites });
+    const k = t.scaleFactor();
+    self.backdrops.appendAssumeCapacity(.{ .region = region, .sigma = sigma * k, .layer = layer });
+    self.poly_sprites.appendAssumeCapacity(.{
+        // The whole box, so its corners stay its own; the image is of the part that shows.
+        .bounds = box,
+        .corner_radii = radii.scaled(k).fit(box.w, box.h),
+        .uv = .{ (box.x - region.x) / region.w, (box.y - region.y) / region.h, box.w / region.w, box.h / region.h },
         .clip = self.currentClip(),
         .order = order,
         .texture = texture_ids.backdrop | @as(u32, @intCast(self.backdrops.items.len - 1)),
@@ -253,9 +265,10 @@ pub fn pushTransformMoving(self: *Scene, gpa: std.mem.Allocator, t: Transform, m
     try self.ensureRoots(gpa);
     const parent = self.currentTransform();
     const combined = self.transforms.items[parent].mul(t);
-    try self.transforms.append(gpa, combined);
-    try self.transform_moving.append(gpa, moving or self.transform_moving.items[parent]);
-    try self.transform_stack.append(gpa, @intCast(self.transforms.items.len - 1));
+    try reserve(gpa, 1, .{ &self.transforms, &self.transform_moving, &self.transform_stack });
+    self.transforms.appendAssumeCapacity(combined);
+    self.transform_moving.appendAssumeCapacity(moving or self.transform_moving.items[parent]);
+    self.transform_stack.appendAssumeCapacity(@intCast(self.transforms.items.len - 1));
 }
 
 pub fn popTransform(self: *Scene) void {
@@ -273,7 +286,8 @@ pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p
         rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         break :blk Transform.identity;
     };
-    try self.clips.append(gpa, .{
+    try reserve(gpa, 1, .{ &self.clips, &self.clip_rects, &self.clip_stack });
+    self.clips.appendAssumeCapacity(.{
         .inverse = .{ inv.a, inv.b, inv.c, inv.d },
         .inverse_t = .{ inv.tx, inv.ty },
         .parent = parent,
@@ -281,8 +295,8 @@ pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p
         .bounds = bounds,
         .radii = radii.fit(bounds.w, bounds.h),
     });
-    try self.clip_rects.append(gpa, rect);
-    try self.clip_stack.append(gpa, @intCast(self.clips.items.len - 1));
+    self.clip_rects.appendAssumeCapacity(rect);
+    self.clip_stack.appendAssumeCapacity(@intCast(self.clips.items.len - 1));
 }
 
 /// Clips what follows to an ellipse centered at `center` with radii `r`, until `popClip`.
@@ -302,7 +316,8 @@ pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: 
         rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         break :blk Transform.identity;
     };
-    try self.clips.append(gpa, .{
+    try reserve(gpa, 1, .{ &self.clips, &self.clip_rects, &self.clip_stack });
+    self.clips.appendAssumeCapacity(.{
         .inverse = .{ inv.a, inv.b, inv.c, inv.d },
         .inverse_t = .{ inv.tx, inv.ty },
         .parent = parent,
@@ -310,8 +325,8 @@ pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: 
         .bounds = .{ .x = -rx, .y = -rx, .w = 2 * rx, .h = 2 * rx },
         .radii = .all(rx),
     });
-    try self.clip_rects.append(gpa, rect);
-    try self.clip_stack.append(gpa, @intCast(self.clips.items.len - 1));
+    self.clip_rects.appendAssumeCapacity(rect);
+    self.clip_stack.appendAssumeCapacity(@intCast(self.clips.items.len - 1));
 }
 
 /// Clips what follows to the polygon through `points`, until `popClip`. Its points follow
@@ -333,25 +348,47 @@ pub fn pushClipPolygon(self: *Scene, gpa: std.mem.Allocator, points: []const [2]
         break :blk Transform.identity;
     };
     const n = if (points.len < 3) 0 else points.len;
-    // A negative first radius marks a polygon; the second is its point count.
-    try self.clips.append(gpa, .{
+    try reserve(gpa, 1 + (n + 7) / 8, .{ &self.clips, &self.clip_rects });
+    try self.clip_stack.ensureUnusedCapacity(gpa, 1);
+    // A negative first radius marks a polygon; the second is its point count, and the third
+    // whether it may cross itself.
+    self.clips.appendAssumeCapacity(.{
         .inverse = .{ inv.a, inv.b, inv.c, inv.d },
         .inverse_t = .{ inv.tx, inv.ty },
         .parent = parent,
         .px = t.scaleFactor(),
         .bounds = box,
-        .radii = .{ .top_left = -1, .top_right = @floatFromInt(n), .bottom_right = 0, .bottom_left = 0 },
+        .radii = .{ .top_left = -1, .top_right = @floatFromInt(n), .bottom_right = if (crosses(points)) 1 else 0, .bottom_left = 0 },
     });
-    try self.clip_rects.append(gpa, rect);
+    self.clip_rects.appendAssumeCapacity(rect);
     const head: u32 = @intCast(self.clips.items.len - 1);
     var i: usize = 0;
     while (i < n) : (i += 8) {
         var data: [16]f32 = @splat(0);
         for (points[i..@min(n, i + 8)], 0..) |q, k| data[2 * k ..][0..2].* = q;
-        try self.clips.append(gpa, std.mem.bytesToValue(p.Clip, std.mem.asBytes(&data)));
-        try self.clip_rects.append(gpa, rect);
+        self.clips.appendAssumeCapacity(std.mem.bytesToValue(p.Clip, std.mem.asBytes(&data)));
+        self.clip_rects.appendAssumeCapacity(rect);
     }
-    try self.clip_stack.append(gpa, head);
+    self.clip_stack.appendAssumeCapacity(head);
+}
+
+/// Whether a polygon's sides may cross or touch each other; one of many points is not checked.
+fn crosses(pts: []const [2]f32) bool {
+    if (pts.len > 32) return true;
+    const turn = struct {
+        fn f(a: [2]f32, b: [2]f32, c: [2]f32) f32 {
+            return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        }
+    }.f;
+    for (0..pts.len) |i| for (@min(i + 2, pts.len)..pts.len) |j| {
+        if (i == 0 and j == pts.len - 1) continue;
+        const a = pts[i];
+        const b = pts[i + 1];
+        const c = pts[j];
+        const d = pts[(j + 1) % pts.len];
+        if (turn(a, b, c) * turn(a, b, d) <= 0 and turn(c, d, a) * turn(c, d, b) <= 0) return true;
+    };
+    return false;
 }
 
 pub fn popClip(self: *Scene) void {
@@ -362,6 +399,8 @@ pub fn popClip(self: *Scene) void {
 /// index sits in the high bits, so sorting by order also groups by layer.
 fn place(self: *Scene, gpa: std.mem.Allocator, local: p.Bounds) !?u32 {
     const t = self.transforms.items[self.currentTransform()];
+    // Flattened to a line or a point, it shows nothing.
+    if (!t.isInvertible()) return null;
     const pad = 1 / @max(t.scaleFactor(), 1e-3);
     return self.placeScreen(gpa, t.mapBounds(local.outset(pad)), self.currentClip());
 }
@@ -1644,4 +1683,49 @@ test "SVGs far off, tiled finely, or over an area past any window draw what show
     try scene.addSvgTiles(gpa, atlas, &dot, .{ .x = 0, .y = 0, .w = 10, .h = 10 }, .{ .x = -1e8, .y = -1e8, .w = 2e8, .h = 2e8 });
     scene.popClip();
     try std.testing.expect(scene.mono_sprites.items.len >= 200 and scene.mono_sprites.items.len <= 22 * 12);
+}
+
+test "a blurred backdrop partly out of view keeps its scale: the image is of the part that shows" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{ .view = .{ .x = 0, .y = 0, .w = 200, .h = 100 } };
+    defer scene.deinit(gpa);
+    try scene.addBackdropBlur(gpa, .{ .x = -50, .y = 60, .w = 100, .h = 80 }, .all(8), 4);
+    const region = scene.backdrops.items[0].region;
+    try std.testing.expectEqual(p.Bounds{ .x = 0, .y = 60, .w = 50, .h = 40 }, region);
+    const sprite = scene.poly_sprites.items[0];
+    try std.testing.expectEqual(p.Bounds{ .x = -50, .y = 60, .w = 100, .h = 80 }, sprite.bounds);
+    try std.testing.expectEqual([4]f32{ -1, 0, 2, 2 }, sprite.uv);
+    try std.testing.expectEqual(@as(f32, 8), sprite.corner_radii.top_left);
+}
+
+test "what a transform flattens is not drawn, turned or not" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    try scene.pushTransform(gpa, Transform.rotate(0.8).mul(.scale(1, 0)));
+    try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 50, .h = 50 }, .{ .background = .white });
+    try std.testing.expectEqual(@as(usize, 0), scene.quads.items.len);
+}
+
+test "lists that go together stay one length when memory runs out" {
+    const gpa = std.testing.allocator;
+    for (0..24) |fail| {
+        var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = fail });
+        const a = failing.allocator();
+        var scene: Scene = .{};
+        defer scene.deinit(a);
+        for (0..3) |_| {
+            scene.pushTransform(a, .translate(1, 1)) catch {};
+            scene.pushClip(a, .{ .x = 0, .y = 0, .w = 9, .h = 9 }, .{}) catch {};
+            scene.pushClipPolygon(a, &.{ .{ 0, 0 }, .{ 9, 0 }, .{ 9, 9 } }) catch {};
+            scene.pushLayer(a, .{ .x = 0, .y = 0, .w = 9, .h = 9 }, 0.5) catch {};
+        }
+        try std.testing.expectEqual(scene.transforms.items.len, scene.transform_moving.items.len);
+        try std.testing.expectEqual(scene.clips.items.len, scene.clip_rects.items.len);
+    }
+}
+
+test "a star crosses itself, a triangle does not" {
+    try std.testing.expect(crosses(&.{ .{ 5, 0 }, .{ 8, 10 }, .{ 0, 4 }, .{ 10, 4 }, .{ 2, 10 } }));
+    try std.testing.expect(!crosses(&.{ .{ 5, 0 }, .{ 10, 10 }, .{ 0, 10 } }));
 }

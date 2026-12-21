@@ -86,6 +86,10 @@ pub const Corners = extern struct {
         };
     }
 
+    pub fn scaled(self: Corners, k: f32) Corners {
+        return .{ .top_left = self.top_left * k, .top_right = self.top_right * k, .bottom_right = self.bottom_right * k, .bottom_left = self.bottom_left * k };
+    }
+
     /// The padding-box radii inside a border.
     pub fn inner(self: Corners, e: Edges) Corners {
         return .{

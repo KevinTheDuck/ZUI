@@ -33,6 +33,8 @@ const no_parent = Frame.no_parent;
 pub const Place = struct {
     transform: scene.Transform = .identity,
     clip: ?scene.Bounds = null,
+    /// The innermost clip with a shape: see `Frame.HitShape`.
+    shape: u32 = Frame.no_shape,
     parent: u32 = no_parent,
     cb_width: f32 = 0,
     abs_cb_width: f32 = 0,
@@ -220,6 +222,39 @@ pub fn collectLayers(
     }
 }
 
+/// Narrows where boxes at `at` can be hit to a clip in its space.
+fn clipHits(self: *Frame, at: *Place, cl: Clip) Error!void {
+    const window = at.transform.mapBounds(cl.bounds);
+    at.clip = if (at.clip) |outer| intersect(outer, window) else window;
+    const r = cl.radii;
+    const square = r.top_left <= 0 and r.top_right <= 0 and r.bottom_right <= 0 and r.bottom_left <= 0;
+    if (square and at.transform.b == 0 and at.transform.c == 0) return;
+    const inverse = at.transform.invert() orelse return;
+    try addShape(self, at, .{ .inverse = inverse, .kind = .{ .box = .{ .bounds = cl.bounds, .radii = r } }, .parent = at.shape });
+}
+
+/// Narrows where boxes at `at` can be hit to the clip path `cp` of the box at `b`; `box` is
+/// what `pushClipPath` gave for it.
+fn shapeHits(self: *Frame, at: *Place, inverse: scene.Transform, cp: style.Computed.ClipPath, b: scene.Bounds, box: scene.Bounds) Error!void {
+    var shape: Frame.HitShape = .{ .inverse = inverse, .kind = undefined, .parent = at.shape };
+    switch (cp) {
+        .none => return,
+        .inset => |i| shape.kind = .{ .box = .{ .bounds = box, .radii = paint_box.insetRadii(i, box) } },
+        .circle, .ellipse => shape.kind = .{ .ellipse = .{ .center = .{ box.x + box.w / 2, box.y + box.h / 2 }, .r = .{ box.w / 2, box.h / 2 } } },
+        .polygon => |pts| {
+            const first: u32 = @intCast(self.shape_points.items.len);
+            for (pts) |q| try self.shape_points.append(self.gpa, .{ b.x + q[0].of(b.w), b.y + q[1].of(b.h) });
+            shape.kind = .{ .polygon = .{ first, @intCast(pts.len) } };
+        },
+    }
+    try addShape(self, at, shape);
+}
+
+fn addShape(self: *Frame, at: *Place, shape: Frame.HitShape) Error!void {
+    try self.shapes.append(self.gpa, shape);
+    at.shape = @intCast(self.shapes.items.len - 1);
+}
+
 /// Paints a layered box inside the clips its ancestors set, with the context's transform.
 pub fn paintLayered(self: *Frame, l: Layered, env: *const Env, sc: *Scene, atlas: scene.Atlas, base: Place) Error!void {
     var at = base;
@@ -228,8 +263,7 @@ pub fn paintLayered(self: *Frame, l: Layered, env: *const Env, sc: *Scene, atlas
     at.fixed_cb_width = l.fixed_cb_width;
     for (l.clips) |cl| {
         try sc.pushClip(env.gpa, cl.bounds, cl.radii);
-        const window = base.transform.mapBounds(cl.bounds);
-        at.clip = if (at.clip) |outer| intersect(outer, window) else window;
+        try clipHits(self, &at, cl);
     }
     defer for (l.clips) |_| sc.popClip();
     const index: u32 = @intCast(self.hits.items.len);
@@ -266,7 +300,7 @@ pub fn hitTest(self: *const Frame, x: f32, y: f32) ?u32 {
     while (i > 0) {
         i -= 1;
         const h = self.hits.items[i];
-        if (!h.el.leaving and h.el.computed.pointer_events and h.contains(x, y)) return @intCast(i);
+        if (!h.el.leaving and h.el.computed.pointer_events and self.onHit(h, x, y)) return @intCast(i);
     }
     return null;
 }
@@ -355,6 +389,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     const shaped = c.clip_path != .none;
     if (shaped) {
         const box = try paint_box.pushClipPath(sc, gpa, env.arena, c.clip_path, b);
+        try shapeHits(self, &here, inverse, c.clip_path, b, box);
         const window = here.transform.mapBounds(box);
         here.clip = if (here.clip) |outer| intersect(outer, window) else window;
     }
@@ -370,6 +405,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             .radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h),
             .inverse = inverse,
             .clip = here.clip,
+            .shape = here.shape,
         });
         el.hit = index;
         here.parent = index;
@@ -510,8 +546,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     const clip = clipOf(c, b, env.scale);
     if (clip) |cl| {
         try sc.pushClip(gpa, cl.bounds, cl.radii);
-        const window = here.transform.mapBounds(cl.bounds);
-        here.clip = if (here.clip) |outer| intersect(outer, window) else window;
+        try clipHits(self, &here, cl);
     }
     const stacks = stacksItems(c);
     var it = el.iterator();
@@ -556,7 +591,7 @@ pub fn paintBars(s: *const Scroll, bars: style.Computed.Scrollbar, sc: *Scene, a
         // With buttons the thumb meets them; without, it is inset all round.
         const along: f32 = if (sb.buttons > 0) 0 else k;
         const t: scene.Bounds = if (axis == 1)
-            .{ .x = bar.thumb.x + k, .y = bar.thumb.y + along, .w = bar.thumb.w - 2 * k, .h = bar.thumb.h - 2 * along }
+            .{ .x = bar.thumb.x + k, .y = bar.thumb.y + along, .w = @max(0, bar.thumb.w - 2 * k), .h = @max(0, bar.thumb.h - 2 * along) }
         else
             .{ .x = bar.thumb.x + along, .y = bar.thumb.y + k, .w = bar.thumb.w - 2 * along, .h = bar.thumb.h - 2 * k };
         if (t.w <= 0 or t.h <= 0) continue;

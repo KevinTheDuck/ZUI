@@ -60,6 +60,7 @@ const CtFns = struct {
     CTFontCreateUIFontForLanguage: *const fn (u32, f64, ?Ref) callconv(.c) ?Ref,
     CTFontCreateWithFontDescriptor: *const fn (Ref, f64, ?*const anyopaque) callconv(.c) ?Ref,
     CTFontCopyAttribute: *const fn (Ref, Ref) callconv(.c) ?Ref,
+    CTFontGetGlyphsForCharacters: *const fn (Ref, [*]const u16, [*]u16, Index) callconv(.c) bool,
     CTFontCopyFamilyName: *const fn (Ref) callconv(.c) ?Ref,
     CTFontCopyPostScriptName: *const fn (Ref) callconv(.c) ?Ref,
     CTFontCopyTable: *const fn (Ref, u32, u32) callconv(.c) ?Ref,
@@ -160,7 +161,10 @@ pub fn find(self: *CoreText, gpa: std.mem.Allocator, cp: u21, kind: Kind, weight
     if (weight != 400) {
         if (f.ct.CTFontCopyFamilyName(font)) |fam| {
             defer f.cf.CFRelease(fam);
-            if (try self.bestInFamily(gpa, fam, weight)) |m| return m;
+            if (self.bestInFamily(fam, weight)) |best| {
+                defer f.cf.CFRelease(best);
+                if (self.hasChar(best, cp)) return self.match(gpa, best);
+            }
         }
     }
     return self.match(gpa, font);
@@ -204,6 +208,7 @@ fn monoEmoji(self: *CoreText, color: Ref, str: Ref, range: Range) ?Ref {
 pub fn family(self: *CoreText, gpa: std.mem.Allocator, name: []const u8, weight: u16) !?Match {
     const f = &self.fn_;
     if (std.ascii.eqlIgnoreCase(name, "system-ui")) {
+        // One variable font, at any weight.
         const font = f.ct.CTFontCreateUIFontForLanguage(ui_font_system, 16, null) orelse return null;
         defer f.cf.CFRelease(font);
         return self.match(gpa, font);
@@ -213,7 +218,10 @@ pub fn family(self: *CoreText, gpa: std.mem.Allocator, name: []const u8, weight:
     defer gpa.free(z);
     const cf_name = self.string(z) orelse return error.OutOfMemory;
     defer f.cf.CFRelease(cf_name);
-    if (try self.bestInFamily(gpa, cf_name, weight)) |m| return m;
+    if (self.bestInFamily(cf_name, weight)) |best| {
+        defer f.cf.CFRelease(best);
+        return self.match(gpa, best);
+    }
     // A PostScript name names one face.
     const font = f.ct.CTFontCreateWithName(cf_name, 16, null) orelse return null;
     defer f.cf.CFRelease(font);
@@ -232,15 +240,15 @@ fn genericFamily(name: []const u8) ?[]const u8 {
 }
 
 /// Chromium's `BestStyleMatchForFamily`: the family's faces in CoreText's order, preferring
-/// upright normal-width faces, then the CSS weight search over OS/2 weights.
-fn bestInFamily(self: *CoreText, gpa: std.mem.Allocator, name: Ref, weight: u16) !?Match {
+/// upright normal-width faces, then the CSS weight search over OS/2 weights. The caller
+/// releases it.
+fn bestInFamily(self: *CoreText, name: Ref, weight: u16) ?Ref {
     const f = &self.fn_;
     const all = f.ct.CTFontCollectionCreateFromAvailableFonts(null) orelse return null;
     defer f.cf.CFRelease(all);
     const faces = f.ct.CTFontCollectionCreateMatchingFontDescriptorsForFamily(all, name, null) orelse return null;
     defer f.cf.CFRelease(faces);
     var best: ?Ref = null;
-    defer if (best) |b| f.cf.CFRelease(b);
     var best_traits: u32 = 0;
     var best_weight: i32 = 0;
     for (0..@intCast(f.cf.CFArrayGetCount(faces))) |i| {
@@ -256,7 +264,20 @@ fn bestInFamily(self: *CoreText, gpa: std.mem.Allocator, name: Ref, weight: u16)
             if (w == weight and best_traits & important == 0) break;
         } else f.cf.CFRelease(font);
     }
-    return if (best) |b| try self.match(gpa, b) else null;
+    return best;
+}
+
+fn hasChar(self: *CoreText, font: Ref, cp: u21) bool {
+    var units: [2]u16 = undefined;
+    const n: usize = if (cp < 0x10000) blk: {
+        units[0] = @intCast(cp);
+        break :blk 1;
+    } else blk: {
+        units = .{ @intCast(0xD800 + ((cp - 0x10000) >> 10)), @intCast(0xDC00 + ((cp - 0x10000) & 0x3FF)) };
+        break :blk 2;
+    };
+    var glyphs: [2]u16 = .{ 0, 0 };
+    return self.fn_.ct.CTFontGetGlyphsForCharacters(font, &units, &glyphs, @intCast(n)) and glyphs[0] != 0;
 }
 
 const important = trait_condensed | trait_expanded | trait_italic;

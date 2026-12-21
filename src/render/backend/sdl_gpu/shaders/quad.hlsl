@@ -12,7 +12,10 @@ struct Quad {
     float4 corner_radii;
     float4 paint_geometry;
     uint4 paint; // kind | repeating flag, first stop, stop count, transform
-    uint4 misc; // clip, opacity bits, order, border styles (2 bits a side: top, right, bottom, left)
+    uint clip;
+    float opacity;
+    uint order;
+    uint border_styles; // 2 bits a side: top, right, bottom, left
     float4 tile; // offset, size; zero size for the padding box
 };
 
@@ -34,8 +37,8 @@ struct VsOut {
     nointerpolation float4 border_widths : TEXCOORD4;
     nointerpolation float4 corner_radii : TEXCOORD5;
     nointerpolation float4 paint_geometry : TEXCOORD6;
-    nointerpolation uint4 paint : TEXCOORD7;
-    nointerpolation float4 extra : TEXCOORD8; // px, opacity, clip bits, border style bits
+    nointerpolation uint4 paint : TEXCOORD7; // kind | repeating flag | border styles << 16, first stop, stop count, clip
+    nointerpolation float2 extra : TEXCOORD8; // px, opacity
     nointerpolation float4 tile : TEXCOORD10;
     nointerpolation float3 frame : TEXCOORD9;
     nointerpolation float4 border_color_right : TEXCOORD11;
@@ -61,8 +64,8 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.border_widths = q.border_widths;
     o.corner_radii = q.corner_radii;
     o.paint_geometry = q.paint_geometry;
-    o.paint = q.paint;
-    o.extra = float4(px, asfloat(q.misc.y), asfloat(q.misc.x), asfloat(q.misc.w));
+    o.paint = uint4(q.paint.x | q.border_styles << 16, q.paint.yz, q.clip);
+    o.extra = float2(px, q.opacity);
     o.tile = q.tile;
     o.frame = float3(scale, origin);
     return o;
@@ -99,32 +102,95 @@ float4 gradient(float2 p, float4 geometry, uint kind, uint first, uint count) {
     return prev;
 }
 
-// How much of a dashed, dotted or double border side covers a point: `t` along a side `len`
-// long, `depth` of the way across a border `w` wide. Dashes are three widths long and dots
-// one, their gaps as long, spaced so a side starts and ends on one; double is two lines a
-// third of the width each.
-float border_pattern(uint style, float t, float len, float depth, float w, float px) {
+// The distance from one dash of length `dash` to the next that spaces a line `len` long evenly
+// with gaps nearest `gap`, as Chromium picks it. An open line starts and ends on a dash.
+float dash_period(float len, float dash, float gap, bool closed) {
+    float n = floor((closed ? len : len + gap) / (dash + gap));
+    float gaps = closed ? n : n - 1.0;
+    float fewer = gaps > 0.0 ? (len - n * dash) / gaps : 1e9;
+    float more = gaps + 1.0 > 0.0 ? (len - (n + 1.0) * dash) / (gaps + 1.0) : -1.0;
+    return dash + (more <= 0.0 || abs(fewer - gap) < abs(more - gap) ? fewer : more);
+}
+
+// How much of a dashed or dotted line `w` wide and `len` long covers the point `along` it from
+// its start and `across` from its middle.
+float dash_coverage(bool dashed, float along, float across, float len, float w, bool closed, float px) {
+    bool thick = w * px >= 3.0;
+    float dash = !dashed ? w : thick ? 2.0 * w : 3.0 * w;
+    float period = dash_period(len, dash, !dashed || thick ? w : 2.0 * w, closed);
+    // The outline's first dot is centered on its start; its first dash begins there.
+    float middle = closed && !dashed ? 0.0 : dash * 0.5;
+    float t = along - middle;
+    t -= round(t / period) * period;
+    float d = dashed ? abs(t) - dash * 0.5 : length(float2(t, across)) - w * 0.5;
+    return saturate(0.5 - d * px);
+}
+
+// Where p is along the outline of a rounded box, clockwise from the end of its top left corner,
+// how far across it, and the outline's length. `side` is the nearest one, from the top.
+float3 along_outline(float2 p, float4 box, float4 r, uint side) {
+    static const float quarter = 1.5707963;
+    float2 q = p - box.xy;
+    float w = box.z;
+    float h = box.w;
+    float top = w - r.x - r.y;
+    float right = h - r.y - r.z;
+    float bottom = w - r.z - r.w;
+    float left = h - r.w - r.x;
+    float s2 = top + quarter * r.y;
+    float s3 = s2 + right + quarter * r.z;
+    float s4 = s3 + bottom + quarter * r.w;
+    float len = s4 + left + quarter * r.x;
+    float2 c;
+    if (q.x < r.x && q.y < r.x) {
+        c = r.x - q;
+        return float3(s4 + left + r.x * atan2(c.y, c.x), length(c) - r.x, len);
+    }
+    if (q.x > w - r.y && q.y < r.y) {
+        c = float2(q.x - (w - r.y), r.y - q.y);
+        return float3(top + r.y * atan2(c.x, c.y), length(c) - r.y, len);
+    }
+    if (q.x > w - r.z && q.y > h - r.z) {
+        c = float2(q.x - (w - r.z), q.y - (h - r.z));
+        return float3(s2 + right + r.z * atan2(c.y, c.x), length(c) - r.z, len);
+    }
+    if (q.x < r.w && q.y > h - r.w) {
+        c = float2(r.w - q.x, q.y - (h - r.w));
+        return float3(s3 + bottom + r.w * atan2(c.x, c.y), length(c) - r.w, len);
+    }
+    if (side == 0u) return float3(q.x - r.x, -q.y, len);
+    if (side == 1u) return float3(s2 + q.y - r.y, q.x - w, len);
+    if (side == 2u) return float3(s3 + w - r.z - q.x, q.y - h, len);
+    return float3(s4 + h - r.w - q.y, -q.x, len);
+}
+
+// `r` for the box `bw` inside the one it rounds.
+float4 inset_radii(float4 r, float4 bw) {
+    return max(r - float4(max(bw.w, bw.x), max(bw.x, bw.y), max(bw.y, bw.z), max(bw.z, bw.w)), 0.0);
+}
+
+float4 inset_box(float4 b, float4 bw) {
+    return float4(b.xy + float2(bw.w, bw.x), max(b.zw - float2(bw.y + bw.w, bw.x + bw.z), 0.0));
+}
+
+// How much of a dashed (1), dotted (2) or double (3) border side covers p.
+float border_pattern(uint style, uint side, float2 p, float4 bounds, float4 radii, float4 bw, float px) {
+    // Two lines a third of the width each.
     if (style == 3u) {
-        float d = depth * w;
-        float third = w / 3.0;
-        return saturate((third - d) * px + 0.5) + saturate((d - 2.0 * third) * px + 0.5);
+        float4 third = bw / 3.0;
+        float outer = box_coverage(p, inset_box(bounds, third), inset_radii(radii, third), px);
+        return saturate(1.0 - outer + box_coverage(p, inset_box(bounds, 2.0 * third), inset_radii(radii, 2.0 * third), px));
     }
-    float dash = style == 1u ? 3.0 * w : w;
-    float gap = dash;
-    float n = max(1.0, round((len + gap) / (dash + gap)));
-    // Period and dash scaled so n dashes span the side, end to end.
-    float f = dash / (dash + gap);
-    float period = n > 1.0 ? len / (n - 1.0 + f) : len;
-    float on = period * f;
-    if (n <= 1.0) on = len;
-    if (style == 1u) {
-        float phase = t - floor(t / period) * period;
-        return saturate((on - phase) * px + 0.5) * saturate(phase * px + 0.5);
+    float w = side == 0u ? bw.x : side == 1u ? bw.y : side == 2u ? bw.z : bw.w;
+    // Around rounded corners the dashes follow the middle of the whole border.
+    if (any(radii > 0.0)) {
+        float3 at = along_outline(p, inset_box(bounds, bw * 0.5), inset_radii(radii, bw * 0.5), side);
+        return dash_coverage(style == 1u, at.x, at.y, at.z, w, true, px);
     }
-    float k = clamp(round((t - on * 0.5) / period), 0.0, n - 1.0);
-    float along = t - (k * period + on * 0.5);
-    float across = depth * w - w * 0.5;
-    return saturate((w * 0.5 - length(float2(along, across))) * px + 0.5);
+    float2 q = p - bounds.xy;
+    bool across = side == 0u || side == 2u;
+    float depth = side == 0u ? q.y : side == 1u ? bounds.z - q.x : side == 2u ? bounds.w - q.y : q.x;
+    return dash_coverage(style == 1u, across ? q.x : q.y, depth - w * 0.5, across ? bounds.z : bounds.w, w, false, px);
 }
 
 float4 ps_main(VsOut i) : SV_Target0 {
@@ -132,10 +198,10 @@ float4 ps_main(VsOut i) : SV_Target0 {
     float outer = box_coverage(i.local, i.bounds, i.corner_radii, px);
 
     float4 bw = i.border_widths;
-    float4 inner_bounds = float4(i.bounds.xy + float2(bw.w, bw.x), max(i.bounds.zw - float2(bw.y + bw.w, bw.x + bw.z), 0.0));
+    float4 inner_bounds = inset_box(i.bounds, bw);
 
     float4 fill = i.background;
-    if (i.paint.x != 0) {
+    if ((i.paint.x & 0xffffu) != 0u) {
         // CSS positions the image in the padding box and repeats it under the border.
         float2 p = i.local - inner_bounds.xy - i.tile.xy;
         float2 tile = max(i.tile.z > 0.0 ? i.tile.zw : inner_bounds.zw, 1e-3);
@@ -146,8 +212,7 @@ float4 ps_main(VsOut i) : SV_Target0 {
 
     float4 color = fill;
     if (any(bw > 0.0)) {
-        float4 inner_r = max(i.corner_radii - float4(max(bw.w, bw.x), max(bw.x, bw.y), max(bw.y, bw.z), max(bw.z, bw.w)), 0.0);
-        float inside = box_coverage(i.local, inner_bounds, inner_r, px);
+        float inside = box_coverage(i.local, inner_bounds, inset_radii(i.corner_radii, bw), px);
         // Select edge color by normalized distance from each border side along corner miters.
         float r_top = bw.x > 0.0 ? (i.local.y - i.bounds.y) / bw.x : 1e9;
         float r_right = bw.y > 0.0 ? (i.bounds.x + i.bounds.z - i.local.x) / bw.y : 1e9;
@@ -158,19 +223,13 @@ float4 ps_main(VsOut i) : SV_Target0 {
         uint side = 0u;
         if (r_right < best) { best = r_right; bc = i.border_color_right; side = 1u; }
         if (r_bottom < best) { best = r_bottom; bc = i.border_color_bottom; side = 2u; }
-        if (r_left < best) { best = r_left; bc = i.border_color_left; side = 3u; }
-        uint style = (asuint(i.extra.w) >> (side * 2u)) & 3u;
-        if (style != 0u) {
-            float w = side == 0u ? bw.x : side == 1u ? bw.y : side == 2u ? bw.z : bw.w;
-            bool across = side == 0u || side == 2u;
-            float t = across ? i.local.x - i.bounds.x : i.local.y - i.bounds.y;
-            float len = across ? i.bounds.z : i.bounds.w;
-            bc *= border_pattern(style, t, len, best, w, px);
-        }
+        if (r_left < best) { bc = i.border_color_left; side = 3u; }
+        uint style = (i.paint.x >> (16u + side * 2u)) & 3u;
+        if (style != 0u) bc *= border_pattern(style, side, i.local, i.bounds, i.corner_radii, bw, px);
         // CSS paints the background under the border (background-clip: border-box).
         float4 border = bc + fill * (1.0 - bc.a);
         color = lerp(border, fill, inside);
     }
 
-    return color * (outer * i.extra.y * clip_coverage(i.position.xy, asuint(i.extra.z), i.frame));
+    return color * (outer * i.extra.y * clip_coverage(i.position.xy, i.paint.w, i.frame));
 }

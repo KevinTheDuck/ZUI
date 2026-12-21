@@ -81,26 +81,26 @@ constant spvUnsafeArray<float2, 6> _153 = spvUnsafeArray<float2, 6>({ float2(0.0
 
 struct vs_main_out
 {
-    float2 m_240 [[user(locn0)]];
-    float4 m_243 [[user(locn1)]];
-    float m_247 [[user(locn2)]];
-    float3 m_251 [[user(locn3)]];
+    float2 m_239 [[user(locn0)]];
+    float4 m_242 [[user(locn1)]];
+    uint m_246 [[user(locn2)]];
+    float3 m_250 [[user(locn3)]];
     float4 gl_Position [[position]];
 };
 
 vertex vs_main_out vs_main(constant _74& _76 [[buffer(0)]], const device _125& _127 [[buffer(1)]], const device _163& _165 [[buffer(2)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
 {
     vs_main_out out = {};
-    uint _276 = _76._m2 + gl_InstanceIndex;
-    float2 _300 = _127._m0[_276]._m0.xy + (_153[gl_VertexIndex] * _127._m0[_276]._m0.zw);
-    float _342 = _300.x;
-    float _347 = _300.y;
-    float2 _375 = ((float2((_165._m0[_127._m0[_276]._m3.x]._m0.x * _342) + (_165._m0[_127._m0[_276]._m3.x]._m0.z * _347), (_165._m0[_127._m0[_276]._m3.x]._m0.y * _342) + (_165._m0[_127._m0[_276]._m3.x]._m0.w * _347)) + _165._m0[_127._m0[_276]._m3.x]._m1.xy) - _76._m3) * _76._m1;
-    out.gl_Position = float4(((_375.x / _76._m0.x) * 2.0) - 1.0, 1.0 - ((_375.y / _76._m0.y) * 2.0), 0.0, 1.0);
-    out.m_240 = _127._m0[_276]._m2.xy + (_153[gl_VertexIndex] * _127._m0[_276]._m2.zw);
-    out.m_243 = float4(_127._m0[_276]._m1.xyz * _127._m0[_276]._m1.w, _127._m0[_276]._m1.w);
-    out.m_247 = as_type<float>(_127._m0[_276]._m3.y);
-    out.m_251 = float3(_76._m1, _76._m3);
+    uint _275 = _76._m2 + gl_InstanceIndex;
+    float2 _299 = _127._m0[_275]._m0.xy + (_153[gl_VertexIndex] * _127._m0[_275]._m0.zw);
+    float _340 = _299.x;
+    float _345 = _299.y;
+    float2 _373 = ((float2((_165._m0[_127._m0[_275]._m3.x]._m0.x * _340) + (_165._m0[_127._m0[_275]._m3.x]._m0.z * _345), (_165._m0[_127._m0[_275]._m3.x]._m0.y * _340) + (_165._m0[_127._m0[_275]._m3.x]._m0.w * _345)) + _165._m0[_127._m0[_275]._m3.x]._m1.xy) - _76._m3) * _76._m1;
+    out.gl_Position = float4(((_373.x / _76._m0.x) * 2.0) - 1.0, 1.0 - ((_373.y / _76._m0.y) * 2.0), 0.0, 1.0);
+    out.m_239 = _127._m0[_275]._m2.xy + (_153[gl_VertexIndex] * _127._m0[_275]._m2.zw);
+    out.m_242 = float4(_127._m0[_275]._m1.xyz * _127._m0[_275]._m1.w, _127._m0[_275]._m1.w);
+    out.m_246 = _127._m0[_275]._m3.y;
+    out.m_250 = float3(_76._m1, _76._m3);
     return out;
 }
 

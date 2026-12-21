@@ -1,7 +1,7 @@
 const primitives = @import("primitives.zig");
 
 pub const Scene = @import("Scene.zig");
-pub const Transform = @import("Transform.zig");
+pub const Transform = @import("Transform.zig").Transform;
 pub const Atlas = @import("Atlas.zig");
 pub const Path = @import("Path.zig");
 pub const stroke = @import("stroke.zig");
@@ -23,7 +23,7 @@ pub const Stop = primitives.Stop;
 test {
     _ = primitives;
     _ = Scene;
-    _ = Transform;
+    _ = @import("Transform.zig");
     _ = @import("BoundsGrid.zig");
     _ = Path;
     _ = stroke;

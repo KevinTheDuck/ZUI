@@ -258,6 +258,14 @@ test "snapping rounds edges; borders floor to device pixels" {
     try std.testing.expectEqual(@as(f32, 0), e.bottom);
 }
 
+/// The corners of an `inset()` clip path that comes to `r`.
+pub fn insetRadii(i: @FieldType(Computed.ClipPath, "inset"), r: scene.Bounds) scene.Corners {
+    var k: [4]f32 = undefined;
+    for (i.radius, &k) |l, *o| o.* = if (l.pct == 0) l.px else @min(l.of(r.w), l.of(r.h));
+    const rad: scene.Corners = .{ .top_left = k[0], .top_right = k[1], .bottom_right = k[2], .bottom_left = k[3] };
+    return rad.fit(r.w, r.h);
+}
+
 /// Pushes the clip a `clip-path` shape makes of the border box `b`; returns the shape's bounds.
 pub fn pushClipPath(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, cp: Computed.ClipPath, b: scene.Bounds) error{OutOfMemory}!scene.Bounds {
     switch (cp) {
@@ -266,10 +274,7 @@ pub fn pushClipPath(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator
             const top = i.edges[0].of(b.h);
             const left = i.edges[3].of(b.w);
             const r: scene.Bounds = .{ .x = b.x + left, .y = b.y + top, .w = @max(0, b.w - left - i.edges[1].of(b.w)), .h = @max(0, b.h - top - i.edges[2].of(b.h)) };
-            var k: [4]f32 = undefined;
-            for (i.radius, &k) |l, *o| o.* = if (l.pct == 0) l.px else @min(l.of(r.w), l.of(r.h));
-            const rad: scene.Corners = .{ .top_left = k[0], .top_right = k[1], .bottom_right = k[2], .bottom_left = k[3] };
-            try sc.pushClip(gpa, r, rad.fit(r.w, r.h));
+            try sc.pushClip(gpa, r, insetRadii(i, r));
             return r;
         },
         .circle => |ci| {
@@ -291,8 +296,8 @@ pub fn pushClipPath(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator
         },
         .polygon => |pts| {
             const out = try arena.alloc([2]f32, pts.len);
-            var lo: [2]f32 = .{ b.x + b.w, b.y + b.h };
-            var hi: [2]f32 = .{ b.x, b.y };
+            var lo: [2]f32 = @splat(std.math.inf(f32));
+            var hi: [2]f32 = @splat(-std.math.inf(f32));
             for (pts, out) |q, *o| {
                 o.* = .{ b.x + q[0].of(b.w), b.y + q[1].of(b.h) };
                 lo = .{ @min(lo[0], o[0]), @min(lo[1], o[1]) };

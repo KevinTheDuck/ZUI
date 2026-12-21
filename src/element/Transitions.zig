@@ -93,6 +93,8 @@ pub fn show(
         // from its starting style if it has one.
         e.* = .{ .to = after, .seen = gen, .target = target, .epoch = self.epoch };
         const from = target.starting orelse return .{ .computed = target };
+        // Not there yet, it starts when it shows.
+        if (after.display == .none) return .{ .computed = target };
         e.to = Animated.of(from);
     } else if (target.starting) |from| if (e.run == null and e.to.display == .none and after.display != .none) {
         // Shown again after `display: none`, as for the first time.
@@ -331,4 +333,23 @@ test "per-index delays stagger siblings, and pruning forgets elements not shown"
     _ = try tr.show(testing.allocator, a, 0, &to, 0, &theme, 60, 4, false);
     tr.prune(4);
     try testing.expectEqual(@as(u32, 1), tr.entries.count());
+}
+
+test "a starting style waits for a box that starts out hidden to show" {
+    var tr: Transitions = .{};
+    defer tr.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const theme: style.Theme = .{};
+    var start = styled(100, 100);
+    start.opacity = 0;
+    var hidden = styled(100, 100);
+    hidden.display = .none;
+    hidden.starting = &start;
+    try testing.expectEqual(&hidden, (try tr.show(testing.allocator, arena.allocator(), 1, &hidden, 0, &theme, 0, 1, false)).computed);
+    try testing.expectEqual(@as(u32, 0), tr.running);
+    var there = styled(100, 100);
+    there.starting = &start;
+    try testing.expectEqual(@as(f32, 0), (try tr.show(testing.allocator, arena.allocator(), 1, &there, 0, &theme, 1000, 2, false)).computed.opacity);
+    try testing.expectEqual(@as(f32, 0.5), (try tr.show(testing.allocator, arena.allocator(), 1, &there, 0, &theme, 1050, 3, false)).computed.opacity);
 }

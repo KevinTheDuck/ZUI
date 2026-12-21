@@ -5,6 +5,7 @@
 //! computing the style.
 
 const std = @import("std");
+const scene = @import("scene");
 
 /// Two independent 64-bit lanes: caches that take equal hashes for equal values key by both,
 /// so two different styles sharing a key is as likely as guessing a 128-bit number.
@@ -69,6 +70,8 @@ pub fn deep(h: *Hasher, v: anytype) void {
         .pointer => |p| switch (p.size) {
             .one => switch (@typeInfo(p.child)) {
                 .@"fn", .@"opaque" => h.word(@intFromPtr(v)),
+                // Copies keep a document by its address (`deep_copy`), so two alike are two.
+                .@"struct" => if (p.child == scene.Svg) h.word(@intFromPtr(v)) else deep(h, v.*),
                 else => deep(h, v.*),
             },
             .slice => {
@@ -124,4 +127,11 @@ test "values that look alike hash alike wherever they live; any difference shows
     try std.testing.expect(of(@as(?f32, null)) != of(@as(?f32, 0)));
     try std.testing.expect(of([2]u8{ 1, 2 }) != of([2]u8{ 2, 1 }));
     try std.testing.expect(of(@as([]const u8, "ab")) != of(@as([]const u8, "ba")));
+}
+
+test "documents alike at two addresses are two, as copies keep them by address" {
+    const a: scene.Svg = .{ .size = .{ 1, 1 }, .view = .{ 0, 0, 1, 1 }, .parts = &.{} };
+    var b = a;
+    b.size = .{ 1, 1 };
+    try std.testing.expect(of(@as(*const scene.Svg, &a)) != of(@as(*const scene.Svg, &b)));
 }

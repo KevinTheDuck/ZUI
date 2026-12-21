@@ -12,10 +12,13 @@ struct Transform {
     float4 t;
 };
 
-// Fragment-stage clips: inverse matrix, (translation, parent, px), bounds, radii.
+// Fragment-stage clips. Indices and flags stay integers end to end: small ones are denormal as
+// floats, which a GPU may flush to zero.
 struct Clip {
     float4 inverse;
-    float4 t_parent_px;
+    float2 inverse_t;
+    uint parent;
+    float px;
     float4 bounds;
     float4 radii;
 };
@@ -29,9 +32,9 @@ float2 apply(Transform t, float2 p) {
     return float2(t.m.x * p.x + t.m.z * p.y, t.m.y * p.x + t.m.w * p.y) + t.t.xy;
 }
 
-// Device pixels per local unit.
+// Device pixels per local unit, never zero: shaders divide by it.
 float pixel_scale(Transform t) {
-    return scale * sqrt(abs(t.m.x * t.m.w - t.m.y * t.m.z));
+    return max(scale * sqrt(abs(t.m.x * t.m.w - t.m.y * t.m.z)), 1e-6);
 }
 
 float4 to_ndc(float2 logical) {
@@ -73,29 +76,53 @@ float box_coverage(float2 p, float4 bounds, float4 radii, float px) {
 float2 clip_point(uint base, uint j) {
     Clip d = clips[base + j / 8u];
     uint k = j % 8u;
-    float4 v = k < 2u ? d.inverse : k < 4u ? d.t_parent_px : k < 6u ? d.bounds : d.radii;
+    float4 v = k < 2u ? d.inverse : k < 4u ? float4(d.inverse_t, asfloat(d.parent), d.px) : k < 6u ? d.bounds : d.radii;
     return (k & 1u) != 0u ? v.zw : v.xy;
 }
 
-// Coverage of a polygon at p, by its signed distance, antialiased over one device pixel.
-float polygon_coverage(float2 p, uint base, uint count, float px) {
-    if (count < 3u) return 0.0;
+// Whether p is inside a polygon by the nonzero rule, and the vector to it from the nearest
+// point of its outline, which lies on the side `along`.
+bool in_polygon(float2 p, uint base, uint count, out float2 nearest, out float2 along) {
     float2 prev = clip_point(base, count - 1u);
     float d = 1e20;
-    float s = 1.0;
+    int winding = 0;
+    nearest = 0.0;
+    along = float2(1.0, 0.0);
     [loop] for (uint j = 0; j < count; j++) {
         float2 v = clip_point(base, j);
         float2 e = prev - v;
         float2 w = p - v;
         float2 b = w - e * saturate(dot(w, e) / max(dot(e, e), 1e-12));
-        d = min(d, dot(b, b));
+        if (dot(b, b) < d) {
+            d = dot(b, b);
+            nearest = b;
+            along = e;
+        }
         bool c0 = p.y >= v.y;
         bool c1 = p.y < prev.y;
         bool c2 = e.x * w.y > e.y * w.x;
-        if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) s = -s;
+        if (c0 && c1 && c2) winding++;
+        if (!c0 && !c1 && !c2) winding--;
         prev = v;
     }
-    return saturate(0.5 - s * sqrt(d) * px);
+    return winding != 0;
+}
+
+// Coverage of a polygon at p, by its signed distance, antialiased over one device pixel.
+float polygon_coverage(float2 p, uint base, uint count, bool crossing, float px) {
+    if (count < 3u) return 0.0;
+    float2 to, along;
+    bool inside = in_polygon(p, base, count, to, along);
+    float d = length(to) * px;
+    // A side of a polygon that crosses itself is no edge where both of its sides are inside.
+    if (inside && crossing && d < 0.5) {
+        float2 u, v;
+        // On the side itself, look to both sides of it.
+        float2 off = float2(-along.y, along.x) * (0.1 / (px * max(length(along), 1e-6)));
+        bool on = d < 0.01;
+        if (in_polygon(on ? p - off : p - 2.0 * to, base, count, u, v) && (!on || in_polygon(p + off, base, count, u, v))) return 1.0;
+    }
+    return saturate(0.5 + (inside ? d : -d));
 }
 
 // `frame` is (scale, origin), passed from the vertex stage.
@@ -105,13 +132,13 @@ float clip_coverage(float2 device_pos, uint index, float3 frame) {
     float coverage = 1.0;
     [loop] for (uint k = 0; k < 16 && index != 0; k++) {
         Clip c = clips[index];
-        float2 local = float2(c.inverse.x * p.x + c.inverse.z * p.y, c.inverse.y * p.x + c.inverse.w * p.y) + c.t_parent_px.xy;
+        float2 local = float2(c.inverse.x * p.x + c.inverse.z * p.y, c.inverse.y * p.x + c.inverse.w * p.y) + c.inverse_t;
         if (c.radii.x < 0.0) {
-            coverage *= polygon_coverage(local, index + 1u, (uint)c.radii.y, c.t_parent_px.w * scale);
+            coverage *= polygon_coverage(local, index + 1u, (uint)c.radii.y, c.radii.z > 0.0, c.px * scale);
         } else {
-            coverage *= box_coverage(local, c.bounds, c.radii, c.t_parent_px.w * scale);
+            coverage *= box_coverage(local, c.bounds, c.radii, c.px * scale);
         }
-        index = asuint(c.t_parent_px.z);
+        index = c.parent;
     }
     return coverage;
 }

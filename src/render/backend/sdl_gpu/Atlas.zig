@@ -110,7 +110,8 @@ fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
     const pixels = bitmap.pixels;
     if (getFn(ptr, key)) |tile| return tile;
     const bpp: u32 = if (key.kind == .mono) 1 else 4;
-    std.debug.assert(pixels.len == w * h * bpp);
+    if (w > max_solo_size or h > max_solo_size) return error.AtlasFull;
+    std.debug.assert(pixels.len == @as(usize, w) * h * bpp);
     // A cleared one-pixel border keeps linear filtering from reading neighbors or stale pixels.
     const pw = w + 2;
     const ph = h + 2;
@@ -119,9 +120,9 @@ fn insertFn(ptr: *anyopaque, key: Key, bitmap: scene.Atlas.Bitmap) Error!Tile {
     try self.tiles.ensureUnusedCapacity(self.gpa, 1);
     const aligned_start = std.mem.alignForward(usize, self.staging.items.len, staging_align);
     const pad = aligned_start - self.staging.items.len;
-    const chunk = try self.staging.addManyAsSlice(self.gpa, pad + pw * ph * bpp);
+    const offset = std.math.cast(u32, aligned_start) orelse return error.AtlasFull;
+    const chunk = try self.staging.addManyAsSlice(self.gpa, pad + @as(usize, pw) * ph * bpp);
     @memset(chunk, 0);
-    const offset: u32 = @intCast(aligned_start);
     const padded = chunk[pad..];
     for (0..h) |row| {
         const src = pixels[row * w * bpp ..][0 .. w * bpp];
@@ -247,10 +248,11 @@ fn addPage(self: *Atlas, kind: Kind) Error!usize {
     return self.pages.items.len - 1;
 }
 
-/// Uploads staged tiles. Call inside the frame's copy pass, before drawing.
+/// Uploads staged tiles. Call inside the frame's copy pass, before drawing, and `uploaded`
+/// once the frame is with the GPU: tiles of one that never gets there go with the next.
 pub fn flush(self: *Atlas, copy: *c.SDL_GPUCopyPass) Error!void {
     if (self.uploads.items.len == 0) return;
-    const bytes: u32 = @intCast(self.staging.items.len);
+    const bytes = std.math.cast(u32, self.staging.items.len) orelse return error.Upload;
     if (bytes > self.transfer_capacity) {
         if (self.transfer) |t| c.SDL_ReleaseGPUTransferBuffer(self.device, t);
         self.transfer = null;
@@ -277,6 +279,10 @@ pub fn flush(self: *Atlas, copy: *c.SDL_GPUCopyPass) Error!void {
         dst.d = 1;
         c.SDL_UploadToGPUTexture(copy, &src, &dst, false);
     }
+}
+
+/// The frame `flush` was called for was submitted.
+pub fn uploaded(self: *Atlas) void {
     self.uploads.clearRetainingCapacity();
     self.staging.clearRetainingCapacity();
 }
@@ -289,5 +295,7 @@ test "oversized bitmaps are rejected before allocating GPU pages" {
         .{ .kind = .mono, .id = 1 },
         .{ .width = page_size - 1, .height = 1, .pixels = &pixels },
     ));
+    const max = std.math.maxInt(u32);
+    try std.testing.expectError(error.AtlasFull, atlas.interface().insert(.{ .kind = .poly, .id = 2 }, .{ .width = max, .height = max, .pixels = &.{} }));
     try std.testing.expectEqual(@as(usize, 0), atlas.pages.items.len);
 }

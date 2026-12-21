@@ -166,8 +166,13 @@ fn font(self: *DirectWrite, gpa: std.mem.Allocator, name: []const u8, weight: u1
     if (c.method(4, fn (*Com, u32, *?*Com) callconv(.winapi) HRESULT)(c, index, &fam) < 0 or fam == null) return null;
     defer fam.?.release();
     var out: ?*Com = null;
-    if (fam.?.method(7, fn (*Com, u32, u32, u32, *?*Com) callconv(.winapi) HRESULT)(fam.?, weight, stretch_normal, style_normal, &out) < 0) return null;
+    if (fam.?.method(7, fn (*Com, u32, u32, u32, *?*Com) callconv(.winapi) HRESULT)(fam.?, faceWeight(weight), stretch_normal, style_normal, &out) < 0) return null;
     return out;
+}
+
+/// What DirectWrite takes for a weight; it refuses any other.
+fn faceWeight(weight: u16) u32 {
+    return std.math.clamp(weight, 1, 999);
 }
 
 fn hasChar(f: *Com, cp: u21) bool {
@@ -189,7 +194,7 @@ fn mapCharacter(self: *DirectWrite, cp: u21, weight: u16) ?*Com {
     var scale: f32 = 1;
     const fb = self.fallback;
     const Map = fn (*Com, *Source, u32, u32, *Com, ?[*:0]const u16, u32, u32, u32, *u32, *?*Com, *f32) callconv(.winapi) HRESULT;
-    if (fb.method(3, Map)(fb, &source, 0, source.len, self.collection, null, weight, style_normal, stretch_normal, &mapped_len, &mapped, &scale) < 0) return null;
+    if (fb.method(3, Map)(fb, &source, 0, source.len, self.collection, null, faceWeight(weight), style_normal, stretch_normal, &mapped_len, &mapped, &scale) < 0) return null;
     return mapped;
 }
 

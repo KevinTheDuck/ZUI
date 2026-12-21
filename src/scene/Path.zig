@@ -1,7 +1,7 @@
 //! A vector path of lines and Bézier curves, as in SVG path data.
 
 const std = @import("std");
-const Transform = @import("Transform.zig");
+const Transform = @import("Transform.zig").Transform;
 
 const Path = @This();
 
@@ -49,8 +49,10 @@ pub fn circle(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, r: f32) !vo
 }
 
 fn push(self: *Path, gpa: std.mem.Allocator, verb: Verb, pts: []const [2]f32) !void {
-    try self.verbs.append(gpa, verb);
+    // Both or neither: a verb without its points would read past the end.
+    try self.verbs.ensureUnusedCapacity(gpa, 1);
     try self.points.appendSlice(gpa, pts);
+    self.verbs.appendAssumeCapacity(verb);
 }
 
 pub fn hash(self: *const Path) u64 {

@@ -200,8 +200,8 @@ pub fn updateBars(self: *Frame) bool {
         const r = self.tree.rect(el.node);
         const content = self.tree.contentSize(el.node);
         const client: [2]f32 = .{
-            r.w - c.border.left - c.border.right - c.gutter[0],
-            r.h - c.border.top - c.border.bottom - c.gutter[1],
+            @max(0, r.w - c.border.left - c.border.right - c.gutter[0]),
+            @max(0, r.h - c.border.top - c.border.bottom - c.gutter[1]),
         };
         var want: [2]bool = undefined;
         for (0..2) |i| {

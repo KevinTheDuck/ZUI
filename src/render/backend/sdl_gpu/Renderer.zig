@@ -215,6 +215,11 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     const acquired = c.SDL_WaitAndAcquireGPUSwapchainTexture(cmd, self.window, &target, &width, &height);
     za.end();
     if (!acquired) return error.Frame;
+    // With a window's image taken it can no longer be canceled, only submitted as it is.
+    errdefer if (pending_cmd) |cb| {
+        pending_cmd = null;
+        _ = c.SDL_SubmitGPUCommandBuffer(cb);
+    };
     const ze = trace.zone(@src(), "encode");
     defer ze.end();
     const swapchain = target orelse {
@@ -237,7 +242,7 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
         try self.encode(cmd, scene, &sw, clear);
     }
     pending_cmd = null;
-    if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
+    try self.submit(cmd);
 }
 
 /// Renders `scene`, `size` device pixels, into the frame `Scene.addFrozenFrame` draws, as
@@ -253,6 +258,12 @@ pub fn render(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color) 
     try self.offscreen(scene, size, clear, false);
 }
 
+/// Hands the GPU an encoded frame, and with it the atlas's uploads.
+fn submit(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer) Error!void {
+    if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
+    self.device.atlas_pages.uploaded();
+}
+
 fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, keep: bool) Error!void {
     if (size[0] == 0 or size[1] == 0) return;
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device.handle) orelse return error.Frame;
@@ -265,7 +276,7 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
     try self.encode(cmd, scene, &self.frame, clear);
     if (!keep) {
         pending_cmd = null;
-        if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
+        try self.submit(cmd);
         return;
     }
     const tex = self.frame.texture.?;
@@ -274,7 +285,7 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
     c.SDL_CopyGPUTextureToTexture(copy, &location(tex, 0, 0), &location(self.frozen.texture.?, 0, 0), self.frame.w, self.frame.h, 1, false);
     c.SDL_EndGPUCopyPass(copy);
     pending_cmd = null;
-    if (!c.SDL_SubmitGPUCommandBuffer(cmd)) return error.Frame;
+    try self.submit(cmd);
 }
 
 /// Renders a finished scene offscreen and returns its pixels as straight RGBA8, row-major.
@@ -304,6 +315,7 @@ pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, si
     c.SDL_EndGPUCopyPass(copy);
     pending_cmd = null;
     const fence = c.SDL_SubmitGPUCommandBufferAndAcquireFence(cmd) orelse return error.Frame;
+    self.device.atlas_pages.uploaded();
     defer c.SDL_ReleaseGPUFence(self.device.handle, fence);
     if (!c.SDL_WaitForGPUFences(self.device.handle, true, &fence, 1)) return error.Frame;
 

@@ -654,6 +654,7 @@ pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.me
 
 fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32, blur: ?f32) !void {
     const s = self.scale;
+    if (!(s > 0) or !std.math.isFinite(s)) return;
     // A blurred glyph reaches three sigmas past its own.
     const reach = if (blur) |b| 1.5 * b else 0;
     const sigma = if (blur) |b| b / 2 * s else 0;
@@ -688,6 +689,7 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
             if (device) |d| {
                 const x = d[0] + lx * s;
                 const y = @round(d[1] + ly * s);
+                if (!std.math.isFinite(x) or !std.math.isFinite(y)) continue;
                 const q = @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps;
                 const ix = @floor(q);
                 const sub: u8 = @intFromFloat((q - ix) * Fonts.subpixel_steps);

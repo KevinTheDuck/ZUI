@@ -9,18 +9,17 @@ const Path = @import("Path.zig");
 /// top-left is at `origin`.
 pub fn coverage(gpa: std.mem.Allocator, lines: *const Path.Polylines, rule: Path.FillRule, origin: [2]f32, w: u32, h: u32) ![]u8 {
     const stride = w + 2;
-    const acc = try gpa.alloc(f32, stride * h);
+    const acc = try gpa.alloc(f32, @as(usize, stride) * h);
     defer gpa.free(acc);
     @memset(acc, 0);
-    const fw: f32 = @floatFromInt(w);
     for (lines.contours.items) |ct| {
         const pts = lines.contour(ct);
         for (pts, 0..) |a, i| {
             const b = pts[(i + 1) % pts.len];
-            edge(acc, stride, h, .{ std.math.clamp(a[0] - origin[0], 0, fw), a[1] - origin[1] }, .{ std.math.clamp(b[0] - origin[0], 0, fw), b[1] - origin[1] });
+            clipped(acc, stride, h, .{ a[0] - origin[0], a[1] - origin[1] }, .{ b[0] - origin[0], b[1] - origin[1] });
         }
     }
-    const mask = try gpa.alloc(u8, w * h);
+    const mask = try gpa.alloc(u8, @as(usize, w) * h);
     for (0..h) |y| {
         var sum: f32 = 0;
         for (0..w) |x| {
@@ -37,6 +36,32 @@ pub fn coverage(gpa: std.mem.Allocator, lines: *const Path.Polylines, rule: Path
         }
     }
     return mask;
+}
+
+/// Adds an edge that may reach past the grid's sides: what is left of it counts along the first
+/// column, what is right of it along the last, and the slope between stays as it is.
+fn clipped(acc: []f32, stride: u32, h: u32, from: [2]f32, to: [2]f32) void {
+    for (from ++ to) |v| if (!std.math.isFinite(v)) return;
+    const fw: f32 = @floatFromInt(stride - 2);
+    const dx = to[0] - from[0];
+    var cuts = [2]f32{ 1, 1 };
+    if ((from[0] < 0) != (to[0] < 0)) cuts[0] = -from[0] / dx;
+    if ((from[0] > fw) != (to[0] > fw)) cuts[1] = (fw - from[0]) / dx;
+    if (cuts[0] > cuts[1]) std.mem.swap(f32, &cuts[0], &cuts[1]);
+    var a = from;
+    for (cuts) |t| {
+        if (!(t > 0 and t < 1)) continue;
+        const b = [2]f32{ from[0] + dx * t, from[1] + (to[1] - from[1]) * t };
+        edge(acc, stride, h, within(a, b, fw), within(b, a, fw));
+        a = b;
+    }
+    edge(acc, stride, h, within(a, to, fw), within(to, a, fw));
+}
+
+/// `p` moved to the nearer side when the piece from it to `q` is outside.
+fn within(p: [2]f32, q: [2]f32, fw: f32) [2]f32 {
+    const mid = (p[0] + q[0]) / 2;
+    return .{ if (mid < 0) 0 else if (mid > fw) fw else std.math.clamp(p[0], 0, fw), p[1] };
 }
 
 fn edge(acc: []f32, stride: u32, h: u32, from: [2]f32, to: [2]f32) void {
@@ -126,4 +151,18 @@ test "steep edges extending far outside y bounds clamp cleanly without panic" {
     const mask = try coverage(gpa, &lines, .nonzero, .{ 0, 0 }, 4, 4);
     defer gpa.free(mask);
     for (mask) |px| try std.testing.expect(px >= 254);
+}
+
+test "a grid over part of a shape shows what the whole shape's grid does there" {
+    const gpa = std.testing.allocator;
+    var lines: Path.Polylines = .{};
+    defer lines.deinit(gpa);
+    try lines.points.appendSlice(gpa, &.{ .{ 1, 2 }, .{ 61, 20 }, .{ 40, 62 }, .{ 5, 44 } });
+    try lines.finish(gpa, 0, true);
+    const whole = try coverage(gpa, &lines, .nonzero, .{ 0, 0 }, 64, 64);
+    defer gpa.free(whole);
+    const part = try coverage(gpa, &lines, .nonzero, .{ 16, 16 }, 24, 24);
+    defer gpa.free(part);
+    for (0..24) |y| for (0..24) |x|
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(whole[(y + 16) * 64 + x + 16])), @as(f32, @floatFromInt(part[y * 24 + x])), 1);
 }
