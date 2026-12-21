@@ -89,3 +89,26 @@ test "Change carries the new value" {
     const c: Change(u8) = .{ .value = 3 };
     try std.testing.expectEqual(@as(u8, 3), c.value);
 }
+
+/// Whether two values are the same by content: strings by their text, not where it lies.
+pub fn same(a: anytype, b: @TypeOf(a)) bool {
+    const T = @TypeOf(a);
+    switch (@typeInfo(T)) {
+        .pointer => |p| if (p.size == .slice) {
+            if (a.len != b.len) return false;
+            for (a, b) |x, y| if (!same(x, y)) return false;
+            return true;
+        },
+        .optional => return if (a) |x| (if (b) |y| same(x, y) else false) else b == null,
+        .@"struct" => |s| {
+            inline for (s.field_names) |name| if (!same(@field(a, name), @field(b, name))) return false;
+            return true;
+        },
+        .array => {
+            for (a, b) |x, y| if (!same(x, y)) return false;
+            return true;
+        },
+        else => {},
+    }
+    return std.meta.eql(a, b);
+}

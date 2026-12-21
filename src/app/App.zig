@@ -895,6 +895,8 @@ fn Binding(comptime f: anytype, comptime P: type, comptime Args: type) type {
                 args: Args,
 
                 fn call(self: *const @This(), e: P) void {
+                    // A handler kept past its render may outlive its view.
+                    if (self.app.views.get(self.view) == null) return;
                     if (with_cx) {
                         var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
                         if (with_event) @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args) else @call(.auto, f, .{ self.ptr, &evcx } ++ self.args);
@@ -945,7 +947,8 @@ pub const RenderCx = struct {
             return .{ .ctx = undefined, .f = S.ignore };
         };
         b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.owner, .args = args };
-        return .{ .ctx = b, .f = S.call };
+        comptime std.debug.assert(@alignOf(Bound) <= element.Handler(E).max_align);
+        return .{ .ctx = b, .f = S.call, .bound = @sizeOf(Bound) };
     }
 
     /// What `ActionHandler.on` calls: a handler for the action type `f` takes.

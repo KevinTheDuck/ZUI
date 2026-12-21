@@ -193,7 +193,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .mouse_down => |b| {
             self.point(b.x, b.y);
-            if (dismissOutside(frame, frame.hitTest(b.x, b.y))) fx.redraw = true;
+            const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
+            if (dismissed) fx.redraw = true;
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
                 fx.redraw = true;
                 return fx;
@@ -206,6 +207,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             fx.redraw = true;
             const hit = frame.hitTest(b.x, b.y);
             var me = mouseEvent(b);
+            me.dismissed = dismissed;
             if (hit) |t| {
                 _ = capture(frame, t, "on_mouse_down_capture", &me);
                 // As in the DOM: stopping the press ends its propagation, not the click after.
@@ -1146,8 +1148,11 @@ fn scrollKey(self: *const Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     const start = if (self.focused != .none)
         self.focusTarget(frame)
     else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
-    // Nothing focused or pointed at: the page.
-    const from: u32 = start orelse @intCast(frame.hits.items.len);
+    // Nothing focused or pointed at: the page. While a modal box shows, only what is in it.
+    var from: u32 = start orelse @intCast(frame.hits.items.len);
+    if (modalOf(frame)) |m| if (start == null or !within(frame, start.?, m)) {
+        from = m;
+    };
     const line: f32 = element.Scroll.line_step;
     const big = std.math.floatMax(f32) / 4;
     const d: [2]f32 = switch (k.code) {
@@ -1428,7 +1433,11 @@ fn dismissOutside(frame: *const Frame, hit: ?u32) bool {
             }
         }
     }
-    for (frame.overlay_hits.items[from..]) |o| {
+    // The topmost first, as Escape closes them.
+    var n = frame.overlay_hits.items.len;
+    while (n > from) {
+        n -= 1;
+        const o = frame.overlay_hits.items[n];
         const el = frame.hits.items[o].el;
         if (el.disabled or el.leaving) continue;
         const h = el.eventsOf().on_dismiss orelse continue;

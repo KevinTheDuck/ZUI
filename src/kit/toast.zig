@@ -29,8 +29,8 @@ pub const Toast = struct {
     ms: i64 = 4000,
     action: ?Action = null,
 
-    /// A button on the toast that closes it after running. Its handler outlives the render
-    /// that pushed it: bind it with `.of(ptr, f)`.
+    /// A button on the toast that closes it after running. Text and handler are copied; what
+    /// `.of(ptr, f)` points at must live as long as the toast.
     pub const Action = struct { text: []const u8, on_click: Handler(MouseEvent) };
 };
 
@@ -41,6 +41,7 @@ const Entry = struct {
     id: u64,
     toast: Toast,
     until: ?i64,
+    timer: ?App.TimerId = null,
 };
 
 /// The app's toasts, as `kit.toast` pushes them.
@@ -52,14 +53,18 @@ pub const Toasts = struct {
     app: ?*App = null,
 
     pub fn deinit(self: *Toasts, app: *App) void {
-        for (self.items.items) |e| free(app, e.toast);
+        for (self.items.items) |e| free(app, e);
         self.items.deinit(app.gpa);
     }
 
-    fn free(app: *App, t: Toast) void {
-        app.gpa.free(t.text);
-        app.gpa.free(t.description);
-        if (t.action) |a| app.gpa.free(a.text);
+    fn free(app: *App, e: Entry) void {
+        if (e.timer) |t| app.cancel(t);
+        app.gpa.free(e.toast.text);
+        app.gpa.free(e.toast.description);
+        if (e.toast.action) |a| {
+            app.gpa.free(a.text);
+            a.on_click.drop(app.gpa);
+        }
     }
 
     fn push(self: *Toasts, app: *App, t: Toast) error{OutOfMemory}!void {
@@ -68,14 +73,22 @@ pub const Toasts = struct {
         errdefer app.gpa.free(copy.text);
         copy.description = try app.gpa.dupe(u8, t.description);
         errdefer app.gpa.free(copy.description);
-        if (t.action) |a| copy.action = .{ .text = try app.gpa.dupe(u8, a.text), .on_click = a.on_click };
-        errdefer if (copy.action) |a| app.gpa.free(a.text);
+        copy.action = null;
+        if (t.action) |a| {
+            const text = try app.gpa.dupe(u8, a.text);
+            errdefer app.gpa.free(text);
+            copy.action = .{ .text = text, .on_click = try a.on_click.keep(app.gpa) };
+        }
+        errdefer if (copy.action) |a| {
+            app.gpa.free(a.text);
+            a.on_click.drop(app.gpa);
+        };
         // Everything that can fail first: once the toast is in the list, it owns its strings.
         try self.items.ensureUnusedCapacity(app.gpa, 1);
-        if (t.ms > 0) _ = try app.after(t.ms, self, expire);
-        self.items.appendAssumeCapacity(.{ .id = self.next, .toast = copy, .until = if (t.ms > 0) app.now_ms +| t.ms else null });
+        const timer = if (t.ms > 0) try app.after(t.ms, self, expire) else null;
+        self.items.appendAssumeCapacity(.{ .id = self.next, .toast = copy, .until = if (t.ms > 0) app.now_ms +| t.ms else null, .timer = timer });
         self.next += 1;
-        while (self.items.items.len > max_shown) free(app, self.items.orderedRemove(0).toast);
+        while (self.items.items.len > max_shown) free(app, self.items.orderedRemove(0));
         self.bump(app);
     }
 
@@ -91,7 +104,7 @@ pub const Toasts = struct {
         while (i < self.items.items.len) {
             const e = self.items.items[i];
             if (e.until) |u| if (u <= app.now_ms) {
-                free(app, self.items.orderedRemove(i).toast);
+                free(app, self.items.orderedRemove(i));
                 any = true;
                 continue;
             };
@@ -102,7 +115,7 @@ pub const Toasts = struct {
 
     fn close(self: *Toasts, cx: *EventCx, id: u64) void {
         for (self.items.items, 0..) |e, i| if (e.id == id) {
-            free(cx.app, self.items.orderedRemove(i).toast);
+            free(cx.app, self.items.orderedRemove(i));
             self.bump(cx.app);
             return;
         };

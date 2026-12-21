@@ -218,9 +218,28 @@ pub const Key = enum(u64) {
             .pointer => h.update(std.mem.sliceAsBytes(v[0..])),
             .@"enum" => h.update(std.mem.asBytes(&@backingInt(v))),
             .comptime_int => h.update(std.mem.asBytes(&@as(i64, v))),
+            // By what it holds: the padding between fields is not the value's.
+            .@"struct", .optional => hash(&h, v),
             else => h.update(std.mem.asBytes(&v)),
         }
         return @fromBackingInt(h.final() | 1);
+    }
+
+    fn hash(h: *std.hash.Wyhash, v: anytype) void {
+        switch (@typeInfo(@TypeOf(v))) {
+            .@"struct" => |s| inline for (s.field_names) |name| hash(h, @field(v, name)),
+            .optional => {
+                h.update(&.{@intFromBool(v != null)});
+                if (v) |x| hash(h, x);
+            },
+            .array => for (v) |x| hash(h, x),
+            .pointer => |p| if (p.size == .slice) {
+                h.update(std.mem.asBytes(&v.len));
+                for (v) |x| hash(h, x);
+            } else h.update(std.mem.asBytes(&v)),
+            .@"enum" => h.update(std.mem.asBytes(&@backingInt(v))),
+            else => h.update(std.mem.asBytes(&v)),
+        }
     }
 
     /// A key within this one, for boxes repeated in each of a list's items: a card's

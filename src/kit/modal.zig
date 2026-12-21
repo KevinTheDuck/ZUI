@@ -25,10 +25,11 @@ pub const Options = struct {
     title: []const u8 = "",
     /// Called to close it: the app stops rendering it.
     on_close: ?Handler(element.DismissEvent) = null,
-    /// An alert dialog asks for an answer: a press on the backdrop does not close it.
+    /// An alert dialog asks for an answer: a press on the backdrop does not close it, and it
+    /// has no close button of its own. Escape does call `on_close`, as cancelling.
     alert: bool = false,
-    /// A close button at its top corner.
-    close_button: bool = true,
+    /// A close button at its top corner; unless it is an alert, when null.
+    close_button: ?bool = null,
     size: Look.Size = .md,
     /// What takes focus as it opens; the dialog itself when none.
     initial_focus: Element.Key = .none,
@@ -43,6 +44,18 @@ pub const Dialog = struct {
     opened: bool = false,
     /// What had focus before it opened.
     restore: Element.Key = .none,
+    /// The press under way began on the backdrop and closed nothing over the dialog, so its
+    /// click closes it: not one that closed a menu, or that dragged out of the dialog.
+    outside: bool = false,
+
+    pub fn pressIn(self: *Dialog, e: *element.MouseEvent) void {
+        self.outside = false;
+        e.stop();
+    }
+
+    pub fn pressOut(self: *Dialog, e: *element.MouseEvent) void {
+        self.outside = !e.dismissed;
+    }
 
     pub fn deinit(self: *Dialog, app: *App) void {
         if (!self.opened) return;
@@ -66,9 +79,11 @@ pub const Dialog = struct {
 
 const Close = struct {
     on_close: ?Handler(element.DismissEvent),
+    dialog: *const Dialog,
 
     fn backdrop(self: *const Close, e: *element.MouseEvent) void {
         e.stop();
+        if (!self.dialog.outside) return;
         var d: element.DismissEvent = .{ .reason = .outside_press };
         if (self.on_close) |h| h.call(&d);
     }
@@ -89,7 +104,7 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
         cx.build.failed = true;
         return @constCast(ui.none);
     };
-    close.* = .{ .on_close = opts.on_close };
+    close.* = .{ .on_close = opts.on_close, .dialog = d };
     const parts = [_]*const style.Style{
         &l.dialog,
         switch (opts.size) {
@@ -102,9 +117,10 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
         .style = opts.style,
         .a11y = .{ .role = if (opts.alert) .alert_dialog else .dialog, .label = if (opts.title.len > 0) opts.title else null, .modal = true },
         .on_click = .on0(cx, close, stop),
+        .on_mouse_down = .on0(cx, d, Dialog.pressIn),
     });
     if (opts.title.len > 0) dialog.add(ui.div(cx, .{ .class = &.{&l.dialog_title}, .a11y = .{ .role = .heading, .level = 2 } }).child(opts.title));
-    if (opts.close_button) dialog.add(kit.button(cx, .{
+    if (opts.close_button orelse !opts.alert) dialog.add(kit.button(cx, .{
         .icon = l.close_icon,
         .label = "Close",
         .variant = .ghost,
@@ -118,6 +134,7 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
         .overlay = .{ .anchor = .window },
         .class = &.{&l.backdrop},
         .on_click = if (opts.alert) .on0(cx, close, stop) else .on(cx, close, Close.backdrop, .{}),
+        .on_mouse_down = .on0(cx, d, Dialog.pressOut),
         .on_dismiss = opts.on_close,
     }).child(dialog);
 }

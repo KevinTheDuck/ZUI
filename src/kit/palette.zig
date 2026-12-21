@@ -143,6 +143,7 @@ const Palette = struct {
 
     fn outside(self: *Palette, e: *element.MouseEvent) void {
         e.stop();
+        if (!self.dialog.outside) return;
         self.close(.outside_press);
     }
 
@@ -293,6 +294,7 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
         .style = opts.style,
         .a11y = .{ .role = .dialog, .label = "Command palette", .modal = true },
         .on_click = .on0(cx, p, stop),
+        .on_mouse_down = .on0(cx, &p.dialog, modal.Dialog.pressIn),
     }).children(.{
         ui.div(cx, .{ .class = &.{&l.palette_search} }).children(.{
             ui.icon(cx, .{}, l.search_icon, 16),
@@ -312,6 +314,7 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
         .overlay = .{ .anchor = .window },
         .class = &.{ &l.backdrop, &l.palette_backdrop },
         .on_click = .on(cx, p, Palette.outside, .{}),
+        .on_mouse_down = .on0(cx, &p.dialog, modal.Dialog.pressOut),
         .on_dismiss = opts.on_close,
     }).child(palette);
 }

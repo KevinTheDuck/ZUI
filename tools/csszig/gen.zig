@@ -31,6 +31,8 @@ classes: std.StringArrayHashMapUnmanaged(Class) = .empty,
 /// Rules for a class under root attributes (`.app[data-grid='on'] .bg-grid`), by class.
 rooted: std.StringArrayHashMapUnmanaged(std.ArrayList(Rooted)) = .empty,
 report: std.ArrayList(Entry) = .empty,
+/// The Zig identifier given to each CSS name, by what it names (see `nameIn`).
+ids: std.EnumArray(Space, std.StringArrayHashMapUnmanaged([]const u8)) = .initFill(.empty),
 files: std.ArrayList([]const u8) = .empty,
 /// `@keyframes` names and their Zig names, known before any rule is translated.
 keyframe_names: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -100,7 +102,7 @@ fn ctx(g: *Gen) Ctx {
 /// may use a token defined later.
 pub fn collectTokens(g: *Gen, sheets: []const css.Sheet) error{OutOfMemory}!void {
     for (sheets) |sheet| for (sheet.keyframes) |k| {
-        try g.keyframe_names.put(g.arena, k.name, try zigName(g.arena, k.name));
+        try g.keyframe_names.put(g.arena, k.name, try g.nameIn(.keyframes, k.name));
     };
     for (sheets) |sheet| for (sheet.rules) |rule| {
         if (rule.at != null) continue;
@@ -114,7 +116,7 @@ pub fn collectTokens(g: *Gen, sheets: []const css.Sheet) error{OutOfMemory}!void
 }
 
 fn addToken(g: *Gen, name: []const u8, kind: TokenKind) error{OutOfMemory}!void {
-    try g.tokens.put(g.arena, name, .{ .kind = kind, .name = try zigName(g.arena, name[2..]) });
+    try g.tokens.put(g.arena, name, .{ .kind = kind, .name = try g.nameIn(.token, name[2..]) });
     if (kind != .density and kind != .index) try g.order.getPtr(kind).append(g.arena, name);
 }
 
@@ -510,9 +512,9 @@ fn variantOf(g: *Gen, attrs: []const Attr) error{OutOfMemory}!*Variant {
     var name: std.ArrayList(u8) = .empty;
     for (attrs, 0..) |a, i| {
         if (i > 0) try name.append(g.arena, '_');
-        try name.print(g.arena, "{s}_{s}", .{ a.name, a.value });
+        try name.print(g.arena, "{s}-{s}", .{ a.name, a.value });
     }
-    const id = try zigName(g.arena, name.items);
+    const id = try g.nameIn(.variant, name.items);
     for (g.variants.items) |*v| if (std.mem.eql(u8, v.name, id)) return v;
     try g.variants.append(g.arena, .{ .name = id, .attrs = attrs, .order = @intCast(g.variants.items.len) });
     return &g.variants.items[g.variants.items.len - 1];
@@ -1263,7 +1265,33 @@ pub fn zigName(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]con
         c.* = '_';
     };
     if (std.zig.isValidId(out)) return out;
-    return std.fmt.allocPrint(arena, "@\"{s}\"", .{out});
+    return quoted(arena, out);
+}
+
+fn quoted(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "@\"{f}\"", .{std.zig.fmtString(s)});
+}
+
+const Space = enum { class, token, keyframes, variant, attr };
+
+/// The Zig identifier of the CSS name `s`: `zigName`'s, or the name as it is, quoted, when
+/// another has taken that, as `.foo_bar` may `.foo-bar`'s.
+fn nameIn(g: *Gen, space: Space, s: []const u8) error{OutOfMemory}![]const u8 {
+    const ids = g.ids.getPtr(space);
+    if (ids.get(s)) |got| return got;
+    var out = try zigName(g.arena, s);
+    var n: u32 = 2;
+    while (taken(ids.values(), out)) : (n += 1) {
+        // A name that is an identifier already is the one taken: number it.
+        out = if (std.zig.isValidId(s)) try std.fmt.allocPrint(g.arena, "{s}_{d}", .{ s, n }) else try quoted(g.arena, s);
+    }
+    try ids.put(g.arena, s, out);
+    return out;
+}
+
+fn taken(names: []const []const u8, name: []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
 }
 
 // Output.
@@ -1355,7 +1383,7 @@ pub fn write(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfMemo
         }
         if (class.media.count() > 0 or class.starting.count() > 0) empty = false;
         if (empty) continue;
-        try w.print("    pub const {s}: Style = .{{\n        .name = \"{s}\",\n", .{ try zigName(g.arena, e.key_ptr.*), e.key_ptr.* });
+        try w.print("    pub const {s}: Style = .{{\n        .name = \"{f}\",\n", .{ try g.nameIn(.class, e.key_ptr.*), std.zig.fmtString(e.key_ptr.*) });
         try writeFields(g.arena, w, class.states.get(.base), 2);
         for (std.enums.values(State)[1..]) |s| {
             const f = class.states.get(s);
@@ -1428,14 +1456,14 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
     try w.writeAll("/// The values each root attribute (`data-…`) takes in the variants.\npub const attr = struct {\n");
     var ai = attrs.iterator();
     while (ai.next()) |e| {
-        try w.print("    pub const {s} = enum {{", .{try zigName(g.arena, e.key_ptr.*)});
+        try w.print("    pub const {s} = enum {{", .{try g.nameIn(.attr, e.key_ptr.*)});
         for (e.value_ptr.keys(), 0..) |val, i| try w.print("{s} {s}", .{ if (i > 0) "," else "", try enumName(g.arena, val) });
         try w.writeAll(" };\n");
     }
     try w.writeAll("};\n\n/// The root's attributes; null for one it does not have.\npub const Attrs = struct {\n");
     ai = attrs.iterator();
     while (ai.next()) |e| {
-        const n = try zigName(g.arena, e.key_ptr.*);
+        const n = try g.nameIn(.attr, e.key_ptr.*);
         try w.print("    {s}: ?attr.{s} = null,\n", .{ n, n });
     }
     try w.writeAll("};\n\n");
@@ -1475,7 +1503,7 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
     for (sorted) |v| {
         if (v.sets.items.len == 0) continue;
         try w.writeAll("    if (");
-        for (v.attrs, 0..) |a, i| try w.print("{s}is(a.{s}, attr.{s}.{s})", .{ if (i > 0) " and " else "", try zigName(g.arena, a.name), try zigName(g.arena, a.name), try enumName(g.arena, a.value) });
+        for (v.attrs, 0..) |a, i| try w.print("{s}is(a.{s}, attr.{s}.{s})", .{ if (i > 0) " and " else "", try g.nameIn(.attr, a.name), try g.nameIn(.attr, a.name), try enumName(g.arena, a.value) });
         try w.print(") c.apply(&variants.{s});\n", .{v.name});
     }
     var cx = g.ctx();
@@ -1503,7 +1531,7 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
             any = true;
         };
         if (!any) continue;
-        try w.print("    pub fn {s}(a: Attrs) Style {{\n        var s: Style = .{{}};\n", .{try zigName(g.arena, e.key_ptr.*)});
+        try w.print("    pub fn {s}(a: Attrs) Style {{\n        var s: Style = .{{}};\n", .{try g.nameIn(.class, e.key_ptr.*)});
         var used = false;
         for (list) |r| {
             if (r.fields.count() == 0) continue;
@@ -1512,7 +1540,7 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
             } else {
                 used = true;
                 try w.writeAll("        if (");
-                for (r.attrs, 0..) |at, i| try w.print("{s}is(a.{s}, attr.{s}.{s})", .{ if (i > 0) " and " else "", try zigName(g.arena, at.name), try zigName(g.arena, at.name), try enumName(g.arena, at.value) });
+                for (r.attrs, 0..) |at, i| try w.print("{s}is(a.{s}, attr.{s}.{s})", .{ if (i > 0) " and " else "", try g.nameIn(.attr, at.name), try g.nameIn(.attr, at.name), try enumName(g.arena, at.value) });
                 try w.writeAll(") {\n");
             }
             try w.writeAll("            s.merge(comptime &Style{\n");
@@ -1527,7 +1555,7 @@ fn writeCompose(g: *Gen, w: *std.Io.Writer) (std.Io.Writer.Error || error{OutOfM
 
 fn enumName(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 {
     if (std.zig.isValidId(s)) return s;
-    return std.fmt.allocPrint(arena, "@\"{s}\"", .{s});
+    return quoted(arena, s);
 }
 
 /// A length token defined from others, as a Zig expression over the composed lengths.
@@ -1811,4 +1839,23 @@ test "display transitions only with allow-discrete" {
     try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 }, .{ .props = .{ .display = true }, .ms = 200 } }", g.classes.get("pop").?.states.get(.base).get("transition").?);
     try std.testing.expectEqualStrings("&.{ .{ .props = .all_discrete, .ms = 100 } }", g.classes.get("all").?.states.get(.base).get("transition").?);
     try std.testing.expectEqualStrings("&.{ .{ .props = .{ .opacity = true }, .ms = 200 } }", g.classes.get("plain").?.states.get(.base).get("transition").?);
+}
+
+test "names that differ in CSS stay apart, and quotes in them are escaped" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var g: Gen = try .init(arena.allocator(), "app");
+    try std.testing.expectEqualStrings("foo_bar", try g.nameIn(.class, "foo-bar"));
+    try std.testing.expectEqualStrings("foo_bar_2", try g.nameIn(.class, "foo_bar"));
+    try std.testing.expectEqualStrings("@\"foo.bar\"", try g.nameIn(.class, "foo.bar"));
+    try std.testing.expectEqualStrings("foo_bar", try g.nameIn(.class, "foo-bar"));
+    try std.testing.expectEqualStrings("foo_bar", try g.nameIn(.token, "foo_bar"));
+    try std.testing.expectEqualStrings("@\"a\\\"b\"", try g.nameIn(.class, "a\"b"));
+    const sheet = try css.parse(arena.allocator(), "q.css",
+        \\@layer x { .a::before { content: "}"; } }
+        \\.card { font-family: 'My "Own" Font', serif; }
+    );
+    try g.addSheet(sheet);
+    try std.testing.expectEqual(@as(usize, 1), g.classes.count());
+    try std.testing.expectEqualStrings(".{ .stack = &.{ \"My \\\"Own\\\" Font\", \"serif\" } }", g.classes.get("card").?.states.get(.base).get("font").?);
 }

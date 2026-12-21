@@ -50,7 +50,7 @@ pub fn segmented(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     const picked = s.get(cx);
     const group = ui.div(cx, .{ .key = opts.key, .class = state.classes(cx, &.{&l.segmented}, opts.class), .style = opts.style, .a11y = .{ .role = .radio_group, .label = opts.label } });
     for (optionsOf(T, opts.options)) |o| {
-        const on = if (picked) |p| std.meta.eql(p, o.value) else false;
+        const on = if (picked) |p| state.same(p, o.value) else false;
         group.add(ui.div(cx, .{
             .class = &.{&l.segment},
             .selected = on,
@@ -73,7 +73,7 @@ pub fn radioGroup(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .a11y = .{ .role = .radio_group, .label = opts.label },
     });
     for (optionsOf(T, opts.options)) |o| {
-        const on = if (picked) |p| std.meta.eql(p, o.value) else false;
+        const on = if (picked) |p| state.same(p, o.value) else false;
         group.add(ui.div(cx, .{
             .class = &.{&l.check},
             .disabled = opts.disabled or o.disabled,

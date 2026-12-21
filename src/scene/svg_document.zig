@@ -95,12 +95,10 @@ pub fn parse(arena: std.mem.Allocator, src: []const u8) Error!Document {
         doc.size = .{ doc.view[2], doc.view[3] };
     }
     // A percentage, as `width="100%"`, leaves the view box's size.
-    if (attr(r.attrs, "width")) |v| if (plainLength(v)) |x| {
-        doc.size[0] = x;
-    };
-    if (attr(r.attrs, "height")) |v| if (plainLength(v)) |x| {
-        doc.size[1] = x;
-    };
+    for ([_][]const u8{ "width", "height" }, &doc.size) |name, *x| {
+        const v = attr(r.attrs, name) orelse continue;
+        if (std.mem.indexOfScalar(u8, v, '%') == null) x.* = w.length(&.{}, v, 0) orelse continue;
+    }
     if (vb == null) doc.view = .{ 0, 0, doc.size[0], doc.size[1] };
     w.view = doc.view;
 
@@ -295,7 +293,7 @@ const Walker = struct {
         } else if (eql(u8, name, "stroke-linejoin")) {
             s.line.join = std.meta.stringToEnum(stroke.Join, v) orelse if (eql(u8, v, "miter-clip") or eql(u8, v, "arcs")) .miter else return;
         } else if (eql(u8, name, "stroke-miterlimit")) {
-            s.line.miter_limit = plainLength(v) orelse return;
+            s.line.miter_limit = num(v) orelse return;
         } else if (eql(u8, name, "stroke-dasharray")) {
             s.line.dash = w.dashes(parent, v) orelse return;
         } else if (eql(u8, name, "stroke-dashoffset")) {
@@ -440,7 +438,7 @@ const Walker = struct {
             } else try w.walk(target, &s, &subject, at);
         } else if (eql(u8, name, "text")) {
             try w.text(idx, &s, &subject, t);
-        } else if (try shape(w.arena, name, n.attrs)) |d| {
+        } else if (try shape(w, &s, name, n.attrs)) |d| {
             try w.draw(name, d, &s, t);
         }
         // Anything else, from `defs` and `marker` to `foreignObject`, draws only when used.
@@ -700,12 +698,6 @@ fn num(s: []const u8) ?f32 {
     return if (std.math.isFinite(v)) v else null;
 }
 
-/// A length in px or without units; null for a percentage or other units.
-fn plainLength(v: []const u8) ?f32 {
-    const t = std.mem.trim(u8, v, " ");
-    return num(if (std.mem.endsWith(u8, t, "px")) t[0 .. t.len - 2] else t);
-}
-
 /// A number, or a percentage as a fraction, clamped to 0..1.
 fn fraction(v: []const u8) ?f32 {
     const x = if (std.mem.endsWith(u8, v, "%")) (num(v[0 .. v.len - 1]) orelse return null) / 100 else num(v) orelse return null;
@@ -723,22 +715,25 @@ fn numbers(v: []const u8) struct {
     return .{ .it = std.mem.tokenizeAny(u8, v, ", \t\r\n") };
 }
 
-fn shapeLength(a: []const Attr, name: []const u8) f32 {
-    return plainLength(attr(a, name) orelse return 0) orelse 0;
+/// The attribute `name` as a length, a percentage being of `basis`; 0 without it.
+fn attrLength(w: *const Walker, s: *const State, a: []const Attr, name: []const u8, basis: f32) f32 {
+    return w.length(s, attr(a, name) orelse return 0, basis) orelse 0;
 }
 
 /// A basic shape's outline as path data, or null for an element that is not a shape.
-fn shape(arena: std.mem.Allocator, name: []const u8, a: []const Attr) Error!?[]const u8 {
+fn shape(walker: *const Walker, s: *const State, name: []const u8, a: []const Attr) Error!?[]const u8 {
     const eql = std.mem.eql;
+    const arena = walker.arena;
+    const size = [2]f32{ walker.view[2], walker.view[3] };
     if (eql(u8, name, "path")) return attr(a, "d") orelse "";
     if (eql(u8, name, "rect")) {
-        const x = shapeLength(a, "x");
-        const y = shapeLength(a, "y");
-        const w = shapeLength(a, "width");
-        const h = shapeLength(a, "height");
+        const x = attrLength(walker, s, a, "x", size[0]);
+        const y = attrLength(walker, s, a, "y", size[1]);
+        const w = attrLength(walker, s, a, "width", size[0]);
+        const h = attrLength(walker, s, a, "height", size[1]);
         if (w <= 0 or h <= 0) return "";
-        var rx: ?f32 = if (attr(a, "rx")) |v| plainLength(v) else null;
-        var ry: ?f32 = if (attr(a, "ry")) |v| plainLength(v) else null;
+        var rx: ?f32 = if (attr(a, "rx")) |v| walker.length(s, v, size[0]) else null;
+        var ry: ?f32 = if (attr(a, "ry")) |v| walker.length(s, v, size[1]) else null;
         if (rx == null) rx = ry;
         if (ry == null) ry = rx;
         const r = [2]f32{ @min(rx orelse 0, w / 2), @min(ry orelse 0, h / 2) };
@@ -755,15 +750,15 @@ fn shape(arena: std.mem.Allocator, name: []const u8, a: []const Attr) Error!?[]c
         });
     }
     if (eql(u8, name, "circle") or eql(u8, name, "ellipse")) {
-        const cx = shapeLength(a, "cx");
-        const cy = shapeLength(a, "cy");
-        const rx = if (eql(u8, name, "circle")) shapeLength(a, "r") else shapeLength(a, "rx");
-        const ry = if (eql(u8, name, "circle")) rx else shapeLength(a, "ry");
+        const cx = attrLength(walker, s, a, "cx", size[0]);
+        const cy = attrLength(walker, s, a, "cy", size[1]);
+        const rx = if (eql(u8, name, "circle")) attrLength(walker, s, a, "r", @sqrt((size[0] * size[0] + size[1] * size[1]) / 2)) else attrLength(walker, s, a, "rx", size[0]);
+        const ry = if (eql(u8, name, "circle")) rx else attrLength(walker, s, a, "ry", size[1]);
         if (rx <= 0 or ry <= 0) return "";
         return try std.fmt.allocPrint(arena, "M{d} {d}a{d} {d} 0 1 0 {d} 0a{d} {d} 0 1 0 {d} 0z", .{ cx - rx, cy, rx, ry, 2 * rx, rx, ry, -2 * rx });
     }
     if (eql(u8, name, "line")) {
-        return try std.fmt.allocPrint(arena, "M{d} {d}L{d} {d}", .{ shapeLength(a, "x1"), shapeLength(a, "y1"), shapeLength(a, "x2"), shapeLength(a, "y2") });
+        return try std.fmt.allocPrint(arena, "M{d} {d}L{d} {d}", .{ attrLength(walker, s, a, "x1", size[0]), attrLength(walker, s, a, "y1", size[1]), attrLength(walker, s, a, "x2", size[0]), attrLength(walker, s, a, "y2", size[1]) });
     }
     if (eql(u8, name, "polyline") or eql(u8, name, "polygon")) {
         const pts = attr(a, "points") orelse "";
@@ -1043,4 +1038,13 @@ test "documents: a heavy bolder text and an odd dash list" {
     defer arena.deinit();
     const doc = try parse(arena.allocator(), "<svg viewBox='0 0 9 9'><g font-weight='65500' stroke='#fff' stroke-dasharray='1 2 3 4 5 6 7 8 9'><text font-weight='bolder'>a</text><path d='M0 0h9'/></g></svg>");
     try testing.expect(doc.parts.len > 0);
+}
+
+test "documents: physical units and percentages size the image and its shapes" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const doc = try parse(arena.allocator(), "<svg width='2in' height='1in'><rect width='1in' height='50%'/><circle cx='50%' cy='1pc' r='12pt'/></svg>");
+    try testing.expectEqual([2]f32{ 192, 96 }, doc.size);
+    try testing.expectEqualStrings("M0 0h96v48h-96z", doc.parts[0].d);
+    try testing.expectEqualStrings("M80 16a16 16 0 1 0 32 0a16 16 0 1 0 -32 0z", doc.parts[1].d);
 }

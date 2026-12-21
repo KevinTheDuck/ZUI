@@ -51,7 +51,7 @@ pub fn select(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     var first: ?usize = null;
     var last: usize = 0;
     for (options, 0..) |o, i| {
-        if (picked) |v| if (at == null and std.meta.eql(v, o.value)) {
+        if (picked) |v| if (at == null and state.same(v, o.value)) {
             at = i;
         };
         if (o.disabled) continue;

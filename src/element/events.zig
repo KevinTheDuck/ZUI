@@ -11,6 +11,25 @@ pub fn Handler(comptime E: type) type {
     return struct {
         ctx: *anyopaque,
         f: *const fn (ctx: *anyopaque, e: *E) void,
+        /// How many bytes at `ctx` are what `on` bound, in the render's memory; 0 for `of`.
+        bound: u32 = 0,
+
+        /// What `on` binds starts at no stricter a multiple.
+        pub const max_align = 16;
+
+        /// A copy that outlives the render that bound it, for what keeps a handler and calls
+        /// it later. Strings in its `args` are not copied. Free it with `drop`.
+        pub fn keep(self: @This(), gpa: std.mem.Allocator) error{OutOfMemory}!@This() {
+            if (self.bound == 0) return self;
+            const mem = try gpa.alignedAlloc(u8, .fromByteUnits(max_align), self.bound);
+            @memcpy(mem, @as([*]const u8, @ptrCast(self.ctx))[0..self.bound]);
+            return .{ .ctx = mem.ptr, .f = self.f, .bound = self.bound };
+        }
+
+        pub fn drop(self: @This(), gpa: std.mem.Allocator) void {
+            if (self.bound == 0) return;
+            gpa.free(@as([*]align(max_align) u8, @ptrCast(@alignCast(self.ctx)))[0..self.bound]);
+        }
 
         pub fn of(ptr: anytype, comptime f: fn (@TypeOf(ptr), *E) void) @This() {
             const P = @TypeOf(ptr);
@@ -56,6 +75,8 @@ pub const MouseEvent = struct {
     clicks: u8 = 1,
     mods: ev.Mods = .{},
     propagate: bool = true,
+    /// On a press: it closed an overlay it was outside of, as a menu.
+    dismissed: bool = false,
     /// A press leaves the window's text selection as it is: see `keepSelection`.
     keeps_selection: bool = false,
 

@@ -57,14 +57,16 @@ pub fn setCount(self: *Virtual, n: u32) error{OutOfMemory}!void {
 /// load above them.
 pub fn splice(self: *Virtual, at: u32, removed: u32, added: u32) error{OutOfMemory}!void {
     std.debug.assert(at <= self.count and removed <= self.count - at);
+    const n = std.math.cast(u32, @as(u64, self.count - removed) + added) orelse return error.OutOfMemory;
     // What can fail first: the count and the anchor change only once the heights have room.
     if (!self.uniform) {
+        try self.sums.ensureTotalCapacity(self.gpa, n);
         const fresh = try self.gpa.alloc(?f32, added);
         defer self.gpa.free(fresh);
         @memset(fresh, null);
         try self.measured.replaceRange(self.gpa, at, removed, fresh);
     }
-    self.count = self.count - removed + added;
+    self.count = n;
     if (self.anchor) |*a| {
         if (a.index >= at and a.index - at >= removed) {
             a.index = a.index - removed + added;
@@ -72,17 +74,19 @@ pub fn splice(self: *Virtual, at: u32, removed: u32, added: u32) error{OutOfMemo
             self.anchor = null;
         }
     }
-    if (!self.uniform) try self.rebuild();
+    if (!self.uniform) self.rebuild();
 }
 
 /// Forgets every measured height, as after the rows' width or font changed.
-pub fn forget(self: *Virtual) error{OutOfMemory}!void {
+pub fn forget(self: *Virtual) void {
+    if (self.uniform) return;
     @memset(self.measured.items, null);
-    try self.rebuild();
+    self.rebuild();
 }
 
-fn rebuild(self: *Virtual) error{OutOfMemory}!void {
-    try self.sums.resize(self.gpa, self.count);
+/// `splice` made room for every row.
+fn rebuild(self: *Virtual) void {
+    self.sums.items.len = self.count;
     for (self.sums.items, self.measured.items) |*s, m| s.* = m orelse self.estimate;
     // Each node adds itself to its parent: O(n).
     for (0..self.count) |i| {
@@ -244,4 +248,28 @@ test "the anchor row stays put as rows above it are measured, or added above it"
     try testing.expectEqual(@as(u32, 9), v.anchor.?.index);
     try testing.expectEqual(@as(f32, 40), v.reanchor(75));
     try testing.expectEqual(@as(u32, 9), v.anchor.?.index);
+}
+
+test "a splice that runs out of memory or past what counts changes nothing" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var v: Virtual = .init(failing.allocator());
+    defer v.deinit();
+    try v.setCount(4);
+    v.anchor = .{ .index = 3, .top = 96 };
+    for (0..3) |n| {
+        failing.fail_index = failing.alloc_index + n;
+        if (v.splice(0, 0, 4000)) |_| {
+            try v.splice(0, 4000, 0);
+        } else |_| {}
+        failing.fail_index = std.math.maxInt(usize);
+        try std.testing.expectEqual(@as(u32, 4), v.count);
+        try std.testing.expectEqual(@as(usize, 4), v.measured.items.len);
+        try std.testing.expectEqual(@as(u32, 3), v.anchor.?.index);
+        try std.testing.expectEqual(@as(f64, 128), v.total());
+    }
+    var u: Virtual = .{ .gpa = std.testing.allocator, .uniform = true };
+    try u.setCount(std.math.maxInt(u32));
+    try std.testing.expectError(error.OutOfMemory, u.splice(0, 0, 1));
+    u.forget();
+    try std.testing.expectEqual(std.math.maxInt(u32), u.count);
 }

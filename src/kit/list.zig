@@ -259,12 +259,12 @@ fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options) ?*Virtual {
     const v = &ls.rows.?;
     if (!uniform and v.estimate != est) {
         v.estimate = est;
-        v.forget() catch return null;
+        v.forget();
     }
     // Rows wrap otherwise at another width: measure them again as they show.
     const w = ls.scroll.client[0];
     if (!uniform and w > 0 and @abs(w - ls.width) > 0.5) {
-        if (ls.width > 0) v.forget() catch return null;
+        if (ls.width > 0) v.forget();
         ls.width = w;
     }
     v.setCount(@intCast(o.count)) catch return null;

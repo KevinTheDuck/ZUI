@@ -841,7 +841,7 @@ pub fn fontStack(cx: *Ctx, v: Value) Error![]const u8 {
                 else => return cx.fail("font family", .{}),
             }
         }
-        try out.append(cx.arena, try cx.print("\"{s}\"", .{name.items}));
+        try out.append(cx.arena, try cx.print("\"{f}\"", .{std.zig.fmtString(name.items)}));
     }
     return cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", out.items)});
 }

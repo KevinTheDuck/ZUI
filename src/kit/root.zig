@@ -1415,3 +1415,105 @@ test "svg view: fits its width, zooms by its buttons and by Ctrl and the wheel a
     try testing.expectApproxEqAbs(from[0] + 20, pan.offset[0], 0.01);
     try testing.expectApproxEqAbs(@min(from[1] + 10, pan.max[1]), pan.offset[1], 0.01);
 }
+
+test "a toast's timer goes with it, and an action bound in a render outlives it" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const ui = @import("element").ui;
+    const Page = struct {
+        pushed: bool = false,
+        sum: u32 = 0,
+
+        fn add(self: *@This(), n: u32) void {
+            self.sum += n;
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *@import("element").Element {
+            if (!self.pushed) toast(cx, .{ .text = "Moved", .ms = 5000, .action = .{ .text = "Undo", .on_click = .on(cx, self, add, .{@as(u32, 7)}) } });
+            self.pushed = true;
+            return ui.div(cx, .{ .style = .{ .height = .pct(100) } }).child(toaster(cx, .{}));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    var h: app_mod.Headless = .init(app, v, .{ 800, 500 });
+    defer h.deinit();
+    try h.settle();
+    // Rendered again a few times: what the first render bound is gone by now.
+    for (0..4) |_| {
+        v.notify(app);
+        try h.settle();
+    }
+    try testing.expectEqual(@as(usize, 1), app.timers.items.len);
+    try h.press("tab enter");
+    try testing.expectEqual(@as(u32, 7), v.get(app).?.sum);
+    try testing.expectEqual(@as(usize, 0), app.timers.items.len);
+    // Those that others push out take their timers with them.
+    for (0..@import("toast.zig").max_shown * 2) |_| toast(app, .{ .text = "Saved" });
+    try testing.expectEqual(@as(usize, @import("toast.zig").max_shown), app.timers.items.len);
+}
+
+test "a press that closes a menu, or drags out of a dialog, leaves the dialog open" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Page = struct {
+        menu_open: bool = false,
+        closed: u32 = 0,
+        page: element.Scroll = .{},
+
+        fn toggle(self: *@This(), cx: *App.EventCx) void {
+            self.menu_open = !self.menu_open;
+            cx.notify();
+        }
+        fn close(self: *@This()) void {
+            self.closed += 1;
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .height = .pct(100) } }).children(.{
+                ui.div(cx, .{ .key = .of("page"), .scroll = &self.page, .style = .{ .height = .px(300), .overflow_y = .auto } }).child(ui.div(cx, .{ .style = .{ .height = .px(2000) } })),
+                modal(cx, .{ .title = "Set up", .on_close = .on0(cx, self, close) }, .{
+                    ui.div(cx, .{ .style = .{ .width = .px(200), .height = .px(60) } }).children(.{
+                        if (self.menu_open) ui.div(cx, .{ .overlay = .{ .anchor = .parent }, .style = .{ .width = .px(50), .height = .px(20) }, .on_dismiss = .on0(cx, self, toggle) }) else null,
+                    }),
+                }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 800, 500 });
+    defer h.deinit();
+    p.menu_open = true;
+    try h.settle();
+    try h.click(5, 495);
+    try testing.expect(!p.menu_open);
+    try testing.expectEqual(@as(u32, 0), p.closed);
+    // Pressed in the dialog, let go on the backdrop.
+    try h.pointer(400, 250, 1, .{}, .{ 5, 495 });
+    try testing.expectEqual(@as(u32, 0), p.closed);
+    // Keys scroll nothing behind it, with the pointer there and nothing focused.
+    h.window.input.focus(.none);
+    try h.settle();
+    try h.press("pagedown");
+    try h.advance(500);
+    try testing.expectEqual(@as(f32, 0), p.page.offset[1]);
+    try h.click(5, 495);
+    try testing.expectEqual(@as(u32, 1), p.closed);
+}
+
+test "values are the same by content" {
+    const testing = std.testing;
+    var a = "notes".*;
+    var b = "notes".*;
+    try testing.expect(state.same(@as([]const u8, &a), &b));
+    const Doc = struct { path: []const u8, line: ?u32 = null };
+    try testing.expect(state.same(Doc{ .path = &a }, .{ .path = &b }));
+    try testing.expect(!state.same(Doc{ .path = &a }, .{ .path = &b, .line = 1 }));
+    const Key = @import("element").Element.Key;
+    try testing.expectEqual(Key.of(Doc{ .path = &a }), Key.of(Doc{ .path = &b }));
+    try testing.expect(Key.of(Doc{ .path = &a }) != Key.of(Doc{ .path = "note" }));
+}

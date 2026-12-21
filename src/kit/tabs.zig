@@ -117,7 +117,7 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .a11y = .{ .role = .tab_list, .label = opts.label },
     });
     for (tabsOf(T, opts.tabs)) |t| {
-        const on = if (picked) |p| std.meta.eql(p, t.value) else false;
+        const on = if (picked) |p| state.same(p, t.value) else false;
         const closer: ?*const Closer(T) = if (opts.on_close) |h| blk: {
             const c = cx.build.arena.create(Closer(T)) catch {
                 cx.build.failed = true;
@@ -141,6 +141,7 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
             t.text,
             if (closer) |c| ui.div(cx, .{
                 .class = if (on) &.{ &l.tab_close, &l.tab_close_shown } else &.{&l.tab_close},
+                .disabled = t.disabled,
                 // Not a Tab stop: Delete closes the focused tab.
                 .a11y = .{ .role = .button, .label = "Close", .focusable = false },
                 .on_click = .on(cx, c, Closer(T).clicked, .{}),
@@ -161,7 +162,7 @@ pub fn tabs(cx: *RenderCx, comptime T: type, opts: Options(T), content: anytype)
     row_opts.style = null;
     const picked = state.State(T).of(opts).get(cx);
     var name: ?[]const u8 = null;
-    if (picked) |p| for (tabsOf(T, opts.tabs)) |t| if (std.meta.eql(p, t.value)) {
+    if (picked) |p| for (tabsOf(T, opts.tabs)) |t| if (state.same(p, t.value)) {
         name = t.text;
     };
     const panel = ui.div(cx, .{ .class = &.{&l.tab_panel}, .a11y = .{ .role = .tab_panel, .label = name } });

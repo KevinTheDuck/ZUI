@@ -163,14 +163,14 @@ const Parser = struct {
         }
     }
 
+    /// To the end of the block `pos` is in; a brace in quotes ends none.
     fn skipBlock(p: *Parser) void {
         var depth: usize = 1;
-        while (p.pos < p.src.len and depth > 0) : (p.pos += 1) {
-            switch (p.src[p.pos]) {
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                else => {},
-            }
+        while (depth > 0) {
+            _ = p.until("{}");
+            if (p.pos >= p.src.len) return;
+            if (p.src[p.pos] == '{') depth += 1 else depth -= 1;
+            p.pos += 1;
         }
     }
 
