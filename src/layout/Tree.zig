@@ -97,7 +97,7 @@ const Node = struct {
 const cache_slots = 8;
 const Cached = struct { known: [2]?f32, cb: [2]?f32, avail: [2]Avail, size: [2]f32 };
 const base_slots = 3;
-const Base = struct { cb: [2]?f32, avail: [2]Avail, at: ?f32 };
+const Base = struct { known: [2]?f32, cb: [2]?f32, avail: [2]Avail, at: ?f32 };
 const Mode = enum { size, place };
 const inf = std.math.inf(f32);
 
@@ -292,21 +292,21 @@ fn contentKnown(t: *Tree, id: NodeId, s: *const Computed, known_in: [2]?f32, cb:
     if (known[0] == null and s.width.content != .none) {
         // Asked of the content with no room to fit, a box shrinks to fit: as itself, past
         // the keyword, so this does not come back here.
-        const min_c = (try t.layoutAs(id, .{ null, known[1] }, cb, .{ .min_content, avail[1] }, .size))[0];
-        const max_c = (try t.layoutAs(id, .{ null, known[1] }, cb, .{ .max_content, avail[1] }, .size))[0];
-        const room = switch (s.width.content) {
-            .fit_to => @min((Length{ .px = s.width.px, .pct = s.width.pct }).of(cb[0] orelse 0) + if (s.box_sizing == .content_box) along(pb, 0) else 0, avail[0].value() orelse inf),
-            else => switch (avail[0]) {
-                .definite => |d| d,
-                .min_content => min_c,
-                .max_content => max_c,
-            },
-        };
-        const w = switch (s.width.content) {
-            .min => min_c,
-            .max => max_c,
-            .fit, .fit_to => @min(max_c, @max(min_c, room)),
+        // Each asks the whole subtree, so only what the answer needs is asked.
+        const room: Avail = switch (s.width.content) {
+            .min => .min_content,
+            .max => .max_content,
+            .fit => avail[0],
+            .fit_to => .{ .definite = @min((Length{ .px = s.width.px, .pct = s.width.pct }).of(cb[0] orelse 0) + if (s.box_sizing == .content_box) along(pb, 0) else 0, avail[0].value() orelse inf) },
             .none => unreachable,
+        };
+        const w = switch (room) {
+            .min_content, .max_content => (try t.layoutAs(id, .{ null, known[1] }, cb, .{ room, avail[1] }, .size))[0],
+            .definite => |d| blk: {
+                const max_c = (try t.layoutAs(id, .{ null, known[1] }, cb, .{ .max_content, avail[1] }, .size))[0];
+                if (max_c <= d) break :blk max_c;
+                break :blk @max(d, (try t.layoutAs(id, .{ null, known[1] }, cb, .{ .min_content, avail[1] }, .size))[0]);
+            },
         };
         known[0] = clamp(w, minMax(s, 0, cb[0], pb));
     }
@@ -314,7 +314,7 @@ fn contentKnown(t: *Tree, id: NodeId, s: *const Computed, known_in: [2]?f32, cb:
         var w = known[0] orelse styled(s, 0, cb[0], cb[0]);
         const h = known[1] orelse styled(s, 1, cb[1], cb[0]);
         // A block-level box fills its width before its height comes from it.
-        if (w == null and h == null and blockLevel(s.display) and s.width.auto and avail[0] == .definite) w = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
+        if (w == null and h == null and blockLevel(s.display) and s.width.auto and avail[0] == .definite) w = fillWidth(s, avail[0].definite, cb[0], pb);
         if (w != null and h == null) {
             known[0] = w;
             known[1] = clamp(ratioAcross(s, w.?, 0, pb), minMax(s, 1, cb[1], pb));
@@ -412,6 +412,21 @@ fn styled(s: *const Computed, axis: u1, basis: ?f32, cb_width: ?f32) ?f32 {
     return @max(clamp(v, minMax(s, axis, basis, pb)), along(pb, axis));
 }
 
+/// The width of a box that fills `room`: within its min and max, and no less than its padding
+/// and border.
+fn fillWidth(s: *const Computed, room: f32, cb_width: ?f32, pb: [4]f32) f32 {
+    return @max(clamp(room, minMax(s, 0, cb_width, pb)), along(pb, 0));
+}
+
+/// Where a box starts in the `free` space beside it by its auto margins, past its set ones;
+/// null when it has none, and its alignment places it. A box larger than its room starts
+/// where the room does, as CSS takes auto margins for zero there.
+fn autoOffset(start: ?f32, end: ?f32, free: f32) ?f32 {
+    if (start != null and end != null) return null;
+    if (start != null) return 0;
+    return @max(0, free) / @as(f32, if (end == null) 2 else 1);
+}
+
 fn finish(s: *const Computed, axis: u1, content: f32, pb: [4]f32, cb: [2]?f32) f32 {
     return @max(clamp(content + along(pb, axis), minMax(s, axis, cb[axis], pb)), along(pb, axis));
 }
@@ -481,7 +496,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     const pb = paddingBorder(s, cb[0]);
     var width = known[0] orelse styled(s, 0, cb[0], cb[0]);
     // A block-level box fills the width it is offered; others shrink to fit their content.
-    if (width == null and blockLevel(s.display) and avail[0] == .definite) width = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
+    if (width == null and blockLevel(s.display) and avail[0] == .definite) width = fillWidth(s, avail[0].definite, cb[0], pb);
     const height = known[1] orelse styled(s, 1, cb[1], cb[0]);
     const inner_w: ?f32 = if (width) |w| @max(0, w - along(pb, 0)) else null;
     const inner_h: ?f32 = if (height) |h| @max(0, h - along(pb, 1)) else null;
@@ -513,7 +528,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
         const m = margins(cs, inner_w);
         const fills = blockLevel(cs.display) and cs.width.auto;
         const child_known: [2]?f32 = .{
-            if (fills) if (inner_w) |w| clamp(@max(0, w - marginsAlong(m, 0)), minMax(cs, 0, inner_w, paddingBorder(cs, inner_w))) else null else null,
+            if (fills) if (inner_w) |w| fillWidth(cs, @max(0, w - marginsAlong(m, 0)), inner_w, paddingBorder(cs, inner_w)) else null else null,
             null,
         };
         const size = try t.layout(child, child_known, .{ inner_w, inner_h }, .{ child_avail_w.minus(marginsAlong(m, 0)), .max_content }, mode);
@@ -522,12 +537,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
         widest = @max(widest, size[0] + marginsAlong(m, 0));
         if (mode == .place) {
             const free = (inner_w orelse size[0]) - size[0] - marginsAlong(m, 0);
-            const x = if (m[left] == null and m[right] == null)
-                free / 2
-            else if (m[left] == null)
-                free
-            else
-                m[left].?;
+            const x = (m[left] orelse 0) + (autoOffset(m[left], m[right], free) orelse 0);
             var r: Rect = .{ .x = pb[left] + x, .y = pb[top] + y, .w = size[0], .h = size[1] };
             offsetRelative(&r, cs, .{ inner_w orelse 0, inner_h orelse 0 });
             t.nodes.items(.rect)[child] = r;
@@ -547,15 +557,15 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
 
 /// The first baseline of an inline-level box whose line is only being sized. It is known once
 /// the box is placed, so it is placed to find it, once for each room it is offered.
-fn probeBaseline(t: *Tree, id: NodeId, cb: [2]?f32, avail: [2]Avail) Error!?f32 {
+fn probeBaseline(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error!?f32 {
     const n = t.nodes.items(.based)[id];
     for (t.nodes.items(.bases)[id][0..n]) |b| {
-        if (std.meta.eql(b.cb, cb) and std.meta.eql(b.avail, avail)) return b.at;
+        if (std.meta.eql(b.known, known) and std.meta.eql(b.cb, cb) and std.meta.eql(b.avail, avail)) return b.at;
     }
-    _ = try t.layout(id, .{ null, null }, cb, avail, .place);
+    _ = try t.layout(id, known, cb, avail, .place);
     const at = t.nodes.items(.baseline)[id];
     const next = &t.nodes.items(.base_next)[id];
-    t.nodes.items(.bases)[id][next.*] = .{ .cb = cb, .avail = avail, .at = at };
+    t.nodes.items(.bases)[id][next.*] = .{ .known = known, .cb = cb, .avail = avail, .at = at };
     next.* = (next.* + 1) % base_slots;
     t.nodes.items(.based)[id] = @min(n + 1, base_slots);
     // What it moved is out of place for the boxes around it, however they were placed last.
@@ -578,7 +588,7 @@ fn inlineLines(t: *Tree, id: NodeId, kids: []const NodeId, s: *const Computed, p
         const m: [4]f32 = .{ mm[top] orelse 0, mm[right] orelse 0, mm[bottom] orelse 0, mm[left] orelse 0 };
         const child_avail: [2]Avail = .{ avail_w.minus(m[left] + m[right]), .max_content };
         const size = try t.layout(child, .{ null, null }, inner, child_avail, mode);
-        const base = (if (mode == .place) t.nodes.items(.baseline)[child] else try t.probeBaseline(child, inner, child_avail)) orelse size[1];
+        const base = (if (mode == .place) t.nodes.items(.baseline)[child] else try t.probeBaseline(child, .{ null, null }, inner, child_avail)) orelse size[1];
         try items.append(t.scratch.allocator(), .{ .id = child, .size = size, .m = m, .base = base, .asc = m[top] + base, .desc = size[1] - base + m[bottom] });
     }
     const strut = t.strutOf(s);
@@ -680,7 +690,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
     var size: [2]?f32 = undefined;
     for (0..2) |i| size[i] = known[i] orelse styled(s, @intCast(i), cb[i], cb[0]);
-    if (size[0] == null and s.display == .flex and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
+    if (size[0] == null and s.display == .flex and avail[0] == .definite) size[0] = fillWidth(s, avail[0].definite, cb[0], pb);
     var inner: [2]?f32 = undefined;
     var inner_avail: [2]Avail = undefined;
     for (0..2) |i| {
@@ -808,6 +818,18 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             }
             line.cross = @max(line.cross, it.cross + marginsAlong(it.margin, ca));
         }
+        // Boxes lined up by their baselines reach as far as the most above and below it do.
+        if (ma == 0) {
+            var above: f32 = 0;
+            var below: f32 = -inf;
+            for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
+                const known_item: [2]?f32 = .{ it.main, it.cross };
+                const b = try t.probeBaseline(it.id, known_item, inner, .{ .{ .definite = it.main }, .{ .definite = it.cross } }) orelse it.cross;
+                above = @max(above, b + it.margin[top].?);
+                below = @max(below, it.cross - b + it.margin[bottom].?);
+            };
+            line.cross = @max(line.cross, above + below);
+        }
     }
     if (s.flex_wrap == .nowrap and inner[ca] != null) lines.items[0].cross = inner[ca].?;
 
@@ -877,17 +899,11 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             const cfree = line.cross - it.cross - marginsAlong(it.margin, ca);
             const cms = it.margin[startSide(ca)];
             const cme = it.margin[endSide(ca)];
-            const off = if (cms == null and cme == null)
-                cfree / 2
-            else if (cms == null)
-                cfree
-            else if (cme == null)
-                cms.?
-            else switch (al) {
-                .end => cfree + cms.?,
-                .center => cfree / 2 + cms.?,
-                else => cms.?,
-            };
+            const off = (cms orelse 0) + (autoOffset(cms, cme, cfree) orelse switch (al) {
+                .end => cfree,
+                .center => cfree / 2,
+                else => 0,
+            });
             it.pos_cross = if (s.flex_wrap == .wrap_reverse)
                 cross_inner - (line.pos + off) - it.cross
             else
@@ -1036,6 +1052,7 @@ fn distribute(j: style.Justify, free: f32, n: usize) [2]f32 {
 
 const Area = struct {
     id: NodeId,
+    order: i16,
     /// First track and span per axis: columns, rows.
     start: [2]u32 = .{ 0, 0 },
     span: [2]u32 = .{ 1, 1 },
@@ -1439,7 +1456,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     const pb = paddingBorder(s, cb[0]);
     var size: [2]?f32 = undefined;
     for (0..2) |i| size[i] = known[i] orelse styled(s, @intCast(i), cb[i], cb[0]);
-    if (size[0] == null and s.display == .grid and avail[0] == .definite) size[0] = clamp(avail[0].definite, minMax(s, 0, cb[0], pb));
+    if (size[0] == null and s.display == .grid and avail[0] == .definite) size[0] = fillWidth(s, avail[0].definite, cb[0], pb);
     var inner: [2]?f32 = undefined;
     var inner_avail: [2]Avail = undefined;
     for (0..2) |i| {
@@ -1453,9 +1470,14 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     for (t.childrenOf(id)) |child| {
         const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
-        try list.append(t.scratch.allocator(), .{ .id = child, .margin = margins(cs, inner[0]), .pb = paddingBorder(cs, inner[0]) });
+        try list.append(t.scratch.allocator(), .{ .id = child, .order = cs.order, .margin = margins(cs, inner[0]), .pb = paddingBorder(cs, inner[0]) });
     }
     const areas = list.items;
+    std.sort.insertion(Area, areas, {}, struct {
+        fn lt(_: void, a: Area, b: Area) bool {
+            return a.order < b.order;
+        }
+    }.lt);
     var counts: [2]u32 = .{ 0, 0 };
     try t.placeItems(areas, s, &counts);
     const cols = try t.gridTracks(s.grid_template_columns, s.grid_auto_columns, counts[0], inner[0]);
@@ -1530,13 +1552,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
                 const ms = a.margin[startSide(ax)];
                 const me = a.margin[endSide(ax)];
                 const free = room[i] - got[i];
-                const off = if (ms == null and me == null)
-                    free / 2
-                else if (ms == null)
-                    free
-                else if (me == null)
-                    0
-                else switch (self_align[i]) {
+                const off = autoOffset(ms, me, free) orelse switch (self_align[i]) {
                     .end => free,
                     .center => free / 2,
                     else => 0,
@@ -1572,7 +1588,8 @@ fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Containing, fixed_cb:
     const own: Containing = .{ .rect = padding_box, .id = id };
     const own_cb = if (s.position != .static or is_fixed_cb or is_root) own else cb;
     const own_fixed_cb = if (is_fixed_cb) own else fixed_cb;
-    const pb = paddingBorder(s, cb.rect.w);
+    // Its padding is of the box it was laid out in, not the one its absolute children are.
+    const pb = paddingBorder(s, t.nodes.items(.placed)[id].cb[0]);
     for (t.childrenOf(id)) |child| {
         const cs = styles[child];
         if (cs.display == .none) continue;
@@ -2075,6 +2092,53 @@ test "baseline alignment in a row" {
     try expectRect(&t, a, 0, 0, 100, 40);
     try expectRect(&t, b, 100, 21, 50, 12);
     try testing.expectEqual(@as(?f32, 30), t.nodes.items(.baseline)[row]);
+}
+
+test "boxes lined up by their baselines make their line as tall as they reach" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    // One hangs 20 below the line, the other rises 30 above it: 50 together.
+    var low: Baseline = .{ .size = .{ 20, 30 }, .baseline = 10 };
+    var high: Baseline = .{ .size = .{ 20, 30 }, .baseline = 30 };
+    const wrap: Computed = .{ .display = .flex, .align_items = .baseline };
+    const root = try t.add(&.{}, null);
+    const row = try t.add(&wrap, null);
+    const a = try t.add(&.{}, low.leaf());
+    const b = try t.add(&.{}, high.leaf());
+    try t.setChildren(row, &.{ a, b });
+    try t.setChildren(root, &.{row});
+    try t.compute(root, .{ 200, 200 }, null);
+    try expectRect(&t, row, 0, 0, 200, 50);
+    try expectRect(&t, a, 0, 20, 20, 30);
+    try expectRect(&t, b, 20, 0, 20, 30);
+}
+
+test "auto margins take no less than nothing, and a box no less than its padding" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const auto_x: Computed = .{ .width = px(100), .height = px(10), .margin = .{ .top = .zero, .right = .auto_, .bottom = .zero, .left = .auto_ } };
+    const padded: Computed = .{ .height = px(10), .padding = .{ .top = .zero, .right = px(40), .bottom = .zero, .left = px(40) } };
+    const root = try t.add(&.{ .width = px(60) }, null);
+    const wide = try t.add(&auto_x, null);
+    const pad = try t.add(&padded, null);
+    try t.setChildren(root, &.{ wide, pad });
+    try t.compute(root, .{ 200, 200 }, null);
+    try expectRect(&t, wide, 0, 0, 100, 10);
+    try expectRect(&t, pad, 0, 10, 80, 10);
+}
+
+test "grid items are placed by their order" {
+    try expectGrid(.{
+        .display = .grid,
+        .grid_template_columns = &.{ .{ .len = px(40) }, .{ .len = px(40) } },
+        .width = px(80),
+    }, &.{
+        .{ .height = px(10), .order = 1 },
+        .{ .height = px(10) },
+    }, &.{}, &.{
+        .{ 40, 0, 40, 10 },
+        .{ 0, 0, 40, 10 },
+    });
 }
 
 const Baseline = struct {

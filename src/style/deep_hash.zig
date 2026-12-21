@@ -56,7 +56,7 @@ pub fn deep(h: *Hasher, v: anytype) void {
             h.word(@bitCast(@as(i64, v)))
         else
             h.word(@as(u64, v)),
-        .@"enum" => h.word(@as(u64, @bitCast(@as(i64, @intCast(@backingInt(v)))))),
+        .@"enum" => deep(h, @backingInt(v)),
         .float => {
             const x: f64 = if (v == 0) 0 else v;
             h.word(@bitCast(x));
@@ -134,4 +134,9 @@ test "documents alike at two addresses are two, as copies keep them by address" 
     var b = a;
     b.size = .{ 1, 1 };
     try std.testing.expect(of(@as(*const scene.Svg, &a)) != of(@as(*const scene.Svg, &b)));
+}
+
+test "an enum as wide as its integer hashes" {
+    const Wide = enum(u64) { small = 1, large = 0xffff_ffff_ffff_ffff };
+    try std.testing.expect(of(Wide.small) != of(Wide.large));
 }

@@ -59,7 +59,7 @@ pub fn SlotMap(comptime T: type) type {
         pub fn get(self: *Self, id: Id) ?*T {
             if (id == .none or id.index() >= self.slots.items.len) return null;
             const slot = &self.slots.items[id.index()];
-            return if (slot.gen == id.generation()) &slot.value else null;
+            return if (slot.live and slot.gen == id.generation()) &slot.value else null;
         }
 
         pub fn remove(self: *Self, id: Id) ?T {

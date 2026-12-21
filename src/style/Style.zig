@@ -239,11 +239,11 @@ pub fn cascade(classes: []const *const Style, own: ?*const Style, states: States
     var out: Style = .{};
     for (classes) |c| out.merge(c);
     for (classes) |c| for (c.media) |m| if (m.matches(viewport)) out.merge(m.style);
-    for (classes) |c| out.mergeVariants(c, states);
+    for (classes) |c| out.mergeVariants(c, states, viewport);
     if (own) |s| {
         out.merge(s);
         for (s.media) |m| if (m.matches(viewport)) out.merge(m.style);
-        out.mergeVariants(s, states);
+        out.mergeVariants(s, states, viewport);
     }
     return out;
 }
@@ -288,16 +288,22 @@ const Starts = struct {
         if (self.into) |out| {
             out.merge(st);
             for (st.media) |m| if (m.matches(self.viewport)) out.merge(m.style);
-            out.mergeVariants(st, self.states);
+            out.mergeVariants(st, self.states, self.viewport);
         }
         return true;
     }
 };
 
-fn mergeVariants(self: *Style, s: *const Style, states: States) void {
+/// The variants of `s` for `states`, each with its media queries' and then the ones `s`'s own
+/// media queries give the state.
+fn mergeVariants(self: *Style, s: *const Style, states: States, viewport: [2]f32) void {
     inline for (variants) |name| {
         if (@field(states, name)) {
-            if (@field(s, name)) |variant| self.merge(variant);
+            if (@field(s, name)) |variant| {
+                self.merge(variant);
+                for (variant.media) |m| if (m.matches(viewport)) self.merge(m.style);
+            }
+            for (s.media) |m| if (m.matches(viewport)) if (@field(m.style, name)) |variant| self.merge(variant);
         }
     }
 }
@@ -351,4 +357,16 @@ test "starting styles of media queries and variants apply with them" {
     try std.testing.expectEqual(@as(?f32, 0.25), cascadeStarting(&.{&box}, null, .{}, .{ 1280, 800 }).?.opacity);
     try std.testing.expectEqual(@as(?f32, 0.5), cascadeStarting(&.{&box}, null, .{ .hover = true }, .{ 1280, 800 }).?.opacity);
     try std.testing.expectEqual(@as(?Style, null), cascadeStarting(&.{&box}, null, .{}, .{ 600, 800 }));
+}
+
+test "a media query's own states apply after the class's, and disabled still wins" {
+    const btn: Style = .{
+        .opacity = 1,
+        .hover = &.{ .opacity = 0.8 },
+        .disabled = &.{ .opacity = 0.4 },
+        .media = &.{.{ .max_width = 1300, .style = &.{ .hover = &.{ .opacity = 0.6 } } }},
+    };
+    try std.testing.expectEqual(@as(f32, 0.6), cascade(&.{&btn}, null, .{ .hover = true }, wide).opacity.?);
+    try std.testing.expectEqual(@as(f32, 0.8), cascade(&.{&btn}, null, .{ .hover = true }, .{ 1400, 800 }).opacity.?);
+    try std.testing.expectEqual(@as(f32, 0.4), cascade(&.{&btn}, null, .{ .hover = true, .disabled = true }, wide).opacity.?);
 }

@@ -260,7 +260,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.scrollbar = p.scrollbar;
     }
     const parent_size = c.font_size;
-    if (s.font_size) |fs| c.font_size = fontSize(fs, parent_size, cx);
+    if (s.font_size) |fs| c.font_size = @max(0, fontSize(fs, parent_size, cx));
     const em = c.font_size;
     if (s.font) |f| c.font = switch (f) {
         .token => |t| cx.theme.font(t),
@@ -306,13 +306,13 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     c.padding = sides(s.padding, c.padding, em, cx);
     c.margin = sides(s.margin, c.margin, em, cx);
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
-        if (@field(s.border.width, side)) |w| @field(c.border, side) = w;
+        if (@field(s.border.width, side)) |w| @field(c.border, side) = @max(0, w);
     }
 
     set(&c.flex_direction, s.flex_direction);
     set(&c.flex_wrap, s.flex_wrap);
-    set(&c.flex_grow, s.flex_grow);
-    set(&c.flex_shrink, s.flex_shrink);
+    if (s.flex_grow) |g| c.flex_grow = @max(0, g);
+    if (s.flex_shrink) |g| c.flex_shrink = @max(0, g);
     set(&c.order, s.order);
     set(&c.align_items, s.align_items);
     set(&c.align_self, s.align_self);
@@ -349,13 +349,13 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .list => |l| l,
         .token => |t| cx.theme.shadow(t),
     }, c.color, cx);
-    set(&c.outline_width, s.outline.width);
+    if (s.outline.width) |w| c.outline_width = @max(0, w);
     set(&c.outline_offset, s.outline.offset);
     if (s.outline.color) |col| c.outline_color = resolveColor(col, c.color, cx.theme);
     if (s.caret_color) |col| c.caret_color = resolveColor(col, c.color, cx.theme);
     if (s.placeholder_color) |col| c.placeholder_color = resolveColor(col, c.color, cx.theme);
     if (s.selection_color) |col| c.selection_color = resolveColor(col, c.color, cx.theme);
-    set(&c.opacity, s.opacity);
+    if (s.opacity) |o| c.opacity = std.math.clamp(o, 0, 1);
     if (s.transform) |t| c.transform = resolveTransform(t, em, cx);
     if (s.transform_origin) |o| c.transform_origin = .{ length(o[0], em, cx), length(o[1], em, cx) };
     if (s.clip_path) |cp| c.clip_path = switch (cp) {
@@ -469,10 +469,11 @@ pub fn resolveColor(ref: v.ColorRef, current: Color, theme: *const Theme) Color 
 fn mix(m: *const v.Mix, current: Color, theme: *const Theme) Color {
     const a = resolveColor(m.a, current, theme);
     const b = resolveColor(m.b, current, theme);
-    const pb = m.b_pct orelse 100 - m.a_pct;
-    const sum = m.a_pct + pb;
+    const pa = std.math.clamp(m.a_pct, 0, 100);
+    const pb = std.math.clamp(m.b_pct orelse 100 - pa, 0, 100);
+    const sum = pa + pb;
     if (sum <= 0) return .transparent;
-    var out = Color.mix(a, m.a_pct / sum, b);
+    var out = Color.mix(a, pa / sum, b);
     if (sum < 100) out.a *= sum / 100;
     return out;
 }
@@ -753,6 +754,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
     };
     h.update(std.mem.asBytes(&[_]f32{ normF32(c.font_size), lh_val, normF32(c.letter_spacing) }));
     h.update(std.mem.asBytes(&[_]u16{c.weight}));
+    h.update(std.mem.asBytes(&@as(u64, c.font_features.len)));
     for (c.font_features) |f| h.update(std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
     h.update(&.{
         lh_tag,

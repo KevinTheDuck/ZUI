@@ -1,5 +1,6 @@
 //! Window events, as the platform reports them and input handles them.
 
+const std = @import("std");
 const builtin = @import("builtin");
 
 pub const WindowId = u32;
@@ -127,6 +128,7 @@ pub const KeyCode = enum(u32) {
 
     /// F1 to F12.
     pub fn function(n: u8) KeyCode {
+        std.debug.assert(n >= 1 and n <= 12);
         return @fromBackingInt(0x4000003a + @as(u32, n) - 1);
     }
 };
@@ -148,7 +150,6 @@ pub const Mods = packed struct(u8) {
 pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize };
 
 test "events name their window, except the app's own" {
-    const std = @import("std");
     try std.testing.expectEqual(@as(?WindowId, 3), (Event{ .resized = 3 }).window());
     try std.testing.expectEqual(@as(?WindowId, 7), (Event{ .mouse_moved = .{ .window = 7, .x = 0, .y = 0, .mods = .{} } }).window());
     try std.testing.expectEqual(@as(?WindowId, null), (Event{ .wake = {} }).window());

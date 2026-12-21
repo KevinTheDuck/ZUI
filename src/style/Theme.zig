@@ -9,6 +9,7 @@ const values = @import("values.zig");
 
 const Theme = @This();
 
+/// What the lists hold is not copied: it must outlive the theme's use, as constants do.
 colors: []const core.Color = &.{},
 /// Logical pixels.
 lengths: []const f32 = &.{},

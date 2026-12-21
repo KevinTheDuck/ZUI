@@ -186,9 +186,9 @@ fn parseSelector(arena: std.mem.Allocator, s: []const u8) error{OutOfMemory}!?Se
 fn specificity(sel: Selector) u32 {
     var n: u32 = 0;
     for (sel.compounds) |c| {
-        if (c.id != null) n += 10_000;
-        n += @as(u32, @intCast(c.classes.len)) * 100;
-        if (c.tag != null) n += 1;
+        if (c.id != null) n +|= 10_000;
+        n +|= std.math.lossyCast(u32, c.classes.len) *| 100;
+        if (c.tag != null) n +|= 1;
     }
     return n;
 }

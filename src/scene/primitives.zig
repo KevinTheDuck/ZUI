@@ -9,8 +9,9 @@ pub const Bounds = extern struct {
 
     pub const everything: Bounds = .{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
 
+    /// Grown by `v` on each side, or shrunk by a negative one down to nothing.
     pub fn outset(self: Bounds, v: f32) Bounds {
-        return .{ .x = self.x - v, .y = self.y - v, .w = self.w + 2 * v, .h = self.h + 2 * v };
+        return .{ .x = self.x - v, .y = self.y - v, .w = @max(self.w + 2 * v, 0), .h = @max(self.h + 2 * v, 0) };
     }
 
     pub fn inset(self: Bounds, e: Edges) Bounds {
@@ -34,7 +35,7 @@ pub const Bounds = extern struct {
     }
 
     pub fn isEmpty(self: Bounds) bool {
-        return self.w <= 0 or self.h <= 0;
+        return !(self.w > 0 and self.h > 0);
     }
 };
 
@@ -228,4 +229,11 @@ test "bounds intersect and overlap" {
     try std.testing.expect(!a.overlaps(b));
     try std.testing.expect(a.intersect(b).isEmpty());
     try std.testing.expect(a.overlaps(b.offset(-1, 5)));
+}
+
+test "bounds that are not a size are empty, and shrink no further than nothing" {
+    const nan = @import("std").math.nan(f32);
+    const testing = @import("std").testing;
+    try testing.expect((Bounds{ .x = 0, .y = 0, .w = nan, .h = 5 }).isEmpty());
+    try testing.expectEqual(@as(f32, 0), (Bounds{ .x = 0, .y = 0, .w = 4, .h = 40 }).outset(-3).w);
 }

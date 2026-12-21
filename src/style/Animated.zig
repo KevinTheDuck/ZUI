@@ -178,29 +178,46 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
         },
         .border => {
             c.border = a.border.width;
+            inline for (.{ "top", "right", "bottom", "left" }) |side| @field(c.border, side) = @max(0, @field(c.border, side));
             c.border_color = a.border.color;
         },
         .color => c.color = a.color,
-        .opacity => c.opacity = a.opacity,
+        .opacity => c.opacity = std.math.clamp(a.opacity, 0, 1),
         .visibility => c.visibility = a.visibility,
         .dash_offset => c.stroke_dashoffset = a.dash_offset,
         .transform => c.transform = a.transform,
-        .shadow => c.shadows = try arena.dupe(Computed.Shadow, a.shadow.items[0..@min(a.shadow.n, max_shadows)]),
-        .width => c.width = a.width,
-        .height => c.height = a.height,
+        .shadow => {
+            const shadows = try arena.dupe(Computed.Shadow, a.shadow.items[0..@min(a.shadow.n, max_shadows)]);
+            for (shadows) |*s| s.blur = @max(0, s.blur);
+            c.shadows = shadows;
+        },
+        .width => c.width = notNegative(a.width),
+        .height => c.height = notNegative(a.height),
         .inset => c.inset = a.inset,
-        .padding => c.padding = a.padding,
+        .padding => {
+            c.padding = a.padding;
+            inline for (.{ "top", "right", "bottom", "left" }) |side| @field(c.padding, side) = notNegative(@field(c.padding, side));
+        },
         .margin => c.margin = a.margin,
         .gap => {
-            c.row_gap = a.gap[0];
-            c.column_gap = a.gap[1];
+            c.row_gap = notNegative(a.gap[0]);
+            c.column_gap = notNegative(a.gap[1]);
         },
-        .radius => c.radius = a.radius,
-        // Negative values are invalid in CSS; an overshooting ease clamps to zero.
+        .radius => for (a.radius, &c.radius) |r, *out| {
+            out.* = notNegative(r);
+        },
         .flex_grow => c.flex_grow = @max(0, a.flex_grow),
         .flex_shrink => c.flex_shrink = @max(0, a.flex_shrink),
         .display => c.display = a.display,
     }
+}
+
+/// An overshooting ease passes the ends; a size it takes below zero is zero.
+fn notNegative(l: Length) Length {
+    if (l.auto or l.content != .none or l.rel) return l;
+    var out = l;
+    out.px = @max(0, l.px);
+    return out;
 }
 
 fn canMix(comptime T: type, a: T, b: T) bool {
@@ -367,4 +384,22 @@ test "display shows all the way from none and to none, and flips halfway otherwi
     try testing.expectEqual(v.Display.flex, out.display);
     mix(.display, &out, &shown, &grid, 0.6);
     try testing.expectEqual(v.Display.grid, out.display);
+}
+
+test "an ease that overshoots takes no size, border or opacity below zero" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const big: Computed = .{ .width = .{ .px = 10 }, .opacity = 1, .border = .{ .top = 2, .right = 2, .bottom = 2, .left = 2 } };
+    const none_left: Computed = .{ .width = .{ .px = 0 }, .opacity = 0, .border = .{ .top = 0, .right = 0, .bottom = 0, .left = 0 } };
+    const from = Animated.of(&big);
+    const to = Animated.of(&none_left);
+    var out = to;
+    var c: Computed = .{};
+    for ([_]Prop{ .width, .opacity, .border }) |p| {
+        mix(p, &out, &from, &to, 1.3);
+        try apply(p, &out, &c, arena.allocator());
+    }
+    try testing.expectEqual(@as(f32, 0), c.width.px);
+    try testing.expectEqual(@as(f32, 0), c.opacity);
+    try testing.expectEqual(@as(f32, 0), c.border.top);
 }

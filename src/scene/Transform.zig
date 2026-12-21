@@ -62,7 +62,8 @@ pub const Transform = extern struct {
     /// Whether it keeps area: one that flattens to a line or a point, or is not a number, has no
     /// inverse.
     pub fn isInvertible(self: Transform) bool {
-        return @abs(self.determinant()) >= 1e-12;
+        const det = @abs(self.determinant());
+        return det >= 1e-12 and std.math.isFinite(det) and std.math.isFinite(self.tx) and std.math.isFinite(self.ty);
     }
 
     pub fn invert(self: Transform) ?Transform {

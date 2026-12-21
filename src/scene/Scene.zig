@@ -308,6 +308,8 @@ pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: 
     const ry = @max(r[1], 0);
     const box: p.Bounds = .{ .x = center[0] - rx, .y = center[1] - ry, .w = 2 * rx, .h = 2 * ry };
     var rect = t.mapBounds(box).intersect(self.clip_rects.items[parent]);
+    // One with no area shows nothing, however it is turned.
+    if (box.isEmpty()) rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
     // A circle of radius rx in a space stretched to make the ellipse one.
     const stretch = if (ry > 0) rx / ry else 1;
     const inv = if (t.invert()) |i|
@@ -982,7 +984,6 @@ fn addPathMask(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const 
     try self.addMaskAt(gpa, bounds, tile, color);
 }
 
-/// Where local (0, 0) lands in device pixels, when the current transform is a translation.
 /// What can still show of what is drawn next, in window coordinates: the current clip within
 /// the current layer. Anything outside it is culled, so callers may skip it before the work.
 pub fn visibleArea(self: *Scene) p.Bounds {
@@ -995,11 +996,12 @@ pub fn visibleArea(self: *Scene) p.Bounds {
 pub fn visibleLocal(self: *Scene) ?p.Bounds {
     const area = self.visibleArea();
     if (self.transforms.items.len == 0) return area;
-    if (area.w >= p.Bounds.everything.w) return area;
+    if (area.w >= p.Bounds.everything.w and area.h >= p.Bounds.everything.h) return area;
     const inv = self.transforms.items[self.currentTransform()].invert() orelse return null;
     return inv.mapBounds(area);
 }
 
+/// Where local (0, 0) lands in device pixels, when the current transform is a translation.
 pub fn deviceOrigin(self: *Scene) ?[2]f32 {
     if (self.transforms.items.len == 0) return .{ 0, 0 };
     const t = self.transforms.items[self.currentTransform()];

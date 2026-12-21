@@ -224,10 +224,8 @@ const Stroker = struct {
                 k += 1;
             }
         }
-        // A copy, since `line` writes polygons while the run is read.
-        const run = try self.gpa.dupe(V, self.run.items[0..k]);
-        defer self.gpa.free(run);
-        self.run.clearRetainingCapacity();
+        const run = self.run.items[0..k];
+        defer self.run.clearRetainingCapacity();
         if (run.len == 1) try self.point(run[0], d) else try self.line(run, false);
     }
 };

@@ -100,12 +100,20 @@ pub const Spring = struct {
     damping: f32 = 0.8,
     stiffness: f32 = 14.0,
 
+    /// Under 1, `damping` overshoots and settles; at 1 it arrives soonest without; over it,
+    /// slower. Neither goes below 0.
     pub fn sample(self: Spring, t: f32) f32 {
-        const z = self.damping;
-        const w = self.stiffness;
-        if (z >= 1.0) return 1.0 - (1.0 + w * t) * @exp(-w * t);
-        const wd = w * @sqrt(1.0 - z * z);
-        return 1.0 - @exp(-z * w * t) * (@cos(wd * t) + (z * w / wd) * @sin(wd * t));
+        const z = @max(self.damping, 0);
+        const w = @max(self.stiffness, 0);
+        const off = @sqrt(@abs(1.0 - z * z));
+        if (off < 1e-3) return 1.0 - (1.0 + w * t) * @exp(-w * t);
+        if (z > 1.0) {
+            const slow = z - off;
+            const fast = z + off;
+            return 1.0 - (fast * @exp(-slow * w * t) - slow * @exp(-fast * w * t)) / (2 * off);
+        }
+        const wd = w * off;
+        return 1.0 - @exp(-z * w * t) * (@cos(wd * t) + z / off * @sin(wd * t));
     }
 };
 
@@ -145,4 +153,16 @@ test "critically damped spring does not overshoot" {
     const s = Spring{ .damping = 1, .stiffness = 12 };
     try testing.expect(s.sample(1) > 0.99);
     try testing.expect(s.sample(0.5) <= 1);
+}
+
+test "a spring of any damping starts at 0 and settles, and one with no stiffness stays" {
+    for ([_]f32{ 0.2, 0.999, 1, 1.001, 3 }) |z| {
+        const s: Spring = .{ .damping = z, .stiffness = 14 };
+        try testing.expectApproxEqAbs(@as(f32, 0), s.sample(0), 1e-4);
+        try testing.expectApproxEqAbs(@as(f32, 1), s.sample(10), 1e-2);
+    }
+    // More damping is slower past 1.
+    try testing.expect((Spring{ .damping = 3 }).sample(0.2) < (Spring{ .damping = 1 }).sample(0.2));
+    try testing.expectEqual(@as(f32, 0), (Spring{ .stiffness = 0 }).sample(1));
+    try testing.expect(std.math.isFinite((Spring{ .damping = -2 }).sample(1)));
 }

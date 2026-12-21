@@ -475,7 +475,8 @@ pub const Overflow = enum {
 
 /// A classic scrollbar, as `::-webkit-scrollbar` styles one: a gutter beside the content
 /// with a track, and a thumb inset from the gutter's sides as a transparent border with
-/// `background-clip: padding-box` does, rounded.
+/// `background-clip: padding-box` does, rounded. What it leaves out is plain, as in a
+/// `::-webkit-scrollbar` rule: the bars of a box with no `scrollbar` are not these defaults.
 pub const Scrollbar = struct {
     /// The gutter's thickness.
     size: f32 = 10,
