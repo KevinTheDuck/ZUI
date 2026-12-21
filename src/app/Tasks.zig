@@ -42,7 +42,7 @@ pub const Hub = struct {
     done_tail: ?*Task = null,
     running: usize = 0,
     /// Called when a task is done, to wake the event loop: from any thread.
-    wake: std.atomic.Value(?*const fn () void) = .init(null),
+    wake: ?*const fn () void = null,
 
     fn hold(self: *Hub) void {
         while (!self.lock.tryLock()) std.atomic.spinLoopHint();
@@ -72,8 +72,9 @@ pub const Hub = struct {
         self.done_tail = t;
     }
 
+    /// With the lock held, so it neither outlives the hub nor runs after `setWake(null)`.
     fn wakeLoop(self: *Hub) void {
-        if (self.wake.load(.acquire)) |f| f();
+        if (self.wake) |f| f();
     }
 };
 
@@ -113,7 +114,7 @@ pub fn deinit(self: *Tasks) void {
         hub.hold();
         defer hub.release();
         hub.alive = false;
-        hub.wake.store(null, .release);
+        hub.wake = null;
         var it = hub.live;
         while (it) |t| {
             it = t.live_next;
@@ -142,7 +143,10 @@ fn isDone(hub: *Hub, t: *Task) bool {
 
 /// Sets what wakes the event loop when a task is done, from any thread; null to stop.
 pub fn setWake(self: *Tasks, f: ?*const fn () void) void {
-    self.hub.wake.store(f, .release);
+    const hub = self.hub;
+    hub.hold();
+    defer hub.release();
+    hub.wake = f;
 }
 
 fn ioOf(self: *Tasks) error{OutOfMemory}!std.Io {
@@ -194,25 +198,20 @@ pub fn abandon(self: *Tasks, t: *Task) void {
 /// Hands over `t`, begun with `begin`, for the UI thread to land: from any thread, even after
 /// the app is gone, when it is freed instead. `hub` is `Tasks.hub`, which the caller kept.
 pub fn answer(hub: *Hub, t: *Task) void {
-    var free_hub = false;
-    var free_task = false;
-    {
-        hub.hold();
-        defer hub.release();
-        hub.refs -= 1;
-        if (hub.alive) {
-            hub.pushDone(t);
-        } else {
-            free_task = true;
-            free_hub = hub.refs == 0;
-        }
+    // Past the lock the hub may be another's to free, unless this was the last of it.
+    const gpa = hub.gpa;
+    hub.hold();
+    hub.refs -= 1;
+    const alive = hub.alive;
+    const last = hub.refs == 0;
+    if (alive) {
+        hub.pushDone(t);
+        hub.wakeLoop();
     }
-    if (free_task) dropTask(hub.gpa, t);
-    if (free_hub) {
-        hub.gpa.destroy(hub);
-        return;
-    }
-    if (!free_task) hub.wakeLoop();
+    hub.release();
+    if (alive) return;
+    dropTask(gpa, t);
+    if (last) gpa.destroy(hub);
 }
 
 /// Cancels the tasks whose owner lies in `[start, start + len)`: state going away.
@@ -288,8 +287,8 @@ fn work(hub: *Hub, t: *Task, io: std.Io) void {
         defer hub.release();
         hub.pushDone(t);
         hub.running -= 1;
+        hub.wakeLoop();
     }
-    hub.wakeLoop();
 }
 
 test "a dialog that answers after the app is gone frees itself and the hub" {

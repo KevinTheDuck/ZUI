@@ -122,6 +122,7 @@ pub fn deinit(self: *Window) void {
     self.input.deinit();
     self.frame.deinit();
     self.arena.deinit();
+    self.app.freeReleased(self.id);
 }
 
 pub fn requestWindowAction(self: *Window, action: input_mod.Input.WindowAction) void {
@@ -175,7 +176,7 @@ pub fn setMaximized(self: *Window, maximized: bool) void {
 /// Handles one event; the result's cursor is for the platform to show.
 pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.Input.Effects {
     self.app.busy += 1;
-    defer self.app.busy -= 1;
+    defer self.app.rest();
     const prev_window = self.app.active_window;
     self.app.active_window = self;
     defer self.app.active_window = prev_window;
@@ -247,16 +248,10 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     defer self.app.active_window = prev_window;
     const app = self.app;
     app.busy += 1;
-    defer app.busy -= 1;
-    app.texts.beginWindow(self.id);
+    defer app.rest();
+    try app.texts.beginWindow(app.gpa, self.id);
     // A draw that fails partway leaves nothing pointing into trees it was replacing.
-    errdefer {
-        self.frame.hits.clearRetainingCapacity();
-        self.frame.overlay_hits.clearRetainingCapacity();
-        self.frame.observed.clearRetainingCapacity();
-        self.frame.scrollers.clearRetainingCapacity();
-        self.frame.tree_valid = false;
-    }
+    errdefer self.frame.forgetTree();
     const t0 = self.ticks();
     try app.graph.flush();
     self.frames = app.frames;
@@ -299,7 +294,9 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
                 r = try app.rootOf(root_view);
             }
             break :blk r orelse {
-                self.frame.hits.clearRetainingCapacity();
+                self.frame.forgetTree();
+                app.texts.endFrame(app.gpa);
+                app.freeReleased(self.id);
                 try self.scene.finish(app.gpa);
                 return .{};
             };
@@ -368,8 +365,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     const fx = try self.input.afterPaint(&self.frame);
     if (fx.redraw) self.dirty = true;
     self.syncIme();
-    // The frame just drawn no longer shows views released before it.
-    app.freeReleased();
+    app.freeReleased(self.id);
     return fx;
 }
 

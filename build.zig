@@ -77,7 +77,9 @@ pub fn build(b: *std.Build) void {
         }
         modules[i] = mod;
         const tests = b.addTest(.{ .name = f.name, .root_module = mod });
-        test_step.dependOn(&b.addRunArtifact(tests).step);
+        const run_tests = &b.addRunArtifact(tests).step;
+        test_step.dependOn(run_tests);
+        b.step(b.fmt("test-{s}", .{f.name}), b.fmt("Run the {s} feature's tests", .{f.name})).dependOn(run_tests);
     }
 
     const zui = b.addModule("zui", .{

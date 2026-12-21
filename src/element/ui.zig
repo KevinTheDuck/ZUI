@@ -369,7 +369,7 @@ pub fn rich(cx: anytype, opts: Options, spans: []const rich_text.Span) *Element 
 
 fn copySpans(arena: std.mem.Allocator, spans: []const rich_text.Span) error{OutOfMemory}!*rich_text.Rich {
     const out = try arena.dupe(rich_text.Span, spans);
-    for (out) |*sp| sp.text = try arena.dupe(u8, sp.text);
+    for (out) |*sp| sp.* = try style.deep_copy.copy(arena, sp.*);
     const r = try arena.create(rich_text.Rich);
     r.* = .{ .spans = out };
     return r;

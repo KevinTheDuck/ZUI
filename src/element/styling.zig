@@ -386,13 +386,13 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     });
     if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
 
-    // The children, views resolved (none inside a leaving box, whose views may be gone).
+    // The children, views resolved (inside a leaving box, those that leave with it).
     var list: std.ArrayList(Presence.Child) = .empty;
     var raw = el.first;
     var i: u32 = 0;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
-            c.data.view.resolved = if (self.in_leaver) null else if (env.views) |v| try v.f(v.ctx, c.data.view.id) else null;
+            c.data.view.resolved = if (env.views) |v| (if (!self.in_leaver) try v.f(v.ctx, c.data.view.id) else if (v.left) |f| f(v.ctx, c.data.view.id) else null) else null;
             const r = c.data.view.resolved orelse continue;
             const k = if (c.key != .none) c.key else r.key;
             try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = c.data.view.id, .gid = Element.idOf(gid, k, i) });

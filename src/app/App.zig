@@ -54,12 +54,13 @@ last_reveal: Reveal = .{},
 reveals: u64 = 0,
 /// Callbacks waiting for their time, from `after`; `now_ms` is the latest time a window ticked.
 timers: std.ArrayList(Timer) = .empty,
-/// Views released since the last draw, freed after the next: the frame drawn before still
-/// points into their trees, state and handlers while events of this batch go on.
+/// Views released and trees done leaving, each freed once the window that showed it has drawn
+/// without it: until then that window's last frame points into it.
 released: std.ArrayList(Released) = .empty,
-/// Above zero while a window handles an event or draws: views released then wait for the
-/// next draw.
+/// Above zero while a handler, timer or draw runs, which what it releases must outlive.
 busy: u32 = 0,
+/// Being destroyed: nothing released waits any longer.
+closing: bool = false,
 next_timer: u64 = 1,
 now_ms: i64 = 0,
 /// The window currently running handlers, ticks, or rendering.
@@ -170,19 +171,20 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
 pub fn destroy(app: *App) void {
     // Jobs still running end first, then the views, which cancel what is left of theirs.
     app.tasks.finish();
-    var it = app.views.iterator();
-    while (it.next()) |id| app.releaseId(id);
+    app.closing = true;
+    app.releaseAll();
+    // Then stores, newest first, as later ones may use earlier ones. Their `deinit` may still
+    // cancel timers, stop watchers and release views, so all of that goes after them.
+    while (app.globals.pop()) |kv| kv.value.destroy(app, kv.value.ptr);
+    app.globals.deinit(app.gpa);
+    app.releaseAll();
     app.views.deinit(app.gpa);
-    app.freeReleased();
     app.released.deinit(app.gpa);
     app.tasks.deinit();
     var ws = app.watchers.iterator();
     while (ws.next()) |id| app.unwatch(.{ .id = id });
     app.watchers.deinit(app.gpa);
     app.timers.deinit(app.gpa);
-    // Stores last, newest first, as later ones may use earlier ones.
-    while (app.globals.pop()) |kv| kv.value.destroy(app, kv.value.ptr);
-    app.globals.deinit(app.gpa);
     for (app.opening.items) |o| app.gpa.free(o.title);
     app.opening.deinit(app.gpa);
     app.keymap.deinit();
@@ -191,6 +193,12 @@ pub fn destroy(app: *App) void {
     app.fonts.deinit();
     app.graph.deinit();
     app.gpa.destroy(app);
+}
+
+fn releaseAll(app: *App) void {
+    var it = app.views.iterator();
+    while (it.next()) |id| app.releaseId(id);
+    while (app.released.pop()) |r| r.free(app);
 }
 
 pub fn setTheme(app: *App, theme: *const style.Theme) void {
@@ -373,12 +381,15 @@ pub fn openUrl(app: *App, url: []const u8) bool {
 /// whether any landed.
 pub fn landTasks(app: *App, wait: bool) bool {
     if (wait) app.tasks.finish();
+    app.busy += 1;
+    defer app.rest();
     var it = app.tasks.collect();
     const any = it != null;
     while (it) |t| {
         it = t.done_next;
         // Its owner may be state that went away with its view, or before it.
-        if (!t.cancelled and app.views.get(t.view) != null) {
+        const live = if (app.views.get(t.view)) |n| !n.*.leaving else false;
+        if (!t.cancelled and live) {
             const w: ?*Window = if (t.window) |p| @ptrCast(@alignCast(p)) else app.active_window;
             var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = w, .view = t.view };
             t.land(t.owner, &cx, t.job);
@@ -395,9 +406,14 @@ pub fn runTimers(app: *App, now_ms: i64) void {
     // The clock first: what a job schedules as it lands counts from now.
     app.advanceClock(now_ms);
     _ = app.landTasks(false);
+    app.busy += 1;
+    defer app.rest();
+    // One scheduled by a callback waits for the next round, even if due at once: one that
+    // schedules itself again after 0 ms runs once a frame.
+    const ceiling = app.next_timer;
     while (true) {
         var due: ?usize = null;
-        for (app.timers.items, 0..) |t, i| if (t.at_ms <= app.now_ms and (due == null or t.at_ms < app.timers.items[due.?].at_ms)) {
+        for (app.timers.items, 0..) |t, i| if (@backingInt(t.id) < ceiling and t.at_ms <= app.now_ms and (due == null or t.at_ms < app.timers.items[due.?].at_ms)) {
             due = i;
         };
         const t = app.timers.orderedRemove(due orelse return);
@@ -666,6 +682,7 @@ pub fn View(comptime T: type) type {
         /// The view's state, or null once it is released.
         pub fn get(self: @This(), app: *App) ?*T {
             const n = app.views.get(self.id) orelse return null;
+            if (n.*.gone) return null;
             return @ptrCast(@alignCast(n.*.ptr));
         }
 
@@ -1083,11 +1100,14 @@ const MountedEntry = struct { id: core.Id, gen: u64 };
 /// retires, freed once the last of them lets go.
 const Memory = struct {
     arena: std.heap.ArenaAllocator,
+    view: core.Id = .none,
     holds: u32 = 0,
     retired: bool = false,
     /// State the tree in it used and the view dropped while leaving boxes still showed it,
     /// freed with it: a scroll view's `Scroll` as the view fades out.
     deferred: std.ArrayList(StateEntry) = .empty,
+    /// Views mounted in it that the view dropped meanwhile, released with it.
+    dropped: std.ArrayList(core.Id) = .empty,
 
     fn create(gpa: std.mem.Allocator) error{OutOfMemory}!*Memory {
         const m = try gpa.create(Memory);
@@ -1101,6 +1121,8 @@ const Memory = struct {
             m.retired = true;
             return;
         }
+        for (m.dropped.items) |id| app.releaseId(id);
+        m.dropped.deinit(app.gpa);
         for (m.deferred.items) |e| e.destroy(app, e.ptr);
         m.deferred.deinit(app.gpa);
         m.arena.deinit();
@@ -1119,6 +1141,12 @@ const ViewNode = struct {
     destroy: *const fn (app: *App, ptr: *anyopaque) void,
     node: core.Id = .none,
     memory: *Memory,
+    /// Leaving boxes that hold its trees, this one and any before it.
+    holds: u32 = 0,
+    /// Released, but kept while `holds`.
+    gone: bool = false,
+    /// No longer in its parent's tree: shown only by boxes that leave, as it last was.
+    leaving: bool = false,
     root: ?*Element = null,
     dirty: bool = true,
     owner_window: u64 = 0,
@@ -1139,12 +1167,18 @@ const ViewNode = struct {
 };
 
 /// Makes a view from `value`. Its `Signal` and `Derived` fields are released with it, after
-/// its `deinit(self, app)` if it has one.
+/// its `deinit(self, app)` if it has one. `value` is the app's from the call on: on failure
+/// it is released the same way.
 pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     const gpa = app.gpa;
-    const ptr = try gpa.create(T);
-    errdefer gpa.destroy(ptr);
-    ptr.* = value;
+    var made = value;
+    const ptr = gpa.create(T) catch |err| {
+        if (@hasDecl(T, "deinit")) made.deinit(app);
+        reactive.release(&app.graph, &made);
+        return err;
+    };
+    ptr.* = made;
+    errdefer destroyer(T)(app, ptr);
     const node = try gpa.create(ViewNode);
     errdefer gpa.destroy(node);
     const memory = try Memory.create(gpa);
@@ -1160,31 +1194,35 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
                 return T.render(@ptrCast(@alignCast(p)), cx);
             }
         }.f,
-        .destroy = struct {
-            fn f(a: *App, p: *anyopaque) void {
-                const t: *T = @ptrCast(@alignCast(p));
-                if (@hasDecl(T, "deinit")) t.deinit(a);
-                reactive.release(&a.graph, t);
-                a.gpa.destroy(t);
-            }
-        }.f,
+        .destroy = destroyer(T),
     };
     node.node = try app.graph.observer(node, ViewNode.run);
     errdefer app.graph.remove(node.node);
     const id = try app.views.insert(gpa, node);
+    memory.view = id;
     app.wantFrame();
     app.views_version +%= 1;
     return .{ .id = id };
 }
 
 /// Destroys a view and its state. A view placed in a tree is released by whoever made it,
-/// once no tree places it.
+/// once no tree places it. What the last frame shows of it, or boxes that leave still do, is
+/// kept until they no longer show it, and its `deinit` runs then.
 pub fn release(app: *App, v: anytype) void {
     app.releaseId(v.id);
 }
 
 pub fn releaseId(app: *App, id: core.Id) void {
-    const node = app.views.remove(id) orelse return;
+    {
+        const node = (app.views.get(id) orelse return).*;
+        if (node.holds > 0 and !app.closing) {
+            if (!node.gone) app.leaveTree(node);
+            node.gone = true;
+            app.views_version +%= 1;
+            return;
+        }
+    }
+    const node = app.views.remove(id).?;
     var mounted = node.mounted;
     node.mounted = .empty;
     var mit = mounted.valueIterator();
@@ -1193,38 +1231,77 @@ pub fn releaseId(app: *App, id: core.Id) void {
     app.graph.remove(node.node);
     app.cancelWithin(@intFromPtr(node.ptr), node.size);
     app.unwatchWithin(@intFromPtr(node.ptr), node.size);
-    const r: Released = .{ .memory = node.memory, .states = node.states, .ptr = node.ptr, .destroy = node.destroy };
+    const r: Released = .{ .window = node.owner_window, .memory = node.memory, .view = .{ .states = node.states, .ptr = node.ptr, .destroy = node.destroy } };
     app.gpa.destroy(node);
     app.views_version +%= 1;
-    if (app.busy == 0) return r.free(app);
-    app.released.append(app.gpa, r) catch r.free(app);
+    app.freeLater(r);
 }
 
-/// A view gone from the app whose memory waits for the frame that showed it to go.
+/// Takes a view out of the app's life, with those mounted in it, while boxes that leave still
+/// show them: nothing calls into them any more.
+fn leaveTree(app: *App, node: *ViewNode) void {
+    node.leaving = true;
+    app.cancelWithin(@intFromPtr(node.ptr), node.size);
+    app.unwatchWithin(@intFromPtr(node.ptr), node.size);
+    var it = node.mounted.valueIterator();
+    while (it.next()) |e| if (app.views.get(e.id)) |n| app.leaveTree(n.*);
+}
+
+/// What waits for a window to draw without it: a released view, or a tree of one done leaving.
 const Released = struct {
+    /// The window that showed it, 0 for none.
+    window: u64,
     memory: *Memory,
-    states: std.AutoHashMapUnmanaged(MountedKey, StateEntry),
-    ptr: *anyopaque,
-    destroy: *const fn (app: *App, ptr: *anyopaque) void,
+    view: ?struct {
+        states: std.AutoHashMapUnmanaged(MountedKey, StateEntry),
+        ptr: *anyopaque,
+        destroy: *const fn (app: *App, ptr: *anyopaque) void,
+    } = null,
 
     fn free(r: Released, app: *App) void {
-        var states = r.states;
-        var sit = states.valueIterator();
-        while (sit.next()) |e| e.destroy(app, e.ptr);
-        states.deinit(app.gpa);
-        r.destroy(app, r.ptr);
+        if (r.view) |v| {
+            var states = v.states;
+            var sit = states.valueIterator();
+            while (sit.next()) |e| e.destroy(app, e.ptr);
+            states.deinit(app.gpa);
+            v.destroy(app, v.ptr);
+        }
         r.memory.retire(app);
     }
 };
 
-/// Frees the views released before the frame just drawn, which no longer shows them.
-pub fn freeReleased(app: *App) void {
-    while (app.released.pop()) |r| r.free(app);
+fn freeLater(app: *App, r: Released) void {
+    if (app.closing or (r.window == 0 and app.busy == 0)) return r.free(app);
+    app.released.append(app.gpa, r) catch r.free(app);
+}
+
+/// Frees what window `wid` showed before the frame it just drew, or before it closed; with 0,
+/// what no window showed.
+pub fn freeReleased(app: *App, wid: u64) void {
+    var i: usize = 0;
+    // One's `deinit` may release more, which joins the end.
+    while (i < app.released.items.len) {
+        const w = app.released.items[i].window;
+        if (w == wid or w == 0) app.released.orderedRemove(i).free(app) else i += 1;
+    }
+}
+
+/// Ends what `busy` counted.
+pub fn rest(app: *App) void {
+    app.busy -= 1;
+    if (app.busy == 0) app.freeReleased(0);
 }
 
 /// The frame's hook for view elements.
 pub fn viewResolver(app: *App) element.Frame.Views {
-    return .{ .ctx = app, .f = resolve, .hold = hold, .invalidate = invalidate };
+    return .{ .ctx = app, .f = resolve, .left = lastTree, .hold = hold, .invalidate = invalidate };
+}
+
+/// The last tree of a view that boxes that leave show.
+fn lastTree(ctx: *anyopaque, id: u64) ?*Element {
+    const app: *App = @ptrCast(@alignCast(ctx));
+    const n = (app.views.get(@fromBackingInt(id)) orelse return null).*;
+    return if (n.leaving) n.root else null;
 }
 
 fn invalidate(ctx: *anyopaque, id: u64) void {
@@ -1238,6 +1315,7 @@ fn hold(ctx: *anyopaque, id: u64) ?element.Presence.Hold {
     const app: *App = @ptrCast(@alignCast(ctx));
     const node = (app.views.get(@fromBackingInt(id)) orelse return null).*;
     node.memory.holds += 1;
+    node.holds += 1;
     return .{ .ptr = node.memory, .ctx = app, .drop = drop };
 }
 
@@ -1245,7 +1323,11 @@ fn drop(ctx: *anyopaque, ptr: *anyopaque) void {
     const app: *App = @ptrCast(@alignCast(ctx));
     const m: *Memory = @ptrCast(@alignCast(ptr));
     m.holds -= 1;
-    if (m.holds == 0 and m.retired) m.retire(app);
+    const node = if (app.views.get(m.view)) |n| n.* else null;
+    if (m.holds == 0 and m.retired) app.freeLater(.{ .window = if (node) |n| n.owner_window else 0, .memory = m });
+    const n = node orelse return;
+    n.holds -= 1;
+    if (n.holds == 0 and n.gone) app.releaseId(m.view);
 }
 
 fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
@@ -1256,12 +1338,14 @@ fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
 /// The view's tree, rendering it first if it changed.
 pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
+    if (node.leaving) return null;
     if (app.active_window) |w| app.claimView(id, w.id);
     if (node.dirty or node.root == null or app.graph.stale(node.node)) {
         // Leaving boxes of the last tree still show: it stays, with the state it points at.
         const leaving: ?*Memory = if (node.memory.holds > 0) node.memory else null;
         if (leaving) |old| {
             const fresh = try Memory.create(app.gpa);
+            fresh.view = id;
             old.retire(app);
             node.memory = fresh;
         } else _ = node.memory.arena.reset(.retain_capacity);
@@ -1283,6 +1367,12 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
             if (kv.value_ptr.gen != node.mount_gen) {
                 const child_id = kv.value_ptr.id;
                 node.mounted.removeByPtr(kv.key_ptr);
+                if (leaving) |old| if (app.views.get(child_id)) |child| {
+                    if (old.dropped.append(app.gpa, child_id)) {
+                        app.leaveTree(child.*);
+                        continue;
+                    } else |_| {}
+                };
                 app.releaseId(child_id);
             }
         }
@@ -1766,6 +1856,137 @@ test "a dropped box with a leave style stays until its animation ends, and takes
     try testing.expectEqual(@as(usize, 0), boxesUnder(&h, "list").len);
     try h.advance(200);
     try testing.expectEqual(@as(usize, 2), childCount(&h, "list"));
+}
+
+/// A view that notes its `deinit`, in `Gone.count`.
+const Gone = struct {
+    app: *App,
+    ms: ?i64 = null,
+    ticks: u32 = 0,
+    scroll: element.Scroll = .{},
+    leave: ?*const style.Style = null,
+    var count: u32 = 0;
+
+    pub fn deinit(_: *Gone, _: *App) void {
+        count += 1;
+    }
+
+    pub fn render(self: *Gone, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .key = .of("gone"), .leave = self.leave, .scroll = &self.scroll, .style = .{ .width = .px(30), .height = .px(10), .overflow_y = .auto } })
+            .child(ui.div(cx, .{ .style = .{ .height = .px(50) } }));
+    }
+
+    fn again(self: *Gone) void {
+        self.ticks += 1;
+        _ = self.app.after(self.ms.?, self, again) catch {};
+    }
+};
+
+test "a mounted view leaves with the box it is in, or by itself, and is released once gone" {
+    const Holder = struct {
+        app: *App,
+        open: reactive.Signal(bool) = .init(true),
+        /// Whether the view itself has the leave style, or the box around it.
+        own: bool,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const list = ui.div(cx, .{ .key = .of("list") });
+            const root = ui.div(cx, .{}).child(list);
+            if (!self.open.get(cx)) return root;
+            const child = cx.mount(.of("child"), Gone, .{ .app = self.app, .leave = if (self.own) &Toasts.leave else null });
+            list.add(if (self.own) child else ui.div(cx, .{ .class = &.{&Toasts.toast}, .leave = &Toasts.leave }).child(child));
+            return root;
+        }
+    };
+    for ([_]bool{ false, true }) |own| {
+        Gone.count = 0;
+        const app = try App.create(testing.allocator, .{});
+        defer app.destroy();
+        const v = try app.view(Holder, .{ .app = app, .own = own });
+        var h: Headless = .init(app, v, .{ 100, 200 });
+        defer h.deinit();
+        try h.settle();
+        v.get(app).?.open.set(app, false);
+        try h.settle();
+        try h.advance(50);
+        const kept = boxesUnder(&h, "list");
+        try testing.expectEqual(@as(usize, 1), kept.len);
+        // It still shows, at half, with what it was made of.
+        try testing.expectEqual(@as(f32, 0.5), kept[0].computed.opacity);
+        const shown = if (own) kept[0] else kept[0].first.?.data.view.resolved.?;
+        try testing.expectEqual(@as(f32, 30), shown.bounds.w);
+        try testing.expectEqual(@as(u32, 0), Gone.count);
+        try h.advance(60);
+        try testing.expectEqual(@as(usize, 0), childCount(&h, "list"));
+        try testing.expectEqual(@as(u32, 1), Gone.count);
+    }
+}
+
+test "a view released between frames is kept until the window that showed it draws again" {
+    Gone.count = 0;
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const a = try app.view(Gone, .{ .app = app });
+    const b = try app.view(Gone, .{ .app = app });
+    var ha: Headless = .init(app, a, .{ 100, 100 });
+    defer ha.deinit();
+    var hb: Headless = .init(app, b, .{ 100, 100 });
+    defer hb.deinit();
+    try ha.settle();
+    try hb.settle();
+    app.release(a);
+    try testing.expectEqual(null, a.get(app));
+    // Another window's frame does not free what this one still shows.
+    app.requestFrame();
+    try hb.settle();
+    try testing.expectEqual(@as(u32, 0), Gone.count);
+    try ha.move(5, 5);
+    try testing.expectEqual(@as(u32, 1), Gone.count);
+    // Its frame forgot the tree: keys find nothing in it.
+    try ha.press("escape tab");
+
+    // One no window showed goes at once.
+    app.release(try app.view(Gone, .{ .app = app }));
+    try testing.expectEqual(@as(u32, 2), Gone.count);
+}
+
+test "a timer that schedules itself at once runs once a round" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Gone, .{ .app = app, .ms = 0 });
+    const g = v.get(app).?;
+    g.again();
+    app.runTimers(0);
+    try testing.expectEqual(@as(u32, 2), g.ticks);
+    app.runTimers(0);
+    try testing.expectEqual(@as(u32, 3), g.ticks);
+}
+
+test "a store's deinit may cancel timers, stop watchers and release views" {
+    const Store = struct {
+        n: reactive.Signal(u32) = .init(0),
+        timer: TimerId = undefined,
+        watched: Watch = undefined,
+        held: View(Gone) = undefined,
+
+        fn tick(_: *@This()) void {}
+        fn seen(_: *@This(), _: u32, _: u32) void {}
+        pub fn deinit(self: *@This(), a: *App) void {
+            a.cancel(self.timer);
+            a.unwatch(self.watched);
+            a.release(self.held);
+        }
+    };
+    Gone.count = 0;
+    {
+        const app = try App.create(testing.allocator, .{});
+        defer app.destroy();
+        const s = try app.global(Store);
+        s.timer = try app.after(100, s, Store.tick);
+        s.watched = try app.watch(&s.n, s, Store.seen);
+        s.held = try app.view(Gone, .{ .app = app });
+    }
+    try testing.expectEqual(@as(u32, 1), Gone.count);
 }
 
 test "persistent child view survives leave animation and regains focus when re-shown" {

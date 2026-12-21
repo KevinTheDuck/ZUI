@@ -234,6 +234,9 @@ pub const Caret = struct { gid: u64 = 0, on: bool = true };
 pub const Views = struct {
     ctx: *anyopaque,
     f: *const fn (ctx: *anyopaque, id: u64) Error!?*Element,
+    /// The last tree of a view that only boxes that leave still show; null for others, which
+    /// may be gone, or placed anew elsewhere.
+    left: ?*const fn (ctx: *anyopaque, id: u64) ?*Element = null,
     /// Keeps the memory of a view's current tree past its next render, for boxes that leave.
     hold: ?*const fn (ctx: *anyopaque, id: u64) ?Presence.Hold = null,
     /// Asks a view to render again before the next layout.
@@ -276,6 +279,18 @@ pub fn deinit(self: *Frame) void {
     self.svg_text.deinit(self.gpa);
     self.style_arena.deinit();
     self.tree.deinit();
+}
+
+/// Drops what points into the last tree, whose memory is going: input finds nothing until
+/// the next paint, and the next layout starts afresh.
+pub fn forgetTree(self: *Frame) void {
+    self.hits.clearRetainingCapacity();
+    self.overlay_hits.clearRetainingCapacity();
+    self.observed.clearRetainingCapacity();
+    self.scrollers.clearRetainingCapacity();
+    self.moving.clearRetainingCapacity();
+    self.moving_sites.clearRetainingCapacity();
+    self.tree_valid = false;
 }
 
 /// Styles and text kept in `style_arena` before a full pass starts it afresh: styles stay

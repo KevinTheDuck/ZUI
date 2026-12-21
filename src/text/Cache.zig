@@ -23,6 +23,13 @@ frame: u64 = 0,
 /// The window laying out now, as a bit: windows share the cache, and one not drawn for a
 /// while still points at the layouts it last drew with, which stay (`Entry.windows`).
 window_bit: u64 = 0,
+/// The open windows by their bits, 0 for a free one. Past `own_bits` of them, the rest share
+/// the last bit, whose layouts stay until all of those are closed.
+window_ids: [own_bits]u64 = @splat(0),
+sharing: std.ArrayList(u64) = .empty,
+
+const own_bits = 63;
+const shared_bit: u64 = 1 << own_bits;
 
 const StoredSpan = struct {
     len: u32,
@@ -111,6 +118,7 @@ pub fn deinit(self: *Cache, gpa: std.mem.Allocator) void {
         cur = next;
     }
     self.entries.deinit(gpa);
+    self.sharing.deinit(gpa);
     self.lru_head = null;
     self.lru_tail = null;
 }
@@ -224,11 +232,7 @@ pub fn getSpans(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, spans: []co
     self.linkFront(entry);
 
     // Respect `max_entries` without invalidating layouts already borrowed by the active frame.
-    while (self.entries.count() > self.max_entries) {
-        const victim = self.lru_tail orelse break;
-        if (victim.used >= self.frame) break;
-        self.evictEntry(gpa, victim);
-    }
+    self.trim(gpa);
     return &entry.layout;
 }
 
@@ -347,25 +351,55 @@ fn hashStyle(h: *std.hash.Wyhash, font: Fonts.FontId, size: f32, line_height: La
     h.update(std.mem.asBytes(&[_]f32{ @floatFromInt(@backingInt(font)), size, lh[0], lh[1], letter_spacing }));
 }
 
-fn windowBit(id: u64) u64 {
-    return @as(u64, 1) << @intCast(id % 64);
+fn windowBit(self: *Cache, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!u64 {
+    if (std.mem.indexOfScalar(u64, &self.window_ids, id)) |i| return @as(u64, 1) << @intCast(i);
+    if (std.mem.indexOfScalar(u64, self.sharing.items, id) != null) return shared_bit;
+    if (std.mem.indexOfScalar(u64, &self.window_ids, 0)) |i| {
+        self.window_ids[i] = id;
+        return @as(u64, 1) << @intCast(i);
+    }
+    try self.sharing.append(gpa, id);
+    return shared_bit;
 }
 
-/// Window `id` starts laying out: the layouts it used last frame are its no more, until it
-/// uses them again.
-pub fn beginWindow(self: *Cache, id: u64) void {
-    const bit = windowBit(id);
+fn unpin(self: *Cache, bit: u64) void {
     var it = self.lru_head;
     while (it) |e| : (it = e.next) e.windows &= ~bit;
-    self.window_bit = bit;
+}
+
+/// Window `id` (not 0) starts laying out: the layouts it used last frame are its no more,
+/// until it uses them again.
+pub fn beginWindow(self: *Cache, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!void {
+    self.window_bit = try self.windowBit(gpa, id);
+    if (self.window_bit != shared_bit) self.unpin(self.window_bit);
 }
 
 /// Forgets window `id`, closed.
 pub fn forget(self: *Cache, id: u64) void {
-    const bit = windowBit(id);
-    var it = self.lru_head;
-    while (it) |e| : (it = e.next) e.windows &= ~bit;
-    if (self.window_bit == bit) self.window_bit = 0;
+    if (std.mem.indexOfScalar(u64, &self.window_ids, id)) |i| {
+        self.window_ids[i] = 0;
+        const bit = @as(u64, 1) << @intCast(i);
+        self.unpin(bit);
+        if (self.window_bit == bit) self.window_bit = 0;
+    } else if (std.mem.indexOfScalar(u64, self.sharing.items, id)) |i| {
+        _ = self.sharing.swapRemove(i);
+        if (self.sharing.items.len == 0) self.unpin(shared_bit);
+    }
+}
+
+/// Evicts the least recently used layouts above `max_entries`, but none used this frame or
+/// that a window still shows.
+fn trim(self: *Cache, gpa: std.mem.Allocator) void {
+    var over = self.entries.count() -| self.max_entries;
+    var at = self.lru_tail;
+    while (over > 0) {
+        const e = at orelse break;
+        at = e.prev;
+        if (e.used >= self.frame) break;
+        if (e.windows != 0) continue;
+        self.evictEntry(gpa, e);
+        over -= 1;
+    }
 }
 
 /// Drops the least recently used layouts not used this frame or the last beyond
@@ -388,16 +422,7 @@ pub fn endFrame(self: *Cache, gpa: std.mem.Allocator) void {
         self.evictEntry(gpa, e);
         idle -= 1;
     }
-    var over = self.entries.count() -| self.max_entries;
-    at = self.lru_tail;
-    while (over > 0) {
-        const e = at orelse break;
-        at = e.prev;
-        if (e.used >= self.frame) break;
-        if (e.windows != 0) continue;
-        self.evictEntry(gpa, e);
-        over -= 1;
-    }
+    self.trim(gpa);
     self.frame += 1;
 }
 
@@ -410,11 +435,11 @@ test "a window not drawn keeps the layouts it last drew with" {
     defer cache.deinit(gpa);
     // Window 1 draws "idle" once; window 2 then draws "busy", and once "other", frame after
     // frame.
-    cache.beginWindow(1);
+    try cache.beginWindow(gpa, 1);
     _ = try cache.get(gpa, &fonts, "idle", .{ .font = font }, .{});
     cache.endFrame(gpa);
     for (0..4) |i| {
-        cache.beginWindow(2);
+        try cache.beginWindow(gpa, 2);
         _ = try cache.get(gpa, &fonts, "busy", .{ .font = font }, .{});
         if (i == 0) _ = try cache.get(gpa, &fonts, "other", .{ .font = font }, .{});
         cache.endFrame(gpa);
@@ -422,10 +447,38 @@ test "a window not drawn keeps the layouts it last drew with" {
     // "other" went; "idle" stays while window 1 shows it.
     try std.testing.expectEqual(@as(u32, 2), cache.entries.count());
     cache.forget(1);
-    cache.beginWindow(2);
+    try cache.beginWindow(gpa, 2);
     _ = try cache.get(gpa, &fonts, "busy", .{ .font = font }, .{});
     cache.endFrame(gpa);
     try std.testing.expectEqual(@as(u32, 1), cache.entries.count());
+}
+
+test "a full cache evicts nothing another window shows, however many windows came before" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{ .idle_entries = 0, .max_entries = 1 };
+    defer cache.deinit(gpa);
+    try cache.beginWindow(gpa, 1);
+    const shown = try cache.get(gpa, &fonts, "idle", .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    // Window 65 would share window 1's bit if ids were taken as bits.
+    try cache.beginWindow(gpa, 65);
+    for ([_][]const u8{ "a", "b", "c" }) |t| _ = try cache.get(gpa, &fonts, t, .{ .font = font }, .{});
+    cache.endFrame(gpa);
+    try std.testing.expectEqualStrings("idle", shown.text.items);
+    try std.testing.expectEqual(shown, try cache.get(gpa, &fonts, "idle", .{ .font = font }, .{}));
+
+    // More windows than there are bits: the ones that share keep theirs until all close.
+    for (100..100 + own_bits) |id| {
+        try cache.beginWindow(gpa, id);
+        _ = try cache.get(gpa, &fonts, "many", .{ .font = font }, .{});
+        cache.endFrame(gpa);
+    }
+    try std.testing.expectEqual(@as(usize, 2), cache.sharing.items.len);
+    for (100..100 + own_bits) |id| cache.forget(id);
+    try std.testing.expectEqual(@as(usize, 0), cache.sharing.items.len);
 }
 
 test "layouts survive one unused frame and then go" {
