@@ -173,10 +173,14 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
 /// out, as a browser's `<input>` does; in a text area they become `\n`. `.insert` joins
 /// typing into one undo step.
 pub fn insertText(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.Edit, multiline: bool) error{OutOfMemory}!void {
-    f.composing.clearRetainingCapacity();
+    f.endComposition();
     var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(gpa);
+    defer {
+        f.wiped(buf.items);
+        buf.deinit(gpa);
+    }
     const line = if (std.mem.indexOfScalar(u8, s, '\r') == null and (multiline or std.mem.indexOfScalar(u8, s, '\n') == null)) s else blk: {
+        try buf.ensureTotalCapacity(gpa, s.len);
         for (s, 0..) |c, i| {
             if (c == '\r' and i + 1 < s.len and s[i + 1] == '\n') continue;
             if (c == '\r' or c == '\n') {

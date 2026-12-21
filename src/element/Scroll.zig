@@ -142,7 +142,13 @@ pub fn animateBy(self: *Scroll, d: [2]f32, kind: Kind, now_ms: i64) bool {
 
 /// Scrolls smoothly to an offset, keeping the speed of a smooth scroll under way, as
 /// Chromium's `ScrollOffsetAnimationCurve::UpdateTarget` does.
-pub fn animateTo(self: *Scroll, dest: [2]f32, kind: Kind, now_ms: i64) void {
+pub fn animateTo(self: *Scroll, to_: [2]f32, kind: Kind, now_ms: i64) void {
+    self.glide = null;
+    // Within the content; an axis given no number stays where it is headed.
+    var dest = self.target();
+    for (&dest, to_, self.max) |*o, x, m| {
+        if (std.math.isFinite(x)) o.* = std.math.clamp(x, 0, @max(0, m));
+    }
     const m = self.motion orelse {
         const d = sub(dest, self.offset);
         if (@abs(major(d)) < epsilon) return self.to(dest[0], dest[1]);
@@ -227,6 +233,8 @@ pub fn clamp(self: *Scroll) void {
 /// Moves toward `to` along `axis` at `speed` pixels a second from now, ending a smooth
 /// scroll; one already headed there keeps going.
 pub fn glideTo(self: *Scroll, axis: u1, to_: f32, speed: f32, now_ms: i64) void {
+    // At no speed it would never arrive.
+    if (!(speed > 0) or std.math.isNan(to_)) return;
     const end = std.math.clamp(to_, 0, @max(0, self.max[axis]));
     const from = if (self.glide) |g| blk: {
         if (g.axis == axis and g.to == end) return;
@@ -271,10 +279,11 @@ pub fn bar(self: *const Scroll, axis: u1, b: scene.Bounds, border: scene.Edges, 
     const y0 = b.y + border.top;
     // Overlay bars leave the corner where they would meet.
     const corner: f32 = if (sb.overlay and self.bars[1 - axis]) sb.size else 0;
+    // A box smaller than its bars shows none of them.
     const track: scene.Bounds = if (axis == 1)
-        .{ .x = b.x + b.w - border.right - sb.size, .y = y0, .w = sb.size, .h = self.client[1] - corner }
+        .{ .x = b.x + b.w - border.right - sb.size, .y = y0, .w = sb.size, .h = @max(0, self.client[1] - corner) }
     else
-        .{ .x = x0, .y = b.y + b.h - border.bottom - sb.size, .w = self.client[0] - corner, .h = sb.size };
+        .{ .x = x0, .y = b.y + b.h - border.bottom - sb.size, .w = @max(0, self.client[0] - corner), .h = sb.size };
     const whole = if (axis == 1) track.h else track.w;
     const button = @min(sb.buttons, whole / 2);
     const len = whole - 2 * button;
@@ -350,4 +359,22 @@ test "a wheel notch eases over 200 ms; more notches add to the target and keep t
     // Long wheel deltas are quicker: 100 ms from 480 px.
     _ = s.animateBy(.{ 0, 600 }, .wheel, 0);
     try std.testing.expectEqual(@as(f64, 100), s.motion.?.duration_ms);
+}
+
+test "a smooth scroll ends a glide, stays in the content, and ignores what is no number" {
+    var s: Scroll = .{ .max = .{ 0, 1000 } };
+    s.glideTo(1, 1000, 100, 0);
+    s.animateTo(.{ 0, 10 }, .wheel, 0);
+    while (s.step(1000)) {}
+    try std.testing.expectEqual(@as(f32, 10), s.offset[1]);
+    s.animateTo(.{ std.math.nan(f32), 5000 }, .wheel, 1000);
+    _ = s.step(9000);
+    try std.testing.expectEqual([2]f32{ 0, 1000 }, s.offset);
+    s.glideTo(1, 0, 0, 0);
+    try std.testing.expect(!s.step(1));
+    // Bars wider than the box they are in.
+    s.client = .{ 4, 4 };
+    s.bars = .{ true, true };
+    const got = s.bar(1, .{ .x = 0, .y = 0, .w = 4, .h = 4 }, .{}, .{ .overlay = true, .size = 10 }).?;
+    try std.testing.expect(got.track.h == 0 and got.thumb.h >= 0 and got.travel >= 0);
 }

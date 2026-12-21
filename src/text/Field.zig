@@ -26,6 +26,9 @@ version: u32 = 0,
 /// Shows each character as a bullet, as a password field does; copying and cutting take
 /// nothing. `display` and the index mappings go through the mask.
 secret: bool = false,
+/// It was secret once, as a password field that can show its text: its memory is wiped before
+/// it is let go. `ui.input` sets it.
+wipe: bool = false,
 /// How it was last shown, kept as it paints.
 view: View = .{},
 
@@ -66,8 +69,9 @@ pub const Unit = enum {
 };
 
 pub fn deinit(self: *Field, gpa: std.mem.Allocator) void {
-    if (self.secret) std.crypto.secureZero(u8, self.value.items);
+    self.wiped(self.value.allocatedSlice());
     self.value.deinit(gpa);
+    self.wiped(self.composing.allocatedSlice());
     self.composing.deinit(gpa);
     self.clearHistory(gpa);
     self.undos.deinit(gpa);
@@ -82,30 +86,54 @@ pub fn text(self: *const Field) []const u8 {
 /// Replaces the value from code, with the caret at its end. Undo history is cleared, as a
 /// browser does when a script sets an input's value.
 pub fn set(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
-    if (self.secret) std.crypto.secureZero(u8, self.value.items);
-    try self.value.resize(gpa, s.len);
+    try self.room(gpa, &self.value, s.len);
+    self.wiped(self.value.allocatedSlice());
+    self.value.items.len = s.len;
     @memcpy(self.value.items, s);
     self.anchor = @intCast(s.len);
     self.head = self.anchor;
-    self.composing.clearRetainingCapacity();
+    self.endComposition();
     self.clearHistory(gpa);
     self.version +%= 1;
     self.moved();
 }
 
 fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
-    // A secret's old values are wiped, not only let go.
-    for (self.undos.items) |s| {
-        if (self.secret) std.crypto.secureZero(u8, s.value);
-        gpa.free(s.value);
-    }
-    for (self.redos.items) |s| {
-        if (self.secret) std.crypto.secureZero(u8, s.value);
-        gpa.free(s.value);
-    }
+    for (self.undos.items) |s| self.free(gpa, s.value);
     self.undos.clearRetainingCapacity();
-    self.redos.clearRetainingCapacity();
+    self.clearRedos(gpa);
     self.last = .none;
+}
+
+/// Zeroes `mem` if it may hold a secret.
+pub fn wiped(self: *const Field, mem: []u8) void {
+    if (self.secret or self.wipe) std.crypto.secureZero(u8, mem);
+}
+
+fn free(self: *const Field, gpa: std.mem.Allocator, mem: []u8) void {
+    self.wiped(mem);
+    gpa.free(mem);
+}
+
+/// Makes room in `list` for `n` bytes, leaving no copy of a secret where it was.
+fn room(self: *const Field, gpa: std.mem.Allocator, list: *std.ArrayList(u8), n: usize) error{OutOfMemory}!void {
+    if (list.capacity >= n) return;
+    if (!self.secret and !self.wipe) return list.ensureTotalCapacity(gpa, n);
+    var next: std.ArrayList(u8) = .empty;
+    try next.ensureTotalCapacity(gpa, @max(n, 64, list.capacity *| 2));
+    next.appendSliceAssumeCapacity(list.items);
+    self.wiped(list.allocatedSlice());
+    list.deinit(gpa);
+    list.* = next;
+}
+
+/// Drops what an IME is composing, as when the caret goes elsewhere.
+pub fn endComposition(self: *Field) void {
+    if (self.composing.items.len == 0) return;
+    self.wiped(self.composing.items);
+    self.composing.clearRetainingCapacity();
+    self.composing_cursor = 0;
+    self.version +%= 1;
 }
 
 /// The selection, start before end.
@@ -120,6 +148,7 @@ pub fn selected(self: *const Field) []const u8 {
 
 /// Selects `[a, b)`, the caret at `b`.
 pub fn select(self: *Field, a: u32, b: u32) void {
+    self.endComposition();
     const len: u32 = @intCast(self.value.items.len);
     self.anchor = @min(a, len);
     self.head = @min(b, len);
@@ -138,6 +167,7 @@ pub fn selectAll(self: *Field) void {
 
 /// Puts the caret at `index`, keeping the anchor when `extend` grows the selection.
 pub fn moveTo(self: *Field, index: u32, extend: bool) void {
+    self.endComposition();
     self.head = @min(index, @as(u32, @intCast(self.value.items.len)));
     if (!extend) self.anchor = self.head;
     self.last = .none;
@@ -195,9 +225,11 @@ pub fn deleteTo(self: *Field, gpa: std.mem.Allocator, index: u32) error{OutOfMem
 /// Replaces `[a, b)` with `s`, the caret after it, as one undo step unless it goes on
 /// typing or deleting from where the last edit ended.
 pub fn replace(self: *Field, gpa: std.mem.Allocator, a: u32, b: u32, s: []const u8, edit: Edit) error{OutOfMemory}!void {
-    const joins = edit != .other and edit == self.last and (if (edit == .insert) a == self.last_end else b == self.last_end);
+    const joins = edit != .other and edit == self.last and (a == self.last_end or (edit == .delete and b == self.last_end));
     if (!joins) try self.remember(gpa);
-    try self.value.replaceRange(gpa, a, b - a, s);
+    try self.room(gpa, &self.value, self.value.items.len - (b - a) + s.len);
+    self.value.replaceRangeAssumeCapacity(a, b - a, s);
+    self.wiped(self.value.unusedCapacitySlice());
     self.head = a + @as(u32, @intCast(s.len));
     self.anchor = self.head;
     self.last = edit;
@@ -210,12 +242,13 @@ pub fn replace(self: *Field, gpa: std.mem.Allocator, a: u32, b: u32, s: []const 
 fn remember(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     const copy = try gpa.dupe(u8, self.value.items);
     errdefer gpa.free(copy);
-    if (self.undos.items.len == max_undos) gpa.free(self.undos.orderedRemove(0).value);
-    try self.undos.append(gpa, .{ .value = copy, .anchor = self.anchor, .head = self.head });
+    try self.undos.ensureTotalCapacity(gpa, @min(max_undos, self.undos.items.len + 1));
+    if (self.undos.items.len == max_undos) self.free(gpa, self.undos.orderedRemove(0).value);
+    self.undos.appendAssumeCapacity(.{ .value = copy, .anchor = self.anchor, .head = self.head });
 }
 
 fn clearRedos(self: *Field, gpa: std.mem.Allocator) void {
-    for (self.redos.items) |s| gpa.free(s.value);
+    for (self.redos.items) |s| self.free(gpa, s.value);
     self.redos.clearRetainingCapacity();
 }
 
@@ -231,7 +264,10 @@ pub fn redo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
 fn swapWith(self: *Field, gpa: std.mem.Allocator, from: *std.ArrayList(Snapshot), to: *std.ArrayList(Snapshot)) error{OutOfMemory}!bool {
     if (from.items.len == 0) return false;
     try to.ensureUnusedCapacity(gpa, 1);
-    const now = try self.value.toOwnedSlice(gpa);
+    const now = try gpa.dupe(u8, self.value.items);
+    self.endComposition();
+    self.wiped(self.value.allocatedSlice());
+    self.value.deinit(gpa);
     to.appendAssumeCapacity(.{ .value = now, .anchor = self.anchor, .head = self.head });
     const snap = from.pop().?;
     self.value = .fromOwnedSlice(snap.value);
@@ -247,7 +283,9 @@ fn swapWith(self: *Field, gpa: std.mem.Allocator, from: *std.ArrayList(Snapshot)
 /// starts; empty ends it.
 pub fn compose(self: *Field, gpa: std.mem.Allocator, s: []const u8, cursor: u32) error{OutOfMemory}!void {
     if (s.len > 0 and self.composing.items.len == 0 and self.anchor != self.head) try self.delete(gpa, .char, false);
-    try self.composing.resize(gpa, s.len);
+    try self.room(gpa, &self.composing, s.len);
+    self.wiped(self.composing.allocatedSlice());
+    self.composing.items.len = s.len;
     @memcpy(self.composing.items, s);
     self.composing_cursor = @min(cursor, @as(u32, @intCast(s.len)));
     self.version +%= 1;
@@ -256,25 +294,66 @@ pub fn compose(self: *Field, gpa: std.mem.Allocator, s: []const u8, cursor: u32)
 
 /// Commits `s`, which the IME or the keyboard typed, ending any composition.
 pub fn commit(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
-    self.composing.clearRetainingCapacity();
+    self.endComposition();
     try self.insert(gpa, s);
 }
 
 /// A secret field's character, as browsers show them.
 pub const bullet = "\u{2022}";
 
-/// What shows: the value with the composition at the caret, masked when `secret`.
+/// What shows: the value with the composition at the caret, tabs as spaces up to the next
+/// eighth column, masked when `secret`.
 pub fn display(self: *const Field, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const plain = if (self.composing.items.len == 0)
         self.value.items
     else
         try std.mem.concat(arena, u8, &.{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] });
-    if (!self.secret) return plain;
-    const n = chars(plain);
-    const out = try arena.alloc(u8, n * bullet.len);
-    for (0..n) |i| @memcpy(out[i * bullet.len ..][0..bullet.len], bullet);
-    return out;
+    if (!self.secret and !self.tabbed()) return plain;
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, plain.len);
+    var walk: Walk = .{ .field = self };
+    while (walk.next()) |c| {
+        if (self.secret) {
+            try out.appendSlice(arena, bullet);
+        } else if (plain[c.at] == '\t') {
+            try out.appendNTimes(arena, ' ', c.shown_len);
+        } else try out.appendSlice(arena, plain[c.at..][0..c.len]);
+    }
+    return out.items;
 }
+
+/// Whether tabs make what shows longer than the value.
+fn tabbed(self: *const Field) bool {
+    return std.mem.indexOfScalar(u8, self.value.items, '\t') != null or std.mem.indexOfScalar(u8, self.composing.items, '\t') != null;
+}
+
+/// The characters of the unmasked display, and where each is in `display`.
+const Walk = struct {
+    field: *const Field,
+    at: u32 = 0,
+    shown: u32 = 0,
+    column: u32 = 0,
+
+    const Char = struct { at: u32, len: u32, shown: u32, shown_len: u32 };
+
+    fn next(self: *Walk) ?Char {
+        const f = self.field;
+        const composed: u32 = @intCast(f.composing.items.len);
+        const rest = if (self.at < f.head)
+            f.value.items[self.at..f.head]
+        else if (self.at < f.head + composed)
+            f.composing.items[self.at - f.head ..]
+        else
+            f.value.items[self.at - composed ..];
+        if (rest.len == 0) return null;
+        const len: u32 = @intCast(@min(rest.len, std.unicode.utf8ByteSequenceLength(rest[0]) catch 1));
+        const shown_len: u32 = if (f.secret) bullet.len else if (rest[0] == '\t') 8 - self.column % 8 else len;
+        self.column = if (rest[0] == '\n') 0 else if (rest[0] == '\t') self.column + shown_len else self.column + 1;
+        defer self.at += len;
+        defer self.shown += shown_len;
+        return .{ .at = self.at, .len = len, .shown = self.shown, .shown_len = shown_len };
+    }
+};
 
 /// Where byte `index` of the value is in `display`.
 pub fn displayIndex(self: *const Field, index: u32) u32 {
@@ -287,52 +366,31 @@ pub fn displayCaret(self: *const Field) u32 {
     return self.masked(self.head + if (self.composing.items.len > 0) self.composing_cursor else 0);
 }
 
-/// Where byte `index` of `display` is in the value; inside the composition counts as the caret.
+/// Where byte `index` of `display` is in the value; inside the composition counts as the
+/// caret, and inside a tab as its nearer side.
 pub fn valueIndex(self: *const Field, index: u32) u32 {
-    const plain = if (self.secret) self.unmasked(index / bullet.len) else index;
+    const plain = self.unmasked(index);
     const n: u32 = @intCast(self.composing.items.len);
     if (plain <= self.head) return plain;
     return if (plain < self.head + n) self.head else plain - n;
 }
 
-/// The byte in `display` of byte `plain` of the unmasked display: three per character
-/// before it, when secret.
+/// The byte in `display` of byte `plain` of the unmasked display.
 pub fn masked(self: *const Field, plain: u32) u32 {
-    if (!self.secret) return plain;
-    var n: usize = 0;
-    var at: u32 = 0;
-    const parts = [_][]const u8{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] };
-    for (parts) |part| {
-        const take = @min(part.len, plain - at);
-        n += chars(part[0..take]);
-        at += @intCast(take);
-        if (at >= plain) break;
-    }
-    return @intCast(n * bullet.len);
+    if (!self.secret and !self.tabbed()) return plain;
+    var walk: Walk = .{ .field = self };
+    while (walk.at < plain) _ = walk.next() orelse break;
+    return walk.shown;
 }
 
-/// The byte of the unmasked display where its character `char` starts.
-fn unmasked(self: *const Field, char: usize) u32 {
-    var left = char;
-    var at: u32 = 0;
-    const parts = [_][]const u8{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] };
-    for (parts) |part| {
-        var i: usize = 0;
-        while (i < part.len) {
-            if (left == 0) return at + @as(u32, @intCast(i));
-            i += std.unicode.utf8ByteSequenceLength(part[i]) catch 1;
-            left -= 1;
-        }
-        at += @intCast(part.len);
+/// The byte of the unmasked display that byte `index` of `display` shows.
+fn unmasked(self: *const Field, index: u32) u32 {
+    if (!self.secret and !self.tabbed()) return index;
+    var walk: Walk = .{ .field = self };
+    while (walk.next()) |c| {
+        if (c.shown + c.shown_len > index) return if (2 * (index - c.shown) > c.shown_len) c.at + c.len else c.at;
     }
-    return at;
-}
-
-fn chars(s: []const u8) usize {
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < s.len) : (n += 1) i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-    return n;
+    return walk.at;
 }
 
 const testing = std.testing;
@@ -431,4 +489,70 @@ test "composition shows at the caret and commits as typed text" {
     try f.commit(gpa, "\u{65E5}");
     try testing.expectEqualStrings("a\u{65E5}b", f.text());
     try testing.expectEqual(@as(u32, 4), f.head);
+}
+
+test "tabs show as spaces to the next eighth column, and places in them map to their sides" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "a\t\u{65e5}b\n\tc");
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    try testing.expectEqualStrings("a       \u{65e5}b\n        c", try f.display(arena.allocator()));
+    try testing.expectEqual(@as(u32, 8), f.displayIndex(2));
+    try testing.expectEqual(@as(u32, 11), f.displayIndex(5));
+    for ([_][2]u32{ .{ 0, 0 }, .{ 1, 1 }, .{ 3, 1 }, .{ 6, 2 }, .{ 8, 2 }, .{ 11, 5 }, .{ 21, 8 }, .{ 99, 9 } }) |c|
+        try testing.expectEqual(c[1], f.valueIndex(c[0]));
+    // Composed at the start, it moves the tab's column.
+    f.moveTo(0, false);
+    try f.compose(gpa, "xy", 2);
+    try testing.expectEqualStrings("xya     \u{65e5}b\n        c", try f.display(arena.allocator()));
+    try testing.expectEqual(@as(u32, 0), f.valueIndex(1));
+    // Moving the caret ends it.
+    f.moveTo(1, false);
+    try testing.expectEqual(@as(usize, 0), f.composing.items.len);
+}
+
+test "deleting forward joins into one undo step" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "abcdef");
+    f.moveTo(2, false);
+    for (0..3) |_| try f.delete(gpa, .char, true);
+    try testing.expectEqualStrings("abf", f.text());
+    try testing.expect(try f.undo(gpa));
+    try testing.expectEqualStrings("abcdef", f.text());
+}
+
+test "no freed memory keeps what a secret field held, once shown or not" {
+    const Watch = struct {
+        fn alloc(_: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+            return testing.allocator.rawAlloc(len, a, ra);
+        }
+        fn free(ctx: *anyopaque, mem: []u8, a: std.mem.Alignment, ra: usize) void {
+            const leaked: *bool = @ptrCast(@alignCast(ctx));
+            if (std.mem.indexOf(u8, mem, "hunter") != null) leaked.* = true;
+            testing.allocator.rawFree(mem, a, ra);
+        }
+    };
+    var leaked = false;
+    const gpa: std.mem.Allocator = .{ .ptr = &leaked, .vtable = &.{ .alloc = Watch.alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = Watch.free } };
+    {
+        var f: Field = .{ .secret = true, .wipe = true };
+        defer f.deinit(gpa);
+        for (0..60) |_| try f.insert(gpa, "hunter2 ");
+        for (0..max_undos + 5) |_| try f.replace(gpa, 0, 0, "hunter2", .other);
+        _ = try f.undo(gpa);
+        _ = try f.redo(gpa);
+        _ = try f.undo(gpa);
+        // Shown for a moment, as with a password's eye button.
+        f.secret = false;
+        try f.compose(gpa, "hunter3", 0);
+        try f.insert(gpa, "x");
+        f.selectAll();
+        try f.delete(gpa, .char, true);
+        try testing.expect(std.mem.indexOf(u8, f.value.allocatedSlice(), "hunter") == null);
+    }
+    try testing.expect(!leaked);
 }

@@ -220,8 +220,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     var menu = mouseEvent(b);
                     _ = bubble(frame, t, "on_context_menu", &menu);
                 }
-                if (b.button == .left) if (inputOf(frame, t)) |el| {
-                    self.pressInput(el, b);
+                if (b.button == .left) if (inputOf(frame, t) != null) {
+                    self.pressInput(frame.hits.items[t], b);
                     try self.clearText(frame);
                 } else if (!me.keeps_selection) try self.pressText(frame, t, b);
             } else if (b.button == .left) try self.clearText(frame);
@@ -246,7 +246,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
                             const el = frame.hits.items[i].el;
-                            if (element.rich_text.linkAt(el, self.gpa, b.x, b.y)) |id| {
+                            const p = frame.hits.items[i].local(b.x, b.y);
+                            if (element.rich_text.linkAt(el, self.gpa, p[0], p[1])) |id| {
                                 var link: element.LinkEvent = .{ .link = id, .x = b.x, .y = b.y };
                                 _ = bubble(frame, i, "on_link", &link);
                             }
@@ -411,7 +412,9 @@ fn caretOn(self: *const Input, now_ms: i64) bool {
 pub fn caretRect(self: *const Input, frame: *const Frame) ?scene.Bounds {
     if (self.caret_gid == 0) return null;
     const i = hitOf(frame, self.caret_gid) orelse return null;
-    return element.TextInput.caretRect(frame.hits.items[i].el);
+    const hit = frame.hits.items[i];
+    const at = element.TextInput.caretRect(hit.el);
+    return (hit.inverse.invert() orelse return at).mapBounds(at);
 }
 
 /// The keys of a sequence in progress, for a hint of what can follow.
@@ -657,9 +660,11 @@ fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
 
 /// A press in an input puts the caret there, or selects the word on a double click and
 /// everything on a triple; Shift extends the selection.
-fn pressInput(self: *Input, el: *const Element, b: ev.Button) void {
+fn pressInput(self: *Input, hit: Frame.Hit, b: ev.Button) void {
+    const el = hit.el;
     const f = el.data.input.field;
-    const i = element.TextInput.indexAt(el, b.x, b.y);
+    const p = hit.local(b.x, b.y);
+    const i = element.TextInput.indexAt(el, p[0], p[1]);
     var word: ?[2]u32 = null;
     switch (b.clicks) {
         0, 1 => f.moveTo(i, b.mods.shift),
@@ -679,7 +684,8 @@ fn dragSelect(self: *Input, frame: *const Frame, s: Selecting, x: f32, y: f32) v
     const el = frame.hits.items[at].el;
     if (el.kind != .input) return;
     const f = el.data.input.field;
-    const i = element.TextInput.indexAt(el, x, y);
+    const p = frame.hits.items[at].local(x, y);
+    const i = element.TextInput.indexAt(el, p[0], p[1]);
     if (s.word) |w| {
         const o = f.wordAt(i);
         if (o[0] < w[0]) f.select(w[1], o[0]) else f.select(w[0], @max(w[1], o[1]));
@@ -731,7 +737,10 @@ fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
     const at = if (self.pressed != null) self.find(frame, self.active.items) else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
     const i = at orelse return .default;
     const el = frame.hits.items[i].el;
-    if (self.pressed == null) if (self.pointer) |p| if (element.rich_text.linkAt(el, self.gpa, p[0], p[1]) != null) return .pointer;
+    if (self.pressed == null) if (self.pointer) |p| {
+        const q = frame.hits.items[i].local(p[0], p[1]);
+        if (element.rich_text.linkAt(el, self.gpa, q[0], q[1]) != null) return .pointer;
+    };
     // Over text that can be selected, as a browser's `cursor: auto` is.
     if (el.computed.cursor == .default and el.computed.user_select and (el.kind == .text or el.kind == .rich)) return .text;
     if (self.text_selection.dragging) return .text;

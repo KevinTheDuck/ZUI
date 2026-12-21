@@ -416,6 +416,7 @@ fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool
         return @constCast(none);
     };
     field.secret = opts.secret;
+    if (opts.secret) field.wipe = true;
     spec.* = .{ .field = field, .multiline = multiline, .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
         b.failed = true;
         return @constCast(none);

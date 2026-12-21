@@ -38,16 +38,16 @@ pub fn measureOf(el: *Element) layout.Measure {
     return .{ .ctx = el, .f = measure, .baseline = baseline };
 }
 
-fn measure(ctx: *anyopaque, cx: ?*const anyopaque, known: [2]?f32, _: [2]layout.Avail) layout.Tree.Error![2]f32 {
+fn measure(ctx: *anyopaque, cx: ?*const anyopaque, known: [2]?f32, avail: [2]layout.Avail) layout.Tree.Error![2]f32 {
     const el: *Element = @ptrCast(@alignCast(ctx));
     const env: *const Env = @ptrCast(@alignCast(cx orelse return error.MeasureFailed));
-    return measureIn(el, env, known) catch |err| switch (err) {
+    return measureIn(el, env, known, avail[0]) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.MeasureFailed,
     };
 }
 
-fn measureIn(el: *Element, env: *const Env, known: [2]?f32) Error![2]f32 {
+fn measureIn(el: *Element, env: *const Env, known: [2]?f32, avail: layout.Avail) Error![2]f32 {
     const self = el.data.input;
     const line = try lineLayout(el, env, " ");
     const fixed_w = el.computed.font_size * 10;
@@ -56,8 +56,13 @@ fn measureIn(el: *Element, env: *const Env, known: [2]?f32) Error![2]f32 {
         return .{ known[0] orelse fixed_w, known[1] orelse rows * line.height };
     }
     self.field.view.measured = self.field.version;
-    const w = known[0] orelse (try shownLayout(el, env, null)).lines.width + 1;
+    var w = known[0] orelse (try shownLayout(el, env, null)).lines.width + 1;
     if (!self.multiline) return .{ w, known[1] orelse line.height };
+    // A text area's lines wrap in the room there is, down to its longest word.
+    if (known[0] == null and avail != .max_content) {
+        const longest = (try shownLayout(el, env, 0)).lines.width + 1;
+        w = if (avail == .definite) @min(w, @max(longest, avail.definite)) else longest;
+    }
     const h = known[1] orelse @max(line.height, (try shownLayout(el, env, @max(0, w - 1))).lines.height);
     return .{ w, h };
 }
@@ -216,7 +221,8 @@ fn toValue(f: *const text.Field, display_index: u32) u32 {
     return @min(f.valueIndex(display_index), @as(u32, @intCast(f.value.items.len)));
 }
 
-/// The byte of the field's value nearest the window point, by its last paint.
+/// The byte of the field's value nearest a point in the box's own coordinates (`Hit.local`), by
+/// its last paint.
 pub fn indexAt(el: *const Element, x: f32, y: f32) u32 {
     const f = el.data.input.field;
     const lines = el.lines orelse return 0;
@@ -272,7 +278,7 @@ pub fn scrollBy(el: *const Element, dy: f32) bool {
     return true;
 }
 
-/// The caret's box in window coordinates, by the last paint, for the IME's window.
+/// The caret's box in the input's own coordinates, by the last paint, for the IME's window.
 pub fn caretRect(el: *const Element) scene.Bounds {
     const f = el.data.input.field;
     const lines = el.lines orelse return .{ .x = f.view.origin[0], .y = f.view.origin[1], .w = 1, .h = el.bounds.h };

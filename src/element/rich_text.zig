@@ -31,10 +31,13 @@ pub const Span = struct {
     link: ?u32 = null,
 };
 
-/// What a rich text element holds; `origin` is where paint put its first line.
+/// What a rich text element holds; `origin` is where paint put its lines, `width` and `align`
+/// where they go across it.
 pub const Rich = struct {
     spans: []const Span,
     origin: [2]f32 = .{ 0, 0 },
+    width: f32 = 0,
+    @"align": f32 = 0,
 };
 
 /// The element's spans laid out at `width`, through the text cache.
@@ -91,7 +94,7 @@ pub fn paintBackgrounds(el: *const Element, env: *const Env, sc: *scene.Scene, l
         const em = (sp.size orelse 1) * c.font_size;
         const pad = 0.2 * em;
         rects.clearRetainingCapacity();
-        try lines.selectionRects(r[0], r[1], false, &rects, env.arena);
+        try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.@"align", &rects, env.arena);
         for (rects.items) |b| {
             const box = snap(.{ .x = origin[0] + b.x - pad, .y = origin[1] + b.y, .w = b.w + 2 * pad, .h = b.h }, env.scale);
             try sc.addQuad(env.gpa, box, .{ .background = fill, .corner_radii = .all(0.25 * em) });
@@ -111,7 +114,7 @@ pub fn paintDecorations(el: *const Element, env: *const Env, sc: *scene.Scene, l
         const em = (sp.size orelse 1) * c.font_size;
         const color = if (sp.color) |col| style.Computed.resolveColor(col, c.color, env.theme) else c.color;
         rects.clearRetainingCapacity();
-        try lines.selectionRects(r[0], r[1], false, &rects, env.arena);
+        try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.@"align", &rects, env.arena);
         for (rects.items) |b| {
             const line = lineAt(lines, b.y) orelse continue;
             const base_y = origin[1] + line.baseline;
@@ -143,7 +146,8 @@ fn snap(b: scene.Bounds, scale: f32) scene.Bounds {
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 
-/// The link under the point, in window coordinates, as the element last painted.
+/// The link under the point, in the box's own coordinates (`Hit.local`), as the element last
+/// painted.
 pub fn linkAt(el: *const Element, gpa: std.mem.Allocator, x: f32, y: f32) ?u32 {
     if (el.kind != .rich) return null;
     const lines = el.lines orelse return null;
@@ -156,7 +160,7 @@ pub fn linkAt(el: *const Element, gpa: std.mem.Allocator, x: f32, y: f32) ?u32 {
         const id = sp.link orelse continue;
         const r = range(lines, i) orelse continue;
         rects.clearRetainingCapacity();
-        lines.selectionRects(r[0], r[1], false, &rects, gpa) catch return null;
+        lines.selectionRectsAligned(r[0], r[1], false, rich.width, rich.@"align", &rects, gpa) catch return null;
         for (rects.items) |b| if (px >= b.x and px < b.x + b.w and py >= b.y and py < b.y + b.h) return id;
     }
     return null;

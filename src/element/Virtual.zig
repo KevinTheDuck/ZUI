@@ -31,6 +31,8 @@ end: u32 = 0,
 view: u64 = 0,
 /// The row at the top of the box at the last layout, and its offset then.
 anchor: ?Anchor = null,
+/// The width the rows were measured at; 0 before the first layout.
+width: f32 = 0,
 /// How far the rows start into the scrolled content, past the box's padding.
 lead: f32 = 0,
 
@@ -143,9 +145,8 @@ pub fn indexAt(self: *const Virtual, y: f64) u32 {
 pub fn measure(self: *Virtual, i: u32, h: f32) bool {
     if (self.uniform or i >= self.count) return false;
     const was = self.height(i);
-    const known = self.measured.items[i] != null;
+    if (self.measured.items[i] != null and @abs(was - h) < 0.01) return false;
     self.measured.items[i] = h;
-    if (known and @abs(was - h) < 0.01) return false;
     var k = i;
     const d: f64 = h - was;
     while (k < self.count) : (k |= k + 1) self.sums.items[k] += d;
@@ -157,9 +158,19 @@ pub fn measure(self: *Virtual, i: u32, h: f32) bool {
 pub fn rangeFor(self: *const Virtual, offset: f32, client: f32) [2]u32 {
     if (self.count == 0) return .{ 0, 0 };
     const pad = client * self.overscan;
-    const a = self.indexAt(@max(0, offset - pad));
+    var a = self.indexAt(@max(0, offset - pad));
     const b = self.indexAt(offset + client + pad);
+    // Rows of no height just above the first may yet grow: keep some, so they are measured.
+    if (!self.uniform) for (0..32) |_| {
+        if (a == 0 or self.height(a - 1) > 0) break;
+        a -= 1;
+    };
     return .{ a, b + 1 };
+}
+
+/// Whether the rows were measured at another width than `w`, which they may wrap otherwise at.
+pub fn rewraps(self: *const Virtual, w: f32) bool {
+    return !self.uniform and self.width > 0 and w > 0 and @abs(w - self.width) > 0.5;
 }
 
 /// Whether the rows built cover the box at `offset`.
@@ -272,4 +283,15 @@ test "a splice that runs out of memory or past what counts changes nothing" {
     try std.testing.expectError(error.OutOfMemory, u.splice(0, 0, 1));
     u.forget();
     try std.testing.expectEqual(std.math.maxInt(u32), u.count);
+}
+
+test "rows of no height at the start stay in the rows built, and small changes do not add up" {
+    var v: Virtual = .init(std.testing.allocator);
+    defer v.deinit();
+    try v.setCount(10);
+    for (0..3) |i| _ = v.measure(@intCast(i), 0);
+    try std.testing.expectEqual(@as(u32, 0), v.rangeFor(0, 100)[0]);
+    _ = v.measure(5, 20);
+    for (0..1000) |i| _ = v.measure(5, 20 + 0.005 * @as(f32, @floatFromInt(i % 2)));
+    try std.testing.expectApproxEqAbs(v.height(5), v.top(6) - v.top(5), 0.001);
 }

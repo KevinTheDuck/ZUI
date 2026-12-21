@@ -390,6 +390,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         .image => image_boxes.measureOf(el),
         else => null,
     });
+    if (el.overlay != null) self.tree.setTopLayer(el.node);
     if (self.cached_styles.getPtr(el)) |slot| {
         slot.node = el.node;
         slot.hidden = false;

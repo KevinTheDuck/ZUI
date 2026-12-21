@@ -4367,3 +4367,102 @@ test "cx.state keeps a component's state across renders and releases it once not
     app.release(v);
     try testing.expectEqual(@as(u32, 3), Count.released);
 }
+
+/// What a pointer and a caret meet: inputs, links, fixed boxes and overlays, some of them in
+/// boxes that are turned, scaled or scrolled.
+const Places = struct {
+    tabbed: text.Field = .{},
+    notes: text.Field = .{},
+    link: u32 = 0,
+    scroll: element.Scroll = .{},
+
+    pub fn deinit(self: *Places, app: *App) void {
+        self.tabbed.deinit(app.gpa);
+        self.notes.deinit(app.gpa);
+    }
+
+    fn linked(self: *Places, e: *element.LinkEvent) void {
+        self.link = e.link;
+    }
+
+    const at = struct {
+        fn f(x: f32, y: f32, w: f32, h: f32) style.Style {
+            return .{ .position = .absolute, .inset = .{ .left = .px(x), .top = .px(y) }, .width = .px(w), .height = .px(h) };
+        }
+    }.f;
+
+    pub fn render(self: *Places, cx: *RenderCx) *Element {
+        var scaled = at(0, 100, 400, 40);
+        scaled.transform = .scale(0.5);
+        scaled.transform_origin = .{ .px(0), .px(0) };
+        var scroller = at(0, 200, 300, 100);
+        scroller.overflow_y = .auto;
+        return ui.div(cx, .{ .style = .{ .height = .pct(100) } }).children(.{
+            ui.input(cx, .{ .key = .of("tabbed"), .style = at(0, 0, 300, 30) }, &self.tabbed),
+            ui.div(cx, .{ .style = at(0, 40, 400, 30) }).child(ui.rich(cx, .{ .style = .{ .text_align = .center }, .on_link = .on(cx, self, linked, .{}) }, &.{.{ .text = "ClickMe", .link = 7 }})),
+            ui.div(cx, .{ .key = .of("scaled"), .style = scaled }).children(.{
+                ui.rich(cx, .{ .on_link = .on(cx, self, linked, .{}) }, &.{.{ .text = "Small", .link = 9 }}),
+                ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .anchor = .parent, .side = .bottom, .@"align" = .start, .gap = 0 }, .style = .{ .width = .px(50), .height = .px(20) } }),
+                ui.div(cx, .{ .key = .of("sheet"), .overlay = .{ .anchor = .window }, .style = .{ .width = .px(80), .height = .px(60), .inset = .{ .right = .px(0), .bottom = .px(0) } } }),
+            }),
+            ui.div(cx, .{ .key = .of("scroller"), .scroll = &self.scroll, .style = scroller }).children(.{
+                ui.div(cx, .{ .style = .{ .height = .px(1000) } }).child(ui.div(cx, .{ .key = .of("outer"), .style = fixed(500, 20) }).child(ui.div(cx, .{ .key = .of("nested"), .style = fixed(510, 30) }))),
+            }),
+            ui.div(cx, .{ .style = at(320, 200, 120, 200) }).child(ui.textArea(cx, .{ .key = .of("notes"), .style = .{ .field_sizing = .content } }, &self.notes)),
+        });
+    }
+
+    fn fixed(x: f32, y: f32) style.Style {
+        return .{ .position = .fixed, .inset = .{ .left = .px(x), .top = .px(y) }, .width = .px(10), .height = .px(10) };
+    }
+
+    fn boxOf(h: *const Headless, key: []const u8) ?@import("scene").Bounds {
+        for (h.window.frame.hits.items) |hit| if (hit.el.key == Element.Key.of(key)) return hit.el.bounds;
+        return null;
+    }
+};
+
+test "pointer, carets, fixed boxes and overlays are where they show" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Places, .{});
+    const p = v.get(app).?;
+    try p.tabbed.set(app.gpa, "a\t\u{65e5}b");
+    try p.notes.set(app.gpa, "several words that do not fit on one line of a narrow box");
+    var h: Headless = .init(app, v, .{ 600, 400 });
+    defer h.deinit();
+    try h.settle();
+
+    // Pressed inside the tab, then typed: beside it, never inside the character after it.
+    for ([_]f32{ 10, 16, 24, 32, 40, 48 }) |x| {
+        try h.click(x, 15);
+        try h.textInput("x");
+        try testing.expect(std.unicode.utf8ValidateSlice(p.tabbed.text()));
+    }
+
+    // A centered link is where its text is, and one in a scaled box where it is scaled to.
+    try h.click(15, 50);
+    try testing.expectEqual(@as(u32, 0), p.link);
+    try h.click(200, 50);
+    try testing.expectEqual(@as(u32, 7), p.link);
+    try h.click(10, 105);
+    try testing.expectEqual(@as(u32, 9), p.link);
+
+    // Overlays: under the scaled box as it shows, and against the window.
+    const menu = Places.boxOf(&h, "menu").?;
+    try testing.expectEqual([2]f32{ 0, 120 }, .{ menu.x, menu.y });
+    const sheet = Places.boxOf(&h, "sheet").?;
+    try testing.expectEqual([2]f32{ 520, 340 }, .{ sheet.x, sheet.y });
+
+    // Fixed boxes stay put, one in the other, as what they are in scrolls.
+    p.scroll.to(0, 200);
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(@as(f32, 200), p.scroll.offset[1]);
+    try testing.expectEqual(@as(f32, 20), Places.boxOf(&h, "outer").?.y);
+    try testing.expectEqual(@as(f32, 30), Places.boxOf(&h, "nested").?.y);
+
+    // A text area sized by its content wraps in the room it has.
+    const notes = Places.boxOf(&h, "notes").?;
+    try testing.expect(notes.w <= 120 and notes.h > 40);
+}

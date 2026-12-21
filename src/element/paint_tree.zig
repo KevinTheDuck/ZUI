@@ -422,6 +422,8 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         if (el.kind == .rich) {
             // Where a turned box's lines are, the pointer finds no links.
             el.data.rich.origin = if (turned != null) .{ std.math.inf(f32), 0 } else origin;
+            el.data.rich.width = width;
+            el.data.rich.@"align" = @"align";
             try rich_text.paintBackgrounds(el, env, sc, lines, origin);
         }
         if (turned == null) if (env.selection) |h| if (h.of(el)) |r| try paintSelection(env, sc, lines, r, origin, width, @"align", c.selection_color orelse TextInput.default_selection);

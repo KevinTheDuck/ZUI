@@ -17,6 +17,8 @@ const Frame = element.Frame;
 
 const Window = @This();
 
+const max_refills = 20;
+
 app: *App,
 id: u64,
 root: core.Id,
@@ -43,6 +45,8 @@ inspector_hotkey: ?input_mod.Keystroke = .{ .code = core.event.KeyCode.function(
 /// Device pixels per logical pixel.
 scale: f32,
 dirty: bool = true,
+/// Frames in a row that ended with rows of a list still to build.
+refills: u8 = 0,
 /// The app's images' version this window last laid out with.
 images: u64 = 0,
 visible: bool = true,
@@ -328,6 +332,9 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         env.selection = try element.selecting.highlight(&self.input.text_selection, env.arena, root);
         if (!self.frame.again or tries == 2) break;
     }
+    // Rows still missing come with the frames that follow, unless they never settle.
+    self.refills = if (self.frame.again) self.refills +| 1 else 0;
+    if (self.refills > 0 and self.refills <= max_refills) self.dirty = true;
     const t2 = self.ticks();
     {
         const zp = trace.zone(@src(), "paint");

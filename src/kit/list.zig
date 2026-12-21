@@ -60,8 +60,6 @@ pub const List = struct {
     count: usize = 0,
     on_select: ?Handler(Event) = null,
     on_activate: ?Handler(Event) = null,
-    /// The width rows were measured at: other widths wrap text otherwise.
-    width: f32 = 0,
     /// A scroll asked for before the rows were laid out.
     pending: ?Pending = null,
 
@@ -250,7 +248,8 @@ const ListView = struct {
 /// The list's rows, set up for this render.
 fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options) ?*Virtual {
     const uniform = o.row_height != null;
-    const est = o.row_height orelse o.estimate;
+    // Rows guessed to have no height would all show at once.
+    const est = o.row_height orelse if (o.estimate >= 1) o.estimate else 1;
     if (ls.rows) |*v| if (v.uniform != uniform or (uniform and v.estimate != est)) {
         v.deinit();
         ls.rows = null;
@@ -263,10 +262,8 @@ fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options) ?*Virtual {
     }
     // Rows wrap otherwise at another width: measure them again as they show.
     const w = ls.scroll.client[0];
-    if (!uniform and w > 0 and @abs(w - ls.width) > 0.5) {
-        if (ls.width > 0) v.forget();
-        ls.width = w;
-    }
+    if (v.rewraps(w)) v.forget();
+    if (w > 0) v.width = w;
     v.setCount(@intCast(o.count)) catch return null;
     return v;
 }
