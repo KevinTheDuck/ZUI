@@ -84,12 +84,18 @@ const Node = struct {
     cached: u8 = 0,
     cache_next: u8 = 0,
     placed: Placed = .{},
+    /// Baselines found by placing the box while its line was only sized (`probeBaseline`).
+    bases: [base_slots]Base = undefined,
+    based: u8 = 0,
+    base_next: u8 = 0,
     dirty: bool = true,
     has_abs: bool = false,
 };
 
 const cache_slots = 8;
 const Cached = struct { known: [2]?f32, cb: [2]?f32, avail: [2]Avail, size: [2]f32 };
+const base_slots = 3;
+const Base = struct { cb: [2]?f32, avail: [2]Avail, at: ?f32 };
 const Mode = enum { size, place };
 const inf = std.math.inf(f32);
 
@@ -121,9 +127,10 @@ pub fn add(t: *Tree, s: *const Computed, measure: ?Measure) error{OutOfMemory}!N
 }
 
 pub fn setChildren(t: *Tree, parent: NodeId, kids: []const NodeId) error{OutOfMemory}!void {
-    t.nodes.items(.first)[parent] = @intCast(t.children.items.len);
-    t.nodes.items(.count)[parent] = @intCast(kids.len);
+    const first = t.children.items.len;
     try t.children.appendSlice(t.gpa, kids);
+    t.nodes.items(.first)[parent] = @intCast(first);
+    t.nodes.items(.count)[parent] = @intCast(kids.len);
     const parents = t.nodes.items(.parent);
     for (kids) |k| parents[k] = parent;
     t.markDirty(parent);
@@ -145,6 +152,8 @@ pub fn markDirty(t: *Tree, id: NodeId) void {
         dirty[cur] = true;
         cached[cur] = 0;
         cache_next[cur] = 0;
+        t.nodes.items(.based)[cur] = 0;
+        t.nodes.items(.base_next)[cur] = 0;
         placed[cur].valid = false;
     }
 }
@@ -523,6 +532,26 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     return .{ w, h };
 }
 
+/// The first baseline of an inline-level box whose line is only being sized. It is known once
+/// the box is placed, so it is placed to find it, once for each room it is offered.
+fn probeBaseline(t: *Tree, id: NodeId, cb: [2]?f32, avail: [2]Avail) Error!?f32 {
+    const n = t.nodes.items(.based)[id];
+    for (t.nodes.items(.bases)[id][0..n]) |b| {
+        if (std.meta.eql(b.cb, cb) and std.meta.eql(b.avail, avail)) return b.at;
+    }
+    _ = try t.layout(id, .{ null, null }, cb, avail, .place);
+    const at = t.nodes.items(.baseline)[id];
+    const next = &t.nodes.items(.base_next)[id];
+    t.nodes.items(.bases)[id][next.*] = .{ .cb = cb, .avail = avail, .at = at };
+    next.* = (next.* + 1) % base_slots;
+    t.nodes.items(.based)[id] = @min(n + 1, base_slots);
+    // What it moved is out of place for the boxes around it, however they were placed last.
+    const parents = t.nodes.items(.parent);
+    var up = parents[id];
+    while (up != no_node) : (up = parents[up]) t.nodes.items(.placed)[up].valid = false;
+    return at;
+}
+
 /// Lays inline-level boxes on lines, as CSS lays atomic inlines: each line at least the
 /// block's strut, its boxes on one baseline (one without a baseline by its bottom margin
 /// edge), wrapping at the block's width and lined up by its `text-align`.
@@ -536,13 +565,16 @@ fn inlineLines(t: *Tree, id: NodeId, kids: []const NodeId, s: *const Computed, p
         const m: [4]f32 = .{ mm[top] orelse 0, mm[right] orelse 0, mm[bottom] orelse 0, mm[left] orelse 0 };
         const child_avail: [2]Avail = .{ avail_w.minus(m[left] + m[right]), .max_content };
         const size = try t.layout(child, .{ null, null }, inner, child_avail, mode);
-        // Its baseline is known once placed: a pass that only sizes places it to find it.
-        if (mode == .size) _ = try t.layout(child, .{ null, null }, inner, child_avail, .place);
-        const base = t.nodes.items(.baseline)[child] orelse size[1];
+        const base = (if (mode == .place) t.nodes.items(.baseline)[child] else try t.probeBaseline(child, inner, child_avail)) orelse size[1];
         try items.append(t.scratch.allocator(), .{ .id = child, .size = size, .m = m, .base = base, .asc = m[top] + base, .desc = size[1] - base + m[bottom] });
     }
     const strut = t.strutOf(s);
-    const limit: f32 = inner[0] orelse (avail_w.value() orelse std.math.inf(f32));
+    // Asked for its smallest, each box takes a line of its own.
+    const limit: f32 = inner[0] orelse switch (avail_w) {
+        .definite => |w| w,
+        .min_content => 0,
+        .max_content => inf,
+    };
     const shift: f32 = switch (s.text_align) {
         .center => 0.5,
         .right, .end => 1,
@@ -2261,4 +2293,76 @@ test "min-content, max-content and fit-content widths, and fit-content grid trac
     try g.compute(gr, .{ 400, 400 }, null);
     try testing.expectEqual(@as(f32, 100), g.rect(gi).w);
     try testing.expectEqual(@as(f32, 100), g.rect(go).x);
+}
+
+/// A tree of `n` boxes, blocks, flex rows and inline ones, each under an earlier one, the
+/// same for the same seed.
+fn randomTree(t: *Tree, styles: []Computed, seed: u64) !NodeId {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const r = prng.random();
+    var kids: [40]std.ArrayList(NodeId) = @splat(.empty);
+    defer for (&kids) |*k| k.deinit(testing.allocator);
+    for (styles, 0..) |*s, i| {
+        s.* = .{ .display = ([_]style.Display{ .block, .flex, .inline_flex, .inline_block })[r.uintLessThan(usize, 4)] };
+        if (r.boolean()) s.width = .{ .px = r.float(f32) * 120 };
+        if (r.boolean()) s.height = .{ .px = r.float(f32) * 40 };
+        if (r.uintLessThan(u8, 3) == 0) s.padding = .all(.{ .px = 4 });
+        const id = try t.add(s, null);
+        if (i > 0) try kids[r.uintLessThan(usize, i)].append(testing.allocator, id);
+    }
+    for (0..styles.len) |i| try t.setChildren(@intCast(i), kids[i].items);
+    return 0;
+}
+
+test "laying out again at another size matches laying out afresh, with boxes inline" {
+    for (0..60) |seed| {
+        var styles: [40]Computed = undefined;
+        var t: Tree = .init(testing.allocator);
+        defer t.deinit();
+        const root = try randomTree(&t, &styles, seed);
+        var prng: std.Random.DefaultPrng = .init(seed);
+        const r = prng.random();
+        for (0..4) |_| {
+            const size: [2]f32 = .{ 40 + r.float(f32) * 400, 300 };
+            t.markDirty(r.uintLessThan(NodeId, styles.len));
+            try t.compute(root, size, null);
+            var again: [40]Computed = undefined;
+            var f: Tree = .init(testing.allocator);
+            defer f.deinit();
+            const fresh_root = try randomTree(&f, &again, seed);
+            try f.compute(fresh_root, size, null);
+            for (0..styles.len) |i| {
+                const a = t.rect(@intCast(i));
+                const b = f.rect(@intCast(i));
+                testing.expectEqual(b, a) catch |err| {
+                    std.debug.print("seed {d}, box {d}\n", .{ seed, i });
+                    return err;
+                };
+            }
+        }
+    }
+}
+
+test "inline boxes nested deep are laid out a few times each, and take a line each at their smallest" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{};
+    const flex_s: Computed = .{ .display = .inline_flex };
+    const block_s: Computed = .{ .display = .inline_block };
+    const leaf_s: Computed = .{ .display = .inline_block, .width = .{ .px = 30 }, .height = .{ .px = 10 } };
+    const root = try t.add(&root_s, null);
+    var up = root;
+    // Were each level to lay out the next twice, this would not end.
+    for (0..60) |i| {
+        const id = try t.add(if (i % 2 == 0) &flex_s else &block_s, null);
+        try t.setChildren(up, &.{id});
+        up = id;
+    }
+    const a = try t.add(&leaf_s, null);
+    const b = try t.add(&leaf_s, null);
+    try t.setChildren(up, &.{ a, b });
+    try t.compute(root, .{ 500, 500 }, null);
+    try testing.expectEqual(@as(f32, 60), t.rect(up).w);
+    const small = try t.layout(up, .{ null, null }, .{ null, null }, .{ .min_content, .max_content }, .size);
+    try testing.expectEqual(@as(f32, 30), small[0]);
 }

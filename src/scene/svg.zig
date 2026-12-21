@@ -95,6 +95,8 @@ pub fn parse(gpa: std.mem.Allocator, d: []const u8, out: *Path) Error!void {
             'Z' => {
                 try out.close(gpa);
                 cur = start;
+                // It takes no numbers to repeat for.
+                cmd = 0;
             },
             else => return error.InvalidPath,
         }
@@ -215,6 +217,12 @@ test "numbers with exponents end there, and a lone e is no exponent" {
     defer q.deinit(testing.allocator);
     try parse(testing.allocator, "M1e2.5", &q);
     try testing.expectEqual([2]f32{ 100, 0.5 }, q.points.items[0]);
+}
+
+test "a number after Z is no path, and does not repeat it" {
+    var p: Path = .{};
+    defer p.deinit(testing.allocator);
+    try testing.expectError(error.InvalidPath, parse(testing.allocator, "M0 0Z1", &p));
 }
 
 test "commands, relative forms and number packing" {

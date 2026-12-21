@@ -27,6 +27,8 @@ pub fn writeRgba(w: *Writer, width: u32, height: u32, rgba: []const u8) Writer.E
     try put(w, &crc, "IDAT\x78\x01");
     var left = raw;
     var in_block: usize = 0;
+    // Without a row, one empty block still ends the data.
+    if (raw == 0) try put(w, &crc, &.{ 1, 0, 0, 0xff, 0xff });
     for (0..height) |y| {
         const pieces = [2][]const u8{ &.{0}, rgba[y * stride ..][0..stride] };
         for (pieces) |piece| {
@@ -102,7 +104,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!Image {
     while (i + 12 <= bytes.len) {
         const len = std.mem.readInt(u32, bytes[i..][0..4], .big);
         const kind = bytes[i + 4 ..][0..4];
-        if (i + 12 + len > bytes.len) return error.InvalidPng;
+        if (len > bytes.len - i - 12) return error.InvalidPng;
         const data = bytes[i + 8 ..][0..len];
         i += 12 + len;
         if (std.mem.eql(u8, kind, "IHDR")) {
@@ -111,6 +113,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!Image {
             height = std.mem.readInt(u32, data[4..8], .big);
             depth = data[8];
             color = data[9];
+            if (data[10] != 0 or data[11] != 0) return error.InvalidPng;
             if (data[12] != 0) return error.UnsupportedPng;
         } else if (std.mem.eql(u8, kind, "PLTE")) {
             palette = data;
@@ -129,11 +132,18 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!Image {
         else => return error.InvalidPng,
     };
     if (width == 0 or height == 0 or width > 1 << 14 or height > 1 << 14) return error.InvalidPng;
-    if (depth != 1 and depth != 2 and depth != 4 and depth != 8 and depth != 16) return error.InvalidPng;
+    // The depths each color type comes in.
+    if (switch (color) {
+        0 => depth != 1 and depth != 2 and depth != 4 and depth != 8 and depth != 16,
+        3 => depth != 1 and depth != 2 and depth != 4 and depth != 8,
+        else => depth != 8 and depth != 16,
+    }) return error.InvalidPng;
     const bits = channels * depth;
     const stride = (@as(usize, width) * bits + 7) / 8;
     const bpp = @max(1, bits / 8);
 
+    // Deflate makes at most 1032 bytes of one: a small file that claims a huge image is none.
+    if ((stride + 1) * height / 1032 > idat.items.len) return error.InvalidPng;
     const raw = try gpa.alloc(u8, (stride + 1) * height);
     defer gpa.free(raw);
     const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
@@ -239,4 +249,27 @@ test "decodes what it encodes" {
     defer gpa.free(img.pixels);
     try std.testing.expectEqual(@as(u32, 2), img.width);
     try std.testing.expectEqualSlices(u8, &pixels, img.pixels);
+}
+
+test "an image with no rows is still a whole PNG, and bad headers are refused" {
+    const gpa = std.testing.allocator;
+    var out: Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try writeRgba(&out.writer, 2, 0, &.{});
+    // Signature and header, then an IDAT as long as it says, then IEND.
+    const len = std.mem.readInt(u32, out.written()[33..][0..4], .big);
+    try std.testing.expectEqual(@as(usize, 33 + 12 + len + 12), out.written().len);
+
+    out.clearRetainingCapacity();
+    try writeRgba(&out.writer, 2, 1, &.{ 1, 2, 3, 4, 5, 6, 7, 8 });
+    const bytes = out.written();
+    // A chunk that says it is longer than the file, and an image larger than its data makes.
+    var bad: [128]u8 = undefined;
+    @memcpy(bad[0..bytes.len], bytes);
+    std.mem.writeInt(u32, bad[33..][0..4], 0xffff_ffff, .big);
+    try std.testing.expectError(error.InvalidPng, decode(gpa, bad[0..bytes.len]));
+    @memcpy(bad[0..bytes.len], bytes);
+    std.mem.writeInt(u32, bad[16..][0..4], 1 << 14, .big);
+    std.mem.writeInt(u32, bad[20..][0..4], 1 << 14, .big);
+    try std.testing.expectError(error.InvalidPng, decode(gpa, bad[0..bytes.len]));
 }

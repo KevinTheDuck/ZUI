@@ -399,6 +399,10 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     }
     if (!did_layout) {
         self.pass = .full;
+        // What a pass given up on noted as moving is noted again.
+        self.moving.clearRetainingCapacity();
+        self.moving_sites.clearRetainingCapacity();
+        self.moving_layout = false;
         if (!same_viewport or self.style_allocs >= style_alloc_limit) {
             _ = self.style_arena.reset(.retain_capacity);
             self.style_resets +%= 1;

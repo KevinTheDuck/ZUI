@@ -107,6 +107,8 @@ const BlurParams = extern struct {
 
 /// Larger blurs run on a downsampled copy, so kernels stay under 25 taps a side.
 const max_sigma = 8.0;
+/// The largest offscreen target on a side, in pixels.
+const max_target = 16384;
 
 const layouts = Device.layouts;
 
@@ -277,7 +279,8 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
 
 /// Renders a finished scene offscreen and returns its pixels as straight RGBA8, row-major.
 pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, size: [2]u32, clear: Color) Error![]u8 {
-    const bytes = size[0] * size[1] * 4;
+    if (size[0] == 0 or size[1] == 0) return gpa.alloc(u8, 0);
+    const bytes = std.math.cast(u32, std.math.mul(u64, @as(u64, size[0]) * size[1], 4) catch return error.Buffer) orelse return error.Buffer;
     const dl_info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = bytes, .props = 0 };
     const download = c.SDL_CreateGPUTransferBuffer(self.device.handle, &dl_info) orelse return error.Buffer;
     defer c.SDL_ReleaseGPUTransferBuffer(self.device.handle, download);
@@ -368,9 +371,12 @@ fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, ro
     while (l > 1) {
         l -= 1;
         const b = layers[l].bounds;
-        const w: u32 = @intFromFloat(@round(b.w * scale));
-        const h: u32 = @intFromFloat(@round(b.h * scale));
-        if (w == 0 or h == 0) continue;
+        // One larger than any texture has no bounds to speak of: nothing said what it covers.
+        const fw = @round(b.w * scale);
+        const fh = @round(b.h * scale);
+        if (!(fw >= 1 and fh >= 1 and fw <= max_target and fh <= max_target)) continue;
+        const w: u32 = @intFromFloat(fw);
+        const h: u32 = @intFromFloat(fh);
         const slot = try self.acquireTarget(w, h);
         self.layer_slots.items[l] = slot;
         var tgt: Target = .{ .texture = self.pool.entries.items[slot].texture, .w = w, .h = h };
@@ -456,7 +462,7 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
     const y1 = edge((bd.region.y + bd.region.h - origin[1]) * scale, source.h);
     var w = x1 - x0;
     var h = y1 - y0;
-    var sigma = bd.sigma * scale;
+    var sigma = if (bd.sigma * scale > 0) bd.sigma * scale else 0;
     const pair = &self.blur_slots.items[index];
     if (w == 0 or h == 0) {
         const slot0 = try self.acquireTarget(1, 1);
@@ -471,6 +477,8 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
         h = (h + 1) / 2;
         sigma /= 2;
     }
+    // A strip too thin to halve further: the shader takes no more samples than this.
+    sigma = @min(sigma, 4 * max_sigma);
     const slot0 = try self.acquireTarget(w, h);
     const slot1 = try self.acquireTarget(w, h);
     pair.* = .{ slot0, slot1 };

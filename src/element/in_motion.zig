@@ -58,8 +58,10 @@ pub fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Compute
     const cx: style.Computed.Context = .{ .theme = env.theme, .arena = env.arena, .viewport = env.viewport, .root_font_size = rfs };
     const a = try self.animations.show(self.gpa, gid, t.computed, index, cx, env.now_ms, self.visit_gen, env.reduced_motion);
     if (self.transitions.running + self.animations.running > before) {
-        try self.moving.append(self.gpa, el);
-        try self.moving_sites.append(self.gpa, .{ .index = index, .root_font_size = rfs, .inh = a.computed.inheritedHash(), .hidden = a.computed.display == .none });
+        try self.moving.ensureUnusedCapacity(self.gpa, 1);
+        try self.moving_sites.ensureUnusedCapacity(self.gpa, 1);
+        self.moving.appendAssumeCapacity(el);
+        self.moving_sites.appendAssumeCapacity(.{ .index = index, .root_font_size = rfs, .inh = a.computed.inheritedHash(), .hidden = a.computed.display == .none });
         if (t.relayout or a.relayout) self.moving_layout = true;
     } else if (a.computed != target) {
         return .{ .computed = try holdShown(self, gid, target, a.computed), .relayout = t.relayout or a.relayout };
@@ -69,13 +71,12 @@ pub fn motion(self: *Frame, el: *const Element, gid: u64, target: *style.Compute
 
 /// `shown`, which ended animations hold over `base`, moved out of the frame's memory.
 pub fn holdShown(self: *Frame, gid: u64, base: *const style.Computed, shown: *const style.Computed) Error!*style.Computed {
-    const got = try self.held.getOrPut(self.gpa, gid);
-    if (got.found_existing and got.value_ptr.base == base) return got.value_ptr.shown;
+    if (self.held.getPtr(gid)) |h| if (h.base == base) return h.shown;
     const alloc = self.style_arena.allocator();
     const c = try alloc.create(style.Computed);
     c.* = try style.deep_copy.copy(alloc, shown.*);
     self.style_allocs += 1;
-    got.value_ptr.* = .{ .base = base, .shown = c };
+    try self.held.put(self.gpa, gid, .{ .base = base, .shown = c });
     return c;
 }
 
@@ -92,8 +93,8 @@ pub fn moveOnly(self: *Frame, root: *Element, env: *const Env) Error!bool {
         // Styled already this frame, with an ancestor whose inherited values moved.
         if (slot.synced == self.visit_gen) continue;
         const shown = try motion(self, el, el.gid, slot.computed, site.index, env, site.root_font_size);
-        // Children that show now were never styled.
-        if (site.hidden and shown.computed.display != .none and el.first != null) return undoMoveOnly(self);
+        // Shown now, it was never measured, nor its children styled.
+        if (site.hidden and shown.computed.display != .none) return undoMoveOnly(self);
         el.computed = shown.computed;
         self.tree.setStyle(slot.node, shown.computed);
         if (shown.relayout) {

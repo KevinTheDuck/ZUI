@@ -65,9 +65,11 @@ pub const Image = struct {
 
     pub const Alpha = enum { straight, premultiplied };
 
-    /// An image from RGBA8 pixels, row by row; copied.
-    pub fn fromRgba(gpa: std.mem.Allocator, width: u32, height: u32, rgba: []const u8, alpha: Alpha) error{OutOfMemory}!*Image {
-        std.debug.assert(rgba.len == @as(usize, width) * height * 4);
+    /// An image from RGBA8 pixels, row by row; copied. `InvalidImage` when `rgba` is not
+    /// `width` × `height` of them, or there are none.
+    pub fn fromRgba(gpa: std.mem.Allocator, width: u32, height: u32, rgba: []const u8, alpha: Alpha) DecodeError!*Image {
+        const n = std.math.mul(u64, @as(u64, width) * height, 4) catch return error.InvalidImage;
+        if (n == 0 or n != rgba.len) return error.InvalidImage;
         var levels: std.ArrayList(Level) = .empty;
         errdefer {
             for (levels.items) |l| gpa.free(l.pixels);
@@ -82,7 +84,10 @@ pub const Image = struct {
             defer gpa.free(full);
             px = try shrink(gpa, full, width, height, top[0], top[1]);
         }
-        try levels.append(gpa, .{ .width = top[0], .height = top[1], .pixels = px });
+        levels.append(gpa, .{ .width = top[0], .height = top[1], .pixels = px }) catch |err| {
+            gpa.free(px);
+            return err;
+        };
         while (true) {
             const last = levels.items[levels.items.len - 1];
             if (@max(last.width, last.height) <= min_level or @min(last.width, last.height) <= 1) break;
@@ -92,12 +97,46 @@ pub const Image = struct {
             levels.appendAssumeCapacity(.{ .width = w, .height = h, .pixels = try shrink(gpa, last.pixels, last.width, last.height, w, h) });
         }
         const self = try gpa.create(Image);
+        errdefer gpa.destroy(self);
         self.* = .{ .width = width, .height = height, .levels = try levels.toOwnedSlice(gpa), .id = next_id.fetchAdd(1, .monotonic) };
         return self;
     }
 
+    /// The most memory an animation's frames take together; past it only its first shows.
+    const max_animation = 512 << 20;
+
+    /// The frames a GIF has, and its size, from its blocks alone; null for no GIF.
+    fn gifFrames(bytes: []const u8) ?struct { w: u16, h: u16, count: usize } {
+        if (bytes.len < 13) return null;
+        const w = std.mem.readInt(u16, bytes[6..8], .little);
+        const h = std.mem.readInt(u16, bytes[8..10], .little);
+        var i: usize = 13 + colorTable(bytes[10]);
+        var count: usize = 0;
+        while (i < bytes.len) {
+            switch (bytes[i]) {
+                0x21 => i += 2,
+                0x2C => {
+                    if (i + 9 >= bytes.len) break;
+                    count += 1;
+                    i += 11 + colorTable(bytes[i + 9]);
+                },
+                else => break,
+            }
+            // Its data, in blocks that say how long they are, until an empty one.
+            while (i < bytes.len and bytes[i] != 0) i += @as(usize, bytes[i]) + 1;
+            i += 1;
+        }
+        return .{ .w = w, .h = h, .count = count };
+    }
+
+    fn colorTable(flags: u8) usize {
+        return if (flags & 0x80 != 0) @as(usize, 3) << @intCast((flags & 7) + 1) else 0;
+    }
+
     /// An animated GIF; null for one of a single frame, or too large to keep each of.
     fn decodeGif(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!?*Image {
+        const g = gifFrames(bytes) orelse return null;
+        if (g.count <= 1 or g.w > max_size or g.h > max_size or @as(u64, g.w) * g.h * 4 * g.count > max_animation) return null;
         var delays: ?[*]c_int = null;
         var w: c_int = 0;
         var h: c_int = 0;
@@ -495,4 +534,30 @@ test "an area shrink keeps an even color and averages edges by how much they cov
     const out = try shrink(testing.allocator, &src, 3, 1, 2, 1);
     defer testing.allocator.free(out);
     try testing.expectEqualSlices(u8, &.{ 30, 30, 30, 255, 150, 150, 150, 255 }, out);
+}
+
+test "pixels that do not make an image are refused, and running out of memory leaks none" {
+    try testing.expectError(error.InvalidImage, Image.fromRgba(testing.allocator, 0x8000_0000, 0x8000_0000, &.{}, .straight));
+    try testing.expectError(error.InvalidImage, Image.fromRgba(testing.allocator, 6000, 0, &.{}, .straight));
+    try testing.expectError(error.InvalidImage, Image.fromRgba(testing.allocator, 2, 1, &.{ 1, 2, 3, 4 }, .straight));
+    const px = try testing.allocator.alloc(u8, 200 * 200 * 4);
+    defer testing.allocator.free(px);
+    @memset(px, 9);
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn f(gpa: std.mem.Allocator, p: []const u8) !void {
+            (try Image.fromRgba(gpa, 200, 200, p, .straight)).destroy(gpa);
+        }
+    }.f, .{px});
+}
+
+test "a GIF whose frames would take too much memory shows its first alone" {
+    // 4096 × 4096, two color table entries, then 100 frames of one block each.
+    var gif: std.ArrayList(u8) = .empty;
+    defer gif.deinit(testing.allocator);
+    try gif.appendSlice(testing.allocator, "GIF89a\x00\x10\x00\x10\x80\x00\x00" ++ "\x00\x00\x00\xff\xff\xff");
+    for (0..100) |_| try gif.appendSlice(testing.allocator, "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00" ++ "\x02\x02\x44\x01\x00");
+    try gif.append(testing.allocator, 0x3b);
+    const got = Image.gifFrames(gif.items).?;
+    try testing.expectEqual(@as(usize, 100), got.count);
+    try testing.expectEqual(null, try Image.decodeGif(testing.allocator, gif.items));
 }

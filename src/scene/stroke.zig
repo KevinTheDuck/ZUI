@@ -43,6 +43,9 @@ fn near(a: V, b: V) bool {
     return @abs(a[0] - b[0]) < 1e-5 and @abs(a[1] - b[1]) < 1e-5;
 }
 
+/// How often a dash pattern repeats along one contour at most.
+const max_patterns = 100_000;
+
 const Pattern = struct { lengths: []const f32, doubled: bool, total: f32 };
 
 // SVG ignores a dash array that is all zero or has a negative entry; an odd one repeats twice.
@@ -53,7 +56,7 @@ fn dashPattern(dash: []const f32) ?Pattern {
         if (d < 0) return null;
         total += d;
     }
-    if (!(total > 0)) return null;
+    if (!(total > 0) or !std.math.isFinite(total)) return null;
     const doubled = dash.len % 2 == 1;
     return .{ .lengths = dash, .doubled = doubled, .total = if (doubled) total * 2 else total };
 }
@@ -173,9 +176,15 @@ const Stroker = struct {
 
     fn dashed(self: *Stroker, pts: []const V, closed: bool, pattern: Pattern) !void {
         if (pts.len == 0) return;
+        const n = pts.len;
+        const segs = if (closed) n else n - 1;
+        var along: f32 = 0;
+        for (0..segs) |i| along += length(sub(pts[(i + 1) % n], pts[i]));
+        // Dashes too fine to see, or to step along by, make a solid line.
+        if (!(along / pattern.total <= max_patterns)) return self.line(pts, closed);
         const count = if (pattern.doubled) pattern.lengths.len * 2 else pattern.lengths.len;
         var index: usize = 0;
-        var left = @mod(self.style.dash_offset, pattern.total);
+        var left = if (std.math.isFinite(self.style.dash_offset)) @mod(self.style.dash_offset, pattern.total) else 0;
         while (left >= dashAt(pattern, index)) {
             left -= dashAt(pattern, index);
             index = (index + 1) % count;
@@ -184,8 +193,6 @@ const Stroker = struct {
         var on = index % 2 == 0;
         self.run.clearRetainingCapacity();
         if (on) try self.run.append(self.gpa, pts[0]);
-        const n = pts.len;
-        const segs = if (closed) n else n - 1;
         for (0..segs) |i| {
             var a = pts[i];
             const b = pts[(i + 1) % n];
@@ -306,4 +313,24 @@ test "dashes split a line into runs with caps" {
     // Runs at 0-2, 4-6, 8-10, each a 2x2 rectangle plus two 1x2 square caps.
     try std.testing.expectEqual(@as(usize, 9), out.contours.items.len);
     try std.testing.expectApproxEqAbs(@as(f32, 24), polygonArea(&out), 1e-3);
+}
+
+test "a dash pattern too fine to step along draws a solid line" {
+    const gpa = std.testing.allocator;
+    var line: Polylines = .{};
+    defer line.deinit(gpa);
+    try line.points.appendSlice(gpa, &.{ .{ 0, 0 }, .{ 1000, 0 } });
+    try line.finish(gpa, 0, false);
+    var solid: Polylines = .{};
+    defer solid.deinit(gpa);
+    try stroke(gpa, &line, .{ .width = 2 }, 0.25, &solid);
+    for ([_]Style{
+        .{ .width = 2, .dash = &.{ 1e-8, 1e-8 } },
+        .{ .width = 2, .dash = &.{std.math.inf(f32)} },
+    }) |st| {
+        var out: Polylines = .{};
+        defer out.deinit(gpa);
+        try stroke(gpa, &line, st, 0.25, &out);
+        try std.testing.expectEqualSlices(V, solid.points.items, out.points.items);
+    }
 }

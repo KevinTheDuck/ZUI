@@ -869,8 +869,9 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
 
 /// A glyph's coverage blurred by a Gaussian of `sigma` device pixels, for a text shadow: its
 /// bitmap grows by three sigmas on each side. Color glyphs have none.
-pub fn blurredGlyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, sigma: f32) Error!?Atlas.Tile {
-    if (!(px > 0) or !std.math.isFinite(px)) return null;
+pub fn blurredGlyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8, spread: f32) Error!?Atlas.Tile {
+    if (!(px > 0) or !std.math.isFinite(px) or !std.math.isFinite(spread)) return null;
+    const sigma = @min(spread, max_blur);
     var h = std.hash.Wyhash.init(0x626c7572);
     h.update(std.mem.asBytes(&[_]u32{ @backingInt(id), gid, @bitCast(px), sub, @bitCast(sigma) }));
     const key: Atlas.Key = .{ .kind = .mono, .id = h.final() };
@@ -888,6 +889,9 @@ pub fn blurredGlyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, s
     defer self.gpa.free(blurred.pixels);
     return insertGlyph(atlas, key, blurred);
 }
+
+/// The widest text blur: past it a glyph is a haze larger than the atlas takes.
+const max_blur = 128;
 
 const Coverage = struct { width: u32, height: u32, pixels: []u8, origin: [2]i32 };
 

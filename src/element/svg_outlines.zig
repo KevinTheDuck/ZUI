@@ -51,8 +51,6 @@ pub fn svgWithText(self: *Frame, doc: *const scene.Svg, env: *const Env) error{O
         e.arena.deinit();
         _ = self.svg_text.remove(doc);
     }
-    // Images made at run time come and go: past a few hundred, start over.
-    if (self.svg_text.count() >= max_images) dropSvgText(self);
 
     var arena: std.heap.ArenaAllocator = .init(self.gpa);
     errdefer arena.deinit();
@@ -150,6 +148,12 @@ pub fn textOutlines(env: *const Env, t: scene.Svg.Text, at: [2]f32, set: *text.L
     for (set.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
         try env.fonts.outlinePath(a, g.font, g.id, t.size, .{ at[0] + g.x + g.offset[0], y + g.offset[1] }, d);
     }
+}
+
+/// Images made at run time come and go: past a few hundred, start over. Before a paint, which
+/// may draw several of them at once.
+pub fn trimSvgText(self: *Frame) void {
+    if (self.svg_text.count() >= max_images) dropSvgText(self);
 }
 
 pub fn dropSvgText(self: *Frame) void {

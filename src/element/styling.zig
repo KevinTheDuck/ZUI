@@ -39,6 +39,8 @@ pub const CachedStyle = struct {
     /// The last pass that synced the box in place: a frame of motion that restyles a subtree
     /// leaves the boxes in it alone afterwards.
     synced: u32 = 0,
+    /// It was styled with `display: none`: not measured, nor its children styled.
+    hidden: bool = false,
 };
 
 /// `replaced`: the box was styled again from scratch, so its parent links its new node.
@@ -119,6 +121,7 @@ pub fn syncRetained(
         child_inh_hash = slot.own_inh_hash;
     }
     const shown = try motion(self, el, gid, slot.computed, index, env, if (parent == null) 16 else self.root_font_size);
+    if (slot.hidden and shown.computed.display != .none) return .rebuild;
     el.computed = shown.computed;
     el.node = slot.node;
     self.tree.setStyle(slot.node, shown.computed);
@@ -365,7 +368,10 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     el.shown = null;
     if (comp.display == .none) {
         el.node = try self.tree.add(comp, null);
-        if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
+        if (self.cached_styles.getPtr(el)) |slot| {
+            slot.node = el.node;
+            slot.hidden = true;
+        }
         return el.node;
     }
     if (isScroller(comp)) {
@@ -384,7 +390,10 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         .image => image_boxes.measureOf(el),
         else => null,
     });
-    if (self.cached_styles.getPtr(el)) |slot| slot.node = el.node;
+    if (self.cached_styles.getPtr(el)) |slot| {
+        slot.node = el.node;
+        slot.hidden = false;
+    }
 
     // The children, views resolved (inside a leaving box, those that leave with it).
     var list: std.ArrayList(Presence.Child) = .empty;

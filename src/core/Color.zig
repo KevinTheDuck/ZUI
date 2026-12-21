@@ -60,7 +60,9 @@ pub fn parse(input: []const u8) ParseError!Color {
         }
     }
     if (n < 3) return error.InvalidColor;
-    return .{ .r = v[0] / 255.0, .g = v[1] / 255.0, .b = v[2] / 255.0, .a = v[3] };
+    for (v) |x| if (!std.math.isFinite(x)) return error.InvalidColor;
+    for (v[0..3]) |*x| x.* = std.math.clamp(x.*, 0, 255);
+    return .{ .r = v[0] / 255.0, .g = v[1] / 255.0, .b = v[2] / 255.0, .a = std.math.clamp(v[3], 0, 1) };
 }
 
 pub fn withAlpha(self: Color, a: f32) Color {
@@ -96,8 +98,10 @@ fn unit(v: u8) f32 {
     return @as(f32, @floatFromInt(v)) / 255.0;
 }
 
+/// Past a byte's range colors in motion still differ, but no further than fits.
 fn byte(x: f32) i32 {
-    return @intFromFloat(@round(x * 255.0));
+    if (std.math.isNan(x)) return 0;
+    return @intFromFloat(@round(std.math.clamp(x, -1e6, 1e6) * 255.0));
 }
 
 fn nibble(c: u8) error{InvalidColor}!u8 {
@@ -132,12 +136,14 @@ fn hsl(args: []const u8) ParseError!Color {
             0 => if (std.mem.endsWith(u8, tok, "turn"))
                 try std.fmt.parseFloat(f32, tok[0 .. tok.len - 4]) * 360
             else
-                try std.fmt.parseFloat(f32, std.mem.trimEnd(u8, tok, "deg")),
-            1, 2 => try std.fmt.parseFloat(f32, std.mem.trimEnd(u8, tok, "%")) / 100,
+                try std.fmt.parseFloat(f32, if (std.mem.endsWith(u8, tok, "deg")) tok[0 .. tok.len - 3] else tok),
+            1, 2 => try std.fmt.parseFloat(f32, if (std.mem.endsWith(u8, tok, "%")) tok[0 .. tok.len - 1] else tok) / 100,
             else => if (tok[tok.len - 1] == '%') try std.fmt.parseFloat(f32, tok[0 .. tok.len - 1]) / 100 else try std.fmt.parseFloat(f32, tok),
         };
     }
     if (n < 3) return error.InvalidColor;
+    for (v) |x| if (!std.math.isFinite(x)) return error.InvalidColor;
+    v[3] = std.math.clamp(v[3], 0, 1);
     const h = @mod(v[0], 360) / 30;
     const sat = std.math.clamp(v[1], 0, 1);
     const light = std.math.clamp(v[2], 0, 1);
@@ -222,4 +228,11 @@ test "mix with transparent keeps the hue" {
 
 test "mix of opaque colors averages" {
     try testing.expect(mix(hex("#ff0000"), 0.25, hex("#0000ff")).eql8(rgba8(64, 0, 191, 1)));
+}
+
+test "channels are held to their range, and what is no number is no color" {
+    try testing.expect((try parse("rgb(1e20, -5, 0 / 9)")).eql8(rgba8(255, 0, 0, 1)));
+    for ([_][]const u8{ "rgb(nan, 0, 0)", "rgb(inf, 0, 0)", "hsl(nan, 50%, 50%)", "hsl(10ged, 50%, 50%)" }) |s|
+        try testing.expect(std.meta.isError(parse(s)));
+    try testing.expect(!(Color{ .r = 1e30, .g = 0, .b = 0, .a = std.math.nan(f32) }).eql8(.black));
 }

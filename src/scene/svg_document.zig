@@ -305,7 +305,7 @@ const Walker = struct {
         } else if (eql(u8, name, "font-size")) {
             s.size = w.length(parent, v, parent.size) orelse return;
         } else if (eql(u8, name, "font-weight")) {
-            s.weight = if (eql(u8, v, "normal")) 400 else if (eql(u8, v, "bold")) 700 else if (eql(u8, v, "bolder")) @min(900, parent.weight + 300) else if (eql(u8, v, "lighter")) @max(100, parent.weight -| 300) else std.fmt.parseInt(u16, v, 10) catch return;
+            s.weight = if (eql(u8, v, "normal")) 400 else if (eql(u8, v, "bold")) 700 else if (eql(u8, v, "bolder")) @min(900, parent.weight +| 300) else if (eql(u8, v, "lighter")) @max(100, parent.weight -| 300) else std.math.clamp(std.fmt.parseInt(u16, v, 10) catch return, 1, 1000);
         } else if (eql(u8, name, "font-style")) {
             s.italic = eql(u8, v, "italic") or eql(u8, v, "oblique");
         } else if (eql(u8, name, "text-anchor")) {
@@ -401,7 +401,10 @@ const Walker = struct {
         }
         if (total == 0) return &.{};
         // An odd list repeats to make it even.
-        if (list.items.len % 2 == 1) list.appendSlice(w.arena, list.items) catch return null;
+        if (list.items.len % 2 == 1) {
+            list.ensureUnusedCapacity(w.arena, list.items.len) catch return null;
+            list.appendSliceAssumeCapacity(list.items);
+        }
         return list.items;
     }
 
@@ -1033,4 +1036,11 @@ test "transform lists compose left to right" {
     try testing.expectApproxEqAbs(@as(f32, 7), p[0], 1e-4);
     try testing.expectApproxEqAbs(@as(f32, 22), p[1], 1e-4);
     try testing.expectEqual(@as(?Transform, null), parseTransform("wobble(3)"));
+}
+
+test "documents: a heavy bolder text and an odd dash list" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const doc = try parse(arena.allocator(), "<svg viewBox='0 0 9 9'><g font-weight='65500' stroke='#fff' stroke-dasharray='1 2 3 4 5 6 7 8 9'><text font-weight='bolder'>a</text><path d='M0 0h9'/></g></svg>");
+    try testing.expect(doc.parts.len > 0);
 }

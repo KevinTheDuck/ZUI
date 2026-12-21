@@ -24,7 +24,9 @@ free_edges: u32 = no_edge,
 current: Id = .none,
 pending_head: Id = .none,
 pending_tail: Id = .none,
-failed: bool = false,
+/// Counts the outermost flushes, and how deep the one under way is.
+flush_id: u32 = 0,
+flushing: u32 = 0,
 
 const State = enum(u2) { clean, check, dirty };
 const Kind = enum { source, derived, observer };
@@ -52,6 +54,11 @@ const Node = struct {
     run: ?Run = null,
     queued: bool = false,
     visiting: bool = false,
+    /// A read of this run could not be recorded.
+    failed: bool = false,
+    /// The flush that last ran it, and how often it did.
+    flushed: u32 = 0,
+    flush_runs: u32 = 0,
     prev: Id = .none,
     next: Id = .none,
 };
@@ -126,20 +133,23 @@ pub fn begin(g: *Graph, id: Id) Id {
         for (n.deps.items) |e| g.dropEdge(e);
         n.deps.clearRetainingCapacity();
         n.runs +%= 1;
+        n.failed = false;
     }
     const prev = g.current;
     g.current = id;
     return prev;
 }
 
-/// Ends the reads `begin` started. If one could not be recorded, the reader stays dirty.
+/// Ends the reads `begin` started. If one could not be recorded, the reader stays dirty, and
+/// an observer runs again with the next `flush`.
 pub fn end(g: *Graph, prev: Id) error{OutOfMemory}!void {
     const id = g.current;
     g.current = prev;
     const n = g.nodes.get(id) orelse return;
-    if (g.failed) {
-        g.failed = false;
+    if (n.failed) {
+        n.failed = false;
         n.state = .dirty;
+        if (n.kind == .observer) g.enqueue(id);
         return error.OutOfMemory;
     }
     n.state = .clean;
@@ -154,20 +164,43 @@ pub fn stale(g: *Graph, id: Id) bool {
     return n.state == .dirty;
 }
 
-/// Runs the observers whose values changed, until none is left.
+/// How often one observer runs in a flush before it is taken to change what it reads.
+const max_flush_runs = 100;
+
+/// Runs the observers whose values changed, until none is left. One that keeps changing what
+/// it reads is stopped, and logged. Out of memory, those not run yet run with the next flush.
 pub fn flush(g: *Graph) error{OutOfMemory}!void {
+    if (g.flushing == 0) g.flush_id +%= 1;
+    g.flushing += 1;
+    defer g.flushing -= 1;
     while (g.pop()) |id| {
         if (!g.stale(id)) continue;
         const n = g.nodes.get(id) orelse continue;
-        try n.run.?(n.ctx.?, g, id);
+        if (n.flushed != g.flush_id) n.flush_runs = 0;
+        n.flushed = g.flush_id;
+        n.flush_runs += 1;
+        if (n.flush_runs > max_flush_runs) {
+            std.log.warn("an observer changed what it reads {d} times in a row: stopped", .{max_flush_runs});
+            n.state = .clean;
+            continue;
+        }
+        n.run.?(n.ctx.?, g, id) catch |err| {
+            if (g.nodes.get(id)) |again| if (again.state == .dirty) g.enqueue(id);
+            return err;
+        };
     }
 }
 
 fn create(g: *Graph, node: Node) Id {
     return g.nodes.insert(g.gpa, node) catch {
-        g.failed = true;
+        g.fail();
         return .none;
     };
+}
+
+/// Notes that a read of the current reader was not recorded.
+fn fail(g: *Graph) void {
+    if (g.nodes.get(g.current)) |n| n.failed = true;
 }
 
 /// Records that the current reader read `dep`.
@@ -178,12 +211,12 @@ fn read(g: *Graph, dep: Id) void {
     // edge, which costs nothing but its memory.
     if (d.read_by == g.current and d.read_run == reader.runs) return;
     const e = g.newEdge(dep, g.current) catch {
-        g.failed = true;
+        g.fail();
         return;
     };
     reader.deps.append(g.gpa, e) catch {
         g.freeEdge(e);
-        g.failed = true;
+        g.fail();
         return;
     };
     const edge = &g.edges.items[e];
@@ -277,9 +310,7 @@ fn fresh(g: *Graph, id: Id) void {
     if (n.state != .dirty or n.kind != .derived) return;
     const prev = g.begin(id);
     const differs = n.recompute.?(n.ctx.?, g);
-    g.end(prev) catch {
-        g.failed = true;
-    };
+    g.end(prev) catch g.fail();
     if (!differs) return;
     const after = g.nodes.get(id) orelse return;
     var it = g.readers(after);
@@ -464,6 +495,8 @@ pub fn Derived(comptime T: type) type {
         compute: *const fn (*Self, *Graph) T,
         value: T = undefined,
         valid: bool = false,
+        /// Being computed without a node, for want of memory.
+        bare: bool = false,
         node: Id = .none,
 
         pub fn of(comptime Owner: type, comptime field: []const u8, comptime f: fn (*Owner, *Graph) T) Self {
@@ -476,14 +509,22 @@ pub fn Derived(comptime T: type) type {
             return .{ .compute = compute };
         }
 
+        /// The value, computed now if what it reads changed. One that reads itself gets its
+        /// last value, or an empty one the first time, and a warning: a bug in the app.
         pub fn get(self: *Self, cx: anytype) T {
             const g = graphOf(cx);
             if (self.node == .none) {
                 self.node = g.create(.{ .kind = .derived, .state = .dirty, .ctx = self, .recompute = recompute });
                 // Without a node, compute under the reader so it still sees the sources.
-                if (self.node == .none) return self.compute(self, g);
+                if (self.node == .none) {
+                    if (self.bare) return cyclic(T);
+                    self.bare = true;
+                    defer self.bare = false;
+                    return self.compute(self, g);
+                }
             }
             g.fresh(self.node);
+            if (!self.valid) return cyclic(T);
             g.read(self.node);
             return self.value;
         }
@@ -505,13 +546,78 @@ pub fn Derived(comptime T: type) type {
     };
 }
 
-/// Releases the nodes of every `Signal` and `Derived` field of `owner`.
+/// What a derived value that reads itself before it has one gets.
+fn cyclic(comptime T: type) T {
+    if (comptime !hasEmpty(T)) std.debug.panic("a derived " ++ @typeName(T) ++ " reads itself before it has a value", .{});
+    std.log.warn("a derived {s} reads itself before it has a value", .{@typeName(T)});
+    return emptyOf(T);
+}
+
+fn hasEmpty(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .float, .bool, .optional, .void => true,
+        .@"enum" => |e| e.field_names.len > 0,
+        .pointer => |p| p.size == .slice,
+        .array => |a| hasEmpty(a.child),
+        .@"struct" => |s| for (s.field_types) |F| {
+            if (!hasEmpty(F)) break false;
+        } else true,
+        else => false,
+    };
+}
+
+fn emptyOf(comptime T: type) T {
+    switch (@typeInfo(T)) {
+        .int, .float => return 0,
+        .bool => return false,
+        .optional => return null,
+        .void => return {},
+        .@"enum" => |e| return @field(T, e.field_names[0]),
+        .pointer => return &.{},
+        .array => |a| return @splat(emptyOf(a.child)),
+        .@"struct" => |s| {
+            var out: T = undefined;
+            inline for (s.field_names) |name| @field(out, name) = emptyOf(@FieldType(T, name));
+            return out;
+        },
+        else => comptime unreachable,
+    }
+}
+
+/// Releases the nodes of every `Signal` and `Derived` in `owner`: its fields, and those of the
+/// structs, arrays and optionals in it, but nothing behind a pointer.
 pub fn release(g: *Graph, owner: anytype) void {
     const Owner = @TypeOf(owner.*);
-    inline for (@typeInfo(Owner).@"struct".field_names) |name| {
-        const F = @FieldType(Owner, name);
-        if (@typeInfo(F) == .@"struct" and @hasDecl(F, "reactive_node")) @field(owner, name).deinit(g);
+    @setEvalBranchQuota(1_000_000);
+    if (comptime !holdsNodes(Owner)) return;
+    switch (@typeInfo(Owner)) {
+        .@"struct" => |s| {
+            if (@hasDecl(Owner, "reactive_node")) return owner.deinit(g);
+            inline for (s.field_names) |name| {
+                if (comptime holdsNodes(@FieldType(Owner, name))) release(g, &@field(owner, name));
+            }
+        },
+        .array => for (owner) |*x| release(g, x),
+        .optional => if (owner.*) |*x| release(g, x),
+        else => comptime unreachable,
     }
+}
+
+/// Whether a `T` has signals of its own, however deep.
+fn holdsNodes(comptime T: type) bool {
+    // Views are large: a branch for each field of all they hold.
+    @setEvalBranchQuota(1_000_000);
+    return switch (@typeInfo(T)) {
+        .@"struct" => |s| blk: {
+            if (@hasDecl(T, "reactive_node")) break :blk true;
+            if (s.layout == .@"packed") break :blk false;
+            for (s.field_names) |name| if (holdsNodes(@FieldType(T, name))) break :blk true;
+            break :blk false;
+        },
+        .array => |a| holdsNodes(a.child),
+        .optional => |o| holdsNodes(o.child),
+        else => false,
+    };
 }
 
 const testing = std.testing;
@@ -877,4 +983,72 @@ test "Signal updateWith, mutateWith, and toggle update readers with runtime argu
     st.count.mutateWith(&g, factor, ToggleProbe.scalePtr);
     try g.flush();
     try testing.expectEqual(@as(i32, 45), st.sum);
+}
+
+test "release reaches signals in nested structs, arrays and optionals" {
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    const Owner = struct {
+        rows: [2]struct { on: Signal(bool) = .init(false) } = .{ .{}, .{} },
+        extra: ?Counter = null,
+        plain: u32 = 0,
+
+        fn read(o: *@This(), gr: *Graph) void {
+            for (&o.rows) |*r| _ = r.on.get(gr);
+            if (o.extra) |*c| _ = c.parity.get(gr);
+        }
+    };
+    var o: Owner = .{ .extra = .{} };
+    const e = try g.effect(Owner, &o, Owner.read);
+    try g.flush();
+    // The effect, two rows, and the counter's count, doubled and parity.
+    try testing.expectEqual(@as(u32, 6), g.nodes.len);
+    release(&g, &o);
+    g.remove(e);
+    try testing.expectEqual(@as(u32, 0), g.nodes.len);
+}
+
+test "an observer that ran out of memory runs again with the next flush" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var g: Graph = .init(failing.allocator());
+    defer g.deinit();
+    var c: Counter = .{};
+    defer release(&g, &c);
+    var p: Probe = .{ .counter = &c };
+    _ = try g.effect(Probe, &p, Probe.readCount);
+    failing.fail_index = failing.alloc_index;
+    try testing.expectError(error.OutOfMemory, g.flush());
+    failing.fail_index = std.math.maxInt(usize);
+    c.count.set(&g, 99);
+    try g.flush();
+    try testing.expectEqual(@as(i32, 100), p.seen);
+}
+
+test "an effect that writes what it reads is stopped" {
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    const Loop = struct {
+        n: Signal(u32) = .init(0),
+        fn run(l: *@This(), gr: *Graph) void {
+            const v = l.n.get(gr);
+            l.n.set(gr, v + 1);
+        }
+    };
+    var l: Loop = .{};
+    defer release(&g, &l);
+    const e = try g.effect(Loop, &l, Loop.run);
+    defer g.remove(e);
+    try g.flush();
+    try testing.expect(l.n.peek() <= max_flush_runs);
+}
+
+test "release takes an owner of any size" {
+    var g: Graph = .init(testing.allocator);
+    defer g.deinit();
+    const Wide = struct { a: [4]?[2]struct { u32, []const u8, f32, ?bool } = @splat(null), b: struct { x: u8 = 0, y: u8 = 0, z: u8 = 0 } = .{} };
+    const Big = @Tuple(&@as([400]type, @splat(Wide)) ++ .{Signal(u32)});
+    const big = try testing.allocator.create(Big);
+    defer testing.allocator.destroy(big);
+    big[400] = .init(1);
+    release(&g, big);
 }

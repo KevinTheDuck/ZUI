@@ -149,7 +149,7 @@ fn currentClip(self: *const Scene) u32 {
 }
 
 fn snapOut(self: *const Scene, b: p.Bounds) p.Bounds {
-    const s = self.scale;
+    const s = if (self.scale > 0) self.scale else 1;
     const x0 = @floor(b.x * s) / s;
     const y0 = @floor(b.y * s) / s;
     return .{ .x = x0, .y = y0, .w = @ceil((b.x + b.w) * s) / s - x0, .h = @ceil((b.y + b.h) * s) / s - y0 };
@@ -633,6 +633,18 @@ pub fn addIconDashed(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, icon: *
     try self.addMaskAt(gpa, sprite_bounds, tile, color);
 }
 
+/// The most tiles a repeating image draws; finer than that it is a texture no one can see.
+const max_tiles = 1 << 20;
+
+/// The tiles, first and past the last, of those `size` long from `origin` that cover `area`
+/// and come within a stroke of `near`; null when none does, or they are too many to count.
+fn tilesAcross(origin: f32, size: f32, area: f32, area_len: f32, near: f32, near_len: f32) ?[2]i64 {
+    const from = @floor((@max(area, near - 2) - origin) / size);
+    const to = @ceil((@min(area + area_len, near + near_len + 2) - origin) / size);
+    if (!(from < to and to - from <= max_tiles and @abs(from) < 1 << 40)) return null;
+    return .{ @intFromFloat(from), @intFromFloat(to) };
+}
+
 /// A parsed SVG image; see `svg.parseDocument`.
 pub const Svg = svg.Document;
 
@@ -659,8 +671,12 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
     const k = @min(tile.w / doc.view[2], tile.h / doc.view[3]);
     const fit = Transform.translate((tile.w - doc.view[2] * k) / 2, (tile.h - doc.view[3] * k) / 2)
         .mul(.scale(k, k)).mul(.translate(-doc.view[0], -doc.view[1]));
-    const x0 = tile.x + @floor((area.x - tile.x) / tile.w) * tile.w;
-    const y0 = tile.y + @floor((area.y - tile.y) / tile.h) * tile.h;
+    // The tiles that show, by column and row, with room for strokes: an area may reach far
+    // past the window.
+    const near = (cur_t.invert() orelse return).mapBounds(vis_area);
+    const cols = tilesAcross(tile.x, tile.w, area.x, area.w, near.x, near.w) orelse return;
+    const rows = tilesAcross(tile.y, tile.h, area.y, area.h, near.y, near.h) orelse return;
+    if ((cols[1] - cols[0]) * (rows[1] - rows[0]) > max_tiles) return;
     const s = self.scale;
 
     var parsed_arena: ?std.heap.ArenaAllocator = null;
@@ -674,10 +690,12 @@ pub fn addSvgTiles(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, doc: *con
         const sprite_color = p.Rgba.from(g.color.withAlpha(g.color.a * self.opacity));
         var last_key: ?u64 = null;
         var last_tile: ?Atlas.Tile = null;
-        var y = y0;
-        while (y < area.y + area.h) : (y += tile.h) {
-            var x = x0;
-            while (x < area.x + area.w) : (x += tile.w) {
+        var row = rows[0];
+        while (row < rows[1]) : (row += 1) {
+            const y = tile.y + @as(f32, @floatFromInt(row)) * tile.h;
+            var col = cols[0];
+            while (col < cols[1]) : (col += 1) {
+                const x = tile.x + @as(f32, @floatFromInt(col)) * tile.w;
                 // A tile wholly out of sight, with room for strokes, needs no mask.
                 const reach = cur_t.mapBounds(.{ .x = x - 2, .y = y - 2, .w = tile.w + 4, .h = tile.h + 4 });
                 if (reach.intersect(vis_area).isEmpty()) continue;
@@ -1073,6 +1091,8 @@ fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []
     const fw = @ceil(b[2]) - x0;
     const fh = @ceil(b[3]) - y0;
     if (!(fw >= 1 and fh >= 1 and fw <= max_path_size and fh <= max_path_size)) return null;
+    // Where it starts is kept in whole pixels.
+    if (!(@abs(x0) < 1 << 31 and @abs(y0) < 1 << 31)) return null;
     const w: u32 = @intFromFloat(fw);
     const h: u32 = @intFromFloat(fh);
     const mask = try gpa.alloc(u8, w * h);
@@ -1588,4 +1608,40 @@ test "an SVG tile larger than a page rasterizes only where it shows" {
     // It covers what shows.
     const b = scene.mono_sprites.items[0].bounds;
     try std.testing.expect(b.x <= 0 and b.y <= 0 and b.x + b.w >= 300 and b.y + b.h >= 300);
+}
+
+test "SVGs far off, tiled finely, or over an area past any window draw what shows and end" {
+    const gpa = std.testing.allocator;
+    const Any = struct {
+        inserts: u32 = 0,
+        fn get(_: *anyopaque, _: Atlas.Key) ?Atlas.Tile {
+            return null;
+        }
+        fn insert(ptr: *anyopaque, k: Atlas.Key, bm: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.inserts += 1;
+            return .{ .kind = k.kind, .texture = 0, .uv = .{ 0, 0, 1, 1 }, .size = .{ bm.width, bm.height }, .origin = bm.origin };
+        }
+    };
+    var any: Any = .{};
+    const atlas: Atlas = .{ .ptr = &any, .vtable = &.{ .get = Any.get, .insert = Any.insert } };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    scene.view = .{ .x = 0, .y = 0, .w = 200, .h = 100 };
+    // Its one shape starts past what a mask can note.
+    const far = try svg.parseDocument(arena.allocator(), "<svg width='10' height='10'><path d='M3000000000 0h256v1z' fill='#fff'/></svg>");
+    try scene.addSvg(gpa, atlas, &far, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    try std.testing.expectEqual(@as(u32, 0), any.inserts);
+
+    const dot = try svg.parseDocument(arena.allocator(), "<svg width='10' height='10'><rect width='5' height='5' fill='#fff'/></svg>");
+    // Too fine to draw.
+    try scene.addSvgTiles(gpa, atlas, &dot, .{ .x = 0, .y = 0, .w = 1e-8, .h = 1e-8 }, .{ .x = 0, .y = 0, .w = 100, .h = 100 });
+    try std.testing.expectEqual(@as(usize, 0), scene.mono_sprites.items.len);
+    // Twenty by ten show of an endless pattern, clipped to the window.
+    try scene.pushClip(gpa, scene.view, .{});
+    try scene.addSvgTiles(gpa, atlas, &dot, .{ .x = 0, .y = 0, .w = 10, .h = 10 }, .{ .x = -1e8, .y = -1e8, .w = 2e8, .h = 2e8 });
+    scene.popClip();
+    try std.testing.expect(scene.mono_sprites.items.len >= 200 and scene.mono_sprites.items.len <= 22 * 12);
 }

@@ -45,6 +45,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     self.adopted.clearRetainingCapacity();
     self.overlays.clearRetainingCapacity();
     self.overlay_hits.clearRetainingCapacity();
+    svg_outlines.trimSvgText(self);
     const top: Place = .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] };
     try paintElement(self, root, env, sc, atlas, top, true);
     // The top layer: overlays over everything, in tree order, those inside one after it.

@@ -169,7 +169,8 @@ pub fn find(self: *CoreText, gpa: std.mem.Allocator, cp: u21, kind: Kind, weight
 fn isColorEmoji(self: *CoreText, font: Ref) bool {
     const name = self.fn_.ct.CTFontCopyFamilyName(font);
     defer if (name) |n| self.fn_.cf.CFRelease(n);
-    return self.nameIs(name, "Apple Color Emoji", true) or self.nameIs(name, ".Apple Color Emoji UI", true);
+    const n = name orelse return false;
+    return self.same(n, "Apple Color Emoji", true) or self.same(n, ".Apple Color Emoji UI", true);
 }
 
 fn monoEmoji(self: *CoreText, color: Ref, str: Ref, range: Range) ?Ref {
@@ -353,6 +354,11 @@ fn string(self: *CoreText, s: [:0]const u8) ?Ref {
 fn nameIs(self: *CoreText, s: ?Ref, want: []const u8, ignore_case: bool) bool {
     const str = s orelse return false;
     defer self.fn_.cf.CFRelease(str);
+    return self.same(str, want, ignore_case);
+}
+
+/// Whether the string `str`, still the caller's, is `want`.
+fn same(self: *CoreText, str: Ref, want: []const u8, ignore_case: bool) bool {
     const want_cf = self.fn_.cf.CFStringCreateWithBytes(null, want.ptr, @intCast(want.len), utf8, 0) orelse return false;
     defer self.fn_.cf.CFRelease(want_cf);
     // kCFCompareCaseInsensitive = 1
