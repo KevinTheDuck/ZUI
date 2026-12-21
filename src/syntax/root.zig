@@ -27,6 +27,14 @@ pub const Language = struct {
     attributes: bool = false,
     /// Words starting with a capital are types.
     capital_types: bool = true,
+    /// Names after `::` are types, as is `std`.
+    scopes: bool = false,
+    /// Letters right after a string are part of it: C++'s `"…"sv` and `"…"s`.
+    string_suffixes: bool = false,
+    /// `"""` and `'''` open strings that may span lines.
+    triple_strings: bool = false,
+    /// Starts a string to the end of the line: Zig's `\\\\`.
+    line_string: []const u8 = "",
 };
 
 fn words(comptime s: []const u8) []const []const u8 {
@@ -52,6 +60,8 @@ pub const cpp: Language = .{
     .preprocessor = true,
     .single_strings = false,
     .attributes = true,
+    .scopes = true,
+    .string_suffixes = true,
 };
 pub const python: Language = .{
     .name = "python",
@@ -59,6 +69,7 @@ pub const python: Language = .{
     .line_comment = "",
     .hash_comment = true,
     .block_comment = null,
+    .triple_strings = true,
 };
 pub const javascript: Language = .{
     .name = "javascript",
@@ -75,12 +86,14 @@ pub const rust: Language = .{
     .name = "rust",
     .keywords = words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while"),
     .single_strings = false,
+    .scopes = true,
 };
 pub const zig: Language = .{
     .name = "zig",
     .keywords = words("addrspace align allowzero and anyframe anytype asm break callconv catch comptime const continue defer else enum errdefer error export extern false fn for if inline linksection noalias noinline nosuspend null opaque or orelse packed pub resume return struct suspend switch test threadlocal true try undefined union unreachable usingnamespace var volatile while"),
     .block_comment = null,
     .single_strings = false,
+    .line_string = "\\\\",
 };
 pub const json: Language = .{
     .name = "json",
@@ -148,7 +161,12 @@ pub fn tokenize(gpa: std.mem.Allocator, lang: ?*const Language, code: []const u8
             try add(gpa, out, start, i, .comment);
             continue;
         }
-        if (l.block_comment) |bc| if (std.mem.startsWith(u8, code[i..], bc[0])) {
+        if (l.line_string.len > 0 and std.mem.startsWith(u8, code[i..], l.line_string)) {
+            i = lineEnd(code, i);
+            try add(gpa, out, start, i, .string);
+            continue;
+        }
+        if (l.block_comment) |bc| if (bc[0].len > 0 and std.mem.startsWith(u8, code[i..], bc[0])) {
             i = if (std.mem.indexOfPos(u8, code, i + bc[0].len, bc[1])) |e| e + bc[1].len else code.len;
             try add(gpa, out, start, i, .comment);
             continue;
@@ -171,14 +189,21 @@ fn quoted(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usiz
     const start = i.*;
     const ch = code[start];
     if (ch == '"' or (ch == '\'' and l.single_strings) or (ch == '`' and l.backtick_strings)) {
-        var j = start + 1;
-        while (j < code.len and code[j] != ch) : (j += 1) {
-            if (code[j] == '\\') j += 1;
-            if (j < code.len and code[j] == '\n' and ch != '`') break;
-        }
-        j = @min(code.len, j + 1);
-        // C++'s "…"sv and "…"s literals.
-        while (j < code.len and std.ascii.isAlphabetic(code[j]) and j - start < 4096) : (j += 1) {}
+        const triple = l.triple_strings and ch != '`' and std.mem.startsWith(u8, code[start..], &.{ ch, ch, ch });
+        const width: usize = if (triple) 3 else 1;
+        var j = start + width;
+        const closed = while (j < code.len) : (j += 1) {
+            if (code[j] == '\\') {
+                j += 1;
+            } else if (code[j] == ch and (!triple or std.mem.startsWith(u8, code[j..], &.{ ch, ch, ch }))) {
+                break true;
+            } else if (code[j] == '\n' and ch != '`' and !triple) break false;
+        } else false;
+        // One left open ends with its line, which is not part of it.
+        j = @min(code.len, if (closed) j + width else j);
+        if (closed and l.string_suffixes) while (j < code.len and std.ascii.isAlphabetic(code[j])) {
+            j += 1;
+        };
         i.* = j;
         try add(gpa, out, start, j, .string);
         return true;
@@ -186,8 +211,14 @@ fn quoted(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usiz
     if (ch == '\'' and !l.single_strings) {
         // A character literal, or a Rust lifetime, which stays plain.
         var j = start + 1;
-        if (j < code.len and code[j] == '\\') j += 2 else j += 1;
-        while (j < code.len and (code[j] & 0xC0) == 0x80) j += 1;
+        if (j < code.len and code[j] == '\\') {
+            // `\n`, `\x41` or `\u{1F600}`.
+            j += 2;
+            while (j < code.len and j - start < 14 and (std.ascii.isHex(code[j]) or code[j] == '{' or code[j] == '}')) j += 1;
+        } else {
+            j += 1;
+            while (j < code.len and (code[j] & 0xC0) == 0x80) j += 1;
+        }
         if (j < code.len and code[j] == '\'') {
             i.* = j + 1;
             try add(gpa, out, start, j + 1, .string);
@@ -196,7 +227,8 @@ fn quoted(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usiz
         return false;
     }
     if (l.attributes and std.mem.startsWith(u8, code[start..], "[[")) {
-        const end = if (std.mem.indexOfPos(u8, code, start, "]]")) |e| e + 2 else lineEnd(code, start);
+        // One that does not close on its line is something else: an index by a lambda.
+        const end = start + 2 + (std.mem.indexOf(u8, code[start..lineEnd(code, start)], "]]") orelse return false);
         i.* = end;
         try add(gpa, out, start, end, .attribute);
         return true;
@@ -218,7 +250,15 @@ fn bare(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usize,
     const ch = code[start];
     if (std.ascii.isDigit(ch)) {
         var j = start + 1;
-        while (j < code.len and (std.ascii.isAlphanumeric(code[j]) or code[j] == '.' or code[j] == '_' or code[j] == '\'')) j += 1;
+        while (j < code.len) : (j += 1) switch (code[j]) {
+            // `0..n` is a range from 0.
+            '.' => if (j + 1 < code.len and code[j + 1] == '.') break,
+            // C++'s `2'000`, but not the string after a number.
+            '\'' => if (l.single_strings or j + 1 >= code.len or !std.ascii.isAlphanumeric(code[j + 1])) break,
+            // `1e-9`, but not `0xe-1`.
+            '+', '-' => if ((code[j - 1] | 0x20) != 'e' or (code[start] == '0' and start + 1 < j and (code[start + 1] | 0x20) == 'x')) break,
+            else => |c| if (!std.ascii.isAlphanumeric(c) and c != '_') break,
+        };
         i.* = j;
         return add(gpa, out, start, j, .number);
     }
@@ -231,8 +271,8 @@ fn bare(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usize,
         var k = j;
         while (k < code.len and (code[k] == ' ' or code[k] == '\t')) k += 1;
         if (k < code.len and code[k] == '(') return add(gpa, out, start, j, .function);
-        const scoped = start >= 2 and code[start - 1] == ':' and code[start - 2] == ':';
-        if ((l.capital_types and std.ascii.isUpper(w[0])) or scoped or std.mem.eql(u8, w, "std")) return add(gpa, out, start, j, .type);
+        const scoped = l.scopes and (std.mem.eql(u8, w, "std") or start >= 2 and code[start - 1] == ':' and code[start - 2] == ':');
+        if ((l.capital_types and std.ascii.isUpper(w[0])) or scoped) return add(gpa, out, start, j, .type);
         return;
     }
     // A whole UTF-8 sequence, so tokens never split one.
@@ -288,6 +328,28 @@ test "Python comments, Zig keywords, and no tokens without a language" {
     try testing.expectEqualStrings("keyword:const function:@intCast comment:// ok ", z);
     try testing.expectEqual(@as(?*const Language, null), languageFor("text"));
     const none = try kinds(null, "int x;");
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("", none);
+}
+
+test "each language keeps its own rules, and nothing left open runs on" {
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "zig", "for (0..n) |i| a[i] = '\\x41';", "keyword:for number:0 string:'\\x41' " },
+        .{ "zig", "const s =\n    \\\\it's \"raw\"\n;", "keyword:const string:\\\\it's \"raw\" " },
+        .{ "rust", "let c = '\\u{1F600}'; std::fmt", "keyword:let string:'\\u{1F600}' type:std type:fmt " },
+        .{ "py", "std = \"a\"if x", "string:\"a\" keyword:if " },
+        .{ "py", "\"\"\"doc\n'quoted' \"\"\"\nx = 1e-9", "string:\"\"\"doc\n'quoted' \"\"\" number:1e-9 " },
+        .{ "cpp", "char* s = \"open\n#include <a>", "keyword:char string:\"open preprocessor:#include " },
+        .{ "cpp", "a[[&] { return 1; }()];", "keyword:return number:1 " },
+        .{ "cpp", "x = 0xe-1;", "number:0xe number:1 " },
+    };
+    for (cases) |c| {
+        const got = try kinds(languageFor(c[0]), c[1]);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(c[2], got);
+    }
+    const odd: Language = .{ .name = "odd", .block_comment = .{ "", "" } };
+    const none = try kinds(&odd, "a b");
     defer testing.allocator.free(none);
     try testing.expectEqualStrings("", none);
 }

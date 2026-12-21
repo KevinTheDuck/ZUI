@@ -246,7 +246,7 @@ const Render = struct {
 
     fn picture(r: Render, img: md.Image) *Element {
         const cx = r.cx;
-        if (std.mem.indexOf(u8, img.src, "://") != null) {
+        if (img.src.len == 0 or std.mem.indexOf(u8, img.src, "://") != null or std.ascii.startsWithIgnoreCase(img.src, "data:")) {
             // Not fetched: its alt text stands in.
             return ui.rich(cx, .{ .class = &.{&r.l.paragraph} }, r.inlines(&.{.{ .text = if (img.alt.len > 0) img.alt else img.src, .em = true }}));
         }

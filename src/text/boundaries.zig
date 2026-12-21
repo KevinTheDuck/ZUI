@@ -10,7 +10,8 @@ pub const Codepoint = struct { cp: u21, next: u32 };
 
 pub fn codepointAt(text: []const u8, pos: u32) Codepoint {
     const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[pos]) catch 1, @as(u32, @intCast(text.len - pos)));
-    const cp = std.unicode.utf8Decode(text[pos..][0..n]) catch 0xFFFD;
+    // A byte that starts no codepoint stands alone, whatever follows it.
+    const cp = std.unicode.utf8Decode(text[pos..][0..n]) catch return .{ .cp = 0xFFFD, .next = pos + 1 };
     return .{ .cp = cp, .next = pos + n };
 }
 
@@ -23,7 +24,23 @@ pub fn prevCodepoint(text: []const u8, pos: u32) u32 {
 
 const zwj = 0x200D;
 
+/// Whether a ZWJ before `cp` joins it to what came before: emoji only.
+fn joins(cp: u21) bool {
+    return unicode_data.in(&unicode_data.extended_pictographic, cp);
+}
+
+/// Whether a character may go on into the codepoint at `at`, which needs what is before it to
+/// say.
+fn mayContinue(text: []const u8, at: u32) bool {
+    const cp = codepointAt(text, at).cp;
+    if (extends(cp) or unicode_data.lineBreak(cp) == .ri) return true;
+    const before = codepointAt(text, prevCodepoint(text, at)).cp;
+    return cp == '\n' and before == '\r' or before == zwj and joins(cp);
+}
+
 fn extends(cp: u21) bool {
+    // Controls class as marks for line breaking, but are characters of their own.
+    if (cp < 0x20 or cp >= 0x7F and cp < 0xA0) return false;
     return switch (unicode_data.lineBreak(cp)) {
         .cm, .zwj, .em => true,
         else => false,
@@ -36,12 +53,12 @@ pub fn nextChar(text: []const u8, pos: u32) u32 {
     const first = codepointAt(text, pos);
     var end = first.next;
     if (first.cp == '\r') return if (end < text.len and text[end] == '\n') end + 1 else end;
-    if (first.cp == '\n') return end;
+    if (first.cp == '\n' or first.cp < 0x20) return end;
     var prev = first.cp;
     var pair = unicode_data.lineBreak(first.cp) == .ri;
     while (end < text.len) {
         const c = codepointAt(text, end);
-        if (extends(c.cp) or prev == zwj or (pair and unicode_data.lineBreak(c.cp) == .ri)) {
+        if (extends(c.cp) or (prev == zwj and joins(c.cp)) or (pair and unicode_data.lineBreak(c.cp) == .ri)) {
             if (unicode_data.lineBreak(c.cp) == .ri) pair = false;
             prev = c.cp;
             end = c.next;
@@ -53,8 +70,9 @@ pub fn nextChar(text: []const u8, pos: u32) u32 {
 /// The start of the character that ends at `pos`.
 pub fn prevChar(text: []const u8, pos: u32) u32 {
     if (pos == 0) return 0;
-    // Characters never span a line break, so counting from the line's start is exact.
-    var at: u32 = if (std.mem.lastIndexOfScalar(u8, text[0 .. pos - 1], '\n')) |nl| @intCast(nl + 1) else 0;
+    // From the nearest place before it where a character surely starts.
+    var at = prevCodepoint(text, pos);
+    while (at > 0 and mayContinue(text, at)) at = prevCodepoint(text, at);
     while (true) {
         const next = nextChar(text, at);
         if (next >= pos) return at;
@@ -87,30 +105,27 @@ fn classAt(text: []const u8, pos: u32) WordClass {
 /// The word, run of spaces or punctuation mark around byte `index`, for double-click selection.
 pub fn wordAt(text: []const u8, index: u32) [2]u32 {
     if (text.len == 0) return .{ 0, 0 };
-    var i = @min(index, @as(u32, @intCast(text.len - 1)));
+    const len: u32 = @intCast(text.len);
+    var i = @min(index, len - 1);
     while (i > 0 and text[i] & 0xC0 == 0x80) i -= 1;
+    i = prevChar(text, codepointAt(text, i).next);
     // At the end of a word, select that word rather than what follows.
-    if (index >= text.len) {
-        i = prevCodepoint(text, @intCast(text.len));
+    if (index >= len) {
+        i = prevChar(text, len);
     } else if (i > 0 and classAt(text, i) != .word) {
-        const prev = prevCodepoint(text, i);
+        const prev = prevChar(text, i);
         if (classAt(text, prev) == .word) i = prev;
     }
-    const cur = codepointAt(text, i);
-    const class = wordClass(cur.cp);
-    if (class == .punct) return .{ i, cur.next };
+    const class = classAt(text, i);
     var a = i;
+    var b = nextChar(text, i);
+    if (class == .punct) return .{ a, b };
     while (a > 0) {
-        const prev = prevCodepoint(text, a);
+        const prev = prevChar(text, a);
         if (classAt(text, prev) != class) break;
         a = prev;
     }
-    var b = cur.next;
-    while (b < text.len) {
-        const next_cp = codepointAt(text, b);
-        if (wordClass(next_cp.cp) != class) break;
-        b = next_cp.next;
-    }
+    while (b < len and classAt(text, b) == class) b = nextChar(text, b);
     return .{ a, b };
 }
 
@@ -118,20 +133,24 @@ pub fn wordAt(text: []const u8, index: u32) [2]u32 {
 /// Linux and macOS. A run of punctuation counts as a word.
 pub fn nextWordEnd(text: []const u8, pos: u32) u32 {
     var i = pos;
-    while (i < text.len and classAt(text, i) == .space) i = codepointAt(text, i).next;
+    while (i < text.len and classAt(text, i) == .space) i = nextChar(text, i);
     if (i >= text.len) return @intCast(text.len);
     const class = classAt(text, i);
-    while (i < text.len and classAt(text, i) == class) i = codepointAt(text, i).next;
+    while (i < text.len and classAt(text, i) == class) i = nextChar(text, i);
     return i;
 }
 
 /// The start of the word at or before `pos`, past any spaces after it, as Ctrl+Left moves.
 pub fn prevWordStart(text: []const u8, pos: u32) u32 {
     var i = pos;
-    while (i > 0 and classAt(text, prevCodepoint(text, i)) == .space) i = prevCodepoint(text, i);
+    while (i > 0 and classAt(text, prevChar(text, i)) == .space) i = prevChar(text, i);
     if (i == 0) return 0;
-    const class = classAt(text, prevCodepoint(text, i));
-    while (i > 0 and classAt(text, prevCodepoint(text, i)) == class) i = prevCodepoint(text, i);
+    const class = classAt(text, prevChar(text, i));
+    while (i > 0) {
+        const prev = prevChar(text, i);
+        if (classAt(text, prev) != class) break;
+        i = prev;
+    }
     return i;
 }
 
@@ -165,4 +184,34 @@ test "words: Ctrl+Left and Ctrl+Right stop at word starts and ends" {
     try testing.expectEqual(@as(u32, 8), prevWordStart(s, 12));
     try testing.expectEqual(@as(u32, 5), prevWordStart(s, 8));
     try testing.expectEqual([2]u32{ 8, 11 }, wordAt(s, 9));
+}
+
+test "a ZWJ joins emoji only, and words take whole characters" {
+    try testing.expectEqual(@as(u32, 4), nextChar("a\u{200D}\nb", 0));
+    try testing.expectEqual(@as(u32, 4), nextChar("a\u{200D}b", 0));
+    try testing.expectEqual(@as(u32, 1), nextChar("a\x01", 0));
+    const s = "hi \u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} yo";
+    try testing.expectEqual([2]u32{ 3, 11 }, wordAt(s, 3));
+    try testing.expectEqual([2]u32{ 3, 11 }, wordAt(s, 7));
+    try testing.expectEqual(@as(u32, 11), nextWordEnd(s, 2));
+    try testing.expectEqual(@as(u32, 12), prevWordStart(s, 19));
+    try testing.expectEqual(@as(u32, 3), prevWordStart(s, 12));
+}
+
+test "going back over characters matches going forward, in any text" {
+    const s = "a\r\nb e\u{301}\u{302} \u{1F1EF}\u{1F1F5}\u{1F1FA}\u{1F1F8}\u{1F1E9} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}x \xff\x80 \xe2ab";
+    var starts: [64]u32 = undefined;
+    var n: usize = 0;
+    var at: u32 = 0;
+    while (at < s.len) : (at = nextChar(s, at)) {
+        starts[n] = at;
+        n += 1;
+    }
+    var back: u32 = s.len;
+    while (back > 0) {
+        n -= 1;
+        back = prevChar(s, back);
+        try testing.expectEqual(starts[n], back);
+    }
+    try testing.expectEqual(@as(usize, 0), n);
 }

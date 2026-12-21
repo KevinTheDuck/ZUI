@@ -141,7 +141,8 @@ pub fn parse(gpa: std.mem.Allocator, source: []const u8, opts: Options) Error!Do
         .leave_span = Builder.leaveSpan,
         .text = Builder.onText,
     };
-    if (md_parse(source.ptr, @intCast(source.len), &parser, &b) != 0) return b.failed orelse error.InvalidMarkdown;
+    const size = std.math.cast(c_uint, source.len) orelse return error.InvalidMarkdown;
+    if (md_parse(source.ptr, size, &parser, &b) != 0) return b.failed orelse error.InvalidMarkdown;
     if (b.failed) |e| return e;
     doc.blocks = b.stack.items[0].blocks.items;
     doc.links = b.links.items;
@@ -196,6 +197,8 @@ const Open = struct {
     kind: BlockType,
     blocks: std.ArrayList(Block) = .empty,
     spans: std.ArrayList(Span) = .empty,
+    /// The last span's text, while it grows.
+    tail: std.ArrayList(u8) = .empty,
     items: std.ArrayList(Item) = .empty,
     rows: std.ArrayList(Row) = .empty,
     cells: std.ArrayList([]const Span) = .empty,
@@ -222,11 +225,11 @@ const Builder = struct {
     code: u32 = 0,
     strike: u32 = 0,
     link_stack: std.ArrayList(u32) = .empty,
-    /// While inside an image: its index, and its alt text so far.
-    image: ?u32 = null,
+    /// The images the text is inside, each with where its alt text starts in `alt`.
+    image_stack: std.ArrayList(struct { image: u32, from: usize }) = .empty,
     alt: std.ArrayList(u8) = .empty,
     /// The last character written to text, for curly quotes.
-    prev: u8 = ' ',
+    prev: u21 = ' ',
     failed: ?Error = null,
 
     fn of(ud: ?*anyopaque) *Builder {
@@ -252,6 +255,7 @@ const Builder = struct {
 
     fn enter(b: *Builder, kind: BlockType, detail: ?*anyopaque) Error!void {
         if (kind == .doc) return;
+        try b.itemText(b.top());
         try b.open(kind);
         const o = b.top();
         b.prev = ' ';
@@ -290,6 +294,15 @@ const Builder = struct {
         }
     }
 
+    /// A tight item's text comes without a paragraph around it: it becomes one, before the
+    /// block that follows it.
+    fn itemText(b: *Builder, o: *Open) Error!void {
+        if (o.kind != .li or o.spans.items.len == 0) return;
+        try o.blocks.append(b.arena, paragraph(o.spans.items));
+        o.spans = .empty;
+        o.tail = .empty;
+    }
+
     /// The innermost open block of `kind`.
     fn parentOf(b: *Builder, kind: BlockType) *Open {
         var i = b.stack.items.len;
@@ -311,6 +324,7 @@ const Builder = struct {
 
     fn leave(b: *Builder, kind: BlockType) Error!void {
         if (kind == .doc) return;
+        try b.itemText(b.top());
         const o = b.stack.pop().?;
         const parent = b.top();
         const block: ?Block = switch (kind) {
@@ -322,10 +336,7 @@ const Builder = struct {
             .hr => .rule,
             .table => .{ .table = .{ .columns = o.columns.items, .head = o.rows.items[0..o.head_rows], .body = o.rows.items[o.head_rows..] } },
             .li => {
-                // A tight item's text comes without a paragraph around it.
-                var blocks = o.blocks;
-                if (o.spans.items.len > 0) try blocks.insert(b.arena, 0, paragraph(o.spans.items));
-                try parent.items.append(b.arena, .{ .blocks = blocks.items, .task = o.task });
+                try parent.items.append(b.arena, .{ .blocks = o.blocks.items, .task = o.task });
                 return;
             },
             .tr => {
@@ -358,11 +369,14 @@ const Builder = struct {
     fn quote(b: *Builder, blocks: []const Block) Error!Block {
         if (!b.opts.callouts or blocks.len == 0 or blocks[0] != .paragraph) return .{ .quote = .{ .blocks = blocks } };
         const spans = blocks[0].paragraph;
-        if (spans.len == 0 or spans[0].code or spans[0].link != null) return .{ .quote = .{ .blocks = blocks } };
+        if (spans.len == 0 or !spans[0].sameStyle(.{ .text = "" })) return .{ .quote = .{ .blocks = blocks } };
         const first_text = spans[0].text;
         const kinds = [_]struct { []const u8, Callout }{ .{ "[!NOTE]", .note }, .{ "[!TIP]", .tip }, .{ "[!IMPORTANT]", .important }, .{ "[!WARNING]", .warning }, .{ "[!CAUTION]", .caution } };
         for (kinds) |k| if (first_text.len >= k[0].len and std.ascii.eqlIgnoreCase(first_text[0..k[0].len], k[0])) {
-            const rest = std.mem.trimStart(u8, first_text[k[0].len..], " \n");
+            const after = first_text[k[0].len..];
+            // Only its own word: `[!NOTE]s` is text.
+            if (if (after.len > 0) after[0] != ' ' and after[0] != '\n' else spans.len > 1) break;
+            const rest = std.mem.trimStart(u8, after, " \n");
             var first = try b.arena.dupe(Span, spans);
             first[0].text = rest;
             const kept: []const Span = if (rest.len == 0) first[1..] else first;
@@ -409,13 +423,14 @@ const Builder = struct {
             .img => if (in) {
                 const d: *const ImgDetail = @ptrCast(@alignCast(detail.?));
                 try b.images.append(b.arena, .{ .src = try b.attribute(d.src), .title = try b.attribute(d.title) });
-                b.image = @intCast(b.images.items.len - 1);
+                try b.image_stack.append(b.arena, .{ .image = @intCast(b.images.items.len - 1), .from = b.alt.items.len });
+            } else if (b.image_stack.pop()) |at| {
+                const alt = try b.arena.dupe(u8, b.alt.items[at.from..]);
+                b.images.items[at.image].alt = alt;
+                // One in another's alt text is only text there.
+                if (b.image_stack.items.len > 0) return;
                 b.alt.clearRetainingCapacity();
-            } else if (b.image) |i| {
-                const alt = try b.arena.dupe(u8, b.alt.items);
-                b.images.items[i].alt = alt;
-                try b.top().spans.append(b.arena, .{ .text = alt, .image = i, .link = b.currentLink() });
-                b.image = null;
+                try b.top().spans.append(b.arena, .{ .text = alt, .image = at.image, .link = b.currentLink() });
             },
             else => {},
         }
@@ -446,27 +461,39 @@ const Builder = struct {
             .html => return,
             else => s,
         };
-        if (b.image != null) return b.alt.appendSlice(b.arena, piece);
+        if (b.image_stack.items.len > 0) return b.alt.appendSlice(b.arena, piece);
         const smart = b.opts.typographer and b.code == 0 and kind == .normal;
         const out = if (smart) try b.typography(piece) else piece;
-        if (out.len > 0) b.prev = out[out.len - 1];
+        if (out.len > 0) b.prev = lastCodepoint(out);
         const sp: Span = .{ .text = out, .strong = b.strong > 0, .em = b.em > 0, .code = b.code > 0, .strike = b.strike > 0, .link = b.currentLink() };
         // Pieces in the same style join, so a paragraph is a few spans.
         if (o.spans.items.len > 0) {
             const last = &o.spans.items[o.spans.items.len - 1];
             if (last.sameStyle(sp)) {
-                last.text = try std.mem.concat(b.arena, u8, &.{ last.text, out });
+                try o.tail.appendSlice(b.arena, out);
+                last.text = o.tail.items;
                 return;
             }
         }
-        try o.spans.append(b.arena, .{
-            .text = try b.arena.dupe(u8, out),
-            .strong = sp.strong,
-            .em = sp.em,
-            .code = sp.code,
-            .strike = sp.strike,
-            .link = sp.link,
-        });
+        o.tail = .empty;
+        try o.tail.appendSlice(b.arena, out);
+        try o.spans.append(b.arena, sp);
+        o.spans.items[o.spans.items.len - 1].text = o.tail.items;
+    }
+
+    fn lastCodepoint(s: []const u8) u21 {
+        var i = s.len - 1;
+        while (i > 0 and s[i] & 0xC0 == 0x80) i -= 1;
+        return std.unicode.utf8Decode(s[i..]) catch 0xFFFD;
+    }
+
+    /// Whether a quote after `c` opens: after a space, an opening bracket, a dash or another
+    /// opening quote.
+    fn opensAfter(c: u21) bool {
+        return switch (c) {
+            ' ', '\t', '\n', '(', '[', '{', '-', 0xA0, 0x2013, 0x2014, 0x2018, 0x201C => true,
+            else => false,
+        };
     }
 
     /// Curly quotes, dashes and ellipses in `s`.
@@ -495,19 +522,20 @@ const Builder = struct {
                 continue;
             }
             if (ch == '"' or ch == '\'') {
-                const opening = prev == ' ' or prev == '\n' or prev == '(' or prev == '[' or prev == '{' or prev == '-';
+                const opening = opensAfter(prev);
                 const q = if (ch == '"')
                     (if (opening) "\u{201C}" else "\u{201D}")
                 else
                     (if (opening) "\u{2018}" else "\u{2019}");
                 try out.appendSlice(b.arena, q);
-                prev = ch;
+                prev = lastCodepoint(q);
                 i += 1;
                 continue;
             }
-            try out.append(b.arena, ch);
-            prev = ch;
-            i += 1;
+            const n = @min(std.unicode.utf8ByteSequenceLength(ch) catch 1, s.len - i);
+            try out.appendSlice(b.arena, s[i..][0..n]);
+            prev = if (n == 1) ch else std.unicode.utf8Decode(s[i..][0..n]) catch 0xFFFD;
+            i += n;
         }
         return out.items;
     }
@@ -655,4 +683,42 @@ test "typography curls quotes and joins dashes, but not in code" {
     const p = doc.blocks[0].paragraph;
     try testing.expectEqualStrings("\u{201C}Hi\u{201D} \u{2013} it\u{2019}s ok\u{2026} ", p[0].text);
     try testing.expectEqualStrings("\"raw\" --", p[1].text);
+}
+
+test "an image in another's alt text is text there" {
+    var doc = try parse(testing.allocator, "![a ![b](in.png) c](out.png) d", .{});
+    defer doc.deinit();
+    const p = doc.blocks[0].paragraph;
+    try testing.expectEqual(@as(usize, 2), p.len);
+    try testing.expectEqualStrings("out.png", doc.images[p[0].image.?].src);
+    try testing.expectEqualStrings("a b c", p[0].text);
+    try testing.expectEqualStrings(" d", p[1].text);
+}
+
+test "a tight item's text stays before the blocks after it" {
+    var doc = try parse(testing.allocator, "- one\n  - two\n- # head\n  tail", .{});
+    defer doc.deinit();
+    const items = doc.blocks[0].list.items;
+    try testing.expectEqualStrings("one", items[0].blocks[0].paragraph[0].text);
+    try testing.expect(items[0].blocks[1] == .list);
+    try testing.expect(items[1].blocks[0] == .heading);
+    try testing.expectEqualStrings("tail", items[1].blocks[1].paragraph[0].text);
+}
+
+test "only a callout's own word opens one" {
+    for ([_][]const u8{ "> [!NOTE]foo", "> **[!NOTE]** foo", "> `[!NOTE]`", "> [!NOTE]**foo**" }) |s| {
+        var doc = try parse(testing.allocator, s, .{});
+        defer doc.deinit();
+        try testing.expectEqual(null, doc.blocks[0].quote.callout);
+    }
+    var doc = try parse(testing.allocator, "> [!note]\n> **foo**", .{});
+    defer doc.deinit();
+    try testing.expectEqual(Callout.note, doc.blocks[0].quote.callout.?);
+    try testing.expect(doc.blocks[0].quote.blocks[0].paragraph[0].strong);
+}
+
+test "quotes open after dashes, spaces past ASCII and other quotes" {
+    var doc = try parse(testing.allocator, "\"'Hi' she\" --- \"a\"---\"b\"\u{A0}\"c\" \u{E9}\"", .{});
+    defer doc.deinit();
+    try testing.expectEqualStrings("\u{201C}\u{2018}Hi\u{2019} she\u{201D} \u{2014} \u{201C}a\u{201D}\u{2014}\u{201C}b\u{201D}\u{A0}\u{201C}c\u{201D} \u{E9}\u{201D}", doc.blocks[0].paragraph[0].text);
 }

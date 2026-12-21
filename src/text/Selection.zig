@@ -122,6 +122,8 @@ pub fn press(self: *Selection, point: [2]f32, clicks: u8, extend: bool) void {
     const p = self.hit(point) orelse return self.clear();
     self.dragging = true;
     if (extend) {
+        // A drag from here goes by characters from the anchor, whatever was pressed before.
+        self.byChar();
         self.focus = p;
         return;
     }
@@ -153,6 +155,11 @@ pub fn release(self: *Selection) void {
     self.dragging = false;
 }
 
+fn byChar(self: *Selection) void {
+    self.granularity = .char;
+    self.unit = .{ self.anchor, self.anchor };
+}
+
 fn unitAt(self: *const Selection, p: Pos) [2]Pos {
     const layout = self.items.items[p.item].layout;
     return switch (self.granularity) {
@@ -169,12 +176,14 @@ pub fn selectAll(self: *Selection) void {
     if (self.items.items.len == 0) return;
     const last: u32 = @intCast(self.items.items.len - 1);
     self.anchor = .{};
+    self.byChar();
     self.focus = .{ .item = last, .index = @intCast(self.items.items[last].layout.text.items.len) };
 }
 
 pub fn clear(self: *Selection) void {
     self.anchor = .{};
     self.focus = .{};
+    self.byChar();
     self.dragging = false;
 }
 
@@ -190,7 +199,11 @@ pub fn range(self: *const Selection) ?[2]Pos {
 fn clamp(self: *const Selection, p: Pos) Pos {
     const last: u32 = @intCast(self.items.items.len - 1);
     if (p.item > last) return .{ .item = last, .index = @intCast(self.items.items[last].layout.text.items.len) };
-    return .{ .item = p.item, .index = @min(p.index, @as(u32, @intCast(self.items.items[p.item].layout.text.items.len))) };
+    // The text may have changed under it: no further than its end, and not inside a character.
+    const t = self.items.items[p.item].layout.text.items;
+    var i = @min(p.index, t.len);
+    while (i > 0 and i < t.len and t[i] & 0xC0 == 0x80) i -= 1;
+    return .{ .item = p.item, .index = @intCast(i) };
 }
 
 /// The selected text, paragraphs joined by newlines, owned by the caller.
@@ -213,7 +226,7 @@ pub fn text(self: *const Selection, gpa: std.mem.Allocator) ![]u8 {
 fn sideBySide(a: Item, b: Item) bool {
     const x = itemBox(a);
     const y = itemBox(b);
-    return y.x >= x.x + x.w - 0.5 and y.y < x.y + x.h - 0.5;
+    return y.x >= x.x + x.w - 0.5 and y.y < x.y + x.h - 0.5 and y.y + y.h > x.y + 0.5;
 }
 
 /// The highlight rectangles in logical pixels.
@@ -312,6 +325,22 @@ test "selects across paragraphs, copies with newlines and highlights line breaks
     const both = try sel.text(gpa);
     defer gpa.free(both);
     try testing.expectEqualStrings("first paragraph here\nsecond one", both);
+
+    // Shift and a drag go by characters from there, not by the paragraphs pressed before.
+    sel.press(.{ 10 + b.caret(6)[0] + 0.1, 15 + a.height }, 1, true);
+    sel.drag(.{ 10 + b.caret(3)[0] + 0.1, 15 + a.height });
+    const less = try sel.text(gpa);
+    defer gpa.free(less);
+    try testing.expectEqualStrings("first paragraph here\nsec", less);
+
+    // The foot of one column and the head of the next are not in one row; cells are.
+    const at = struct {
+        fn f(l: *const Layout, x0: f32, y0: f32) Item {
+            return .{ .layout = l, .origin = .{ x0, y0 } };
+        }
+    }.f;
+    try testing.expect(!sideBySide(at(&a, 0, 300), at(&b, 300, 0)));
+    try testing.expect(sideBySide(at(&a, 0, 300), at(&b, 300, 300)));
 }
 
 test "words split at spaces and punctuation" {
