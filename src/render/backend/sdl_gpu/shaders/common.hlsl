@@ -130,7 +130,7 @@ float clip_coverage(float2 device_pos, uint index, float3 frame) {
     float scale = frame.x;
     float2 p = device_pos / scale + frame.yz;
     float coverage = 1.0;
-    [loop] for (uint k = 0; k < 16 && index != 0; k++) {
+    [loop] for (uint k = 0; k < 64 && index != 0; k++) {
         Clip c = clips[index];
         float2 local = float2(c.inverse.x * p.x + c.inverse.z * p.y, c.inverse.y * p.x + c.inverse.w * p.y) + c.inverse_t;
         if (c.radii.x < 0.0) {

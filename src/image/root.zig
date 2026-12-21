@@ -7,9 +7,9 @@
 const std = @import("std");
 const core = @import("core");
 
-/// The most a copy is on a side, the largest texture every GPU takes; a larger image keeps
-/// one fitted to it.
-pub const max_size = 4096;
+/// The most a copy is on a side: the largest texture every GPU takes, less the border an atlas
+/// keeps around it. A larger image keeps one fitted to it.
+pub const max_size = 4096 - 2;
 /// Copies stop halving at this size.
 const min_level = 16;
 
@@ -29,6 +29,8 @@ pub const Image = struct {
     levels: []Level,
     /// An animation's frames, at its own size; empty for a still image.
     frames: []Frame = &.{},
+    /// How many times its frames play before it rests on the last; 0 is on and on.
+    plays: u32 = 0,
     /// Names its atlas tiles.
     id: u64,
 
@@ -105,16 +107,26 @@ pub const Image = struct {
     /// The most memory an animation's frames take together; past it only its first shows.
     const max_animation = 512 << 20;
 
-    /// The frames a GIF has, and its size, from its blocks alone; null for no GIF.
-    fn gifFrames(bytes: []const u8) ?struct { w: u16, h: u16, count: usize } {
+    /// The frames a GIF has, its size and how often it plays, from its blocks alone; null for
+    /// no GIF.
+    fn gifFrames(bytes: []const u8) ?struct { w: u16, h: u16, count: usize, plays: u32 } {
         if (bytes.len < 13) return null;
         const w = std.mem.readInt(u16, bytes[6..8], .little);
         const h = std.mem.readInt(u16, bytes[8..10], .little);
         var i: usize = 13 + colorTable(bytes[10]);
         var count: usize = 0;
+        // Once, unless the Netscape block says how many times more; 0 there is on and on.
+        var plays: u32 = 1;
+        const netscape = "\x21\xff\x0bNETSCAPE2.0\x03\x01";
         while (i < bytes.len) {
             switch (bytes[i]) {
-                0x21 => i += 2,
+                0x21 => {
+                    if (std.mem.startsWith(u8, bytes[i..], netscape) and bytes.len - i >= netscape.len + 2) {
+                        const more = std.mem.readInt(u16, bytes[i + netscape.len ..][0..2], .little);
+                        plays = if (more == 0) 0 else @as(u32, more) + 1;
+                    }
+                    i += 2;
+                },
                 0x2C => {
                     if (i + 9 >= bytes.len) break;
                     count += 1;
@@ -126,7 +138,7 @@ pub const Image = struct {
             while (i < bytes.len and bytes[i] != 0) i += @as(usize, bytes[i]) + 1;
             i += 1;
         }
-        return .{ .w = w, .h = h, .count = count };
+        return .{ .w = w, .h = h, .count = count, .plays = plays };
     }
 
     fn colorTable(flags: u8) usize {
@@ -146,7 +158,7 @@ pub const Image = struct {
         defer stbi_image_free(raw);
         defer if (delays) |d| stbi_image_free(d);
         if (w <= 0 or h <= 0 or z <= 1 or w > max_size or h > max_size) return null;
-        return animation(gpa, raw, @intCast(w), @intCast(h), @intCast(z), delays);
+        return try animation(gpa, raw, @intCast(w), @intCast(h), @intCast(z), delays, g.plays);
     }
 
     /// A WebP, still or animated.
@@ -155,17 +167,19 @@ pub const Image = struct {
         var h: c_int = 0;
         var px: ?[*]u8 = null;
         var delays: ?[*]c_int = null;
-        const z = zui_webp_decode(bytes.ptr, bytes.len, &w, &h, &px, &delays);
+        var plays: c_int = 0;
+        const z = zui_webp_decode(bytes.ptr, bytes.len, &w, &h, &px, &delays, &plays);
         defer zui_webp_free(px);
         defer zui_webp_free(delays);
-        if (z <= 0 or w <= 0 or h <= 0) return error.InvalidImage;
+        if (z < 0) return error.OutOfMemory;
+        if (z == 0 or w <= 0 or h <= 0) return error.InvalidImage;
         const n: usize = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
         if (z == 1 or w > max_size or h > max_size) return fromRgba(gpa, @intCast(w), @intCast(h), px.?[0..n], .straight);
-        return animation(gpa, px.?, @intCast(w), @intCast(h), @intCast(z), delays);
+        return animation(gpa, px.?, @intCast(w), @intCast(h), @intCast(z), delays, @intCast(@max(plays, 0)));
     }
 
     /// An animation from `count` straight RGBA frames one after another, and their delays.
-    fn animation(gpa: std.mem.Allocator, raw: [*]const u8, w: u32, h: u32, count: usize, delays: ?[*]c_int) error{OutOfMemory}!*Image {
+    fn animation(gpa: std.mem.Allocator, raw: [*]const u8, w: u32, h: u32, count: usize, delays: ?[*]c_int, plays: u32) error{OutOfMemory}!*Image {
         const n: usize = @as(usize, w) * h * 4;
         const frames = try gpa.alloc(Frame, count);
         var made: usize = 0;
@@ -185,7 +199,7 @@ pub const Image = struct {
         errdefer gpa.free(levels);
         levels[0] = .{ .width = w, .height = h, .pixels = frames[0].pixels };
         const self = try gpa.create(Image);
-        self.* = .{ .width = w, .height = h, .levels = levels, .frames = frames, .id = next_id.fetchAdd(1, .monotonic) };
+        self.* = .{ .width = w, .height = h, .levels = levels, .frames = frames, .plays = plays, .id = next_id.fetchAdd(1, .monotonic) };
         return self;
     }
 
@@ -198,11 +212,13 @@ pub const Image = struct {
         gpa.destroy(self);
     }
 
-    /// The frame showing `t` ms into the animation, and how long until the next one.
-    pub fn frameAt(self: *const Image, t: i64) struct { index: usize, left_ms: i64 } {
+    /// The frame showing `t` ms into the animation, and how long until the next one; null when
+    /// it rests there.
+    pub fn frameAt(self: *const Image, t: i64) struct { index: usize, left_ms: ?i64 } {
         var total: i64 = 0;
         for (self.frames) |f| total += f.ms;
-        if (total <= 0) return .{ .index = 0, .left_ms = std.math.maxInt(i64) };
+        if (total <= 0) return .{ .index = 0, .left_ms = null };
+        if (self.plays > 0 and t >= total *| self.plays) return .{ .index = self.frames.len - 1, .left_ms = null };
         var at = @mod(t, total);
         for (self.frames, 0..) |f, i| {
             if (at < f.ms) return .{ .index = i, .left_ms = f.ms - at };
@@ -305,6 +321,11 @@ pub fn orientation(bytes: []const u8) u8 {
         while (i + 1 < bytes.len and bytes[i + 1] == 0xff) i += 1;
         if (i + 4 > bytes.len) return 1;
         const marker = bytes[i + 1];
+        // Restarts and TEM stand alone, with no length after them.
+        if (marker == 0x01 or marker >= 0xd0 and marker <= 0xd7) {
+            i += 2;
+            continue;
+        }
         // Image data starts: no EXIF came before it.
         if (marker == 0xda or marker == 0xd9) return 1;
         const len = std.mem.readInt(u16, bytes[i + 2 ..][0..2], .big);
@@ -327,6 +348,8 @@ fn tiffOrientation(t: []const u8) u8 {
         const e = ifd + 2 + k * 12;
         if (e > t.len or t.len - e < 12) return 1;
         if (std.mem.readInt(u16, t[e..][0..2], endian) != 0x0112) continue;
+        // Its value is a short, as the first two bytes after its type and count.
+        if (std.mem.readInt(u16, t[e + 2 ..][0..2], endian) != 3) return 1;
         const v = std.mem.readInt(u16, t[e + 8 ..][0..2], endian);
         return if (v >= 1 and v <= 8) @intCast(v) else 1;
     }
@@ -380,6 +403,10 @@ fn shrink(gpa: std.mem.Allocator, src: []const u8, sw: u32, sh: u32, dw: u32, dh
     defer gpa.free(across);
     @memset(across, 0);
     const kx = @as(f32, @floatFromInt(sw)) / @as(f32, @floatFromInt(dw));
+    // Which source pixels each of a row's takes, and how much of them: the same for each row.
+    const Part = struct { to: u32, from: u32, weight: f32 };
+    var parts: std.ArrayList(Part) = .empty;
+    defer parts.deinit(gpa);
     for (0..dw) |x| {
         const x0 = @as(f32, @floatFromInt(x)) * kx;
         const x1 = x0 + kx;
@@ -387,12 +414,14 @@ fn shrink(gpa: std.mem.Allocator, src: []const u8, sw: u32, sh: u32, dw: u32, dh
         while (j < sw and @as(f32, @floatFromInt(j)) < x1) : (j += 1) {
             const fj: f32 = @floatFromInt(j);
             const wgt = (@min(x1, fj + 1) - @max(x0, fj)) / kx;
-            if (wgt <= 0) continue;
-            for (0..sh) |y| {
-                const s = (y * sw + j) * 4;
-                const d = (y * dw + x) * 4;
-                inline for (0..4) |c| across[d + c] += @as(f32, @floatFromInt(src[s + c])) * wgt;
-            }
+            if (wgt > 0) try parts.append(gpa, .{ .to = @intCast(x * 4), .from = @intCast(j * 4), .weight = wgt });
+        }
+    }
+    for (0..sh) |y| {
+        const from = src[y * sw * 4 ..][0 .. sw * 4];
+        const to = across[y * dw * 4 ..][0 .. dw * 4];
+        for (parts.items) |q| {
+            inline for (0..4) |c| to[q.to + c] += @as(f32, @floatFromInt(from[q.from + c])) * q.weight;
         }
     }
     const out = try gpa.alloc(u8, @as(usize, dw) * dh * 4);
@@ -429,7 +458,7 @@ pub const testdata = struct {
 
 extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
 extern fn stbi_image_free(retval_from_stbi_load: ?*anyopaque) void;
-extern fn zui_webp_decode(data: [*]const u8, size: usize, w: *c_int, h: *c_int, pixels: *?[*]u8, delays: *?[*]c_int) c_int;
+extern fn zui_webp_decode(data: [*]const u8, size: usize, w: *c_int, h: *c_int, pixels: *?[*]u8, delays: *?[*]c_int, plays: *c_int) c_int;
 extern fn zui_webp_free(p: ?*anyopaque) void;
 extern fn stbi_load_gif_from_memory(buffer: [*]const u8, len: c_int, delays: *?[*]c_int, x: *c_int, y: *c_int, z: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
 
@@ -463,7 +492,7 @@ test "copies halve from one that fits a texture, and a box takes the least that 
     try testing.expectEqual(@as(u32, 6000), im.width);
     try testing.expectEqual(@as(u32, max_size), im.levels[0].width);
     try testing.expectEqual(@as(u32, 27), im.levels[0].height);
-    try testing.expectEqual(@as(u32, 2048), im.levels[1].width);
+    try testing.expectEqual(@as(u32, max_size / 2), im.levels[1].width);
     try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(im.levels[2].pixels[400])), 6);
     try testing.expectEqual(@as(u8, 255), im.levels[2].pixels[403]);
     try testing.expectEqual(@as(usize, 3), im.levelFor(500, 3));
@@ -487,6 +516,31 @@ test "an animation's frames take turns by their delays" {
     try testing.expectEqual(@as(usize, 1), im.frameAt(120).index);
     try testing.expectEqual(@as(i64, 30), im.frameAt(120).left_ms);
     try testing.expectEqual(@as(usize, 0), im.frameAt(160).index);
+    // Played out, it rests on its last frame.
+    im.plays = 2;
+    try testing.expectEqual(@as(usize, 0), im.frameAt(160).index);
+    try testing.expectEqual(@as(usize, 1), im.frameAt(300).index);
+    try testing.expectEqual(null, im.frameAt(300).left_ms);
+}
+
+test "a GIF plays as often as its Netscape block says, once without one" {
+    const plays = struct {
+        fn of(more: u8) !u32 {
+            var bytes: [testdata.three_gif.len]u8 = testdata.three_gif.*;
+            const at = std.mem.indexOf(u8, &bytes, "NETSCAPE2.0").? + "NETSCAPE2.0".len + 2;
+            bytes[at] = more;
+            const im = try Image.decode(testing.allocator, &bytes);
+            defer im.destroy(testing.allocator);
+            return im.plays;
+        }
+    }.of;
+    try testing.expectEqual(@as(u32, 0), try plays(0));
+    try testing.expectEqual(@as(u32, 4), try plays(3));
+    var none: [testdata.three_gif.len]u8 = testdata.three_gif.*;
+    none[std.mem.indexOf(u8, &none, "NETSCAPE2.0").?] = 'X';
+    const im = try Image.decode(testing.allocator, &none);
+    defer im.destroy(testing.allocator);
+    try testing.expectEqual(@as(u32, 1), im.plays);
 }
 
 test "an animated GIF decodes each frame with its delay" {

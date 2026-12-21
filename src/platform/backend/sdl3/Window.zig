@@ -41,10 +41,16 @@ pub const Error = error{WindowCreate};
 fn scaleToWindowPoints(v: u32, display_scale: f32, pixel_density: f32) c_int {
     if (v == 0) return 0;
     if (display_scale > 0 and pixel_density > 0) {
-        const scaled: c_int = @intFromFloat(@round(@as(f32, @floatFromInt(v)) * display_scale / pixel_density));
-        return @max(1, scaled);
+        return @max(1, std.math.lossyCast(c_int, @round(@as(f64, @floatFromInt(v)) * display_scale / pixel_density)));
     }
-    return @intCast(v);
+    return std.math.lossyCast(c_int, v);
+}
+
+/// Logical pixels in one of SDL's window points; 1 when the system does not say.
+pub fn logicalPerPoint(handle: ?*c.SDL_Window) f32 {
+    const display = c.SDL_GetWindowDisplayScale(handle);
+    const density = c.SDL_GetWindowPixelDensity(handle);
+    return if (display > 0 and density > 0) density / display else 1;
 }
 
 fn toWindowPoints(handle: *c.SDL_Window, w: u32, h: u32) [2]c_int {
@@ -57,7 +63,7 @@ pub fn open(opts: Options) Error!Window {
     var flags: c.SDL_WindowFlags = c.SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (opts.resizable) flags |= c.SDL_WINDOW_RESIZABLE;
     if (!opts.decorated) flags |= c.SDL_WINDOW_BORDERLESS;
-    const handle = c.SDL_CreateWindow(opts.title, @intCast(opts.width), @intCast(opts.height), flags) orelse
+    const handle = c.SDL_CreateWindow(opts.title, std.math.lossyCast(c_int, opts.width), std.math.lossyCast(c_int, opts.height), flags) orelse
         return error.WindowCreate;
     const display = c.SDL_GetWindowDisplayScale(handle);
     const density = c.SDL_GetWindowPixelDensity(handle);
@@ -99,17 +105,14 @@ pub fn stopTextInput(self: Window) void {
 }
 
 pub fn setTextInputArea(self: Window, x: i32, y: i32, w: i32, h: i32, cursor: i32) void {
-    const display = c.SDL_GetWindowDisplayScale(self.handle);
-    const density = c.SDL_GetWindowPixelDensity(self.handle);
-    const factor: f32 = if (display > 0 and density > 0) display / density else 1;
-    const rect: c.SDL_Rect = .{
-        .x = @intFromFloat(@round(@as(f32, @floatFromInt(x)) * factor)),
-        .y = @intFromFloat(@round(@as(f32, @floatFromInt(y)) * factor)),
-        .w = @intFromFloat(@round(@as(f32, @floatFromInt(w)) * factor)),
-        .h = @intFromFloat(@round(@as(f32, @floatFromInt(h)) * factor)),
-    };
-    const scaled_cursor: c_int = @intFromFloat(@round(@as(f32, @floatFromInt(cursor)) * factor));
-    _ = c.SDL_SetTextInputArea(self.handle, &rect, scaled_cursor);
+    const factor = 1 / logicalPerPoint(self.handle);
+    const points = struct {
+        fn f(v: i32, k: f32) c_int {
+            return std.math.lossyCast(c_int, @round(@as(f64, @floatFromInt(v)) * k));
+        }
+    }.f;
+    const rect: c.SDL_Rect = .{ .x = points(x, factor), .y = points(y, factor), .w = points(w, factor), .h = points(h, factor) };
+    _ = c.SDL_SetTextInputArea(self.handle, &rect, points(cursor, factor));
 }
 
 pub fn sizePx(self: Window) [2]u32 {
@@ -171,8 +174,7 @@ pub fn setHitTest(self: Window, hit: ?*const HitTest) void {
 fn hitTest(win: ?*c.SDL_Window, area: [*c]const c.SDL_Point, data: ?*anyopaque) callconv(.c) c.SDL_HitTestResult {
     const h: *const HitTest = @ptrCast(@alignCast(data orelse return c.SDL_HITTEST_NORMAL));
     // SDL gives the point in window points; layout works in logical pixels.
-    const display = c.SDL_GetWindowDisplayScale(win);
-    const k = if (display > 0) c.SDL_GetWindowPixelDensity(win) / display else 1;
+    const k = logicalPerPoint(win);
     const region = h.f(h.ctx, @as(f32, @floatFromInt(area.*.x)) * k, @as(f32, @floatFromInt(area.*.y)) * k);
     return @intCast(@backingInt(region));
 }

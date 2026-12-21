@@ -68,10 +68,12 @@ float2 erf2(float2 x) {
     return s - s / (r * r);
 }
 
-float blur_along_x(float x, float y, float sigma, float corner, float2 half_size) {
-    float delta = min(half_size.y - corner - abs(y), 0.0);
-    float curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
-    float2 integral = 0.5 + 0.5 * erf2((x + float2(-curved, curved)) * (sqrt(0.5) / sigma));
+// `y` picks the corners at the two ends of its row, left and right.
+float blur_along_x(float x, float y, float sigma, float4 radii, float2 half_size) {
+    float2 corner = min(y < 0.0 ? radii.xy : radii.wz, min(half_size.x, half_size.y));
+    float2 delta = min(half_size.y - corner - abs(y), 0.0);
+    float2 curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    float2 integral = 0.5 + 0.5 * erf2((x + float2(-curved.y, curved.x)) * (sqrt(0.5) / sigma));
     return integral.y - integral.x;
 }
 
@@ -80,7 +82,6 @@ float blurred_box(float2 p, float4 bounds, float4 radii, float sigma, float px) 
     if (sigma * px < 0.25) return box_coverage(p, bounds, radii, px);
     float2 half_size = bounds.zw * 0.5;
     float2 rel = p - (bounds.xy + half_size);
-    float corner = min(pick_radius(rel, radii), min(half_size.x, half_size.y));
     float low = rel.y - half_size.y;
     float high = rel.y + half_size.y;
     float start = clamp(-3.0 * sigma, low, high);
@@ -89,7 +90,7 @@ float blurred_box(float2 p, float4 bounds, float4 radii, float sigma, float px) 
     float y = start + step * 0.5;
     float alpha = 0.0;
     for (int k = 0; k < 4; k++) {
-        alpha += blur_along_x(rel.x, rel.y - y, sigma, corner, half_size) * gaussian(y, sigma) * step;
+        alpha += blur_along_x(rel.x, rel.y - y, sigma, radii, half_size) * gaussian(y, sigma) * step;
         y += step;
     }
     return alpha;

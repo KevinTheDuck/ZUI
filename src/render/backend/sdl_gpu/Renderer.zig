@@ -26,6 +26,7 @@ upload_capacity: u32 = 0,
 frame: Target = .{},
 frame_last_used: u64 = 0,
 frozen: Target = .{},
+frozen_last_used: u64 = 0,
 frame_index: u64 = 0,
 pool: TargetPool = .{},
 layer_slots: std.ArrayList(?usize) = .empty,
@@ -281,6 +282,7 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
     }
     const tex = self.frame.texture.?;
     try self.frozen.ensure(self.device.handle, self.format, size[0], size[1]);
+    self.frozen_last_used = self.frame_index + 1;
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
     c.SDL_CopyGPUTextureToTexture(copy, &location(tex, 0, 0), &location(self.frozen.texture.?, 0, 0), self.frame.w, self.frame.h, 1, false);
     c.SDL_EndGPUCopyPass(copy);
@@ -365,6 +367,9 @@ fn evictUnusedTargets(self: *Renderer) void {
     if (self.frame.texture != null and self.frame_index -| self.frame_last_used >= target_evict_frames) {
         self.frame.release(self.device.handle);
     }
+    if (self.frozen.texture != null and self.frame_index -| self.frozen_last_used >= target_evict_frames) {
+        self.frozen.release(self.device.handle);
+    }
 }
 
 /// Renders the scene into `root_target`, layers first.
@@ -437,6 +442,7 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
             try self.blurBackdrop(cmd, scene, batch.texture & ~ids.backdrop, target, origin, scale);
             pass = try beginPass(cmd, target.texture.?, null);
         }
+        if (batch.kind == .poly_sprite and batch.texture == ids.frozen) self.frozen_last_used = self.frame_index + 1;
         const layout = layouts.get(batch.kind);
         var binding: c.SDL_GPUTextureSamplerBinding = .{ .sampler = self.device.sampler };
         if (layout.samplers > 0) binding.texture = self.resolve(batch.texture) orelse continue;

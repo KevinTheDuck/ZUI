@@ -20,8 +20,9 @@ pub const page_size = 1024;
 const staging_align: usize = 16;
 const max_pages_per_kind = 8;
 const max_solo = 8;
-/// The most a solo page is on a side, which every GPU SDL supports takes.
-pub const max_solo_size = 4096 + 2;
+/// The most a solo page is on a side, which every GPU SDL supports takes: an image's own size
+/// and the border around it.
+pub const max_solo_size = 4096;
 const max_pages = max_pages_per_kind * @typeInfo(Kind).@"enum".field_names.len + max_solo;
 
 /// A set of pages, one bit per page index.
@@ -257,7 +258,7 @@ pub fn flush(self: *Atlas, copy: *c.SDL_GPUCopyPass) Error!void {
         if (self.transfer) |t| c.SDL_ReleaseGPUTransferBuffer(self.device, t);
         self.transfer = null;
         self.transfer_capacity = 0;
-        const capacity = std.math.ceilPowerOfTwoAssert(u32, @max(bytes, 1 << 16));
+        const capacity = std.math.ceilPowerOfTwo(u32, @max(bytes, 1 << 16)) catch bytes;
         const info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = capacity, .props = 0 };
         self.transfer = c.SDL_CreateGPUTransferBuffer(self.device, &info) orelse return error.Upload;
         self.transfer_capacity = capacity;

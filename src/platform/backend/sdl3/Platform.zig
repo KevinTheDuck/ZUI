@@ -3,11 +3,13 @@ const c = @import("sdl3");
 const event = @import("core").event;
 const Event = event.Event;
 
+const Window = @import("Window.zig");
 const Platform = @This();
 
 cursors: [@typeInfo(event.Cursor).@"enum".field_names.len]?*c.SDL_Cursor = @splat(null),
 cursor: event.Cursor = .default,
-event_buf: [4096]u8 = undefined,
+/// The text an event carries: as long as Windows lets a dropped file's path be.
+event_buf: [32 << 10]u8 = undefined,
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -44,7 +46,9 @@ pub fn setCursor(self: *Platform, cursor: event.Cursor) void {
         .col_resize => c.SDL_SYSTEM_CURSOR_EW_RESIZE,
         .row_resize => c.SDL_SYSTEM_CURSOR_NS_RESIZE,
     });
-    if (slot.*) |h| _ = c.SDL_SetCursor(h);
+    // One the system has no shape for leaves the pointer as it is, and is asked for again.
+    const h = slot.* orelse return;
+    _ = c.SDL_SetCursor(h);
     self.cursor = cursor;
 }
 
@@ -140,7 +144,7 @@ pub const FileDialog = struct {
 pub const FileDialogDone = *const fn (ctx: *anyopaque, paths: ?[]const [*:0]const u8) void;
 
 /// Shows a system file dialog over `parent`, without waiting for it.
-pub fn showFileDialog(parent: ?*const @import("Window.zig"), d: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
+pub fn showFileDialog(parent: ?*const Window, d: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
     const gpa = std.heap.c_allocator;
     const pending = try gpa.create(PendingDialog);
     errdefer gpa.destroy(pending);
@@ -223,6 +227,8 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             var x: f32 = 0;
             var y: f32 = 0;
             _ = c.SDL_GetMouseState(&x, &y);
+            // It may have gone on to another of the app's windows, whose place this is then.
+            if (c.SDL_GetMouseFocus() != c.SDL_GetWindowFromID(e.window.windowID)) break :blk null;
             const p = logical(e.window.windowID, x, y);
             break :blk .{ .mouse_moved = .{ .window = e.window.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
         },
@@ -306,8 +312,7 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
 /// SDL reports the pointer in window points; layout works in logical pixels.
 fn logical(id: c.SDL_WindowID, x: f32, y: f32) [2]f32 {
     const window = c.SDL_GetWindowFromID(id) orelse return .{ x, y };
-    const scale = c.SDL_GetWindowDisplayScale(window);
-    const k = if (scale > 0) c.SDL_GetWindowPixelDensity(window) / scale else 1;
+    const k = Window.logicalPerPoint(window);
     return .{ x * k, y * k };
 }
 

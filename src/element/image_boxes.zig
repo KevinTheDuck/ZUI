@@ -70,8 +70,10 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, now
         const f = im.frameAt(now_ms - (entry.started_ms orelse now_ms));
         level = 0x10000 + f.index;
         l = .{ .width = im.width, .height = im.height, .pixels = im.frames[f.index].pixels };
-        const next = now_ms +| f.left_ms;
-        wake.* = if (wake.*) |w| @min(w, next) else next;
+        if (f.left_ms) |left| {
+            const next = now_ms +| left;
+            wake.* = if (wake.*) |w| @min(w, next) else next;
+        }
     }
     const key: scene.Atlas.Key = .{ .kind = .poly, .id = im.tileId(level) };
     // An image the atlas cannot take is left out, as text glyphs are.

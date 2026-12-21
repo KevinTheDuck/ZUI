@@ -485,7 +485,8 @@ pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: Qua
         .order = order,
     };
     for (opts.border_styles, 0..) |st, i| quad.border_styles |= @as(u32, @backingInt(st)) << @intCast(i * 2);
-    if (opts.gradient) |g| if (g.stops.len > 0) {
+    const no_tile = if (opts.tile) |t| t[2] <= 0 or t[3] <= 0 else false;
+    if (opts.gradient) |g| if (g.stops.len > 0 and !no_tile) {
         quad.paint = @backingInt(g.paint) | if (g.repeating) p.repeating_flag else 0;
         quad.paint_geometry = g.geometry;
         if (opts.tile) |t| quad.tile = t;

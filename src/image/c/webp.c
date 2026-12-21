@@ -5,12 +5,14 @@
 #include "src/webp/demux.h"
 
 // Decodes `data` into `*pixels`, frame after frame of `*w` × `*h` RGBA, and each frame's
-// time in `*delays` (ms). Returns how many frames, 0 if it is not a WebP it can read. Free
-// both with zui_webp_free.
-int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** pixels, int** delays) {
+// time in `*delays` (ms); `*plays` is how often an animation plays, 0 on and on. Returns how
+// many frames, 0 if it is not a WebP it can read, -1 when out of memory. Free both with
+// zui_webp_free.
+int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** pixels, int** delays, int* plays) {
   WebPBitstreamFeatures f;
   *pixels = NULL;
   *delays = NULL;
+  *plays = 0;
   if (WebPGetFeatures(data, size, &f) != VP8_STATUS_OK) return 0;
   if (!f.has_animation) {
     uint8_t* px = WebPDecodeRGBA(data, size, w, h);
@@ -25,7 +27,7 @@ int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** 
       // The caller frees what these point at: nothing, now.
       *pixels = NULL;
       *delays = NULL;
-      return 0;
+      return -1;
     }
     memcpy(*pixels, px, n);
     (*delays)[0] = 0;
@@ -63,7 +65,7 @@ int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** 
     *pixels = NULL;
     *delays = NULL;
     WebPAnimDecoderDelete(dec);
-    return 0;
+    return -1;
   }
   int count = 0;
   int last = 0;
@@ -72,13 +74,15 @@ int zui_webp_decode(const uint8_t* data, size_t size, int* w, int* h, uint8_t** 
     int ts;
     if (!WebPAnimDecoderGetNext(dec, &buf, &ts)) break;
     memcpy(*pixels + n * count, buf, n);
-    (*delays)[count] = ts - last;
+    // The times add up in an int, which a file can make wrap.
+    (*delays)[count] = ts > last ? ts - last : 0;
     last = ts;
     count++;
   }
   WebPAnimDecoderDelete(dec);
   *w = (int)info.canvas_width;
   *h = (int)info.canvas_height;
+  *plays = info.loop_count > 65535 ? 0 : (int)info.loop_count;
   if (count == 0) {
     free(*pixels);
     free(*delays);
