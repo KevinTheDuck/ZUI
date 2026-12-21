@@ -716,7 +716,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         });
     }
     const items = list.items;
-    std.sort.insertion(Item, items, {}, struct {
+    std.sort.block(Item, items, {}, struct {
         fn lt(_: void, a: Item, b: Item) bool {
             return a.order < b.order;
         }
@@ -1473,7 +1473,7 @@ fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         try list.append(t.scratch.allocator(), .{ .id = child, .order = cs.order, .margin = margins(cs, inner[0]), .pb = paddingBorder(cs, inner[0]) });
     }
     const areas = list.items;
-    std.sort.insertion(Area, areas, {}, struct {
+    std.sort.block(Area, areas, {}, struct {
         fn lt(_: void, a: Area, b: Area) bool {
             return a.order < b.order;
         }

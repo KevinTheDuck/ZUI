@@ -8,6 +8,7 @@ const style = @import("style");
 const scene = @import("scene");
 const Element = @import("Element.zig");
 const Frame = @import("Frame.zig");
+const text_boxes = @import("text_boxes.zig");
 
 const Color = core.Color;
 const Env = Frame.Env;
@@ -54,8 +55,9 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
         .white_space = c.white_space,
     };
     const spans = try env.arena.alloc(text.Layout.Span, rich.spans.len);
+    var caser = text_boxes.caserOf(c.text_transform);
     for (rich.spans, spans) |sp, *out| {
-        out.* = .{ .text = sp.text };
+        out.* = .{ .text = if (caser) |*k| try k.apply(env.arena, sp.text) else sp.text };
         if (sp.weight != null or sp.font_style != null or sp.font != null) {
             const weight = sp.weight orelse c.weight;
             const stack = if (sp.font) |f| switch (f) {

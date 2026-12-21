@@ -15,7 +15,7 @@ const max_images = 256;
 pub const SvgText = struct {
     doc: *const scene.Svg,
     arena: std.heap.ArenaAllocator,
-    /// Of the image's text parts, so an image made again where one was is not taken for it.
+    /// Of the image, so one made again where another was is not taken for it.
     hash: u64,
 };
 
@@ -37,15 +37,7 @@ pub fn svgTextIn(self: *Frame, c: *const style.Computed, env: *const Env) error{
 
 /// `doc` with each text part's glyphs as its path data, made once.
 pub fn svgWithText(self: *Frame, doc: *const scene.Svg, env: *const Env) error{OutOfMemory}!*const scene.Svg {
-    var h = std.hash.Wyhash.init(0);
-    for (doc.parts) |part| if (part.text) |t| {
-        const m = t.transform;
-        h.update(std.mem.asBytes(&[_]f32{ t.x orelse std.math.nan(f32), t.y orelse std.math.nan(f32), t.dx, t.dy, t.size, @floatFromInt(t.weight), m.a, m.b, m.c, m.d, m.tx, m.ty }));
-        h.update(&.{ @backingInt(t.anchor), @backingInt(t.baseline), @intFromBool(t.italic), @intFromBool(t.first) });
-        h.update(t.content);
-        h.update(t.family);
-    };
-    const hash = h.final();
+    const hash = style.deep_hash.of(doc.*);
     if (self.svg_text.getPtr(doc)) |e| {
         if (e.hash == hash) return e.doc;
         e.arena.deinit();

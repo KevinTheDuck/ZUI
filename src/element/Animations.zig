@@ -222,7 +222,8 @@ fn progress(a: Animation, delay: ?Animation.Delay, index: u32, t_ms: i64, reduce
     const active = if (ms <= 0) 0 else ms * iterations;
     if (t >= active) {
         if (!forwards) return .{ .p = 0, .playing = false, .effect = false };
-        // The end of the last iteration, or where a fractional count stops.
+        // The end of the last iteration, or where a fractional count stops; none is its start.
+        if (iterations <= 0) return .{ .p = directed(a.direction, 0, 0), .playing = false };
         const whole = @floor(iterations);
         const frac = iterations - whole;
         const it = if (frac == 0) @max(whole - 1, 0) else whole;
@@ -476,4 +477,10 @@ test "keyframes play in the order of their offsets, however listed, and part of 
     try testing.expectApproxEqAbs(@as(f32, 0.6), (try showAt(&a, arena.allocator(), &base, 0, 75, false)).opacity, 0.01);
     const some = Animation{ .keyframes = frames[0..2], .ms = 100 };
     try testing.expect(try a.idOf(testing.allocator, some) != try a.idOf(testing.allocator, base.animations[0]));
+}
+
+test "an animation of no iterations rests at its start" {
+    const a: Animation = .{ .keyframes = &.{}, .ms = 100, .iterations = 0, .fill = .forwards };
+    try testing.expectEqual(@as(f32, 0), progress(a, null, 0, 50, false).p);
+    try testing.expect(!progress(a, null, 0, 50, false).playing);
 }

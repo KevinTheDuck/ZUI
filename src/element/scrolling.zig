@@ -68,9 +68,14 @@ pub fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
     self.layouts +%= 1;
 }
 
+/// The room each of the page's bars takes from its content: none when they lie over it.
+pub fn viewportGutter(self: *const Frame) f32 {
+    return if (self.viewport_scrollbar.overlay) 0 else self.viewport_scrollbar.size;
+}
+
 /// The viewport's content area: the window beside its scrollbars.
 pub fn viewportClient(self: *const Frame) [2]f32 {
-    const size = self.viewport_scrollbar.size;
+    const size = viewportGutter(self);
     return .{
         @max(0, self.viewport_size[0] - if (self.viewport.bars[1]) size else 0),
         @max(0, self.viewport_size[1] - if (self.viewport.bars[0]) size else 0),
@@ -91,7 +96,7 @@ pub fn resolveViewportScrollbar(theme: *const style.Theme, root_comp: *const sty
 pub fn updateViewport(self: *Frame, root: *const Element) bool {
     const r = self.tree.rect(root.node);
     const c = root.computed;
-    const size = self.viewport_scrollbar.size;
+    const size = viewportGutter(self);
     var want: [2]bool = .{ false, false };
     // Each bar narrows the room for the other.
     for (0..2) |_| {
@@ -111,8 +116,8 @@ pub fn updateViewport(self: *Frame, root: *const Element) bool {
 
 /// Whether a point is on the viewport's scrollbars, which cover the page.
 pub fn onViewportBar(self: *const Frame, x: f32, y: f32) bool {
-    const client = viewportClient(self);
-    return (self.viewport.bars[1] and x >= client[0]) or (self.viewport.bars[0] and y >= client[1]);
+    const size = self.viewport_scrollbar.size;
+    return (self.viewport.bars[1] and x >= self.viewport_size[0] - size) or (self.viewport.bars[0] and y >= self.viewport_size[1] - size);
 }
 
 /// The viewport's bounds, for its bars.

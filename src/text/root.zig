@@ -3,6 +3,7 @@ pub const Layout = @import("Layout.zig");
 pub const Cache = @import("Cache.zig");
 pub const Selection = @import("Selection.zig");
 pub const Field = @import("Field.zig");
+pub const casing = @import("casing.zig");
 
 test {
     _ = Fonts;
@@ -10,6 +11,7 @@ test {
     _ = Cache;
     _ = Selection;
     _ = Field;
+    _ = casing;
     _ = @import("breaks.zig");
     _ = @import("boundaries.zig");
     _ = @import("gamma.zig");

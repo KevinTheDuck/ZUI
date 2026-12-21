@@ -100,9 +100,9 @@ pub fn syncRetained(
         }
         if (parent == null) {
             if (new_comp.font_size != self.root_font_size) return .rebuild;
-            const prev_sb_size = self.viewport_scrollbar.size;
+            const gutter_was = scrolling.viewportGutter(self);
             self.viewport_scrollbar = resolveViewportScrollbar(env.theme, new_comp);
-            if (self.viewport_scrollbar.size != prev_sb_size) {
+            if (scrolling.viewportGutter(self) != gutter_was) {
                 self.tree.markDirty(slot.node);
                 layout_dirty.* = true;
             }

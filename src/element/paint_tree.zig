@@ -71,8 +71,6 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     if (!self.animating and motionShows(self, env.viewport, env.now_ms)) self.animating = true;
 }
 
-/// The part of a text box's lines a selection covers, snapped to device pixels, behind its
-/// glyphs.
 /// Where a flex box's text goes in its content box, and how wide it is: as in CSS, the text is
 /// one anonymous flex item, its own size unless stretched across, which `justify-content` and
 /// `align-items` place. Other boxes' text fills the content box.
@@ -102,6 +100,8 @@ fn anonymousItem(c: *const style.Computed, box: [2]f32, size: [2]f32) struct { a
     return .{ .at = at, .width = item[0] };
 }
 
+/// The part of a text box's lines a selection covers, snapped to device pixels, behind its
+/// glyphs.
 fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, @"align": f32, color: @import("core").Color) Error!void {
     const len: u32 = @intCast(lines.text.items.len);
     var rects: std.ArrayList(scene.Bounds) = .empty;
@@ -122,7 +122,8 @@ pub const Layered = struct {
     parent: *const Element,
     level: i32,
     context: bool,
-    /// The clips of its ancestors within the context, outermost first, in the context's space.
+    /// The clips within the context of the boxes it is placed in, outermost first, in the
+    /// context's space.
     clips: []const Clip,
     cb_width: f32,
     abs_cb_width: f32,
@@ -130,6 +131,10 @@ pub const Layered = struct {
 };
 
 pub const Clip = struct { bounds: scene.Bounds, radii: scene.Corners };
+
+/// What clips a box's children by how they are placed. A box that clips does not cut an
+/// absolute box placed against one further out, as in CSS.
+pub const Clips = struct { flow: []const Clip = &.{}, abs: []const Clip = &.{}, fixed: []const Clip = &.{} };
 
 /// Where a box paints: snapped to device pixels unless a transform moves it.
 pub fn paintBounds(el: *const Element, scale: f32) scene.Bounds {
@@ -177,22 +182,27 @@ pub fn collectLayers(
     list: *std.ArrayList(Layered),
     arena: std.mem.Allocator,
     el: *Element,
-    clips: []const Clip,
+    clips: Clips,
     cb_width: f32,
     abs_cb_width: f32,
     fixed_cb_width: f32,
     is_root: bool,
     scale: f32,
 ) Error!void {
-    var inner = clips;
+    var flow = clips.flow;
     if (clipOf(el.computed, paintBounds(el, scale), scale)) |cl| {
-        const more = try arena.alloc(Clip, clips.len + 1);
-        @memcpy(more[0..clips.len], clips);
-        more[clips.len] = cl;
-        inner = more;
+        const more = try arena.alloc(Clip, flow.len + 1);
+        @memcpy(more[0..flow.len], flow);
+        more[flow.len] = cl;
+        flow = more;
     }
     const c = el.computed;
     const is_fixed_cb = !c.transform.isIdentity() or c.backdrop_blur > 0;
+    const inner: Clips = .{
+        .flow = flow,
+        .abs = if (c.position != .static or is_fixed_cb or is_root) flow else clips.abs,
+        .fixed = if (is_fixed_cb) flow else clips.fixed,
+    };
     const el_inner = contentWidth(el, cb_width);
     const el_pad = paddingBoxWidth(el);
     const next_abs = if (c.position != .static or is_fixed_cb or is_root) el_pad else abs_cb_width;
@@ -203,22 +213,23 @@ pub fn collectLayers(
         if (child.computed.display == .none or child.overlay != null) continue;
         const context = isContext(child, stacks);
         const level = stackLevel(child, stacks, context);
-        const child_cb = switch (child.computed.position) {
-            .fixed => next_fixed,
-            .absolute => next_abs,
-            else => el_inner,
+        const child_cb, const child_clips = switch (child.computed.position) {
+            .fixed => .{ next_fixed, inner.fixed },
+            .absolute => .{ next_abs, inner.abs },
+            else => .{ el_inner, inner.flow },
         };
         if (level != 0) try list.append(arena, .{
             .el = child,
             .parent = el,
             .level = level,
             .context = context,
-            .clips = inner,
+            .clips = child_clips,
             .cb_width = child_cb,
             .abs_cb_width = next_abs,
             .fixed_cb_width = next_fixed,
         });
-        if (!context) try collectLayers(list, arena, child, inner, child_cb, next_abs, next_fixed, false, scale);
+        const around: Clips = .{ .flow = child_clips, .abs = inner.abs, .fixed = inner.fixed };
+        if (!context) try collectLayers(list, arena, child, around, child_cb, next_abs, next_fixed, false, scale);
     }
 }
 
@@ -532,8 +543,8 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     const base = here;
     var layers: std.ArrayList(Layered) = .empty;
     if (context) {
-        try collectLayers(&layers, env.arena, el, &.{}, at.cb_width, at.abs_cb_width, at.fixed_cb_width, is_root, env.scale);
-        std.sort.insertion(Layered, layers.items, {}, struct {
+        try collectLayers(&layers, env.arena, el, .{}, at.cb_width, at.abs_cb_width, at.fixed_cb_width, is_root, env.scale);
+        std.sort.block(Layered, layers.items, {}, struct {
             fn lt(_: void, x: Layered, y: Layered) bool {
                 return x.level < y.level;
             }

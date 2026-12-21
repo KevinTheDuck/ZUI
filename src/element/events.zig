@@ -249,30 +249,35 @@ pub const Action = struct {
     id: ActionId,
     name: []const u8,
     data: *const anyopaque,
-    size: usize = 0,
+    /// Compares two values of its type.
+    same: *const fn (a: *const anyopaque, b: *const anyopaque) bool,
 
     pub fn of(comptime value: anytype) Action {
         const T = @TypeOf(value);
         const Static = struct {
             const v: T = value;
         };
-        return .{ .id = .of(T), .name = @typeName(T), .data = &Static.v, .size = @sizeOf(T) };
+        return .{ .id = .of(T), .name = @typeName(T), .data = &Static.v, .same = Same(T).f };
     }
 
     /// An action made at run time, whose value `ptr` points to: dispatched from a handler,
     /// `cx.dispatch(.at(&OpenCourse{ .id = id }))`, the value need only last the call.
     pub fn at(ptr: anytype) Action {
         const T = @typeInfo(@TypeOf(ptr)).pointer.child;
-        return .{ .id = .of(T), .name = @typeName(T), .data = ptr, .size = @sizeOf(T) };
+        return .{ .id = .of(T), .name = @typeName(T), .data = ptr, .same = Same(T).f };
     }
 
     /// Whether both are the same type with the same value.
     pub fn eql(a: Action, b: Action) bool {
-        if (a.id != b.id or a.size != b.size) return false;
-        if (a.size == 0 or a.data == b.data) return true;
-        const x: [*]const u8 = @ptrCast(a.data);
-        const y: [*]const u8 = @ptrCast(b.data);
-        return std.mem.eql(u8, x[0..a.size], y[0..b.size]);
+        return a.id == b.id and (a.data == b.data or a.same(a.data, b.data));
+    }
+
+    fn Same(comptime T: type) type {
+        return struct {
+            fn f(a: *const anyopaque, b: *const anyopaque) bool {
+                return std.meta.eql(@as(*const T, @ptrCast(@alignCast(a))).*, @as(*const T, @ptrCast(@alignCast(b))).*);
+            }
+        };
     }
 
     /// The action's value, if it is a `T`.
@@ -329,4 +334,19 @@ test "actions carry typed values to their handlers" {
     try std.testing.expectEqual(@as(u32, 7), state.got);
     try std.testing.expectEqual(@as(u32, 7), a.as(GoTo).?.n);
     try std.testing.expectEqual(null, a.as(Save));
+}
+
+test "actions are the same by what they hold, not the bytes between" {
+    const Go = struct { a: u8, b: u32 };
+    var x: Go = undefined;
+    var y: Go = undefined;
+    @memset(std.mem.asBytes(&x), 0xaa);
+    @memset(std.mem.asBytes(&y), 0x55);
+    x.a = 1;
+    x.b = 2;
+    y.a = 1;
+    y.b = 2;
+    try std.testing.expect(Action.at(&x).eql(.at(&y)));
+    y.b = 3;
+    try std.testing.expect(!Action.at(&x).eql(.at(&y)));
 }

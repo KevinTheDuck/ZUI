@@ -90,7 +90,11 @@ pub const Keystroke = struct {
     /// Whether the key is a modifier on its own, which never starts or ends a binding.
     pub fn isModifier(code: ev.KeyCode) bool {
         const k = @backingInt(code);
-        return k >= 0x400000e0 and k <= 0x400000e7;
+        return switch (k) {
+            // Caps, Scroll and Num Lock, Mode (AltGr on Linux), and Level 5 Shift to right Hyper.
+            0x40000039, 0x40000047, 0x40000053, 0x40000101, 0x20000002...0x20000007 => true,
+            else => k >= 0x400000e0 and k <= 0x400000e7,
+        };
     }
 };
 

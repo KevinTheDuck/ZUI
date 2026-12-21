@@ -785,7 +785,10 @@ pub const EventCx = struct {
     /// Whether one did. A button can run what a shortcut runs: `cx.dispatch(.of(Save{}))`.
     pub fn dispatch(self: *const EventCx, action: element.Action) bool {
         const w = self.window orelse return false;
-        return w.input.dispatch(&w.frame, action);
+        const ran = w.input.dispatch(&w.frame, action);
+        // An input's own edits have no view to say they changed something.
+        if (ran) w.dirty = true;
+        return ran;
     }
 
     /// Starts a circular viewport reveal transition over the current frame.

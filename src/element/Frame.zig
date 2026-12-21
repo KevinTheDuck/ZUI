@@ -387,7 +387,7 @@ fn measureRows(self: *Frame, el: *const Element, v: *Virtual, s: *Scroll) void {
         const kid = if (c.kind == .view) c.data.view.resolved orelse return else c;
         const y = self.tree.rect(kid.node).y;
         // Each row is as tall as from its top to the next one's, margins and all.
-        if (i == 0) v.lead = y - el.computed.border.top else if (i >= 2) _ = v.measure(v.first + i - 2, y - prev_y);
+        if (i == 0) v.lead = y - el.computed.border.top else if (i >= 2) _ = v.measure(v.first + i - 2, @max(0, y - prev_y));
         prev_y = y;
         i += 1;
     }
@@ -1498,4 +1498,36 @@ test "clip paths and rounded overflow take the pointer by their shape" {
     try testing.expectEqual(root, under(&frame, 105, 5));
     try testing.expectEqual(root.last.?.first.?, under(&frame, 250, 50));
     try testing.expectEqual(root, under(&frame, 205, 5));
+}
+
+test "a box that clips does not cut an absolute box placed against one further out" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    const outfit = try fonts.addFamily("Outfit", @import("bundled_fonts").outfit);
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const env: Env = .{ .gpa = gpa, .arena = arena.allocator(), .theme = &theme, .fonts = &fonts, .texts = &texts, .default_family = outfit, .viewport = .{ 300, 100 } };
+    const ui = @import("ui.zig");
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    const pop: style.Style = .{ .position = .absolute, .inset = .{ .left = .px(60), .top = .px(0) }, .width = .px(20), .height = .px(20) };
+    const clipping: style.Style = .{ .width = .px(50), .height = .px(50), .overflow = .hidden };
+    const root = ui.div(&b, .{ .style = .{ .position = .relative } });
+    root.add(ui.div(&b, .{ .class = &.{&clipping} }).child(ui.div(&b, .{ .class = &.{&pop} })));
+    const held = ui.div(&b, .{ .class = &.{&clipping}, .style = .{ .position = .relative } });
+    held.add(ui.div(&b, .{ .class = &.{&pop} }));
+    root.add(held);
+    try testing.expect(!b.failed);
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    try frame.layoutTree(root, &env);
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    try frame.paint(root, &env, &sc, null_test_atlas);
+    // The first is placed against the root, the second against the box that clips it.
+    try testing.expectEqual(root.first.?.first.?, frame.hits.items[frame.hitTest(70, 10).?].el);
+    try testing.expectEqual(root, frame.hits.items[frame.hitTest(70, 60).?].el);
 }

@@ -151,8 +151,18 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
             error.OutOfMemory => return error.OutOfMemory,
             error.Clipboard => return out,
         };
-        defer gpa.free(got);
-        try insertText(f, gpa, got, .other, multiline);
+        defer {
+            f.wiped(got);
+            gpa.free(got);
+        }
+        // Another program's text: what is not UTF-8 in it reads as replacement characters.
+        const valid = std.unicode.utf8ValidateSlice(got);
+        const s = if (valid) got else try std.fmt.allocPrint(gpa, "{f}", .{std.unicode.fmtUtf8(got)});
+        defer if (!valid) {
+            f.wiped(s);
+            gpa.free(s);
+        };
+        try insertText(f, gpa, s, .other, multiline);
     } else if (action.as(Undo) != null) {
         out.changed = try f.undo(gpa);
         return out;
@@ -237,6 +247,12 @@ test "editing actions: move, delete, select all, undo, and the clipboard" {
     try testing.expect((try apply(&f, gpa, .of(Newline{}), cb, true)).changed);
     try insertText(&f, gpa, "a\r\nb\rc", .other, true);
     try testing.expectEqualStrings("\na\nb\nc", f.text());
+    // Bytes that are no text paste as replacement characters.
+    board.held.clearRetainingCapacity();
+    try board.held.appendSlice(gpa, "a\xffb");
+    _ = try apply(&f, gpa, .of(SelectAll{}), cb, false);
+    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb, false)).changed);
+    try testing.expectEqualStrings("a\u{FFFD}b", f.text());
 }
 
 test "the default bindings parse" {
