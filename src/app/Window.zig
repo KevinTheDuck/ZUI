@@ -363,7 +363,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         .layouts = self.frame.layouts -% layouts,
     };
     app.texts.endFrame(app.gpa);
-    if (self.input.revealFocus(&self.frame)) self.dirty = true;
+    if (self.input.revealFocus(&self.frame, self.now_ms)) self.dirty = true;
     self.input.keepScope(&self.frame);
     if (try self.input.notePath(&self.frame)) self.dirty = true;
     if (self.frame.tellEvents()) self.dirty = true;

@@ -29,6 +29,7 @@ pub const SelectEvent = events.SelectEvent;
 pub const rich_text = @import("rich_text.zig");
 pub const selecting = @import("selecting.zig");
 pub const Span = rich_text.Span;
+pub const SpanBox = rich_text.Box;
 pub const Action = events.Action;
 pub const ActionId = events.ActionId;
 pub const ActionHandler = events.ActionHandler;

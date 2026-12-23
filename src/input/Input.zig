@@ -51,6 +51,7 @@ reveal: bool = false,
 /// A box to scroll into view once laid out, as `revealFocus` does for focus, without focusing
 /// it: the active item of a list that focus stays outside of.
 reveal_key: Element.Key = .none,
+reveal_how: Reveal = .{},
 /// The focused box and its ancestors, by gid: what `focus_within` matches.
 focus_path: std.ArrayList(u64) = .empty,
 /// What the focused box offered when the last frame was laid out.
@@ -1627,9 +1628,16 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
     }
 }
 
+/// How a box asked for by key comes into view.
+pub const Reveal = struct {
+    @"align": Frame.Align = .nearest,
+    /// Scrolls there smoothly rather than at once.
+    smooth: bool = false,
+};
+
 /// Scrolls the focused box into view, after `focus` moved focus from code; whether anything
 /// moved. The window calls it once the frame that has the box is laid out.
-pub fn revealFocus(self: *Input, frame: *Frame) bool {
+pub fn revealFocus(self: *Input, frame: *Frame, now_ms: i64) bool {
     var moved = false;
     if (self.reveal) {
         self.reveal = false;
@@ -1642,7 +1650,8 @@ pub fn revealFocus(self: *Input, frame: *Frame) bool {
         const key = self.reveal_key;
         self.reveal_key = .none;
         for (frame.hits.items, 0..) |h, i| if (h.el.key == key or h.el.focusKey() == key) {
-            moved = frame.scrollIntoView(@intCast(i), .nearest, null, 0) or moved;
+            const how = self.reveal_how;
+            moved = frame.scrollIntoView(@intCast(i), how.@"align", if (how.smooth and self.smooth_scroll) .keyboard else null, now_ms) or moved;
             break;
         };
     }
@@ -2167,7 +2176,7 @@ test "tabbing scrolls the focused box into view as Blink does" {
     // Focus from code is revealed once a frame has the box.
     input.focus(.of(9));
     try h.render(&input);
-    try testing.expect(input.revealFocus(&h.frame));
+    try testing.expect(input.revealFocus(&h.frame, 0));
     try testing.expectEqual(@as(f32, 300), h.offset());
 }
 

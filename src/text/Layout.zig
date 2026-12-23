@@ -79,6 +79,9 @@ pub const Span = struct {
     letter_spacing: ?f32 = null,
     /// Null draws in the color given to `draw`.
     color: ?Color = null,
+    /// Room before its first glyph and after its last, as an inline box's padding and border
+    /// take in the line; a span broken over lines has them at its ends only.
+    room: [2]f32 = .{ 0, 0 },
 };
 
 pub const Options = struct {
@@ -235,7 +238,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
             sub = item.end;
         }
     }
-    const total = pen;
+    const total = pen + self.makeRoom(spans);
 
     var opportunities: std.ArrayList(breaks.Break) = .empty;
     defer opportunities.deinit(gpa);
@@ -283,6 +286,30 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     self.verticalMetrics(fonts);
     self.width = 0;
     for (self.lines.items) |line| self.width = @max(self.width, line.width);
+}
+
+/// Gives the spans the room they ask for, inside their first and last glyphs' advances, where
+/// breaking lines and selecting count it; how much it added.
+fn makeRoom(self: *Layout, spans: []const Span) f32 {
+    for (spans) |sp| {
+        if (sp.room[0] != 0 or sp.room[1] != 0) break;
+    } else return 0;
+    const glyphs = self.glyphs.items;
+    var added: f32 = 0;
+    for (glyphs, 0..) |*g, i| {
+        g.x += added;
+        const room = if (g.run > 0) spans[g.run - 1].room else continue;
+        if (i == 0 or glyphs[i - 1].run != g.run) {
+            g.offset[0] += room[0];
+            g.advance += room[0];
+            added += room[0];
+        }
+        if (i + 1 == glyphs.len or glyphs[i + 1].run != g.run) {
+            g.advance += room[1];
+            added += room[1];
+        }
+    }
+    return added;
 }
 
 /// The longest piece of text[start..end] drawn in one font: the color emoji font for emoji
@@ -335,18 +362,23 @@ fn joinsPrevious(cp: u21) bool {
     };
 }
 
-// Blink rounds ascent and descent to device pixels and puts half the leading, floored, above.
+/// A font's ascent and descent in device pixels at `px` per em, rounded as Blink rounds them:
+/// how far an inline box's background reaches from the baseline.
+pub fn contentMetrics(f: *const Fonts.Font, px: f32) [2]f32 {
+    const k = px / f.upem;
+    return .{ @round(f.ascent * k), @round(f.descent * k) };
+}
+
 /// A line's height above and below its baseline, in device pixels at `px` per em, rounded
 /// as Blink rounds font metrics: a `line_height` of null is the font's own.
 pub fn lineMetrics(f: *const Fonts.Font, px: f32, line_height: ?f32) [2]f32 {
     return boxMetrics(f, px, line_height);
 }
 
+// Blink puts half the leading, floored, above.
 fn boxMetrics(f: *const Fonts.Font, px: f32, line_height: ?f32) [2]f32 {
-    const k = px / f.upem;
-    const ascent = @round(f.ascent * k);
-    const descent = @round(f.descent * k);
-    const lh = line_height orelse ascent + descent + @round(f.line_gap * k);
+    const ascent, const descent = contentMetrics(f, px);
+    const lh = line_height orelse ascent + descent + @round(f.line_gap * px / f.upem);
     const above = ascent + @floor((lh - (ascent + descent)) / 2);
     return .{ above, lh - above };
 }
@@ -817,6 +849,32 @@ test "spans inherit the paragraph style and collapse spaces across boundaries" {
         const r = layout.runs.items[g.run];
         try testing.expect(g.cluster >= r.text_start and g.cluster < r.text_end);
     }
+}
+
+test "a span's room pushes what follows, wraps with it, and stays at its ends" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    var plain: Layout = .{};
+    defer plain.deinit(testing.allocator);
+    var roomy: Layout = .{};
+    defer roomy.deinit(testing.allocator);
+    const style: Style = .{ .font = font, .size = 16 };
+    try plain.buildSpans(testing.allocator, &fonts, &.{ .{ .text = "a " }, .{ .text = "code here" }, .{ .text = " b" } }, style, .{});
+    const spans = [_]Span{ .{ .text = "a " }, .{ .text = "code here", .room = .{ 7, 5 } }, .{ .text = " b" } };
+    try roomy.buildSpans(testing.allocator, &fonts, &spans, style, .{});
+    try testing.expectApproxEqAbs(plain.width + 12, roomy.width, 1e-3);
+    // The span starts where it did, its text after the room.
+    try testing.expectApproxEqAbs(plain.caret(2)[0], roomy.caret(2)[0], 1e-3);
+    try testing.expectApproxEqAbs(plain.caret(3)[0] + 7, roomy.caret(3)[0], 1e-3);
+    try testing.expectApproxEqAbs(plain.caret(12)[0] + 12, roomy.caret(12)[0], 1e-3);
+    // What fits without it wraps with it, and the part on the second line starts it bare.
+    const tight = plain.caret(6)[0] + 3;
+    try plain.buildSpans(testing.allocator, &fonts, &.{ .{ .text = "a " }, .{ .text = "code here" }, .{ .text = " b" } }, style, .{ .width = tight });
+    try testing.expectEqualStrings("a code ", plain.lineText(plain.lines.items[0]));
+    try roomy.buildSpans(testing.allocator, &fonts, &spans, style, .{ .width = tight });
+    try testing.expectEqualStrings("a ", roomy.lineText(roomy.lines.items[0]));
+    try testing.expectEqualStrings("code ", roomy.lineText(roomy.lines.items[1]));
+    try testing.expectEqual(@as(f32, 0), roomy.glyphs.items[roomy.lines.items[2].glyph_start].offset[0]);
 }
 
 test "spans in one font shape as one run" {

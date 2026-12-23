@@ -219,6 +219,7 @@ pub const Track = union(enum) {
     max_content,
     minmax: struct { min: Sizing, max: Sizing },
     fit_content: Length,
+    table,
 };
 
 pub const Context = struct {
@@ -552,6 +553,7 @@ fn tracks(list: []const v.Track, em: f32, cx: Context) error{OutOfMemory}![]cons
         .max_content => .max_content,
         .minmax => |m| .{ .minmax = .{ .min = sizing(m.min, em, cx), .max = sizing(m.max, em, cx) } },
         .fit_content => |l| .{ .fit_content = length(l, em, cx) },
+        .table => .table,
     };
     return out;
 }
@@ -582,7 +584,7 @@ fn trackEql(a: Track, b: Track) bool {
     return switch (a) {
         .len => |l| lengthEql(l, b.len),
         .fr => |f| f == b.fr,
-        .auto, .min_content, .max_content => true,
+        .auto, .min_content, .max_content, .table => true,
         .minmax => |m| sizingEql(m.min, b.minmax.min) and sizingEql(m.max, b.minmax.max),
         .fit_content => |l| lengthEql(l, b.fit_content),
     };

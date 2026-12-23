@@ -171,6 +171,7 @@ const Render = struct {
         if (in.size) |s| o.size = s;
         if (in.color) |c| o.color = c;
         if (in.background) |c| o.background = c;
+        if (in.box) |b| o.box = b;
         if (in.decoration) |d| {
             const now: u8 = @bitCast(o.decoration orelse style.TextDecoration.none);
             o.decoration = @bitCast(now | @as(u8, @bitCast(d)));
@@ -216,7 +217,7 @@ const Render = struct {
             cx.build.failed = true;
             return @constCast(ui.none);
         };
-        @memset(tracks, .auto);
+        @memset(tracks, .table);
         const grid = ui.div(cx, .{ .class = &.{&r.l.table}, .style = .{ .grid_template_columns = tracks }, .a11y = .{ .role = .group } });
         const rows = t.head.len + t.body.len;
         for (0..rows) |y| {

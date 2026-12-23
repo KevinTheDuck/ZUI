@@ -26,10 +26,27 @@ pub const Span = struct {
     color: ?style.ColorRef = null,
     /// Painted behind its glyphs with rounded ends, as inline code and highlights are.
     background: ?style.ColorRef = null,
+    /// Boxes it as a CSS inline element with padding and a border: `background` fills the box,
+    /// and the line makes room for it.
+    box: ?Box = null,
     decoration: ?style.TextDecoration = null,
     /// Makes it a link: clicking it sends this to the nearest `on_link` around the box,
     /// and the pointer shows a hand over it.
     link: ?u32 = null,
+};
+
+/// An inline box around a span, as inline code and key caps have. One broken over lines is
+/// open where it breaks.
+pub const Box = struct {
+    /// Between the border and the text, across and down, in logical pixels.
+    padding: [2]f32 = .{ 0, 0 },
+    /// A border 1 pixel wide.
+    border: ?style.ColorRef = null,
+    radius: style.Len = .zero,
+
+    fn edge(b: Box) f32 {
+        return if (b.border != null) 1 else 0;
+    }
 };
 
 /// What a rich text element holds; `origin` is where paint put its lines, `width` and `align`
@@ -68,6 +85,7 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
             out.font = try env.fonts.fontStyled(f, weight, sp.font_style orelse c.font_style);
         }
         if (sp.size) |k| out.size = k * c.font_size;
+        if (sp.box) |b| out.room = @splat(b.padding[0] + b.edge());
         if (sp.color) |col| out.color = style.Computed.resolveColor(col, c.color, env.theme);
     }
     return env.texts.getSpans(env.gpa, env.fonts, spans, st, .{
@@ -90,17 +108,49 @@ pub fn paintBackgrounds(el: *const Element, env: *const Env, sc: *scene.Scene, l
     const c = el.computed;
     var rects: std.ArrayList(scene.Bounds) = .empty;
     for (el.data.rich.spans, 0..) |sp, i| {
-        const col = sp.background orelse continue;
+        if (sp.background == null and sp.box == null) continue;
         const r = range(lines, i) orelse continue;
-        const fill = style.Computed.resolveColor(col, c.color, env.theme);
+        const fill = if (sp.background) |col| style.Computed.resolveColor(col, c.color, env.theme) else Color.transparent;
         const em = (sp.size orelse 1) * c.font_size;
         const pad = 0.2 * em;
         rects.clearRetainingCapacity();
         try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.@"align", &rects, env.arena);
+        if (sp.box) |b| {
+            try paintBox(b, el, env, sc, lines, origin, rects.items, i, em, fill);
+            continue;
+        }
         for (rects.items) |b| {
             const box = snap(.{ .x = origin[0] + b.x - pad, .y = origin[1] + b.y, .w = b.w + 2 * pad, .h = b.h }, env.scale);
             try sc.addQuad(env.gpa, box, .{ .background = fill, .corner_radii = .all(0.25 * em) });
         }
+    }
+}
+
+/// The box of span `i` behind its part on each line, as high as its font.
+fn paintBox(b: Box, el: *const Element, env: *const Env, sc: *scene.Scene, lines: *const text.Layout, origin: [2]f32, rects: []const scene.Bounds, i: usize, em: f32, fill: Color) Error!void {
+    const run = lines.runs.items[i + 1];
+    const ascent, const descent = text.Layout.contentMetrics(env.fonts.get(run.font), run.px);
+    const over = b.padding[1] + b.edge();
+    const radius = style.Computed.length(b.radius, em, .{ .theme = env.theme, .arena = env.arena, .viewport = env.viewport }).px;
+    const color = if (b.border) |col| style.Computed.resolveColor(col, el.computed.color, env.theme) else Color.transparent;
+    for (rects, 0..) |r, n| {
+        const line = lineAt(lines, r.y) orelse continue;
+        const first = n == 0;
+        const last = n + 1 == rects.len;
+        const box = snap(.{
+            .x = origin[0] + r.x,
+            .y = origin[1] + line.baseline - ascent / env.scale - over,
+            .w = r.w,
+            .h = (ascent + descent) / env.scale + 2 * over,
+        }, env.scale);
+        const l: f32 = if (first) radius else 0;
+        const t: f32 = if (last) radius else 0;
+        try sc.addQuad(env.gpa, box, .{
+            .background = fill,
+            .border_color = color,
+            .border_widths = .{ .top = b.edge(), .right = if (last) b.edge() else 0, .bottom = b.edge(), .left = if (first) b.edge() else 0 },
+            .corner_radii = .{ .top_left = l, .bottom_left = l, .top_right = t, .bottom_right = t },
+        });
     }
 }
 

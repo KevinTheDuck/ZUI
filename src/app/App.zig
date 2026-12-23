@@ -804,8 +804,15 @@ pub const EventCx = struct {
     /// Scrolls the box with this key (or focus key) into view once laid out, the least it
     /// can, without focusing it.
     pub fn scrollTo(self: *const EventCx, key: Element.Key) void {
+        self.scrollIntoView(key, .{});
+    }
+
+    /// As `scrollTo`, saying where the box ends up and whether it scrolls there smoothly:
+    /// `cx.scrollIntoView(.of("check"), .{ .@"align" = .center, .smooth = true })`.
+    pub fn scrollIntoView(self: *const EventCx, key: Element.Key, how: input.Input.Reveal) void {
         if (self.window) |w| {
             w.input.reveal_key = key;
+            w.input.reveal_how = how;
             w.dirty = true;
         }
     }
@@ -3074,6 +3081,55 @@ const Prose = struct {
         self.clicked = e.link;
     }
 };
+
+const Boxed = struct {
+    scroll: element.Scroll = .{},
+
+    pub fn render(self: *Boxed, cx: *RenderCx) *Element {
+        return ui.div(cx, .{ .style = .{ .height = .px(100), .overflow_y = .auto }, .scroll = &self.scroll }).children(.{
+            ui.rich(cx, .{ .style = .{ .width = .px(60), .font_size = .px(10) } }, &.{
+                .{ .text = "a " },
+                .{ .text = "boxed code", .background = .hex("#ff0000"), .box = .{ .padding = .{ 6, 1 }, .border = .hex("#00ff00"), .radius = .px(4) } },
+            }),
+            ui.div(cx, .{ .style = .{ .height = .px(400) } }),
+            ui.div(cx, .{ .key = .of("target"), .style = .{ .height = .px(20) } }),
+            ui.div(cx, .{ .style = .{ .height = .px(400) } }),
+        });
+    }
+
+    fn jump(_: *Boxed, cx: *EventCx) void {
+        cx.scrollIntoView(.of("target"), .{ .@"align" = .center, .smooth = true });
+    }
+};
+
+test "a boxed span takes room, opens where it breaks, and a key scrolls smoothly to the middle" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Boxed, .{});
+    var h: Headless = .init(app, v, .{ 300, 100 });
+    defer h.deinit();
+    try h.settle();
+    var parts: [2]@import("scene").Quad = undefined;
+    var n: usize = 0;
+    for (h.window.scene.quads.items) |q| if (q.background.r > 0.9 and q.background.g < 0.1 and q.background.a > 0) {
+        parts[n] = q;
+        n += 1;
+    };
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqual([2]f32{ 1, 0 }, [2]f32{ parts[0].border_widths.left, parts[0].border_widths.right });
+    try testing.expectEqual([2]f32{ 0, 1 }, [2]f32{ parts[1].border_widths.left, parts[1].border_widths.right });
+    try testing.expect(parts[0].corner_radii.top_left > 0 and parts[0].corner_radii.top_right == 0);
+    // As high as the font with the padding and the border, not the line.
+    try testing.expect(parts[0].bounds.h >= 14 and parts[0].bounds.h <= 18);
+
+    var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = &h.window, .view = v.id };
+    Boxed.jump(v.get(app).?, &cx);
+    try h.advance(16);
+    const s = &v.get(app).?.scroll;
+    try testing.expect(s.motion != null);
+    try h.advance(1000);
+    try testing.expect(s.motion == null and s.offset[1] > 350 and s.offset[1] < 420);
+}
 
 test "rich text wraps its spans together, paints their backgrounds, and clicks its links" {
     const app = try App.create(testing.allocator, .{});

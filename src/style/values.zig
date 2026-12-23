@@ -436,6 +436,9 @@ pub const Track = union(enum) {
     minmax: struct { min: Sizing, max: Sizing },
     /// `fit-content(l)`: as `auto`, at most `l`.
     fit_content: Len,
+    /// As a table's columns: between their min and max content, each gets room by how much
+    /// more it could use, and past that by its size.
+    table,
 
     pub const Sizing = union(enum) { len: Len, fr: f32, auto, min_content, max_content };
 

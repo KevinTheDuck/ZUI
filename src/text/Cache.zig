@@ -38,6 +38,7 @@ const StoredSpan = struct {
     line_height: ?Layout.LineHeight,
     letter_spacing: ?f32,
     color: ?Color,
+    room: [2]f32,
 };
 
 const Entry = struct {
@@ -90,7 +91,7 @@ const LookupContext = struct {
         if (e.key_spans.len == 0) {
             if (k.spans.len != 1) return false;
             const sp = normalizeSpan(k.spans[0]);
-            if (sp.font != null or sp.size != null or sp.line_height != null or sp.letter_spacing != null or sp.color != null) return false;
+            if (sp.font != null or sp.size != null or sp.line_height != null or sp.letter_spacing != null or sp.color != null or sp.room[0] != 0 or sp.room[1] != 0) return false;
             return std.mem.eql(u8, sp.text, e.key_text);
         }
         if (k.spans.len != e.key_spans.len) return false;
@@ -105,6 +106,7 @@ const LookupContext = struct {
             if (!optLineHeightEql(sp.line_height, stored.line_height)) return false;
             if (!optF32Eql(sp.letter_spacing, stored.letter_spacing)) return false;
             if (!optColorEql(sp.color, stored.color)) return false;
+            if (sp.room[0] != stored.room[0] or sp.room[1] != stored.room[1]) return false;
         }
         return pos == e.key_text.len;
     }
@@ -222,6 +224,7 @@ pub fn getSpans(self: *Cache, gpa: std.mem.Allocator, fonts: *Fonts, spans: []co
                 .line_height = sp.line_height,
                 .letter_spacing = sp.letter_spacing,
                 .color = sp.color,
+                .room = sp.room,
             };
         }
     }
@@ -283,6 +286,7 @@ fn normalizeSpan(sp: Layout.Span) Layout.Span {
         .line_height = if (sp.line_height) |lh| normalizeLineHeight(lh) else null,
         .letter_spacing = if (sp.letter_spacing) |ls| normF32(ls) else null,
         .color = if (sp.color) |c| normalizeColor(c) else null,
+        .room = .{ normF32(sp.room[0]), normF32(sp.room[1]) },
     };
 }
 
@@ -322,7 +326,7 @@ fn optsEql(a: Layout.Options, b: Layout.Options) bool {
 fn storedSpanEql(a: StoredSpan, b: StoredSpan) bool {
     return a.len == b.len and a.font == b.font and optF32Eql(a.size, b.size) and
         optLineHeightEql(a.line_height, b.line_height) and optF32Eql(a.letter_spacing, b.letter_spacing) and
-        optColorEql(a.color, b.color);
+        optColorEql(a.color, b.color) and a.room[0] == b.room[0] and a.room[1] == b.room[1];
 }
 
 fn hashKey(style: Layout.Style, opts: Layout.Options, spans: []const Layout.Span) u64 {
@@ -337,7 +341,7 @@ fn hashKey(style: Layout.Style, opts: Layout.Options, spans: []const Layout.Span
         h.update(sp.text);
         hashStyle(&h, sp.font orelse style.font, sp.size orelse style.size, sp.line_height orelse style.line_height, sp.letter_spacing orelse style.letter_spacing);
         const c = sp.color orelse Color{ .r = -1, .g = -1, .b = -1, .a = -1 };
-        h.update(std.mem.asBytes(&[_]f32{ c.r, c.g, c.b, c.a }));
+        h.update(std.mem.asBytes(&[_]f32{ c.r, c.g, c.b, c.a, sp.room[0], sp.room[1] }));
     }
     return h.final();
 }

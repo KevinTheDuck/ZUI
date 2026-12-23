@@ -5,6 +5,7 @@
 
 const style = @import("style");
 const scene = @import("scene");
+const SpanBox = @import("element").SpanBox;
 
 const Style = style.Style;
 const ColorRef = style.ColorRef;
@@ -248,6 +249,8 @@ pub const Prose = struct {
         size: ?f32 = null,
         color: ?ColorRef = null,
         background: ?ColorRef = null,
+        /// Room, a border and corners around it, which its background fills.
+        box: ?SpanBox = null,
         decoration: ?style.TextDecoration = null,
     };
 };

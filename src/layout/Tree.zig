@@ -1070,9 +1070,20 @@ const GridTrack = struct {
     offset: f32 = 0,
     /// A `fit-content(l)` track's `l`: it grows to its content's max, but no further.
     cap: ?f32 = null,
+    /// A table's column, whose share of the free space is by its content.
+    table: bool = false,
 
     fn flexible(tr: GridTrack) bool {
         return tr.max == .fr;
+    }
+
+    /// Its part of the space given out below its limit, and past it.
+    fn want(tr: GridTrack) f32 {
+        return if (tr.table) tr.limit - tr.base else 1;
+    }
+
+    fn weight(tr: GridTrack) f32 {
+        return if (tr.table) @max(tr.base, 1e-3) else 1;
     }
 
     fn intrinsicMin(tr: GridTrack) bool {
@@ -1100,6 +1111,7 @@ fn trackSizing(tr: Computed.Track, basis: ?f32) [2]Computed.Sizing {
         .max_content => .{ .max_content, .max_content },
         .minmax => |m| .{ fix(m.min, basis, true), fix(m.max, basis, false) },
         .fit_content => .{ .auto, .max_content },
+        .table => .{ .min_content, .auto },
     };
 }
 
@@ -1244,7 +1256,7 @@ fn gridTracks(t: *Tree, explicit: []const Computed.Track, implicit: []const Comp
         else
             .auto;
         const mm = trackSizing(def, basis);
-        tr.* = .{ .min = mm[0], .max = mm[1], .cap = if (def == .fit_content) def.fit_content.definite(basis) else null };
+        tr.* = .{ .min = mm[0], .max = mm[1], .cap = if (def == .fit_content) def.fit_content.definite(basis) else null, .table = def == .table };
     }
     return out;
 }
@@ -1370,13 +1382,13 @@ fn sizeTracks(t: *Tree, tracks: []GridTrack, areas: []const Area, axis: u1, spac
         while (free > 0.001 and rounds < tracks.len) : (rounds += 1) {
             var open: f32 = 0;
             for (tracks) |tr| {
-                if (!tr.flexible() and tr.base < tr.limit) open += 1;
+                if (!tr.flexible() and tr.base < tr.limit) open += tr.want();
             }
             if (open == 0) break;
             const share = free / open;
             for (tracks) |*tr| {
                 if (tr.flexible() or tr.base >= tr.limit) continue;
-                const grow = @min(share, tr.limit - tr.base);
+                const grow = @min(share * tr.want(), tr.limit - tr.base);
                 tr.base += grow;
                 free -= grow;
             }
@@ -1441,11 +1453,11 @@ fn sizeTracks(t: *Tree, tracks: []GridTrack, areas: []const Area, axis: u1, spac
         var autos: f32 = 0;
         for (tracks) |tr| {
             sum += tr.base;
-            if (tr.max == .auto) autos += 1;
+            if (tr.max == .auto) autos += tr.weight();
         }
         if (sp > sum and autos > 0) {
             for (tracks) |*tr| {
-                if (tr.max == .auto) tr.base += (sp - sum) / autos;
+                if (tr.max == .auto) tr.base += (sp - sum) / autos * tr.weight();
             }
         }
     };
@@ -2006,6 +2018,19 @@ test "grid: a track whose minimum exceeds its fr share stops flexing" {
     }, &.{ .{ .height = px(10) }, .{ .height = px(10) } }, &.{}, &.{
         .{ 0, 0, 280, 10 }, .{ 280, 0, 120, 10 },
     });
+}
+
+test "grid: table columns share room by what their content could use, then by its size" {
+    const cols = [_]Computed.Track{ .table, .table };
+    // 20 to 40 wide, and 40 to 120.
+    var short: Words = .{ .word = 20, .count = 2 };
+    var long: Words = .{ .word = 40, .count = 3 };
+    const Case = struct { width: f32, want: [2][4]f32 };
+    for ([_]Case{
+        .{ .width = 110, .want = .{ .{ 0, 0, 30, 20 }, .{ 30, 0, 80, 20 } } },
+        .{ .width = 320, .want = .{ .{ 0, 0, 80, 10 }, .{ 80, 0, 240, 10 } } },
+        .{ .width = 50, .want = .{ .{ 0, 0, 20, 30 }, .{ 20, 0, 40, 30 } } },
+    }) |c| try expectGrid(.{ .display = .grid, .width = px(c.width), .grid_template_columns = &cols }, &.{ .{}, .{} }, &.{ short.leaf(), long.leaf() }, &c.want);
 }
 
 test "grid: a 0fr row holds a clipped item at zero height" {
