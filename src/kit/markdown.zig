@@ -120,6 +120,10 @@ const Render = struct {
     doc: *const md.Document,
     base: []const u8,
     code: ?CodeHook,
+    /// In a tight list's item.
+    tight: bool = false,
+    /// How many lists it is in.
+    depth: u8 = 0,
 
     fn blocks(r: Render, into: *Element, items: []const md.Block) void {
         for (items) |b| into.add(r.block(b));
@@ -128,7 +132,7 @@ const Render = struct {
     fn block(r: Render, b: md.Block) *Element {
         const cx = r.cx;
         return switch (b) {
-            .paragraph => |s| r.text(&r.l.paragraph, s),
+            .paragraph => |s| r.paragraph(s, false),
             .heading => |h| ui.rich(cx, .{
                 .class = &.{&r.l.headings[@min(h.level, 6) -| 1]},
                 .a11y = .{ .role = .heading, .level = h.level },
@@ -142,8 +146,9 @@ const Render = struct {
         };
     }
 
-    fn text(r: Render, class: *const style.Style, spans: []const md.Span) *Element {
-        return ui.rich(r.cx, .{ .class = &.{class} }, r.inlines(spans));
+    fn paragraph(r: Render, spans: []const md.Span, last: bool) *Element {
+        const classes = ui.classes(r.cx, .{ &r.l.paragraph, .{ r.tight, &r.l.paragraph_tight }, .{ last, &r.l.callout_last } });
+        return ui.rich(r.cx, .{ .class = classes }, r.inlines(spans));
     }
 
     fn inlines(r: Render, spans: []const md.Span) []const element.Span {
@@ -178,7 +183,9 @@ const Render = struct {
         }
     }
 
-    fn quote(r: Render, q: md.Quote) *Element {
+    fn quote(in: Render, q: md.Quote) *Element {
+        var r = in;
+        r.tight = false;
         const cx = r.cx;
         const kind = q.callout orelse {
             const box = ui.div(cx, .{ .class = &.{&r.l.quote} });
@@ -188,11 +195,14 @@ const Render = struct {
         const i = @backingInt(kind);
         const box = ui.div(cx, .{ .class = &.{ &r.l.callout, &r.l.callouts[i] }, .a11y = .{ .role = .group, .label = kind.label() } });
         box.add(ui.text(cx, .{ .class = &.{ &r.l.callout_head, &r.l.callout_heads[i] } }, kind.label()));
-        r.blocks(box, q.blocks);
+        for (q.blocks, 1..) |b, n| box.add(if (b == .paragraph) r.paragraph(b.paragraph, n == q.blocks.len) else r.block(b));
         return box;
     }
 
-    fn list(r: Render, ls: md.List) *Element {
+    fn list(in: Render, ls: md.List) *Element {
+        var r = in;
+        r.tight = ls.tight;
+        r.depth +|= 1;
         const cx = r.cx;
         const box = ui.div(cx, .{ .class = ui.classes(cx, .{ &r.l.list, .{ ls.tight, &r.l.list_tight } }), .a11y = .{ .role = .list } });
         for (ls.items, 0..) |item, n| {
@@ -201,6 +211,8 @@ const Render = struct {
                     .child(if (done) ui.icon(cx, .{}, kit.look(cx).check_icon, 12) else null)
             else if (ls.ordered)
                 ui.text(cx, .{ .class = &.{&r.l.marker} }, ui.fmt(cx, "{d}.", .{ls.start + n}))
+            else if (r.l.bullets) |*b|
+                ui.div(cx, .{ .class = &.{&b[@min(r.depth, 3) - 1]} })
             else
                 ui.text(cx, .{ .class = &.{&r.l.marker} }, "\u{2022}");
             const body = ui.div(cx, .{ .class = &.{&r.l.item_body} });

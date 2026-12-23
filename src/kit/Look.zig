@@ -206,6 +206,9 @@ pub const Prose = struct {
     /// The column of blocks, with the space between them.
     root: Style,
     paragraph: Style,
+    /// What a paragraph adds in a tight list's item, and as the last one in a callout.
+    paragraph_tight: Style = .{},
+    callout_last: Style = .{},
     /// `#` to `######`.
     headings: [6]Style,
     quote: Style,
@@ -220,6 +223,8 @@ pub const Prose = struct {
     item: Style,
     /// The bullet, number or task box before an item.
     marker: Style,
+    /// Bullets as boxes in place of the marker's dot: in a list, in one within it, and deeper.
+    bullets: ?[3]Style = null,
     task: Style,
     task_done: Style,
     item_body: Style,
