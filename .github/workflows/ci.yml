@@ -37,3 +37,12 @@ jobs:
       - name: Run unit tests in ReleaseSafe
         if: runner.os == 'Linux'
         run: zig build test -Doptimize=ReleaseSafe --summary all
+
+      - name: Run threaded features' tests with ThreadSanitizer
+        if: runner.os == 'Linux'
+        run: zig build test-app test-text -Dtsan=true --summary all
+
+      # Another seed each time; a failure prints the command that repeats it.
+      - name: Fuzz for a minute
+        if: runner.os == 'Linux'
+        run: zig build fuzz -Doptimize=ReleaseSafe -- --seconds 60 --seed ${{ github.run_number }}

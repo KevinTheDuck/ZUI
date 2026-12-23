@@ -302,8 +302,12 @@ pub fn nextTimer(app: *const App) ?i64 {
 }
 
 /// Runs `job` on a worker thread, then, back on the UI thread, calls `land` with `owner`, the
-/// view with id `view_id`, and the job with its result; the id a `Job` follows it by. See
-/// `Tasks`.
+/// view with id `view_id`, and the job with its result. See `Tasks`.
+pub fn spawn(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
+    _ = try app.spawnTask(window, view_id, owner, job, land);
+}
+
+/// As `spawn`, and the id a `Job` follows it by.
 pub fn spawnTask(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!u64 {
     const J = @TypeOf(job);
     const O = @TypeOf(owner);
@@ -871,7 +875,7 @@ pub const EventCx = struct {
     /// once it is done: `cx.spawn(self, Clone{ .url = url }, Library.cloned)`. See `Tasks`, and
     /// `Job` for one to cancel or show the progress of.
     pub fn spawn(self: *const EventCx, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
-        _ = try self.app.spawnTask(self.window, self.view, owner, job, land);
+        return self.app.spawn(self.window, self.view, owner, job, land);
     }
 
     pub fn createView(self: *const EventCx, comptime T: type, value: T) error{OutOfMemory}!View(T) {

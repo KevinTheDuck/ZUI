@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
     const md4c = addMd4c(b, target, optimize);
     const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
     const tracy = b.option(bool, "tracy", "Profile with Tracy (fetches its client)") orelse false;
+    const tsan = b.option(bool, "tsan", "Check for data races with ThreadSanitizer");
     const trace_options = b.addOptions();
     trace_options.addOption(bool, "tracy", tracy);
     const test_step = b.step("test", "Run every feature's tests");
@@ -55,6 +56,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{f.name})),
             .target = target,
             .optimize = optimize,
+            .sanitize_thread = tsan,
         });
         for (f.deps) |dep| mod.addImport(dep, modules[indexOf(dep, i)]);
         if (f.sdl) mod.addImport("sdl3", sdl);
