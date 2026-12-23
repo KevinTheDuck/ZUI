@@ -66,7 +66,7 @@ const Placed = struct {
     cb: [2]?f32 = .{ null, null },
     avail: [2]Avail = .{ .max_content, .max_content },
     size: [2]f32 = .{ 0, 0 },
-    open: bool = false,
+    margins: Passing = .{},
 };
 
 const Node = struct {
@@ -84,8 +84,7 @@ const Node = struct {
     /// The first baseline from the border box's top, once placed; null for a box without one.
     baseline: ?f32 = null,
     last_baseline: ?f32 = null,
-    /// Whether its height was its content's when last sized, so that margins pass its bottom.
-    open: bool = false,
+    margins: Passing = .{},
     /// Where an absolute box in a block would start in its parent's border box, had it no insets.
     static: [2]f32 = .{ 0, 0 },
     cache: [cache_slots]Cached = undefined,
@@ -103,7 +102,7 @@ const Node = struct {
 };
 
 const cache_slots = 8;
-const Cached = struct { known: [2]?f32, cb: [2]?f32, avail: [2]Avail, size: [2]f32, open: bool };
+const Cached = struct { known: [2]?f32, cb: [2]?f32, avail: [2]Avail, size: [2]f32, margins: Passing };
 const base_slots = 3;
 const Base = struct { known: [2]?f32, cb: [2]?f32, avail: [2]Avail, at: ?f32 };
 const Mode = enum { size, place };
@@ -253,20 +252,21 @@ fn layoutAs(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
         const cache = &t.nodes.items(.cache)[id];
         for (cache[0..cached]) |c| {
             if (std.meta.eql(c.known, known) and std.meta.eql(c.cb, cb) and std.meta.eql(c.avail, avail)) {
-                t.nodes.items(.open)[id] = c.open;
+                t.nodes.items(.margins)[id] = c.margins;
                 return c.size;
             }
         }
     } else {
         const pl = t.nodes.items(.placed)[id];
         if (!t.nodes.items(.dirty)[id] and pl.valid and std.meta.eql(pl.known, known) and std.meta.eql(pl.cb, cb) and std.meta.eql(pl.avail, avail)) {
-            t.nodes.items(.open)[id] = pl.open;
+            t.nodes.items(.margins)[id] = pl.margins;
             return pl.size;
         }
     }
     const s = t.nodes.items(.style)[id];
     const measure = t.nodes.items(.measure)[id];
     const count = t.nodes.items(.count)[id];
+    t.nodes.items(.margins)[id] = .{};
     const size: [2]f32 = if (s.display == .none)
         .{ 0, 0 }
     else if (measure != null and count == 0) blk: {
@@ -285,7 +285,7 @@ fn layoutAs(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
     };
     const cache_next = &t.nodes.items(.cache_next)[id];
     const cached = &t.nodes.items(.cached)[id];
-    t.nodes.items(.cache)[id][cache_next.*] = .{ .known = known, .cb = cb, .avail = avail, .size = size, .open = t.nodes.items(.open)[id] };
+    t.nodes.items(.cache)[id][cache_next.*] = .{ .known = known, .cb = cb, .avail = avail, .size = size, .margins = t.nodes.items(.margins)[id] };
     cache_next.* = (cache_next.* + 1) % cache_slots;
     if (cached.* < cache_slots) cached.* += 1;
     if (mode == .place) {
@@ -302,7 +302,7 @@ fn layoutAs(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
             }
         }
         abs_flags[id] = abs;
-        t.nodes.items(.placed)[id] = .{ .valid = true, .known = known, .cb = cb, .avail = avail, .size = size, .open = t.nodes.items(.open)[id] };
+        t.nodes.items(.placed)[id] = .{ .valid = true, .known = known, .cb = cb, .avail = avail, .size = size, .margins = t.nodes.items(.margins)[id] };
         t.nodes.items(.dirty)[id] = false;
     }
     return size;
@@ -396,6 +396,17 @@ fn margins(s: *const Computed, cb_width: ?f32) [4]?f32 {
     for (m, &out) |l, *o| o.* = if (l.auto) null else l.of(w);
     return out;
 }
+
+/// The margins in a block that its edges let out, known once it is sized.
+const Passing = struct {
+    /// Its children's that collapse with its own, above and below.
+    above: Margin = .{},
+    below: Margin = .{},
+    /// Whether its height was its content's, so that margins pass its bottom.
+    open: bool = false,
+    /// Whether nothing in it keeps its margins apart, so that they collapse through it.
+    through: bool = false,
+};
 
 /// Margins that meet collapse into one: the largest, less the most negative.
 const Margin = struct {
@@ -569,36 +580,16 @@ fn passesMargin(t: *const Tree, id: NodeId, side: usize) bool {
     const s = styles[id];
     if (s.display != .block or !inFlow(s)) return false;
     for ([_]style.Overflow{ s.overflow_x, s.overflow_y }) |o| if (o != .visible and o != .clip) return false;
-    if (side == bottom) return t.nodes.items(.open)[id] and s.padding.bottom.px == 0 and s.padding.bottom.pct == 0 and s.border.bottom == 0;
+    if (side == bottom) return t.nodes.items(.margins)[id].open and s.padding.bottom.px == 0 and s.padding.bottom.pct == 0 and s.border.bottom == 0;
     return s.padding.top.px == 0 and s.padding.top.pct == 0 and s.border.top == 0;
 }
 
-/// Whether nothing in a block keeps its margins apart, so that they collapse through it.
-fn collapsesThrough(t: *const Tree, id: NodeId) bool {
-    if (!t.passesMargin(id, top) or t.nodes.items(.measure)[id] != null) return false;
-    const styles = t.nodes.items(.style);
-    const s = styles[id];
-    const flat = !s.height.auto and s.height.px == 0 and s.height.pct == 0 and s.padding.bottom.px == 0 and s.padding.bottom.pct == 0 and s.border.bottom == 0;
-    if (!(flat or t.passesMargin(id, bottom)) or s.min_height.px != 0 or s.min_height.pct != 0) return false;
-    for (t.childrenOf(id)) |kid| if (inFlow(styles[kid]) and !t.collapsesThrough(kid)) return false;
-    return true;
-}
-
-/// A block's margin on `side`, with those of its children that collapse with it.
+/// A block's margin on `side`, with those of its children that collapse with it, once it is
+/// sized.
 fn outerMargin(t: *const Tree, id: NodeId, side: usize, basis: ?f32) Margin {
-    const styles = t.nodes.items(.style);
-    var out: Margin = .{};
-    out.add(margins(styles[id], basis)[side] orelse 0);
-    if (!t.passesMargin(id, side)) return out;
-    const kids = t.childrenOf(id);
-    for (0..kids.len) |i| {
-        const kid = kids[if (side == top) i else kids.len - 1 - i];
-        if (!inFlow(styles[kid])) continue;
-        if (!blockLevel(styles[kid].display)) break;
-        out.join(t.outerMargin(kid, side, basis));
-        if (!t.collapsesThrough(kid)) break;
-        out.join(t.outerMargin(kid, top + bottom - side, basis));
-    }
+    const m = t.nodes.items(.margins)[id];
+    var out = if (side == top) m.above else m.below;
+    out.add(margins(t.nodes.items(.style)[id], basis)[side] orelse 0);
     return out;
 }
 
@@ -619,6 +610,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
     // own top are its parent's to place.
     var margin: Margin = .{};
     var outside = t.passesMargin(id, top);
+    var passing: Passing = .{};
     if (mode == .place) {
         t.nodes.items(.baseline)[id] = null;
         t.nodes.items(.last_baseline)[id] = null;
@@ -639,7 +631,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
                 const ks = t.nodes.items(.style)[kids[end]];
                 if (inFlow(ks) and !inlineLevel(ks.display)) break;
             }
-            if (!outside) y += margin.sum();
+            if (!outside) y += margin.sum() else passing.above = margin;
             margin = .{};
             outside = false;
             try t.inlineLines(id, kids[k..end], s, pb, .{ inner_w, cb_h }, child_avail_w, mode, &y, &widest);
@@ -655,7 +647,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
         const size = try t.layout(child, child_known, .{ inner_w, cb_h }, .{ child_avail_w.minus(marginsAlong(m, 0)), .max_content }, mode);
         margin.join(t.outerMargin(child, top, inner_w));
         const at = if (outside) y else y + margin.sum();
-        const through = t.collapsesThrough(child);
+        const through = t.nodes.items(.margins)[child].through;
         if (through) margin.join(t.outerMargin(child, bottom, inner_w));
         widest = @max(widest, size[0] + marginsAlong(m, 0));
         if (mode == .place) {
@@ -673,12 +665,22 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
             } else if (t.nodes.items(.last_baseline)[child]) |b| t.nodes.items(.last_baseline)[id] = r.y + b;
         }
         if (through) continue;
+        if (outside) passing.above = margin;
         y = at + size[1];
         margin = t.outerMargin(child, bottom, inner_w);
         outside = false;
     }
-    t.nodes.items(.open)[id] = percentHeight(s, known, cb, avail, pb) == null and s.aspect_ratio == 0 and clamp(y + along(pb, 1), minMax(s, 1, cb[1], pb)) == y + along(pb, 1);
-    if (!outside and !t.passesMargin(id, bottom)) y += margin.sum();
+    passing.open = percentHeight(s, known, cb, avail, pb) == null and s.aspect_ratio == 0 and clamp(y + along(pb, 1), minMax(s, 1, cb[1], pb)) == y + along(pb, 1);
+    t.nodes.items(.margins)[id] = passing;
+    const passes = t.passesMargin(id, bottom);
+    if (passes) passing.below = margin;
+    if (outside) {
+        passing.above = margin;
+        const flat = !s.height.auto and s.height.px == 0 and s.height.pct == 0 and s.padding.bottom.px == 0 and s.padding.bottom.pct == 0 and s.border.bottom == 0;
+        passing.through = (flat or passes) and s.min_height.px == 0 and s.min_height.pct == 0;
+    }
+    t.nodes.items(.margins)[id] = passing;
+    if (!outside and !passes) y += margin.sum();
     const w = width orelse finish(s, 0, widest, pb, cb);
     const h = height orelse finish(s, 1, y, pb, cb);
     if (mode == .place) t.setContent(id, pb, .{ w, h });
@@ -3086,6 +3088,35 @@ test "inline boxes nested deep are laid out a few times each, and take a line ea
     try testing.expectEqual(@as(f32, 60), t.rect(up).w);
     const small = try t.layout(up, .{ null, null }, .{ null, null }, .{ .min_content, .max_content }, .size);
     try testing.expectEqual(@as(f32, 30), small[0]);
+}
+
+test "blocks nested deep take their margins out in one go" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{};
+    var box: Computed = .{};
+    box.margin.top = .{ .px = 7 };
+    box.margin.bottom = .{ .px = 5 };
+    // Twice: around something, which stops the margins, and around nothing, which does not.
+    for ([_]f32{ 10, 0 }) |h| {
+        t.reset();
+        const leaf_s: Computed = .{ .height = .{ .px = h } };
+        const root = try t.add(&root_s, null);
+        var up = root;
+        // Were each level to look through all those in it, this would not end.
+        for (0..3000) |_| {
+            const id = try t.add(&box, null);
+            try t.setChildren(up, &.{id});
+            up = id;
+        }
+        const end = try t.add(&leaf_s, null);
+        try t.setChildren(up, &.{end});
+        const after = try t.add(&leaf_s, null);
+        const first = t.childrenOf(root)[0];
+        try t.setChildren(root, &.{ first, after });
+        try t.compute(root, .{ 500, 500 }, null);
+        try testing.expectEqual(@as(f32, if (h > 0) 7 + 10 + 5 else 7), t.rect(after).y);
+    }
 }
 
 test "negative margins pull blocks together" {
