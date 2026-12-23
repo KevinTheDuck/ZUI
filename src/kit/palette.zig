@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const KeyCode = @import("core").event.KeyCode;
+const utf8 = @import("core").utf8;
 const style = @import("style");
 const scene = @import("scene");
 const text = @import("text");
@@ -371,7 +372,7 @@ fn highlighted(cx: *RenderCx, l: *const kit.Look, c: *const Command, at: []const
             if (j == text_start and j != i) break;
             const here = next < at.len and at[next] == j;
             if (here != lit) break;
-            j = @min(label.len, j + (std.unicode.utf8ByteSequenceLength(label[j]) catch 1));
+            j = @min(label.len, j + utf8.at(label, j).len);
             while (next < at.len and at[next] < j) next += 1;
         }
         const muted = i < text_start;

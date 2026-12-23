@@ -14,4 +14,5 @@ test {
     _ = @import("run.zig");
     _ = @import("Images.zig");
     _ = @import("Tasks.zig");
+    _ = @import("hostile_tests.zig");
 }

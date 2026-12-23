@@ -3,6 +3,7 @@
 //! to its field. Bind a key in that context to change one: `keymap.bind("ctrl-u", .of(editing.Delete{ .by = .line, .forward = false }), editing.context)`.
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 const builtin = @import("builtin");
 const text = @import("text");
 const element = @import("element");
@@ -155,14 +156,7 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
             f.wiped(got);
             gpa.free(got);
         }
-        // Another program's text: what is not UTF-8 in it reads as replacement characters.
-        const valid = std.unicode.utf8ValidateSlice(got);
-        const s = if (valid) got else try std.fmt.allocPrint(gpa, "{f}", .{std.unicode.fmtUtf8(got)});
-        defer if (!valid) {
-            f.wiped(s);
-            gpa.free(s);
-        };
-        try insertText(f, gpa, s, .other, multiline);
+        try insertText(f, gpa, got, .other, multiline);
     } else if (action.as(Undo) != null) {
         out.changed = try f.undo(gpa);
         return out;

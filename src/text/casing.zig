@@ -3,6 +3,7 @@
 //! few whose other case is longer or shorter stay as they are.
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 
 pub fn upper(c: u21) u21 {
     return switch (c) {
@@ -65,12 +66,12 @@ pub const Caser = struct {
         const out = try arena.dupe(u8, src);
         var i: usize = 0;
         while (i < src.len) {
-            const n = std.unicode.utf8ByteSequenceLength(src[i]) catch 1;
-            const c = if (i + n <= src.len) std.unicode.utf8Decode(src[i..][0..n]) catch null else null;
-            const cp = c orelse {
+            const c = utf8.whole(src, i) orelse {
                 i += 1;
                 continue;
             };
+            const cp = c.cp;
+            const n = c.len;
             const to = switch (self.case) {
                 .upper => upper(cp),
                 .lower => lower(cp),
@@ -119,4 +120,11 @@ test "a word is capitalized once, across pieces and apostrophes" {
     try std.testing.expectEqualStrings("Naïve Don't 'Élan' ", try c.apply(a, "naïve don't 'élan' "));
     try std.testing.expectEqualStrings("Half", try c.apply(a, "half"));
     try std.testing.expectEqualStrings("way There", try c.apply(a, "way there"));
+}
+
+test "damaged text keeps its bytes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: Caser = .{ .case = .upper };
+    try std.testing.expectEqualStrings("AB \xff\xfe CD \xe2\x82 EF \xf0\x9f", try c.apply(arena.allocator(), "ab \xff\xfe cd \xe2\x82 ef \xf0\x9f"));
 }

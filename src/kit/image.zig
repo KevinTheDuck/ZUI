@@ -7,6 +7,7 @@
 //!   kit.avatar(cx, .{ .name = "Ada Lovelace", .src = .{ .path = "ada.png" } })
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 const style = @import("style");
 const element = @import("element");
 const image_mod = @import("image");
@@ -130,8 +131,8 @@ pub fn initials(name: []const u8, buf: *[8]u8) []const u8 {
     while (words.next()) |w| last = w;
     var n: usize = 0;
     for ([_]?[]const u8{ first, last }) |w| if (w) |word| {
-        const len = std.unicode.utf8ByteSequenceLength(word[0]) catch 1;
-        if (len > word.len or n + len > buf.len) continue;
+        const len = utf8.at(word, 0).len;
+        if (n + len > buf.len) continue;
         @memcpy(buf[n..][0..len], word[0..len]);
         if (len == 1) buf[n] = std.ascii.toUpper(buf[n]);
         n += len;

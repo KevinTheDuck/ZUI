@@ -3,6 +3,7 @@
 //! for pairs of Latin-1 characters.
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 const data = @import("unicode_data.zig");
 const C = data.LineBreak;
 
@@ -55,8 +56,9 @@ pub fn find(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Break)
     var last: u21 = 0;
     var pos: u32 = 0;
     while (pos < text.len) {
-        const n = sequenceLength(text, pos);
-        const cur = decode(text, pos, n);
+        const c = utf8.at(text, pos);
+        const cur = c.cp;
+        const n = c.len;
         if (pos > 0) {
             while (k < u.len and u[k].start < pos) k += 1;
             const unit_start = k < u.len and u[k].start == pos;
@@ -83,23 +85,14 @@ fn hardBreak(u: []const Unit, k: usize) bool {
     };
 }
 
-fn sequenceLength(text: []const u8, pos: u32) u32 {
-    if (text[pos] < 0x80) return 1;
-    return @intCast(@min(std.unicode.utf8ByteSequenceLength(text[pos]) catch 1, text.len - pos));
-}
-
-fn decode(text: []const u8, pos: u32, n: u32) u21 {
-    if (n == 1) return if (text[pos] < 0x80) text[pos] else 0xFFFD;
-    return std.unicode.utf8Decode(text[pos..][0..n]) catch 0xFFFD;
-}
-
 /// Splits `text` into units, with their resolved classes.
 fn segment(gpa: std.mem.Allocator, text: []const u8, units: *std.ArrayList(Unit)) error{OutOfMemory}!void {
     try units.ensureTotalCapacity(gpa, text.len);
     var pos: u32 = 0;
     while (pos < text.len) {
-        const n = sequenceLength(text, pos);
-        const cp = decode(text, pos, n);
+        const c = utf8.at(text, pos);
+        const cp = c.cp;
+        const n = c.len;
         const class = classOf(cp);
         defer pos += n;
         if (class == .cm or class == .zwj) {

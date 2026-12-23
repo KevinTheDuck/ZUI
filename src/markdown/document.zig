@@ -3,6 +3,7 @@
 //! turns into elements (`kit.markdown`).
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 
 pub const Document = struct {
     arena: std.heap.ArenaAllocator,
@@ -482,9 +483,7 @@ const Builder = struct {
     }
 
     fn lastCodepoint(s: []const u8) u21 {
-        var i = s.len - 1;
-        while (i > 0 and s[i] & 0xC0 == 0x80) i -= 1;
-        return std.unicode.utf8Decode(s[i..]) catch 0xFFFD;
+        return utf8.last(s).cp;
     }
 
     /// Whether a quote after `c` opens: after a space, an opening bracket, a dash or another
@@ -532,10 +531,10 @@ const Builder = struct {
                 i += 1;
                 continue;
             }
-            const n = @min(std.unicode.utf8ByteSequenceLength(ch) catch 1, s.len - i);
-            try out.appendSlice(b.arena, s[i..][0..n]);
-            prev = if (n == 1) ch else std.unicode.utf8Decode(s[i..][0..n]) catch 0xFFFD;
-            i += n;
+            const c = utf8.at(s, i);
+            try out.appendSlice(b.arena, s[i..][0..c.len]);
+            prev = c.cp;
+            i += c.len;
         }
         return out.items;
     }
@@ -721,4 +720,11 @@ test "quotes open after dashes, spaces past ASCII and other quotes" {
     var doc = try parse(testing.allocator, "\"'Hi' she\" --- \"a\"---\"b\"\u{A0}\"c\" \u{E9}\"", .{});
     defer doc.deinit();
     try testing.expectEqualStrings("\u{201C}\u{2018}Hi\u{2019} she\u{201D} \u{2014} \u{201C}a\u{201D}\u{2014}\u{201C}b\u{201D}\u{A0}\u{201C}c\u{201D} \u{E9}\u{201D}", doc.blocks[0].paragraph[0].text);
+}
+
+test "a character cut short at the end of a piece" {
+    for ([_][]const u8{ "caf\xe9", "日本語"[0..8], "**日本語"[0..10], "a \xf0\x9f *b*", "\"\xe2" }) |s| {
+        var d = try parse(testing.allocator, s, .{});
+        d.deinit();
+    }
 }

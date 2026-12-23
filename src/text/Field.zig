@@ -3,6 +3,7 @@
 //! `name: zui.TextField = .{}`, read with `name.text()`, freed with `name.deinit(gpa)`.
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 const boundaries = @import("boundaries.zig");
 
 const Field = @This();
@@ -16,8 +17,8 @@ head: u32 = 0,
 /// cursor within it.
 composing: std.ArrayList(u8) = .empty,
 composing_cursor: u32 = 0,
-undos: std.ArrayList(Snapshot) = .empty,
-redos: std.ArrayList(Snapshot) = .empty,
+undos: std.ArrayList(Step) = .empty,
+redos: std.ArrayList(Step) = .empty,
 /// The last edit, which typing or deleting on from where it ended joins into one undo step.
 last: Edit = .none,
 last_end: u32 = 0,
@@ -53,10 +54,18 @@ fn moved(self: *Field) void {
     self.view.goal_x = null;
 }
 
-const Snapshot = struct { value: []u8, anchor: u32, head: u32 };
+/// An edit as undo and redo play it: at `at`, `added` took the place of `removed`.
+const Step = struct {
+    at: u32,
+    removed: std.ArrayList(u8) = .empty,
+    added: std.ArrayList(u8) = .empty,
+    /// The selection before the edit.
+    anchor: u32,
+    head: u32,
+};
 /// What an edit was, for joining typing or deleting runs into one undo step.
 pub const Edit = enum { none, insert, delete, other };
-const max_undos = 200;
+const max_undos = 1000;
 
 /// How far a caret moves or a deletion reaches.
 pub const Unit = enum {
@@ -85,7 +94,10 @@ pub fn text(self: *const Field) []const u8 {
 
 /// Replaces the value from code, with the caret at its end. Undo history is cleared, as a
 /// browser does when a script sets an input's value.
-pub fn set(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
+pub fn set(self: *Field, gpa: std.mem.Allocator, value: []const u8) error{OutOfMemory}!void {
+    var held: ?[]u8 = null;
+    const s = try clean(gpa, value, &held);
+    defer self.release(gpa, held);
     try self.room(gpa, &self.value, s.len);
     self.wiped(self.value.allocatedSlice());
     self.value.items.len = s.len;
@@ -99,7 +111,7 @@ pub fn set(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemor
 }
 
 fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
-    for (self.undos.items) |s| self.free(gpa, s.value);
+    for (self.undos.items) |*s| self.dropStep(gpa, s);
     self.undos.clearRetainingCapacity();
     self.clearRedos(gpa);
     self.last = .none;
@@ -110,9 +122,29 @@ pub fn wiped(self: *const Field, mem: []u8) void {
     if (self.secret or self.wipe) std.crypto.secureZero(u8, mem);
 }
 
-fn free(self: *const Field, gpa: std.mem.Allocator, mem: []u8) void {
+fn dropStep(self: *const Field, gpa: std.mem.Allocator, s: *Step) void {
+    for ([_]*std.ArrayList(u8){ &s.removed, &s.added }) |list| {
+        self.wiped(list.allocatedSlice());
+        list.deinit(gpa);
+    }
+}
+
+/// `s` as valid text: what is not UTF-8 in it reads as replacement characters. `held` keeps
+/// the copy that takes, for `release`.
+fn clean(gpa: std.mem.Allocator, s: []const u8, held: *?[]u8) error{OutOfMemory}![]const u8 {
+    held.* = try utf8.repaired(gpa, s);
+    return held.* orelse s;
+}
+
+fn release(self: *const Field, gpa: std.mem.Allocator, held: ?[]u8) void {
+    const mem = held orelse return;
     self.wiped(mem);
     gpa.free(mem);
+}
+
+/// `index` within the value, at the start of a character.
+fn within(self: *const Field, index: u32) u32 {
+    return @intCast(utf8.floor(self.value.items, index));
 }
 
 /// Makes room in `list` for `n` bytes, leaving no copy of a secret where it was.
@@ -149,9 +181,8 @@ pub fn selected(self: *const Field) []const u8 {
 /// Selects `[a, b)`, the caret at `b`.
 pub fn select(self: *Field, a: u32, b: u32) void {
     self.endComposition();
-    const len: u32 = @intCast(self.value.items.len);
-    self.anchor = @min(a, len);
-    self.head = @min(b, len);
+    self.anchor = self.within(a);
+    self.head = self.within(b);
     self.last = .none;
     self.moved();
 }
@@ -168,7 +199,7 @@ pub fn selectAll(self: *Field) void {
 /// Puts the caret at `index`, keeping the anchor when `extend` grows the selection.
 pub fn moveTo(self: *Field, index: u32, extend: bool) void {
     self.endComposition();
-    self.head = @min(index, @as(u32, @intCast(self.value.items.len)));
+    self.head = self.within(index);
     if (!extend) self.anchor = self.head;
     self.last = .none;
     self.moved();
@@ -222,72 +253,103 @@ pub fn deleteTo(self: *Field, gpa: std.mem.Allocator, index: u32) error{OutOfMem
     try self.replace(gpa, r[0], r[1], "", .delete);
 }
 
-/// Replaces `[a, b)` with `s`, the caret after it, as one undo step unless it goes on
+/// Replaces `[from, to)` with `new`, the caret after it, as one undo step unless it goes on
 /// typing or deleting from where the last edit ended.
-pub fn replace(self: *Field, gpa: std.mem.Allocator, a: u32, b: u32, s: []const u8, edit: Edit) error{OutOfMemory}!void {
-    const joins = edit != .other and edit == self.last and (a == self.last_end or (edit == .delete and b == self.last_end));
-    if (!joins) try self.remember(gpa);
+pub fn replace(self: *Field, gpa: std.mem.Allocator, from: u32, to: u32, new: []const u8, edit: Edit) error{OutOfMemory}!void {
+    const a = self.within(from);
+    const b = @max(a, self.within(to));
+    var held: ?[]u8 = null;
+    const s = try clean(gpa, new, &held);
+    defer self.release(gpa, held);
+    const joins = edit != .other and edit == self.last and self.undos.items.len > 0 and
+        (a == self.last_end or (edit == .delete and b == self.last_end));
+
+    // All the memory first: an edit that fails leaves everything as it was.
     try self.room(gpa, &self.value, self.value.items.len - (b - a) + s.len);
-    self.value.replaceRangeAssumeCapacity(a, b - a, s);
-    self.wiped(self.value.unusedCapacitySlice());
-    self.head = a + @as(u32, @intCast(s.len));
+    const old = self.value.items[a..b];
+    if (joins) {
+        const st = &self.undos.items[self.undos.items.len - 1];
+        try self.room(gpa, &st.removed, st.removed.items.len + old.len);
+        try self.room(gpa, &st.added, st.added.items.len + s.len);
+        if (a < st.at) {
+            st.removed.insertSliceAssumeCapacity(0, old);
+            st.at = a;
+        } else st.removed.appendSliceAssumeCapacity(old);
+        st.added.appendSliceAssumeCapacity(s);
+    } else {
+        try self.undos.ensureTotalCapacity(gpa, @min(max_undos, self.undos.items.len + 1));
+        var st: Step = .{ .at = a, .anchor = self.anchor, .head = self.head };
+        errdefer self.dropStep(gpa, &st);
+        try st.removed.appendSlice(gpa, old);
+        try st.added.appendSlice(gpa, s);
+        if (self.undos.items.len == max_undos) {
+            var first = self.undos.orderedRemove(0);
+            self.dropStep(gpa, &first);
+        }
+        self.undos.appendAssumeCapacity(st);
+    }
+    self.put(a, b, s);
     self.anchor = self.head;
     self.last = edit;
     self.last_end = if (edit == .delete) a else self.head;
     self.clearRedos(gpa);
+}
+
+/// Changes the value, which has room for it, and nothing in the history.
+fn put(self: *Field, a: u32, b: u32, s: []const u8) void {
+    self.value.replaceRangeAssumeCapacity(a, b - a, s);
+    self.wiped(self.value.unusedCapacitySlice());
+    self.head = a + @as(u32, @intCast(s.len));
     self.version +%= 1;
     self.moved();
 }
 
-fn remember(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!void {
-    const copy = try gpa.dupe(u8, self.value.items);
-    errdefer gpa.free(copy);
-    try self.undos.ensureTotalCapacity(gpa, @min(max_undos, self.undos.items.len + 1));
-    if (self.undos.items.len == max_undos) self.free(gpa, self.undos.orderedRemove(0).value);
-    self.undos.appendAssumeCapacity(.{ .value = copy, .anchor = self.anchor, .head = self.head });
-}
-
 fn clearRedos(self: *Field, gpa: std.mem.Allocator) void {
-    for (self.redos.items) |s| self.free(gpa, s.value);
+    for (self.redos.items) |*s| self.dropStep(gpa, s);
     self.redos.clearRetainingCapacity();
 }
 
 /// Goes back to before the last edit; false when there is none.
 pub fn undo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
-    return self.swapWith(gpa, &self.undos, &self.redos);
-}
-
-pub fn redo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
-    return self.swapWith(gpa, &self.redos, &self.undos);
-}
-
-fn swapWith(self: *Field, gpa: std.mem.Allocator, from: *std.ArrayList(Snapshot), to: *std.ArrayList(Snapshot)) error{OutOfMemory}!bool {
-    if (from.items.len == 0) return false;
-    try to.ensureUnusedCapacity(gpa, 1);
-    const now = try gpa.dupe(u8, self.value.items);
-    self.endComposition();
-    self.wiped(self.value.allocatedSlice());
-    self.value.deinit(gpa);
-    to.appendAssumeCapacity(.{ .value = now, .anchor = self.anchor, .head = self.head });
-    const snap = from.pop().?;
-    self.value = .fromOwnedSlice(snap.value);
-    self.anchor = snap.anchor;
-    self.head = snap.head;
-    self.last = .none;
-    self.version +%= 1;
-    self.moved();
+    const s = try self.play(gpa, &self.undos, &self.redos) orelse return false;
+    self.put(s.at, s.at + @as(u32, @intCast(s.added.items.len)), s.removed.items);
+    self.anchor = s.anchor;
+    self.head = s.head;
     return true;
+}
+
+/// Does again the last edit undone; false when there is none.
+pub fn redo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
+    const s = try self.play(gpa, &self.redos, &self.undos) orelse return false;
+    self.put(s.at, s.at + @as(u32, @intCast(s.removed.items.len)), s.added.items);
+    self.anchor = self.head;
+    return true;
+}
+
+/// Moves the last step of `from` to `to`, with room in the value for either of its sides.
+fn play(self: *Field, gpa: std.mem.Allocator, from: *std.ArrayList(Step), to: *std.ArrayList(Step)) error{OutOfMemory}!?Step {
+    if (from.items.len == 0) return null;
+    const s = from.items[from.items.len - 1];
+    try to.ensureUnusedCapacity(gpa, 1);
+    try self.room(gpa, &self.value, self.value.items.len + @max(s.removed.items.len, s.added.items.len));
+    self.endComposition();
+    self.last = .none;
+    to.appendAssumeCapacity(from.pop().?);
+    return s;
 }
 
 /// Shows `s` as being composed at the caret, replacing the selection when composing
 /// starts; empty ends it.
-pub fn compose(self: *Field, gpa: std.mem.Allocator, s: []const u8, cursor: u32) error{OutOfMemory}!void {
+pub fn compose(self: *Field, gpa: std.mem.Allocator, composed: []const u8, cursor: u32) error{OutOfMemory}!void {
+    var held: ?[]u8 = null;
+    const s = try clean(gpa, composed, &held);
+    defer self.release(gpa, held);
     if (s.len > 0 and self.composing.items.len == 0 and self.anchor != self.head) try self.delete(gpa, .char, false);
     try self.room(gpa, &self.composing, s.len);
     self.wiped(self.composing.allocatedSlice());
     self.composing.items.len = s.len;
     @memcpy(self.composing.items, s);
-    self.composing_cursor = @min(cursor, @as(u32, @intCast(s.len)));
+    self.composing_cursor = @intCast(utf8.floor(s, cursor));
     self.version +%= 1;
     self.moved();
 }
@@ -346,7 +408,7 @@ const Walk = struct {
         else
             f.value.items[self.at - composed ..];
         if (rest.len == 0) return null;
-        const len: u32 = @intCast(@min(rest.len, std.unicode.utf8ByteSequenceLength(rest[0]) catch 1));
+        const len = utf8.at(rest, 0).len;
         const shown_len: u32 = if (f.secret) bullet.len else if (rest[0] == '\t') 8 - self.column % 8 else len;
         self.column = if (rest[0] == '\n') 0 else if (rest[0] == '\t') self.column + shown_len else self.column + 1;
         defer self.at += len;
@@ -555,4 +617,73 @@ test "no freed memory keeps what a secret field held, once shown or not" {
         try testing.expect(std.mem.indexOf(u8, f.value.allocatedSlice(), "hunter") == null);
     }
     try testing.expect(!leaked);
+}
+
+test "damaged text comes in as replacement characters, and carets stay between characters" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "日本語"[0..8]);
+    try testing.expectEqualStrings("日本\u{FFFD}\u{FFFD}", f.text());
+    f.moveTo(4, false);
+    try testing.expectEqual(@as(u32, 3), f.head);
+    try f.insert(gpa, "\xff");
+    try testing.expectEqualStrings("日\u{FFFD}本\u{FFFD}\u{FFFD}", f.text());
+    try f.compose(gpa, "é\xc3", 1);
+    try testing.expectEqual(@as(u32, 0), f.composing_cursor);
+    try f.commit(gpa, "é");
+    try f.replace(gpa, 1, 5, "x", .other);
+    try testing.expectEqualStrings("x\u{FFFD}é本\u{FFFD}\u{FFFD}", f.text());
+}
+
+test "undo and redo play any run of edits back and forth, holding only what they changed" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(7);
+    const r = prng.random();
+    for (0..40) |_| {
+        var f: Field = .{};
+        defer f.deinit(gpa);
+        try f.set(gpa, "start of a longer text");
+        var states: std.ArrayList([]u8) = .empty;
+        defer {
+            for (states.items) |s| gpa.free(s);
+            states.deinit(gpa);
+        }
+        for (0..60) |_| {
+            const steps = f.undos.items.len;
+            const before = try gpa.dupe(u8, f.text());
+            switch (r.uintLessThan(u8, 6)) {
+                0, 1 => try f.insert(gpa, "ab"),
+                2 => try f.delete(gpa, .char, r.boolean()),
+                3 => try f.delete(gpa, .word, r.boolean()),
+                4 => f.move(.word, r.boolean(), r.boolean()),
+                else => f.moveTo(r.uintAtMost(u32, @intCast(f.text().len)), r.boolean()),
+            }
+            if (f.undos.items.len > steps) try states.append(gpa, before) else gpa.free(before);
+        }
+        const end = try gpa.dupe(u8, f.text());
+        defer gpa.free(end);
+        var i = states.items.len;
+        while (try f.undo(gpa)) {
+            i -= 1;
+            try testing.expectEqualStrings(states.items[i], f.text());
+        }
+        try testing.expectEqual(@as(usize, 0), i);
+        while (try f.redo(gpa)) {}
+        try testing.expectEqualStrings(end, f.text());
+    }
+
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    const long = try gpa.alloc(u8, 100_000);
+    defer gpa.free(long);
+    @memset(long, 'a');
+    try f.set(gpa, long);
+    for (0..50) |i| {
+        try f.insert(gpa, "x");
+        f.moveTo(@intCast(i), false);
+    }
+    var held: usize = 0;
+    for (f.undos.items) |s| held += s.removed.capacity + s.added.capacity;
+    try testing.expect(held < 10_000);
 }

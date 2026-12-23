@@ -3,6 +3,7 @@
 //! joining them. These go to the color emoji font before the text's own fonts.
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 const data = @import("unicode_data.zig");
 
 const vs15 = 0xFE0E;
@@ -29,12 +30,11 @@ const Reader = struct {
 
     fn peek(r: Reader) ?u21 {
         if (r.i >= r.text.len) return null;
-        const n = @min(std.unicode.utf8ByteSequenceLength(r.text[r.i]) catch 1, r.text.len - r.i);
-        return std.unicode.utf8Decode(r.text[r.i..][0..n]) catch 0xFFFD;
+        return utf8.at(r.text, r.i).cp;
     }
 
     fn next(r: *Reader) void {
-        r.i += @min(std.unicode.utf8ByteSequenceLength(r.text[r.i]) catch 1, r.text.len - r.i);
+        r.i += utf8.at(r.text, r.i).len;
     }
 
     fn take(r: *Reader, cp: u21) bool {
@@ -107,4 +107,9 @@ test "finds emoji sequences and leaves text presentation alone" {
     // Family: man, ZWJ, woman, ZWJ, girl.
     try t.expectEqual(@as(?usize, 18), sequenceEnd("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 0));
     try t.expectEqual(@as(?usize, null), sequenceEnd("a", 0));
+}
+
+test "text cut inside a character holds no emoji" {
+    for (1..4) |n| try std.testing.expectEqual(@as(?usize, null), sequenceEnd("\u{1F44B}"[0..n], 0));
+    try std.testing.expectEqual(@as(?usize, 4), sequenceEnd("\u{1F44B}\u{200D}\u{1F44B}"[0..9], 0));
 }

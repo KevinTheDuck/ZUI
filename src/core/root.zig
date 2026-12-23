@@ -1,5 +1,7 @@
 pub const Color = @import("Color.zig");
 pub const png = @import("png.zig");
+/// Characters of text that may not be valid.
+pub const utf8 = @import("utf8.zig");
 pub const event = @import("event.zig");
 pub const environ = @import("environ.zig");
 const slot_map = @import("SlotMap.zig");
@@ -10,6 +12,7 @@ test {
     _ = Color;
     _ = png;
     _ = event;
+    _ = utf8;
     _ = environ;
     _ = slot_map;
 }

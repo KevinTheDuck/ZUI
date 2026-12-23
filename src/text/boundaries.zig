@@ -4,15 +4,14 @@
 //! indicators, or CR LF.
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 const unicode_data = @import("unicode_data.zig");
 
 pub const Codepoint = struct { cp: u21, next: u32 };
 
 pub fn codepointAt(text: []const u8, pos: u32) Codepoint {
-    const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[pos]) catch 1, @as(u32, @intCast(text.len - pos)));
-    // A byte that starts no codepoint stands alone, whatever follows it.
-    const cp = std.unicode.utf8Decode(text[pos..][0..n]) catch return .{ .cp = 0xFFFD, .next = pos + 1 };
-    return .{ .cp = cp, .next = pos + n };
+    const c = utf8.at(text, pos);
+    return .{ .cp = c.cp, .next = pos + c.len };
 }
 
 /// The start of the codepoint before `pos`.

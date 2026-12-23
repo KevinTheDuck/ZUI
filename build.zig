@@ -20,7 +20,7 @@ const features = [_]Feature{
     .{ .name = "reactive", .deps = &.{"core"} },
     .{ .name = "scene", .deps = &.{"core"} },
     .{ .name = "image", .deps = &.{"core"}, .codecs = true },
-    .{ .name = "markdown", .md4c = true },
+    .{ .name = "markdown", .deps = &.{"core"}, .md4c = true },
     .{ .name = "syntax" },
     .{ .name = "platform", .deps = &.{"core"}, .sdl = true },
     .{ .name = "render", .deps = &.{ "trace", "core", "scene", "platform" }, .sdl = true },

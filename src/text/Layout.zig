@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const Color = @import("core").Color;
+const utf8 = @import("core").utf8;
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
 const Atlas = scene_mod.Atlas;
@@ -323,9 +324,7 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
         // An emoji sequence needs a character beyond ASCII: a keycap's U+20E3, at least.
         const plain = text[i] < 0x80 and (i + 1 >= end or text[i + 1] < 0x80);
         if (!plain) if (emoji.sequenceEnd(text[0..end], i)) |seq_end| {
-            const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
-            const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
-            if (try fonts.emojiFont(primary, cp)) |f| {
+            if (try fonts.emojiFont(primary, utf8.at(text[0..end], i).cp)) |f| {
                 if (current) |cur| {
                     if (f != cur) break;
                 }
@@ -334,8 +333,8 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
                 continue;
             }
         };
-        const n: u32 = @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, end - i);
-        const cp = std.unicode.utf8Decode(text[i..][0..n]) catch 0xFFFD;
+        const c = utf8.at(text[0..end], i);
+        const cp = c.cp;
         const f = if (current != null and joinsPrevious(cp))
             current.?
         else if (cp == ' ' or fonts.has(primary, cp))
@@ -348,7 +347,7 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
             if (f != cur) break;
         }
         current = f;
-        i += n;
+        i += c.len;
     }
     return .{ .font = current orelse primary, .end = i };
 }

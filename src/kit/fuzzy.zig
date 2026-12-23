@@ -7,6 +7,7 @@
 //!   if (fuzzy.match("tgth", "Toggle theme", &at)) |m| ... m.score, m.positions ...
 
 const std = @import("std");
+const utf8 = @import("core").utf8;
 
 /// Query characters past this many are not matched.
 pub const max_query = 32;
@@ -115,11 +116,10 @@ const Chars = struct {
         if (self.i >= self.s.len) return null;
         const at = self.i;
         const rest = self.s[at..];
-        const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch 1;
-        if (n <= rest.len) if (std.unicode.utf8Decode(rest[0..n])) |c| {
-            self.i += n;
-            return .{ .char = c, .at = at };
-        } else |_| {};
+        if (utf8.whole(rest, 0)) |c| {
+            self.i += c.len;
+            return .{ .char = c.cp, .at = at };
+        }
         self.i += 1;
         // Past Unicode's last, so it matches no character.
         return .{ .char = @as(u21, 0x110000) + rest[0], .at = at };
