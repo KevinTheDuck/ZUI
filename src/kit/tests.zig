@@ -1686,3 +1686,23 @@ test "a list's rows are as tall as they say, whatever is in them" {
     const at = std.mem.indexOf(u8, shown, "text \"500\" 0 0 ").?;
     try testing.expect(std.mem.indexOf(u8, shown[0..at], "400x40") != null);
 }
+
+test "markdown nested thousands deep shows" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const Nested = struct {
+        const quotes: [5000]u8 = @splat('>');
+        pub fn render(_: *@This(), cx: *App.RenderCx) *element.Element {
+            return kit.markdown(cx, .{ .source = &quotes ++ " end" });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var h: app_mod.Headless = .init(app, try app.view(Nested, .{}), .{ 4000, 300 });
+    defer h.deinit();
+    try h.settle();
+    const shown = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(shown);
+    try testing.expect(std.mem.indexOf(u8, shown, "end") != null);
+}

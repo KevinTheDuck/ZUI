@@ -151,6 +151,11 @@ fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Write
     try w.splatByteAll(' ', depth * 2);
     try w.writeAll(@tagName(el.kind));
     if (el.kind == .text) try w.print(" \"{s}\"", .{el.data.text});
+    if (el.kind == .rich) {
+        try w.writeAll(" \"");
+        for (el.data.rich.spans) |s| try w.writeAll(s.text);
+        try w.writeAll("\"");
+    }
     if (el.a11y) |a| {
         try w.print(" [{t}", .{a.role});
         if (a.label) |l| try w.print(" \"{s}\"", .{l});

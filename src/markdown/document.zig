@@ -232,6 +232,16 @@ const Builder = struct {
     /// The last character written to text, for curly quotes.
     prev: u21 = ' ',
     failed: ?Error = null,
+    /// How many quotes and lists the text is in.
+    depth: u32 = 0,
+
+    /// Past this, what nests deeper goes in what is around it, as no one reads that deep and
+    /// each level takes stack to show.
+    const max_depth = 100;
+
+    fn nests(kind: BlockType) bool {
+        return kind == .quote or kind == .ul or kind == .ol;
+    }
 
     fn of(ud: ?*anyopaque) *Builder {
         return @ptrCast(@alignCast(ud.?));
@@ -257,6 +267,8 @@ const Builder = struct {
     fn enter(b: *Builder, kind: BlockType, detail: ?*anyopaque) Error!void {
         if (kind == .doc) return;
         try b.itemText(b.top());
+        if (nests(kind)) b.depth += 1;
+        if (b.depth > max_depth and (nests(kind) or kind == .li)) return;
         try b.open(kind);
         const o = b.top();
         b.prev = ' ';
@@ -296,9 +308,9 @@ const Builder = struct {
     }
 
     /// A tight item's text comes without a paragraph around it: it becomes one, before the
-    /// block that follows it.
+    /// block that follows it. That of an item nested too deep comes to the quote it is in.
     fn itemText(b: *Builder, o: *Open) Error!void {
-        if (o.kind != .li or o.spans.items.len == 0) return;
+        if ((o.kind != .li and o.kind != .quote) or o.spans.items.len == 0) return;
         try o.blocks.append(b.arena, paragraph(o.spans.items));
         o.spans = .empty;
         o.tail = .empty;
@@ -326,6 +338,9 @@ const Builder = struct {
     fn leave(b: *Builder, kind: BlockType) Error!void {
         if (kind == .doc) return;
         try b.itemText(b.top());
+        const deep = b.depth > max_depth and (nests(kind) or kind == .li);
+        if (nests(kind)) b.depth -= 1;
+        if (deep) return;
         const o = b.stack.pop().?;
         const parent = b.top();
         const block: ?Block = switch (kind) {
@@ -726,5 +741,46 @@ test "a character cut short at the end of a piece" {
     for ([_][]const u8{ "caf\xe9", "日本語"[0..8], "**日本語"[0..10], "a \xf0\x9f *b*", "\"\xe2" }) |s| {
         var d = try parse(testing.allocator, s, .{});
         d.deinit();
+    }
+}
+
+test "quotes and lists nested past the limit keep their text in what is around them" {
+    const gpa = std.testing.allocator;
+    const Deep = struct {
+        /// How deep the blocks go, and whether any says "end".
+        fn look(items: []const Block, depth: usize) struct { usize, bool } {
+            var most = depth;
+            var found = false;
+            for (items) |b| {
+                switch (b) {
+                    .paragraph => |spans| for (spans) |s| {
+                        if (std.mem.indexOf(u8, s.text, "end") != null) found = true;
+                    },
+                    .quote => |q| {
+                        const in = look(q.blocks, depth + 1);
+                        most = @max(most, in[0]);
+                        found = found or in[1];
+                    },
+                    .list => |l| for (l.items) |item| {
+                        const in = look(item.blocks, depth + 1);
+                        most = @max(most, in[0]);
+                        found = found or in[1];
+                    },
+                    else => {},
+                }
+            }
+            return .{ most, found };
+        }
+    };
+    for ([_][]const u8{ ">", "- ", "> - " }) |marks| {
+        var source: std.ArrayList(u8) = .empty;
+        defer source.deinit(gpa);
+        for (0..1000) |_| try source.appendSlice(gpa, marks);
+        try source.appendSlice(gpa, " end");
+        var doc = try parse(gpa, source.items, .{});
+        defer doc.deinit();
+        const got = Deep.look(doc.blocks, 0);
+        try std.testing.expectEqual(@as(usize, 100), got[0]);
+        try std.testing.expect(got[1]);
     }
 }
