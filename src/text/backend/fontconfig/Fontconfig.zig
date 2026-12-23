@@ -10,7 +10,6 @@ const Kind = system.Kind;
 
 const Fontconfig = @This();
 
-lib: std.DynLib,
 config: *Config,
 fn_: Fns,
 locale_buf: [32]u8 = undefined,
@@ -21,7 +20,7 @@ sorted: [2]?*FontSet = .{ null, null },
 asked: [2]bool = .{ false, false },
 
 const Fns = struct {
-    FcInitLoadConfigAndFonts: *const fn () callconv(.c) ?*Config,
+    FcConfigReference: *const fn (?*Config) callconv(.c) ?*Config,
     FcConfigDestroy: *const fn (*Config) callconv(.c) void,
     FcPatternCreate: *const fn () callconv(.c) ?*Pattern,
     FcPatternDestroy: *const fn (*Pattern) callconv(.c) void,
@@ -49,11 +48,10 @@ pub fn open() ?Fontconfig {
             return null;
         };
     }
-    const config = fns.FcInitLoadConfigAndFonts() orelse {
-        lib.close();
-        return null;
-    };
-    var self: Fontconfig = .{ .lib = lib, .config = config, .fn_ = fns };
+    // The process's own configuration, loaded by the first to ask. fontconfig uses it anyway,
+    // so one apart would read every font twice.
+    const config = fns.FcConfigReference(null) orelse return null;
+    var self: Fontconfig = .{ .config = config, .fn_ = fns };
     self.initLocale();
     return self;
 }
@@ -98,10 +96,11 @@ pub fn parseLocale(raw: []const u8, buf: *[32]u8) ?[:0]const u8 {
     return buf[0..s.len :0];
 }
 
+/// The library stays loaded: what it keeps for the process would be lost with it, and loaded
+/// again by the next to open it.
 pub fn close(self: *Fontconfig) void {
     for (self.sorted) |set| if (set) |x| self.fn_.FcFontSetDestroy(x);
     self.fn_.FcConfigDestroy(self.config);
-    self.lib.close();
 }
 
 /// Emoji, as text or not, are asked for in the emoji script, which ranks color emoji fonts first,

@@ -78,3 +78,24 @@ test "a named family must be installed while a generic takes the system's pick" 
     const m = try lookup.family(gpa, "sans-serif", 400) orelse return error.SkipZigTest;
     m.deinit(gpa);
 }
+
+test "opening the system's fonts again keeps nothing more of them" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const S = struct {
+        fn maps() !usize {
+            const s = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "/proc/self/maps", gpa, .limited(16 << 20));
+            defer gpa.free(s);
+            return std.mem.count(u8, s, "fontconfig");
+        }
+        fn use() !void {
+            var lookup = Lookup.open() orelse return error.SkipZigTest;
+            defer lookup.close();
+            if (try lookup.find(gpa, 'A', .text, 400)) |m| m.deinit(gpa);
+        }
+    };
+    try S.use();
+    const once = try S.maps();
+    for (0..5) |_| try S.use();
+    try std.testing.expectEqual(once, try S.maps());
+}
