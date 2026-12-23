@@ -1,5 +1,6 @@
 pub const Fonts = @import("Fonts.zig");
 pub const Layout = @import("Layout.zig");
+pub const Paragraphs = @import("Paragraphs.zig");
 pub const Cache = @import("Cache.zig");
 pub const Selection = @import("Selection.zig");
 pub const Field = @import("Field.zig");
@@ -8,6 +9,7 @@ pub const casing = @import("casing.zig");
 test {
     _ = Fonts;
     _ = Layout;
+    _ = Paragraphs;
     _ = Cache;
     _ = Selection;
     _ = Field;

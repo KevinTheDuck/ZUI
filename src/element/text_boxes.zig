@@ -98,8 +98,19 @@ pub fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const
 /// `s` laid out in the element's font at `width`, wrapping as `white_space` says.
 pub fn layoutString(el: *const Element, env: *const Env, s: []const u8, width: ?f32, white_space: text.Layout.WhiteSpace) Error!*const text.Layout {
     const c = el.computed;
+    return env.texts.get(env.gpa, env.fonts, s, try styleOf(el, env, white_space), .{
+        .width = width,
+        .max_lines = c.line_clamp,
+        .ellipsis = c.text_overflow == .ellipsis,
+        .scale = env.scale,
+    });
+}
+
+/// The element's own text style.
+pub fn styleOf(el: *const Element, env: *const Env, white_space: text.Layout.WhiteSpace) Error!text.Layout.Style {
+    const c = el.computed;
     const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
-    const st: text.Layout.Style = .{
+    return .{
         .font = try env.fonts.fontStyled(fam, c.weight, c.font_style),
         .size = c.font_size,
         .line_height = c.line_height,
@@ -107,10 +118,4 @@ pub fn layoutString(el: *const Element, env: *const Env, s: []const u8, width: ?
         .features = .of(c.font_features),
         .white_space = white_space,
     };
-    return env.texts.get(env.gpa, env.fonts, s, st, .{
-        .width = width,
-        .max_lines = c.line_clamp,
-        .ellipsis = c.text_overflow == .ellipsis,
-        .scale = env.scale,
-    });
 }

@@ -314,7 +314,7 @@ fn optColorEql(a: ?Color, b: ?Color) bool {
     return a.?.r == b.?.r and a.?.g == b.?.g and a.?.b == b.?.b and a.?.a == b.?.a;
 }
 
-fn styleEql(a: Layout.Style, b: Layout.Style) bool {
+pub fn styleEql(a: Layout.Style, b: Layout.Style) bool {
     return a.font == b.font and a.size == b.size and a.letter_spacing == b.letter_spacing and
         a.white_space == b.white_space and lineHeightEql(a.line_height, b.line_height) and a.features.eql(b.features);
 }

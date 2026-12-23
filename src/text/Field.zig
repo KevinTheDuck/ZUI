@@ -5,6 +5,7 @@
 const std = @import("std");
 const utf8 = @import("core").utf8;
 const boundaries = @import("boundaries.zig");
+const Paragraphs = @import("Paragraphs.zig");
 
 const Field = @This();
 
@@ -47,6 +48,13 @@ pub const View = struct {
     goal_x: ?f32 = null,
     /// The version its box was last measured at, for one sized by its content.
     measured: u32 = 0,
+    /// Its text laid out: as it shows, and for a box sized by its content, on lines as long as
+    /// they come and as short as they go.
+    lines: std.EnumArray(Fit, Paragraphs) = .initFill(.{}),
+    /// Which of them it last painted; null while it is empty.
+    painted: ?Fit = null,
+
+    pub const Fit = enum { box, widest, narrowest };
 };
 
 fn moved(self: *Field) void {
@@ -85,6 +93,10 @@ pub fn deinit(self: *Field, gpa: std.mem.Allocator) void {
     self.clearHistory(gpa);
     self.undos.deinit(gpa);
     self.redos.deinit(gpa);
+    for (&self.view.lines.values) |*l| {
+        self.wiped(l.text.allocatedSlice());
+        l.deinit();
+    }
     self.* = .{};
 }
 

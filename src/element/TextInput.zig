@@ -56,14 +56,14 @@ fn measureIn(el: *Element, env: *const Env, known: [2]?f32, avail: layout.Avail)
         return .{ known[0] orelse fixed_w, known[1] orelse rows * line.height };
     }
     self.field.view.measured = self.field.version;
-    var w = known[0] orelse (try shownLayout(el, env, null)).lines.width + 1;
+    var w = known[0] orelse (try shownLayout(el, env, .widest, null)).lines.width + 1;
     if (!self.multiline) return .{ w, known[1] orelse line.height };
     // A text area's lines wrap in the room there is, down to its longest word.
     if (known[0] == null and avail != .max_content) {
-        const longest = (try shownLayout(el, env, 0)).lines.width + 1;
+        const longest = (try shownLayout(el, env, .narrowest, 0)).lines.width + 1;
         w = if (avail == .definite) @min(w, @max(longest, avail.definite)) else longest;
     }
-    const h = known[1] orelse @max(line.height, (try shownLayout(el, env, @max(0, w - 1))).lines.height);
+    const h = known[1] orelse @max(line.height, (try shownLayout(el, env, .box, @max(0, w - 1 / env.scale))).lines.height);
     return .{ w, h };
 }
 
@@ -88,18 +88,25 @@ fn lineLayout(el: *const Element, env: *const Env, s: []const u8) Error!*const t
     return text_boxes.layoutString(el, env, s, null, .pre);
 }
 
-const Shown = struct { lines: *const text.Layout, empty: bool };
+const Paragraphs = text.Paragraphs;
+const Fit = text.Field.View.Fit;
+const Shown = struct { lines: *const Paragraphs, empty: bool };
 
-/// What shows, laid out: the field with its composition, or the placeholder while empty. A
-/// text area's last line break starts a line the caret can be on.
-fn shownLayout(el: *const Element, env: *const Env, width: ?f32) Error!Shown {
+/// What shows, laid out: the field with its composition, or the placeholder while empty.
+fn shownLayout(el: *const Element, env: *const Env, fit: Fit, width: ?f32) Error!Shown {
     const self = el.data.input;
-    var s = try self.field.display(env.arena);
+    const s = try self.field.display(env.arena);
     const empty = s.len == 0;
-    if (empty) s = self.placeholder;
-    if (self.multiline and s.len > 0 and s[s.len - 1] == '\n') s = try std.mem.concat(env.arena, u8, &.{ s, " " });
-    const lines = try text_boxes.layoutString(el, env, s, width, if (self.multiline) .pre_wrap else .pre);
+    const st = try text_boxes.styleOf(el, env, if (self.multiline) .pre_wrap else .pre);
+    const lines = self.field.view.lines.getPtr(fit);
+    try lines.update(env.gpa, env.fonts, if (empty) self.placeholder else s, st, width, env.scale);
     return .{ .lines = lines, .empty = empty };
+}
+
+/// The field's text as it was last painted; null while it is empty.
+fn painted(el: *const Element) ?*const Paragraphs {
+    const v = &el.data.input.field.view;
+    return v.lines.getPtrConst(v.painted orelse return null);
 }
 
 fn contentBox(el: *const Element, cb_width: f32, scale: f32) scene.Bounds {
@@ -123,13 +130,14 @@ pub fn paint(el: *Element, env: *const Env, sc: *scene.Scene, gpa: std.mem.Alloc
     const c = el.computed;
     const box = contentBox(el, cb_width, env.scale);
     const caret_w = 1 / env.scale;
-    const shown = try shownLayout(el, env, if (self.multiline) @max(0, box.w - caret_w) else null);
+    const fit: Fit = if (self.multiline) .box else .widest;
+    const shown = try shownLayout(el, env, fit, if (self.multiline) @max(0, box.w - caret_w) else null);
     const lines = shown.lines;
     const line = try lineLayout(el, env, " ");
-    el.lines = if (shown.empty) null else lines;
+    f.view.painted = if (shown.empty) null else fit;
     const focused = env.caret.gid != 0 and env.caret.gid == el.gid;
     const caret = if (shown.empty) [2]f32{ 0, 0 } else lines.caret(f.displayCaret());
-    const caret_h = rowHeight(lines, caret[1]) orelse line.height;
+    const caret_h = if (shown.empty) line.height else rowHeight(lines, f.displayCaret()) orelse line.height;
     const extent: [2]f32 = .{ lines.width + caret_w, @max(lines.height, line.height) };
 
     // Scroll as far as the caret needs after it moved, and never past the text.
@@ -172,11 +180,13 @@ pub fn paint(el: *Element, env: *const Env, sc: *scene.Scene, gpa: std.mem.Alloc
     } else box;
     try sc.pushClip(gpa, clip, .{});
     defer sc.popClip();
+    const seen = sc.visibleLocal() orelse return;
+    const band = [2]f32{ seen.y - oy, seen.y + seen.h - oy };
     if (focused and !shown.empty) {
         const r = f.selection();
         if (r[0] != r[1]) {
             var rects: std.ArrayList(scene.Bounds) = .empty;
-            try lines.selectionRects(f.displayIndex(r[0]), f.displayIndex(r[1]), false, &rects, env.arena);
+            try lines.selectionRects(f.displayIndex(r[0]), f.displayIndex(r[1]), band, &rects, env.arena);
             const color = c.selection_color orelse default_selection;
             for (rects.items) |q| try sc.addQuad(gpa, .{ .x = ox + q.x, .y = oy + q.y, .w = q.w, .h = q.h }, .{ .background = color });
         }
@@ -185,7 +195,7 @@ pub fn paint(el: *Element, env: *const Env, sc: *scene.Scene, gpa: std.mem.Alloc
     try lines.draw(env.fonts, sc, gpa, atlas, .{ ox, oy }, color);
     if (f.composing.items.len > 0) {
         var rects: std.ArrayList(scene.Bounds) = .empty;
-        try lines.selectionRects(f.masked(f.head), f.masked(f.head + @as(u32, @intCast(f.composing.items.len))), false, &rects, env.arena);
+        try lines.selectionRects(f.masked(f.head), f.masked(f.head + @as(u32, @intCast(f.composing.items.len))), band, &rects, env.arena);
         const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
         for (rects.items) |q| try sc.addQuad(gpa, .{ .x = ox + q.x, .y = oy + q.y + q.h - thick, .w = q.w, .h = thick }, .{ .background = c.color });
     }
@@ -195,26 +205,9 @@ pub fn paint(el: *Element, env: *const Env, sc: *scene.Scene, gpa: std.mem.Alloc
     }
 }
 
-fn rowOf(lines: *const text.Layout, top: f32) usize {
-    var row: usize = 0;
-    while (row + 1 < lines.lines.items.len and lines.lines.items[row + 1].top <= top) row += 1;
-    return row;
-}
-
-fn rowHeight(lines: *const text.Layout, top: f32) ?f32 {
-    if (lines.lines.items.len == 0) return null;
-    return lines.lines.items[rowOf(lines, top)].height;
-}
-
-/// Where `row` ends for the caret: before the spaces a soft wrap hangs, so it stays on the row.
-fn rowEnd(lines: *const text.Layout, row: usize) u32 {
-    const l = lines.lines.items[row];
-    var e = l.text_end;
-    const t = lines.text.items;
-    if (row + 1 < lines.lines.items.len and (e >= t.len or t[e] != '\n')) {
-        while (e > l.text_start and t[e - 1] == ' ') e -= 1;
-    }
-    return e;
+/// The height of the line byte `index` is on.
+fn rowHeight(lines: *const Paragraphs, index: u32) ?f32 {
+    return if (lines.rows() == 0) null else lines.line(lines.rowAt(index)).height;
 }
 
 fn toValue(f: *const text.Field, display_index: u32) u32 {
@@ -225,13 +218,13 @@ fn toValue(f: *const text.Field, display_index: u32) u32 {
 /// its last paint.
 pub fn indexAt(el: *const Element, x: f32, y: f32) u32 {
     const f = el.data.input.field;
-    const lines = el.lines orelse return 0;
+    const lines = painted(el) orelse return 0;
     return toValue(f, lines.indexAt(x - f.view.origin[0], y - f.view.origin[1]));
 }
 
 /// The caret's x in the text at byte `index` of the value, by the last paint.
 pub fn caretX(el: *const Element, index: u32) f32 {
-    const lines = el.lines orelse return 0;
+    const lines = painted(el) orelse return 0;
     return lines.caret(el.data.input.field.displayIndex(index))[0];
 }
 
@@ -240,28 +233,28 @@ pub fn caretX(el: *const Element, index: u32) f32 {
 pub fn rowIndex(el: *const Element, index: u32, x: f32, rows: i32) u32 {
     const f = el.data.input.field;
     const len: u32 = @intCast(f.value.items.len);
-    const lines = el.lines orelse return if (rows < 0) 0 else len;
-    const target = @as(i64, @intCast(rowOf(lines, lines.caret(f.displayIndex(index))[1]))) + rows;
+    const lines = painted(el) orelse return if (rows < 0) 0 else len;
+    const target = @as(i64, @intCast(lines.rowAt(f.displayIndex(index)))) + rows;
     if (target < 0) return 0;
-    if (target >= lines.lines.items.len) return len;
+    if (target >= lines.rows()) return len;
     const row: usize = @intCast(target);
-    const l = lines.lines.items[row];
-    return toValue(f, @min(lines.indexAt(x, l.top + l.height / 2), rowEnd(lines, row)));
+    const l = lines.line(row);
+    return toValue(f, @min(lines.indexAt(x, l.top + l.height / 2), lines.rowEnd(row)));
 }
 
 /// The start or end of the laid-out line byte `index` is on.
 pub fn rowEdge(el: *const Element, index: u32, forward: bool) u32 {
     const f = el.data.input.field;
-    const lines = el.lines orelse return if (forward) @intCast(f.value.items.len) else 0;
-    const row = rowOf(lines, lines.caret(f.displayIndex(index))[1]);
-    return toValue(f, if (forward) rowEnd(lines, row) else lines.lines.items[row].text_start);
+    const lines = painted(el) orelse return if (forward) @intCast(f.value.items.len) else 0;
+    const row = lines.rowAt(f.displayIndex(index));
+    return toValue(f, if (forward) lines.rowEnd(row) else lines.line(row).text_start);
 }
 
 /// How many lines a page is: the box's height in lines, at least one.
 pub fn pageRows(el: *const Element) i32 {
     const f = el.data.input.field;
-    const lines = el.lines orelse return 1;
-    const h = if (lines.lines.items.len > 0) lines.lines.items[0].height else return 1;
+    const lines = painted(el) orelse return 1;
+    const h = if (lines.rows() > 0) lines.line(0).height else return 1;
     // Lines of no height, as `line-height: 0`, page by one.
     if (!(h > 0)) return 1;
     const rows = @floor(f.view.size[1] / h);
@@ -281,7 +274,7 @@ pub fn scrollBy(el: *const Element, dy: f32) bool {
 /// The caret's box in the input's own coordinates, by the last paint, for the IME's window.
 pub fn caretRect(el: *const Element) scene.Bounds {
     const f = el.data.input.field;
-    const lines = el.lines orelse return .{ .x = f.view.origin[0], .y = f.view.origin[1], .w = 1, .h = el.bounds.h };
+    const lines = painted(el) orelse return .{ .x = f.view.origin[0], .y = f.view.origin[1], .w = 1, .h = el.bounds.h };
     const at = lines.caret(f.displayCaret());
-    return .{ .x = f.view.origin[0] + at[0], .y = f.view.origin[1] + at[1], .w = 1, .h = rowHeight(lines, at[1]) orelse el.bounds.h };
+    return .{ .x = f.view.origin[0] + at[0], .y = f.view.origin[1] + at[1], .w = 1, .h = rowHeight(lines, f.displayCaret()) orelse el.bounds.h };
 }

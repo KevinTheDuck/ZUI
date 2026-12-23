@@ -614,7 +614,7 @@ pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continue
     for (self.lines.items, 0..) |line, i| {
         if (start > line.text_end or end < line.text_start) continue;
         const last = i + 1 == self.lines.items.len;
-        const hard = line.text_end < len and self.text.items[line.text_end] == '\n';
+        const hard = line.text_end < len and (self.text.items[line.text_end] == '\n' or self.text.items[line.text_end] == '\r');
         const newline = (hard and end > line.text_end) or (last and continues);
         const a = @max(start, line.text_start);
         const b = @min(end, line.text_end);
