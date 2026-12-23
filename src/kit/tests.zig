@@ -1569,3 +1569,86 @@ test "a pager steps and jumps; a field passes keys on and hides a secret" {
     try testing.expectEqual(@as(u32, 1), b.enters);
     try testing.expect(b.secret.secret);
 }
+
+test "a color picker: drag, keys, hue, typed hex, and a grey keeps its hue; a well opens one" {
+    const testing = std.testing;
+    const Headless = @import("app").Headless;
+    const element = @import("element");
+    const ui = element.ui;
+    const Color = @import("core").Color;
+    const Paints = struct {
+        fill: Color = .hex("#4080c0"),
+        line: Color = .hex("#ff0000"),
+        changes: u32 = 0,
+
+        fn changed(self: *@This()) void {
+            self.changes += 1;
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(20), .padding = .all(.px(10)) } }).children(.{
+                kit.colorPicker(cx, .{ .key = .of("fill"), .bind = &self.fill, .on_change = .on0(cx, self, changed) }),
+                kit.colorWell(cx, .{ .key = .of("line"), .bind = &self.line, .alpha = true, .label = "Line" }, null),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Paints, .{});
+    const p = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 700, 500 });
+    defer h.deinit();
+    try h.settle();
+    const named = struct {
+        fn f(hh: *Headless, label: []const u8) ?*const element.Element {
+            for (hh.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.label) |l| if (std.mem.eql(u8, l, label)) return x.el;
+            return null;
+        }
+        fn area(hh: *Headless) @import("scene").Bounds {
+            for (hh.window.frame.hits.items) |x| if (x.el.class.len > 0) if (x.el.class[0].name) |n| if (std.mem.eql(u8, n, "kit-color-area")) return x.el.bounds;
+            unreachable;
+        }
+    };
+    var buf: [9]u8 = undefined;
+
+    // The top right corner is the hue itself; dragged out past the bottom left, black.
+    const a = named.area(&h);
+    try h.pointer(a.x + 5, a.y + 5, 1, .{}, .{ a.x + a.w + 40, a.y - 40 });
+    try testing.expectEqualStrings("#0080ff", p.fill.hexText(&buf));
+    try h.pointer(a.x + a.w - 5, a.y + 5, 1, .{}, .{ a.x - 40, a.y + a.h + 40 });
+    try testing.expectEqualStrings("#000000", p.fill.hexText(&buf));
+    // Black and grey have no hue, but the picker still does.
+    try h.press("shift-up shift-up shift-up shift-up shift-up");
+    try testing.expectEqualStrings("#808080", p.fill.hexText(&buf));
+    try h.press("shift-right shift-right shift-right shift-right shift-right shift-right shift-right shift-right shift-right shift-right");
+    try testing.expectEqualStrings("#004080", p.fill.hexText(&buf));
+    try testing.expect(p.changes > 10);
+
+    // Typed without its `#`; what makes no color changes nothing.
+    for (h.window.frame.hits.items) |x| if (x.el.kind == .input) {
+        const b = x.el.bounds;
+        try h.click(b.x + 5, b.y + b.h / 2);
+        break;
+    };
+    try h.press("ctrl-a");
+    try h.textInput("fefa3");
+    try testing.expectEqualStrings("#004080", p.fill.hexText(&buf));
+    try h.textInput("d");
+    try testing.expectEqualStrings("#fefa3d", p.fill.hexText(&buf));
+    // One set by the app moves it.
+    p.fill = .hex("#00ff00");
+    v.notify(app);
+    try h.settle();
+    const hue = named.f(&h, "Hue").?;
+    try testing.expectApproxEqAbs(@as(f32, 120), hue.a11y.?.range.?.value, 0.5);
+
+    try testing.expect(named.f(&h, "Opacity") == null);
+    const well = named.f(&h, "Line").?.bounds;
+    try h.click(well.x + 5, well.y + 5);
+    const see = named.f(&h, "Opacity").?.bounds;
+    try h.click(see.x + 2, see.y + 2);
+    h.window.input.focus(named.f(&h, "Opacity").?.focus);
+    try h.press("home");
+    try testing.expectEqualStrings("#ff000000", p.line.hexText(&buf));
+    try h.press("escape");
+    try testing.expect(named.f(&h, "Opacity") == null);
+}

@@ -215,6 +215,7 @@ pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, in
     if (was.gid != Element.idOf(parent.gid, new_key, index)) return false;
     if (parent.shown != null or self.presence.parents.contains(parent.gid)) return false;
     c.data.view.resolved = new;
+    self.restyled_view = true;
     const view_was = self.view_now;
     defer self.view_now = view_was;
     self.view_now = c.data.view.id;

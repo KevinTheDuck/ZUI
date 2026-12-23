@@ -30,6 +30,7 @@ const code_mod = @import("code.zig");
 const markdown_mod = @import("markdown.zig");
 const svg_view_mod = @import("svg_view.zig");
 const pager_mod = @import("pager.zig");
+const color_mod = @import("color.zig");
 pub const fuzzy = @import("fuzzy.zig");
 pub const icons = @import("icons.zig");
 /// What menus and selects are built on, for an app's own: `Popup`, kept with `cx.state`,
@@ -106,6 +107,9 @@ pub const MarkdownCode = markdown_mod.CodeHook;
 pub const markdown = markdown_mod.markdown;
 pub const SvgViewOptions = svg_view_mod.Options;
 pub const svgView = svg_view_mod.svgView;
+pub const ColorOptions = color_mod.Options;
+pub const colorPicker = color_mod.colorPicker;
+pub const colorWell = color_mod.colorWell;
 pub const PagerOptions = pager_mod.Options;
 pub const pager = pager_mod.pager;
 /// The page numbers a pager shows, for an app's own.
@@ -138,6 +142,7 @@ test {
     _ = markdown_mod;
     _ = svg_view_mod;
     _ = pager_mod;
+    _ = color_mod;
     _ = fuzzy;
     _ = icons;
     _ = popup;

@@ -4773,3 +4773,59 @@ test "what follows the system's theme hears it change" {
     try app.graph.flush();
     try testing.expectEqual(true, f.dark.?);
 }
+
+test "a mounted view whose box would leave goes at once when what holds the box goes" {
+    const Rowed = struct {
+        app: *App,
+        row: bool = true,
+        inner: bool = true,
+        /// Whether the view has a box that would leave too.
+        own: bool,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const root = ui.div(cx, .{ .key = .of("list") });
+            if (!self.row) return root;
+            const row = ui.div(cx, .{ .key = .of("row") });
+            _ = root.child(row);
+            if (self.inner) _ = row.child(ui.div(cx, .{ .key = .of("box"), .class = &.{&Toasts.toast}, .leave = &Toasts.leave }).child(cx.mount(.of("child"), Gone, .{ .app = self.app, .leave = if (self.own) &Toasts.leave else null })));
+            return root;
+        }
+    };
+    // As a view of its own in another, which alone renders again.
+    const Outer = struct {
+        page: View(Rowed),
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{}).child(ui.viewElement(cx, .of("page"), @backingInt(self.page.id)));
+        }
+    };
+    for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |c| {
+        const left_before, const own = c;
+        Gone.count = 0;
+        const app = try App.create(testing.allocator, .{});
+        defer app.destroy();
+        const v = try app.view(Rowed, .{ .app = app, .own = own });
+        const p = v.get(app).?;
+        const outer = try app.view(Outer, .{ .page = v });
+        var h: Headless = .init(app, outer, .{ 100, 200 });
+        defer h.deinit();
+        try h.settle();
+        if (left_before) {
+            // One left by itself before, in its own time.
+            p.inner = false;
+            v.notify(app);
+            try h.settle();
+            try h.advance(500);
+            try testing.expectEqual(@as(u32, 1), Gone.count);
+            p.inner = true;
+            v.notify(app);
+            try h.settle();
+            Gone.count = 0;
+        }
+        p.row = false;
+        v.notify(app);
+        try h.settle();
+        try h.advance(500);
+        try testing.expectEqual(@as(u32, 1), Gone.count);
+    }
+}

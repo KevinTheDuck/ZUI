@@ -154,6 +154,8 @@ animations: Animations = .{},
 presence: Presence = .{},
 /// The view whose memory the boxes being styled live in, and whether they are leaving.
 view_now: u64 = 0,
+/// Whether this pass styled a view's new tree in place of its last, the rest of the frame kept.
+restyled_view: bool = false,
 in_leaver: bool = false,
 /// While styling inside a hovered `group` box: what `group_hover` matches.
 in_group: bool = false,
@@ -313,6 +315,28 @@ pub fn init(gpa: std.mem.Allocator) Frame {
     return .{ .gpa = gpa, .tree = tree, .style_arena = .init(gpa) };
 }
 
+/// Lets go of the parents of boxes that can leave which went with a view's last tree: the ones
+/// kept were not arranged again, so the tree says which are still there.
+fn pruneLeft(self: *Frame, root: *const Element) void {
+    var it = self.presence.parents.valueIterator();
+    while (it.next()) |p| {
+        if (p.seen != self.visit_gen) break;
+    } else return;
+    self.markParents(root);
+    self.presence.prune(self.gpa, self.visit_gen);
+}
+
+fn markParents(self: *Frame, el: *const Element) void {
+    if (self.presence.parents.getPtr(el.gid)) |p| p.seen = self.visit_gen;
+    if (el.kind == .view) return if (el.data.view.resolved) |r| self.markParents(r);
+    if (el.shown) |list| {
+        for (list.*) |c| self.markParents(c);
+        return;
+    }
+    var c = el.first;
+    while (c) |e| : (c = e.next) self.markParents(e);
+}
+
 pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
     self.shapes.deinit(self.gpa);
@@ -452,8 +476,10 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.beginMotion();
         self.view_now = env.root_view;
         self.in_group = false;
+        self.restyled_view = false;
         if (try self.syncRetained(root, null, 0, env, .none, 0, &layout_dirty) == .ok) {
             self.pruneMotion();
+            if (self.restyled_view) self.pruneLeft(root);
             self.dropUnseenScrollers();
             try self.touchScrollers();
             if (layout_dirty) try self.runLayoutPasses(root);

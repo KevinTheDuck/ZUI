@@ -94,6 +94,51 @@ pub fn eql8(a: Color, b: Color) bool {
     return byte(a.r) == byte(b.r) and byte(a.g) == byte(b.g) and byte(a.b) == byte(b.b) and byte(a.a) == byte(b.a);
 }
 
+/// Hue in degrees from 0 up to 360, saturation and value from 0 to 1: how color pickers lay
+/// colors out.
+pub const Hsv = struct {
+    h: f32 = 0,
+    s: f32 = 0,
+    v: f32 = 0,
+
+    pub fn color(self: Hsv, alpha: f32) Color {
+        const c = self.v * self.s;
+        const at = @mod(self.h, 360) / 60;
+        const x = c * (1 - @abs(@mod(at, 2) - 1));
+        const m = self.v - c;
+        const rgb: [3]f32 = switch (@as(u8, @intFromFloat(at))) {
+            0 => .{ c, x, 0 },
+            1 => .{ x, c, 0 },
+            2 => .{ 0, c, x },
+            3 => .{ 0, x, c },
+            4 => .{ x, 0, c },
+            else => .{ c, 0, x },
+        };
+        return .{ .r = rgb[0] + m, .g = rgb[1] + m, .b = rgb[2] + m, .a = alpha };
+    }
+};
+
+/// A grey's hue is 0, and black's saturation: neither has one.
+pub fn hsv(self: Color) Hsv {
+    const most = @max(self.r, self.g, self.b);
+    const c = most - @min(self.r, self.g, self.b);
+    if (c <= 0) return .{ .v = most };
+    const h = if (most == self.r) @mod((self.g - self.b) / c, 6) else if (most == self.g) (self.b - self.r) / c + 2 else (self.r - self.g) / c + 4;
+    return .{ .h = h * 60, .s = c / most, .v = most };
+}
+
+/// `#rrggbb`, or `#rrggbbaa` when it is not opaque.
+pub fn hexText(self: Color, buf: *[9]u8) []const u8 {
+    const channel = struct {
+        fn f(x: f32) u8 {
+            return @intCast(std.math.clamp(byte(x), 0, 255));
+        }
+    }.f;
+    const a = channel(self.a);
+    const all = std.fmt.bufPrint(buf, "#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ channel(self.r), channel(self.g), channel(self.b), a }) catch unreachable;
+    return if (a == 255) all[0..7] else all;
+}
+
 fn unit(v: u8) f32 {
     return @as(f32, @floatFromInt(v)) / 255.0;
 }
@@ -235,4 +280,15 @@ test "channels are held to their range, and what is no number is no color" {
     for ([_][]const u8{ "rgb(nan, 0, 0)", "rgb(inf, 0, 0)", "hsl(nan, 50%, 50%)", "hsl(10ged, 50%, 50%)" }) |s|
         try testing.expect(std.meta.isError(parse(s)));
     try testing.expect(!(Color{ .r = 1e30, .g = 0, .b = 0, .a = std.math.nan(f32) }).eql8(.black));
+}
+
+test "to hue, saturation and value and back, and as hex" {
+    var buf: [9]u8 = undefined;
+    for ([_][]const u8{ "#000000", "#ffffff", "#808080", "#ff0000", "#00ff00", "#0000ff", "#12a4c9", "#c91254", "#fefa3d", "#7a26ff" }) |s| {
+        const c = try parseHex(s);
+        const back = c.hsv().color(1);
+        try testing.expectEqualStrings(s, back.hexText(&buf));
+    }
+    try testing.expectApproxEqAbs(@as(f32, 240), hex("#0000ff").hsv().h, 0.01);
+    try testing.expectEqualStrings("#ff000080", rgba8(255, 0, 0, 0.5).hexText(&buf));
 }

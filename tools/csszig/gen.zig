@@ -943,9 +943,10 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         return set(cx, out, "text_decoration", try cx.print(".{{ .under = {}, .through = {}, .over = {} }}", .{ has_under, has_through, has_over }));
     }
     if (is(name, "cursor")) return set(cx, out, "cursor", try keyword(cx, v, &.{
-        .{ "default", ".default" },       .{ "auto", ".default" },          .{ "pointer", ".pointer" },      .{ "text", ".text" },
-        .{ "move", ".move" },             .{ "grab", ".grab" },             .{ "grabbing", ".grabbing" },    .{ "not-allowed", ".not_allowed" },
-        .{ "col-resize", ".col_resize" }, .{ "row-resize", ".row_resize" }, .{ "ew-resize", ".col_resize" }, .{ "ns-resize", ".row_resize" },
+        .{ "default", ".default" },      .{ "auto", ".default" },          .{ "pointer", ".pointer" },       .{ "text", ".text" },
+        .{ "move", ".move" },            .{ "grab", ".grab" },             .{ "grabbing", ".grabbing" },     .{ "not-allowed", ".not_allowed" },
+        .{ "crosshair", ".crosshair" },  .{ "col-resize", ".col_resize" }, .{ "row-resize", ".row_resize" }, .{ "ew-resize", ".col_resize" },
+        .{ "ns-resize", ".row_resize" },
     }));
     if (is(name, "pointer-events")) return set(cx, out, "pointer_events", try keyword(cx, v, &.{ .{ "none", "false" }, .{ "auto", "true" } }));
     if (is(name, "user-select") or is(name, "-webkit-user-select")) return set(cx, out, "user_select", try keyword(cx, v, &.{ .{ "none", "false" }, .{ "auto", "true" }, .{ "text", "true" } }));

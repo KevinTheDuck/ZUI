@@ -45,6 +45,7 @@ pub fn setCursor(self: *Platform, cursor: event.Cursor) void {
         .not_allowed => c.SDL_SYSTEM_CURSOR_NOT_ALLOWED,
         .col_resize => c.SDL_SYSTEM_CURSOR_EW_RESIZE,
         .row_resize => c.SDL_SYSTEM_CURSOR_NS_RESIZE,
+        .crosshair => c.SDL_SYSTEM_CURSOR_CROSSHAIR,
     });
     // One the system has no shape for leaves the pointer as it is, and is asked for again.
     const h = slot.* orelse return;

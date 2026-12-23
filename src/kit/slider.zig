@@ -29,6 +29,9 @@ pub const Options = struct {
     /// Values snap to `min` plus a whole number of steps; any value goes when null, and keys
     /// step a hundredth of the range.
     step: ?f32 = null,
+    /// What the track is painted with, in place of the look's track and its fill up to the
+    /// thumb: a hue's gradient. Copied.
+    track: ?[]const style.Paint = null,
     /// Its accessible name. Copied.
     label: ?[]const u8 = null,
     disabled: bool = false,
@@ -144,8 +147,8 @@ pub fn slider(cx: *RenderCx, opts: Options) *Element {
         .on_mouse_down = .on(cx, s, Slider.pressed, .{}),
         .on_mouse_move = .on(cx, s, Slider.moved, .{}),
     }).children(.{
-        ui.div(cx, .{ .class = &.{&l.slider_track} }).child(
-            ui.div(cx, .{ .class = &.{&l.slider_fill}, .style = .{ .width = fill } }),
+        ui.div(cx, .{ .class = &.{&l.slider_track}, .style = if (opts.track) |t| .{ .background = t } else null }).child(
+            if (opts.track == null) ui.div(cx, .{ .class = &.{&l.slider_fill}, .style = .{ .width = fill } }) else null,
         ),
         ui.div(cx, .{
             .focus = s.thumb,

@@ -152,7 +152,7 @@ pub const Mods = packed struct(u8) {
 };
 
 /// The pointer's shape, as CSS `cursor` names it.
-pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize };
+pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize, crosshair };
 
 test "events name their window, except the app's own" {
     try std.testing.expectEqual(@as(?WindowId, 3), (Event{ .resized = 3 }).window());
