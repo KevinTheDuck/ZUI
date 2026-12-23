@@ -67,14 +67,14 @@ fn measureIn(el: *Element, env: *const Env, known: [2]?f32, avail: layout.Avail)
     return .{ w, h };
 }
 
-fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, _: f32) layout.Tree.Error!?f32 {
+fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, _: f32) layout.Tree.Error!?[2]f32 {
     const el: *Element = @ptrCast(@alignCast(ctx));
     const env: *const Env = @ptrCast(@alignCast(cx orelse return error.MeasureFailed));
     const line = lineLayout(el, env, " ") catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.MeasureFailed,
     };
-    return line.lines.items[0].baseline;
+    return @splat(line.lines.items[0].baseline);
 }
 
 /// Whether an input sized by its content changed since it was measured, so it must be laid

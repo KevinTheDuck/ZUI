@@ -31,10 +31,11 @@ fn measure(ctx: *anyopaque, cx: ?*const anyopaque, known: [2]?f32, avail: [2]lay
     return .{ known[0] orelse size[0], known[1] orelse size[1] };
 }
 
-fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, width: f32) layout.Tree.Error!?f32 {
+fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, width: f32) layout.Tree.Error!?[2]f32 {
     if (@as(*Element, @ptrCast(@alignCast(ctx))).computed.writing_mode != .horizontal_tb) return null;
     const lines = try linesOf(ctx, cx, width);
-    return if (lines.lines.items.len > 0) lines.lines.items[0].baseline else null;
+    const all = lines.lines.items;
+    return if (all.len > 0) .{ all[0].baseline, all[all.len - 1].baseline } else null;
 }
 
 fn linesOf(ctx: *anyopaque, cx: ?*const anyopaque, width: ?f32) layout.Tree.Error!*const text.Layout {

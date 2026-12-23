@@ -103,8 +103,22 @@ pub fn build(b: *std.Build) void {
     addExample(b, "kit", zui, target, optimize);
     addExample(b, "extras", zui, target, optimize);
     addShaderStep(b);
+    addLayouts(b, zui, target, optimize);
     const csszig = addCsszig(b, zui, target, optimize, test_step);
     addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });
+}
+
+/// `tools/layouts`, which compares random layouts with a browser's.
+fn addLayouts(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const exe = b.addExecutable(.{ .name = "layouts", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/layouts/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }) });
+    const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
+    b.step("layouts", "Compare random layouts with a browser's").dependOn(&run.step);
 }
 
 /// An example whose `styles` module csszig generates from `examples/<name>/css/<sheet>.css`.

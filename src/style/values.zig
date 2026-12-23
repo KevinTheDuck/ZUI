@@ -150,6 +150,11 @@ pub const Length = struct {
         return self.px + self.pct * basis / 100;
     }
 
+    /// Whether it is, in part, a percentage.
+    pub fn relative(self: Length) bool {
+        return self.rel or self.pct != 0;
+    }
+
     /// The length if it is known: not auto, and without a percentage of an unknown basis.
     pub fn definite(self: Length, basis: ?f32) ?f32 {
         if (self.auto or self.content != .none) return null;
