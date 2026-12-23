@@ -1,5 +1,5 @@
 //! CSS layout over a tree of computed styles, as Taffy lays it out: flexbox (CSS Flexible Box
-//! Layout §9), grid (CSS Grid Layout §8 placement and §11 track sizing), block flow with adjacent sibling margins collapsing, relative offsets, and absolute
+//! Layout §9), grid (CSS Grid Layout §8 placement and §11 track sizing), block flow with margins collapsing between siblings and through a plain block's edges, relative offsets, and absolute
 //! and fixed boxes placed against their containing block. Sizes are the border box's unless a
 //! box has `box-sizing: content-box`, whose sizes get its padding and border added. Inline-level
 //! boxes in block flow are laid out as blocks that shrink to fit; inline formatting is the text
@@ -70,6 +70,8 @@ const Placed = struct {
 
 const Node = struct {
     style: *const Computed,
+    /// `style`'s, kept as the style before may be gone when a new one comes.
+    display: style.Display,
     measure: ?Measure,
     parent: NodeId = no_node,
     first: u32 = 0,
@@ -124,7 +126,7 @@ pub fn nodeCount(t: *const Tree) usize {
 
 pub fn add(t: *Tree, s: *const Computed, measure: ?Measure) error{OutOfMemory}!NodeId {
     const id: NodeId = @intCast(t.nodes.len);
-    try t.nodes.append(t.gpa, .{ .style = s, .measure = measure });
+    try t.nodes.append(t.gpa, .{ .style = s, .display = s.display, .measure = measure });
     return id;
 }
 
@@ -139,7 +141,11 @@ pub fn setChildren(t: *Tree, parent: NodeId, kids: []const NodeId) error{OutOfMe
 }
 
 pub fn setStyle(t: *Tree, id: NodeId, s: *const Computed) void {
+    const was = t.nodes.items(.display)[id];
+    t.nodes.items(.display)[id] = s.display;
     t.nodes.items(.style)[id] = s;
+    // Whether its children's margins pass their edges is by what lays them out.
+    if (was != s.display) for (t.childrenOf(id)) |k| t.markDirty(k);
 }
 
 pub fn markDirty(t: *Tree, id: NodeId) void {
@@ -491,6 +497,39 @@ fn offsetRelative(r: *Rect, s: *const Computed, cb: [2]f32) void {
     if (s.inset.top.definite(cb[1])) |tp| r.y += tp else if (s.inset.bottom.definite(cb[1])) |b| r.y -= b;
 }
 
+/// Whether the margin of `id`'s first child (`top`) or last one (`bottom`) passes its edge and
+/// collapses with its own: a plain block's in a block does, with nothing on that edge between
+/// them, and at the bottom only when the content sets the height.
+fn passesMargin(t: *const Tree, id: NodeId, side: usize) bool {
+    const styles = t.nodes.items(.style);
+    const parent = t.nodes.items(.parent)[id];
+    if (parent == no_node) return false;
+    const around = styles[parent].display;
+    if (around != .block and around != .inline_block) return false;
+    const s = styles[id];
+    if (s.display != .block or !inFlow(s)) return false;
+    for ([_]style.Overflow{ s.overflow_x, s.overflow_y }) |o| if (o != .visible and o != .clip) return false;
+    const pad = if (side == top) s.padding.top else s.padding.bottom;
+    const border = if (side == top) s.border.top else s.border.bottom;
+    if (pad.px != 0 or pad.pct != 0 or border != 0) return false;
+    if (side == top) return true;
+    return s.height.auto and s.aspect_ratio == 0 and (s.min_height.auto or (s.min_height.px == 0 and s.min_height.pct == 0));
+}
+
+/// A block's margin on `side`, with those of its children that collapse with it.
+fn outerMargin(t: *const Tree, id: NodeId, side: usize, basis: ?f32) f32 {
+    const styles = t.nodes.items(.style);
+    const own = margins(styles[id], basis)[side] orelse 0;
+    const kids = t.childrenOf(id);
+    if (kids.len == 0 or !t.passesMargin(id, side)) return own;
+    for (0..kids.len) |i| {
+        const kid = kids[if (side == top) i else kids.len - 1 - i];
+        if (!inFlow(styles[kid])) continue;
+        return if (blockLevel(styles[kid].display)) collapsed(own, t.outerMargin(kid, side, basis)) else own;
+    }
+    return own;
+}
+
 fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
     const s = t.nodes.items(.style)[id];
     const pb = paddingBorder(s, cb[0]);
@@ -504,7 +543,9 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
 
     var y: f32 = 0;
     var widest: f32 = 0;
+    // A margin that passed the edge is kept outside it.
     var prev_margin: ?f32 = null;
+    var first = true;
     if (mode == .place) t.nodes.items(.baseline)[id] = null;
     const kids = t.childrenOf(id);
     var k: usize = 0;
@@ -521,6 +562,7 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
             }
             y += prev_margin orelse 0;
             prev_margin = 0;
+            first = false;
             try t.inlineLines(id, kids[k..end], s, pb, .{ inner_w, inner_h }, child_avail_w, mode, &y, &widest);
             k = end - 1;
             continue;
@@ -532,7 +574,8 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
             null,
         };
         const size = try t.layout(child, child_known, .{ inner_w, inner_h }, .{ child_avail_w.minus(marginsAlong(m, 0)), .max_content }, mode);
-        const mt = m[top] orelse 0;
+        const mt = if (first and t.passesMargin(id, top)) 0 else t.outerMargin(child, top, inner_w);
+        first = false;
         y += if (prev_margin) |pm| collapsed(pm, mt) else mt;
         widest = @max(widest, size[0] + marginsAlong(m, 0));
         if (mode == .place) {
@@ -546,9 +589,9 @@ fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mod
             };
         }
         y += size[1];
-        prev_margin = m[bottom] orelse 0;
+        prev_margin = t.outerMargin(child, bottom, inner_w);
     }
-    y += prev_margin orelse 0;
+    if (!t.passesMargin(id, bottom)) y += prev_margin orelse 0;
     const w = width orelse finish(s, 0, widest, pb, cb);
     const h = height orelse finish(s, 1, y, pb, cb);
     if (mode == .place) t.setContent(id, pb, .{ w, h });
@@ -1877,6 +1920,34 @@ test "block flow collapses sibling margins and centers with auto margins" {
     try t.compute(root, .{ 210, 300 }, null);
     try expectRect(&t, a, 5, 5, 200, 10);
     try expectRect(&t, b, 55, 35, 100, 10);
+}
+
+test "margins collapse through a plain block's edges, and stop at padding, scrolling and flex" {
+    const item_s: Computed = .{ .height = .{ .px = 10 }, .margin = .{ .top = .{ .px = 8 }, .right = .zero, .bottom = .{ .px = 15 }, .left = .zero } };
+    const Case = struct { wrap: Computed, y: f32, h: f32, after: f32 };
+    const margin6: @FieldType(Computed, "margin") = .{ .top = .{ .px = 6 }, .right = .zero, .bottom = .{ .px = 6 }, .left = .zero };
+    for ([_]Case{
+        // The wrap starts at its child's margin and ends at its edge; 15 shows below, not 21.
+        .{ .wrap = .{ .margin = margin6 }, .y = 13, .h = 10, .after = 38 },
+        .{ .wrap = .{ .margin = margin6, .padding = .{ .top = .{ .px = 1 }, .right = .zero, .bottom = .{ .px = 1 }, .left = .zero } }, .y = 11, .h = 35, .after = 52 },
+        .{ .wrap = .{ .margin = margin6, .overflow_y = .auto }, .y = 11, .h = 33, .after = 50 },
+        .{ .wrap = .{ .margin = margin6, .display = .flex }, .y = 11, .h = 33, .after = 50 },
+        // A height of its own keeps the last margin in.
+        .{ .wrap = .{ .margin = margin6, .height = .{ .px = 40 } }, .y = 13, .h = 40, .after = 59 },
+    }) |c| {
+        var t: Tree = .init(testing.allocator);
+        defer t.deinit();
+        const root = try t.add(&.{ .padding = .all(.{ .px = 5 }) }, null);
+        const wrap = try t.add(&c.wrap, null);
+        const inner = try t.add(&.{}, null);
+        const item = try t.add(&item_s, null);
+        const after = try t.add(&.{ .height = .{ .px = 10 } }, null);
+        try t.setChildren(inner, &.{item});
+        try t.setChildren(wrap, &.{inner});
+        try t.setChildren(root, &.{ wrap, after });
+        try t.compute(root, .{ 100, 300 }, null);
+        try testing.expectEqual([3]f32{ c.y, c.h, c.after }, [3]f32{ t.rect(wrap).y, t.rect(wrap).h, t.rect(after).y });
+    }
 }
 
 test "absolute boxes use the nearest positioned ancestor; relative boxes shift" {

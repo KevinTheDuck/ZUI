@@ -30,6 +30,9 @@ arena: std.heap.ArenaAllocator,
 /// Logical pixels.
 /// The latest time events or ticks brought, which the next frame is drawn at.
 now_ms: i64 = 0,
+/// When the user last pressed a key or a button or turned the wheel here; null before that, and
+/// once the window loses focus or is hidden.
+used_ms: ?i64 = null,
 revealing: ?Revealing = null,
 /// The app's frame requests and reveals this window has seen.
 frames: u64 = 0,
@@ -186,6 +189,11 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
     self.now_ms = now_ms;
     // Handlers schedule timers from now, not from the last tick, which may be long past.
     self.app.advanceClock(now_ms);
+    switch (e) {
+        .key_down, .mouse_down, .mouse_wheel => self.used_ms = now_ms,
+        .focus_lost, .minimized, .occluded => self.used_ms = null,
+        else => {},
+    }
     switch (e) {
         .key_down => |k| if (self.inspector_hotkey) |hk| {
             if (!k.repeat and k.code == hk.code and std.meta.eql(k.mods, hk.mods)) {

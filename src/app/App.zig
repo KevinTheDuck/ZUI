@@ -889,6 +889,19 @@ pub const EventCx = struct {
         if (self.window) |w| w.requestWindowAction(.toggle_maximize);
     }
 
+    /// The window's clock in milliseconds, which smooth scrolls start from:
+    /// `scroll.animateBy(.{ 0, 100 }, .keyboard, cx.now())`.
+    pub fn now(self: *const EventCx) i64 {
+        return if (self.window) |w| w.now_ms else 0;
+    }
+
+    /// How long ago, in milliseconds, the user last pressed a key or a button or turned the
+    /// wheel in the window; null while it is not in use: before that, unfocused or hidden.
+    pub fn sinceInput(self: *const EventCx) ?i64 {
+        const w = self.window orelse return null;
+        return w.now_ms - (w.used_ms orelse return null);
+    }
+
     pub fn setWindowTitle(self: *const EventCx, title: []const u8) error{OutOfMemory}!void {
         if (self.window) |w| try w.setTitle(title);
     }
@@ -3129,6 +3142,16 @@ test "a boxed span takes room, opens where it breaks, and a key scrolls smoothly
     try testing.expect(s.motion != null);
     try h.advance(1000);
     try testing.expect(s.motion == null and s.offset[1] > 350 and s.offset[1] < 420);
+
+    // The window is in use from the first press until it loses focus; moving over it is not use.
+    try h.move(10, 10);
+    try testing.expectEqual(@as(?i64, null), cx.sinceInput());
+    try h.click(10, 10);
+    const pressed = cx.now();
+    try h.advance(100);
+    try testing.expectEqual(cx.now() - pressed, cx.sinceInput().?);
+    _ = try h.window.handle(.{ .focus_lost = 0 }, h.window.now_ms);
+    try testing.expectEqual(@as(?i64, null), cx.sinceInput());
 }
 
 test "rich text wraps its spans together, paints their backgrounds, and clicks its links" {

@@ -101,6 +101,7 @@ pub const AvatarSize = image_mod.AvatarSize;
 pub const avatar = image_mod.avatar;
 pub const CodeBlockOptions = code_mod.Options;
 pub const codeBlock = code_mod.codeBlock;
+pub const codeSpans = code_mod.codeSpans;
 pub const MarkdownOptions = markdown_mod.Options;
 pub const MarkdownLink = markdown_mod.Link;
 pub const MarkdownCode = markdown_mod.CodeHook;

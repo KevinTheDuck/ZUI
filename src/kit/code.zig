@@ -97,6 +97,12 @@ fn settle(copy: *Copy, cx: *EventCx) void {
     cx.notify();
 }
 
+/// `text` in spans colored by its tokens as the look has them, for a block of code laid out
+/// another way: `ui.rich(cx, .{ .class = &.{&code} }, kit.codeSpans(cx, "cpp", text))`.
+pub fn codeSpans(cx: *RenderCx, lang: []const u8, text: []const u8) []const element.Span {
+    return colored(cx, &kit.look(cx).syntax, syntax.languageFor(lang), text);
+}
+
 /// `text` in spans by token, colored as `colors` says.
 pub fn colored(cx: *RenderCx, colors: *const Look.Syntax, lang: ?*const syntax.Language, text: []const u8) []const element.Span {
     const arena = cx.build.arena;
