@@ -1,11 +1,13 @@
-//! Work off the UI thread, as GPUI's background tasks: a job runs on a thread of its own, then
+//! Work off the UI thread, as GPUI's background tasks: a job runs on a worker thread, then
 //! lands back on the UI thread, where the view that started it takes the result and renders
 //! again. A view released meanwhile is not called, nor one whose state the owner lived in;
-//! the job is dropped.
+//! the job is dropped. As many run at once as there are processors, and eight at least; the
+//! others wait their turn, first come first served.
 //!
-//! A job is a value of a type with `pub fn run(job: *Job, io: std.Io) void`, which fills in
-//! its result, and optionally `pub fn deinit(job: *Job, gpa: std.mem.Allocator) void`. It is
-//! copied to the heap; the worker allocates with the app's allocator, which must be safe to
+//! A job is a value of a type with `pub fn run(self: *Clone, io: std.Io) void`, which fills in
+//! its result, and optionally `pub fn deinit(self: *Clone, gpa: std.mem.Allocator) void`. One
+//! that takes long can have `run(self: *Clone, io: std.Io, progress: zui.Progress) void`, to
+//! say how far it is and stop when it is not wanted any more. It is copied to the heap; the worker allocates with the app's allocator, which must be safe to
 //! use from another thread, as the standard general-purpose ones are. Jobs run with the
 //! `Io` the app was given (`App.Options.io`, the process's own, with its environment for
 //! the processes a job starts); without one, with an `Io` of the app's that has none.
@@ -24,6 +26,9 @@ gpa: std.mem.Allocator,
 io: ?std.Io = null,
 fallback: ?*std.Io.Threaded = null,
 hub: *Hub,
+last_id: u64 = 0,
+/// How many jobs run at once.
+limit: usize,
 
 /// What the UI thread, the workers and open dialogs share. Freed by the last of the app and
 /// the dialogs still open.
@@ -40,7 +45,12 @@ pub const Hub = struct {
     /// Tasks done, first done first, through `Task.done_next`.
     done_head: ?*Task = null,
     done_tail: ?*Task = null,
+    /// Jobs started and not done, waiting ones included.
     running: usize = 0,
+    /// Jobs no worker has taken yet, first come first, through `Task.queue_next`.
+    queue_head: ?*Task = null,
+    queue_tail: ?*Task = null,
+    workers: [max_workers]Worker = @splat(.{}),
     /// Called when a task is done, to wake the event loop: from any thread.
     wake: ?*const fn () void = null,
 
@@ -66,6 +76,19 @@ pub const Hub = struct {
         t.live_prev = null;
     }
 
+    /// The next job to run, or null, when the worker that asked is to end.
+    fn next(self: *Hub, worker: *Worker) ?*Task {
+        self.hold();
+        defer self.release();
+        const t = self.queue_head orelse {
+            worker.state = .done;
+            return null;
+        };
+        self.queue_head = t.queue_next;
+        if (self.queue_head == null) self.queue_tail = null;
+        return t;
+    }
+
     fn pushDone(self: *Hub, t: *Task) void {
         t.done_next = null;
         if (self.done_tail) |tail| tail.done_next = t else self.done_head = t;
@@ -78,30 +101,71 @@ pub const Hub = struct {
     }
 };
 
+const max_workers = 64;
+
+/// A thread that runs jobs until there are none waiting.
+const Worker = struct {
+    /// The UI thread's own.
+    thread: ?std.Thread = null,
+    state: enum { free, busy, done } = .free,
+};
+
 pub const Task = struct {
+    /// What a `Job` knows it by.
+    id: u64 = 0,
     view: core.Id,
     owner: *anyopaque,
     job: *anyopaque,
     /// The window it was started from, where it lands; null once that window closes.
     window: ?*anyopaque = null,
-    thread: ?std.Thread = null,
-    run: *const fn (job: *anyopaque, io: std.Io) void,
+    run: *const fn (job: *anyopaque, io: std.Io, progress: Progress) void,
     /// Hands the job to its view, on the UI thread.
     land: *const fn (owner: *anyopaque, cx: *anyopaque, job: *anyopaque) void,
     destroy: *const fn (gpa: std.mem.Allocator, job: *anyopaque) void,
     /// Its owner went away: it is dropped, not landed.
     cancelled: bool = false,
+    /// Its `Job` was cancelled: it is dropped, and does not run if it has not begun.
+    stopped: std.atomic.Value(bool) = .init(false),
+    /// Being handed to its view, so no longer under way.
+    landing: bool = false,
+    /// How far it is, as the bits of an `f32`, and whether the UI thread has yet to see it.
+    far: std.atomic.Value(u32) = .init(0),
+    reported: std.atomic.Value(bool) = .init(false),
     /// A dialog's, which answers from outside.
     external: bool = false,
     live_next: ?*Task = null,
     live_prev: ?*Task = null,
     done_next: ?*Task = null,
+    queue_next: ?*Task = null,
+};
+
+/// What a running job tells the UI thread, and hears from it. From the job's thread.
+pub const Progress = struct {
+    hub: *Hub,
+    task: *Task,
+
+    /// Says the job is `part` done, from 0 to 1, which the view that started it renders again
+    /// to show. As cheap to call often as it is once.
+    pub fn report(self: Progress, part: f32) void {
+        const t = self.task;
+        t.far.store(@bitCast(std.math.clamp(part, 0, 1)), .release);
+        if (t.reported.swap(true, .acq_rel)) return;
+        self.hub.hold();
+        defer self.hub.release();
+        self.hub.wakeLoop();
+    }
+
+    /// Whether nobody waits for the result any more: the job was cancelled, or the view that
+    /// started it is gone.
+    pub fn cancelled(self: Progress) bool {
+        return self.task.stopped.load(.acquire) or @atomicLoad(bool, &self.task.cancelled, .acquire);
+    }
 };
 
 pub fn init(gpa: std.mem.Allocator, io: ?std.Io) error{OutOfMemory}!Tasks {
     const hub = try gpa.create(Hub);
     hub.* = .{ .gpa = gpa };
-    return .{ .gpa = gpa, .io = io, .hub = hub };
+    return .{ .gpa = gpa, .io = io, .hub = hub, .limit = std.math.clamp(std.Thread.getCpuCount() catch 8, 8, max_workers) };
 }
 
 /// Waits for the jobs still running and drops every task; dialogs still open answer into
@@ -109,6 +173,10 @@ pub fn init(gpa: std.mem.Allocator, io: ?std.Io) error{OutOfMemory}!Tasks {
 pub fn deinit(self: *Tasks) void {
     self.finish();
     const hub = self.hub;
+    for (&hub.workers) |*w| if (w.thread) |th| {
+        th.join();
+        w.* = .{};
+    };
     var last = false;
     {
         hub.hold();
@@ -159,21 +227,63 @@ fn ioOf(self: *Tasks) error{OutOfMemory}!std.Io {
     return self.fallback.?.io();
 }
 
-/// Runs `t` on a thread of its own.
+/// Runs `t` on a worker once one is free.
 pub fn start(self: *Tasks, t: *Task) error{OutOfMemory}!void {
     const io = try self.ioOf();
     const hub = self.hub;
+    self.last_id += 1;
+    t.id = self.last_id;
+    var busy: usize = 0;
+    var free: ?*Worker = null;
     {
         hub.hold();
         defer hub.release();
         hub.link(t);
         hub.running += 1;
+        if (hub.queue_tail) |tail| tail.queue_next = t else hub.queue_head = t;
+        hub.queue_tail = t;
+        for (&hub.workers) |*w| {
+            if (w.state == .busy) busy += 1 else if (free == null) free = w;
+        }
+        if (busy >= self.limit) return;
+        free.?.state = .busy;
     }
-    t.thread = std.Thread.spawn(.{}, work, .{ hub, t, io }) catch blk: {
-        // Without a thread, it runs now.
-        work(hub, t, io);
-        break :blk null;
-    };
+    const w = free.?;
+    // It has ended, or is about to.
+    if (w.thread) |th| th.join();
+    w.thread = std.Thread.spawn(.{}, work, .{ hub, w, io }) catch null;
+    if (w.thread != null) return;
+    // Without a thread, a worker takes it when done with its own, or it runs now.
+    if (busy == 0) return work(hub, w, io);
+    hub.hold();
+    defer hub.release();
+    w.state = .free;
+}
+
+/// The job `id` that is under way, waiting or running; null once it landed or was cancelled.
+/// Its owner's own to look at: only the UI thread frees one.
+pub fn find(self: *Tasks, id: u64) ?*Task {
+    if (id == 0) return null;
+    const hub = self.hub;
+    hub.hold();
+    defer hub.release();
+    var it = hub.live;
+    while (it) |t| : (it = t.live_next) {
+        if (t.id == id) return if (t.landing or t.stopped.load(.acquire)) null else t;
+    }
+    return null;
+}
+
+/// The newest task older than `before` that reported since it was last asked, and its view.
+pub fn nextReport(self: *Tasks, before: u64) ?struct { id: u64, view: core.Id } {
+    const hub = self.hub;
+    hub.hold();
+    defer hub.release();
+    var it = hub.live;
+    while (it) |t| : (it = t.live_next) {
+        if (t.id < before and t.reported.swap(false, .acq_rel)) return .{ .id = t.id, .view = t.view };
+    }
+    return null;
 }
 
 /// Notes `t`, a dialog's, which `answer` hands over when the dialog answers.
@@ -223,7 +333,7 @@ pub fn cancelWithin(self: *Tasks, start_addr: usize, len: usize) void {
     var it = hub.live;
     while (it) |t| : (it = t.live_next) {
         const a = @intFromPtr(t.owner);
-        if (a >= start_addr and a < start_addr + len) t.cancelled = true;
+        if (a >= start_addr and a < start_addr + len) @atomicStore(bool, &t.cancelled, true, .release);
     }
 }
 
@@ -275,14 +385,13 @@ pub fn drop(self: *Tasks, t: *Task) void {
 }
 
 fn dropTask(gpa: std.mem.Allocator, t: *Task) void {
-    if (t.thread) |th| th.join();
     t.destroy(gpa, t.job);
     gpa.destroy(t);
 }
 
-fn work(hub: *Hub, t: *Task, io: std.Io) void {
-    t.run(t.job, io);
-    {
+fn work(hub: *Hub, worker: *Worker, io: std.Io) void {
+    while (hub.next(worker)) |t| {
+        if (!t.stopped.load(.acquire)) t.run(t.job, io, .{ .hub = hub, .task = t });
         hub.hold();
         defer hub.release();
         hub.pushDone(t);
@@ -295,7 +404,7 @@ test "a dialog that answers after the app is gone frees itself and the hub" {
     const gpa = std.testing.allocator;
     var tasks = try Tasks.init(gpa, null);
     const Noop = struct {
-        fn run(_: *anyopaque, _: std.Io) void {}
+        fn run(_: *anyopaque, _: std.Io, _: Progress) void {}
         fn land(_: *anyopaque, _: *anyopaque, _: *anyopaque) void {}
         fn destroy(g: std.mem.Allocator, p: *anyopaque) void {
             g.destroy(@as(*u8, @ptrCast(p)));

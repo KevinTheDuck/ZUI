@@ -26,6 +26,7 @@ const platform = @import("platform");
 const image_mod = @import("image");
 pub const Images = @import("Images.zig");
 pub const Tasks = @import("Tasks.zig");
+pub const Job = @import("Job.zig");
 const ui = element.ui;
 const Element = element.Element;
 
@@ -172,7 +173,8 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
 }
 
 pub fn destroy(app: *App) void {
-    // Jobs still running end first, then the views, which cancel what is left of theirs.
+    // Jobs still running end first, told that nobody waits for them, then the views, which cancel what is left of theirs.
+    app.tasks.cancelWithin(0, std.math.maxInt(usize));
     app.tasks.finish();
     app.closing = true;
     app.releaseAll();
@@ -299,14 +301,16 @@ pub fn nextTimer(app: *const App) ?i64 {
     return at;
 }
 
-/// Starts `job` on a thread of its own, then, back on the UI thread, calls `land` with
-/// `owner`, the view with id `view`, and the job with its result. See `Tasks`.
-pub fn spawn(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
+/// Runs `job` on a worker thread, then, back on the UI thread, calls `land` with `owner`, the
+/// view with id `view_id`, and the job with its result; the id a `Job` follows it by. See
+/// `Tasks`.
+pub fn spawnTask(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!u64 {
     const J = @TypeOf(job);
     const O = @TypeOf(owner);
     const S = struct {
-        fn run(p: *anyopaque, io: std.Io) void {
-            J.run(@ptrCast(@alignCast(p)), io);
+        fn run(p: *anyopaque, io: std.Io, progress: Tasks.Progress) void {
+            const j: *J = @ptrCast(@alignCast(p));
+            if (@typeInfo(@TypeOf(J.run)).@"fn".param_types.len == 3) j.run(io, progress) else j.run(io);
         }
         fn landed(o: *anyopaque, cx: *anyopaque, p: *anyopaque) void {
             land(@ptrCast(@alignCast(o)), @ptrCast(@alignCast(cx)), @ptrCast(@alignCast(p)));
@@ -325,6 +329,7 @@ pub fn spawn(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job:
     errdefer app.gpa.destroy(t);
     t.* = .{ .view = view_id, .owner = @ptrCast(@constCast(@as(O, owner))), .job = j, .window = window orelse app.active_window, .run = S.run, .land = S.landed, .destroy = S.destroy };
     try app.tasks.start(t);
+    return t.id;
 }
 
 /// Shows the system's file dialog over `window`, then, back on the UI thread, calls `land`
@@ -365,7 +370,7 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
             Tasks.answer(self.hub, self.task);
         }
 
-        fn run(_: *anyopaque, _: std.Io) void {}
+        fn run(_: *anyopaque, _: std.Io, _: Tasks.Progress) void {}
 
         fn landed(o: *anyopaque, cx: *anyopaque, p: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(p));
@@ -406,19 +411,26 @@ pub fn openUrl(app: *App, url: []const u8) bool {
     return open(z);
 }
 
-/// Hands jobs that are done to their views, waiting for those still running when `wait`;
-/// whether any landed.
+/// Hands jobs that are done to their views, waiting for those still running when `wait`, and
+/// has those of jobs that reported render again; whether any landed.
 pub fn landTasks(app: *App, wait: bool) bool {
     if (wait) app.tasks.finish();
     app.busy += 1;
     defer app.rest();
+    var before: u64 = std.math.maxInt(u64);
+    while (app.tasks.nextReport(before)) |r| {
+        before = r.id;
+        const cx: EventCx = .{ .app = app, .graph = &app.graph, .window = null, .view = r.view };
+        cx.notify();
+    }
     var it = app.tasks.collect();
     const any = it != null;
     while (it) |t| {
         it = t.done_next;
         // Its owner may be state that went away with its view, or before it.
         const live = if (app.views.get(t.view)) |n| !n.*.leaving else false;
-        if (!t.cancelled and live) {
+        t.landing = true;
+        if (!t.cancelled and !t.stopped.load(.acquire) and live) {
             const w: ?*Window = if (t.window) |p| @ptrCast(@alignCast(p)) else app.active_window;
             var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = w, .view = t.view };
             t.land(t.owner, &cx, t.job);
@@ -856,9 +868,10 @@ pub const EventCx = struct {
     }
 
     /// Runs `job` off the UI thread, then calls `land` with `owner`, this handler's view,
-    /// once it is done: `cx.spawn(self, Clone{ .url = url }, Library.cloned)`. See `Tasks`.
+    /// once it is done: `cx.spawn(self, Clone{ .url = url }, Library.cloned)`. See `Tasks`, and
+    /// `Job` for one to cancel or show the progress of.
     pub fn spawn(self: *const EventCx, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
-        return self.app.spawn(self.window, self.view, owner, job, land);
+        _ = try self.app.spawnTask(self.window, self.view, owner, job, land);
     }
 
     pub fn createView(self: *const EventCx, comptime T: type, value: T) error{OutOfMemory}!View(T) {

@@ -64,6 +64,10 @@ pub const kit = @import("kit");
 pub const View = app.App.View;
 pub const RenderCx = app.App.RenderCx;
 pub const EventCx = app.App.EventCx;
+/// Work off the UI thread to cancel or show the progress of: `clone: zui.Job = .{}`.
+pub const Job = app.App.Job;
+/// What a job's `run` may take, to report how far it is and hear whether it is still wanted.
+pub const Progress = app.App.Tasks.Progress;
 pub const bundled_fonts = @import("bundled_fonts");
 
 pub const Color = core.Color;
