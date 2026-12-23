@@ -12,6 +12,12 @@
 //! - `align-content` and `justify-self` do nothing in a block.
 //! - A negative margin takes from the widest an inline block's line can be.
 //! - `stretch` is `normal`: it leaves an item with an aspect ratio its own.
+//! - A row that wraps, sized by its content, is as wide as its items' `flex-basis`, where
+//!   Chromium takes their content when that is wider.
+//! - In a column that wraps, items with an aspect ratio, percentage widths and margins of their
+//!   own may come out another size, and its lines with them.
+//!
+//! The last two are rare: of 1,800 layouts, about 15 differ, by these and negative margins.
 
 const std = @import("std");
 const zui = @import("zui");
