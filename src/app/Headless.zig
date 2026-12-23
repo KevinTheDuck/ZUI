@@ -135,8 +135,8 @@ pub fn advance(self: *Headless, ms: i64) Error!void {
 /// The laid-out tree, one box per line, indented by depth: kind, text, role and accessible
 /// name in brackets, then x, y, width and height in logical pixels.
 pub fn dump(self: *Headless, w: *std.Io.Writer) (Error || std.Io.Writer.Error)!void {
-    const root = try self.window.app.rootOf(self.window.root) orelse return;
-    try dumpElement(root, 0, w);
+    const shown = try self.window.app.shownRoot(self.window.root) orelse return;
+    try dumpElement(shown.root, 0, w);
 }
 
 pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) (Error || std.Io.Writer.Error)![]u8 {

@@ -293,18 +293,10 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     // again, before anything paints.
     var tries: u8 = 0;
     while (true) : (tries += 1) {
-        // A view whose tree is another view, as one that returns a list, shows that one's.
-        var root_view = self.root;
-        root = blk: {
+        const shown = blk: {
             const zv = trace.zone(@src(), "views");
             defer zv.end();
-            var r: ?*element.Element = try app.rootOf(root_view);
-            while (r) |e| {
-                if (e.kind != .view) break;
-                root_view = @fromBackingInt(e.data.view.id);
-                r = try app.rootOf(root_view);
-            }
-            break :blk r orelse {
+            break :blk try app.shownRoot(self.root) orelse {
                 self.frame.forgetTree();
                 app.texts.endFrame(app.gpa);
                 app.freeReleased(self.id);
@@ -312,6 +304,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
                 return .{};
             };
         };
+        root = shown.root;
         t1 = self.ticks();
         env = .{
             .gpa = app.gpa,
@@ -329,7 +322,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             .states_version = self.input.states_version,
             .views = app.viewResolver(),
             .views_version = app.views_version,
-            .root_view = @backingInt(root_view),
+            .root_view = @backingInt(shown.view),
             .caret = self.input.caretAt(self.now_ms),
         };
         const zl = trace.zone(@src(), "layout");

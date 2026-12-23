@@ -233,6 +233,7 @@ const ListView = struct {
             const wrap = ui.div(cx, .{
                 .key = .of(i),
                 .selected = active,
+                .style = if (o.row_height) |h| .{ .height = .px(h) } else .{},
                 .class = if (picks) &.{ &l.list_row, &l.list_row_picks } else &.{&l.list_row},
                 .a11y = if (picks) .{ .role = .option, .focusable = false, .toggled = if (active) .on else .off } else .{ .role = .list_item },
                 .on_click = if (picks) .on(cx, ls, clicked, .{i}) else null,

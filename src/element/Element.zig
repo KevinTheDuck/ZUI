@@ -216,8 +216,8 @@ pub const Key = enum(u64) {
         var h = std.hash.Wyhash.init(0x6b6579);
         switch (@typeInfo(T)) {
             .pointer => h.update(std.mem.sliceAsBytes(v[0..])),
-            .@"enum" => h.update(std.mem.asBytes(&@backingInt(v))),
-            .comptime_int => h.update(std.mem.asBytes(&@as(i64, v))),
+            .@"enum" => int(&h, @backingInt(v)),
+            .int, .comptime_int => int(&h, v),
             // By what it holds: the padding between fields is not the value's.
             .@"struct", .optional => hash(&h, v),
             else => h.update(std.mem.asBytes(&v)),
@@ -237,9 +237,17 @@ pub const Key = enum(u64) {
                 h.update(std.mem.asBytes(&v.len));
                 for (v) |x| hash(h, x);
             } else h.update(std.mem.asBytes(&v)),
-            .@"enum" => h.update(std.mem.asBytes(&@backingInt(v))),
+            .@"enum" => int(h, @backingInt(v)),
+            .int, .comptime_int => int(h, v),
             else => h.update(std.mem.asBytes(&v)),
         }
+    }
+
+    /// An integer by its value, whatever type holds it: a `usize` index and a `u32` one of the
+    /// same number are one key.
+    fn int(h: *std.hash.Wyhash, v: anytype) void {
+        const wide = if (@TypeOf(v) == comptime_int) @as(i128, v) else std.math.cast(i128, v) orelse return h.update(std.mem.asBytes(&v));
+        h.update(std.mem.asBytes(&wide));
     }
 
     /// A key within this one, for boxes repeated in each of a list's items: a card's
@@ -372,6 +380,15 @@ pub const Iterator = struct {
         return null;
     }
 };
+
+test "an integer's key is by its value, not its type" {
+    const three = Key.of(3);
+    try std.testing.expectEqual(three, Key.of(@as(u8, 3)));
+    try std.testing.expectEqual(three, Key.of(@as(usize, 3)));
+    try std.testing.expectEqual(three, Key.of(@as(i32, 3)));
+    try std.testing.expect(three != Key.of(@as(i32, -3)));
+    try std.testing.expectEqual(Key.of(.{ .list = @as(u8, 1), .row = @as(u32, 9) }), Key.of(.{ .list = 1, .row = @as(usize, 9) }));
+}
 
 test "keys within another differ by item and by part" {
     const a = Key.of("go-web").with("start");

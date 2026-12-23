@@ -1117,6 +1117,8 @@ pub const RenderCx = struct {
             break :blk @fromBackingInt(h | 1 << 63);
         } else blk: {
             node.state_calls += 1;
+            if (builtin.mode == .debug and node.moved(.{ .type_id = typeId(T), .from = @returnAddress() }))
+                std.log.scoped(.zui).warn("a state of type {s} got another's place in the order they are asked for: give those after a conditional one a key", .{@typeName(T)});
             break :blk @fromBackingInt(@as(u64, 1) << 63 | (node.state_calls - 1));
         };
         const sk: MountedKey = .{ .key = k, .type_id = typeId(T) };
@@ -1239,9 +1241,30 @@ const ViewNode = struct {
     mount_gen: u64 = 0,
     states: std.AutoHashMapUnmanaged(MountedKey, StateEntry) = .empty,
     state_calls: u64 = 0,
+    /// Who asked for each state without a key in the last render, to tell when they move. In
+    /// debug builds only.
+    asked: std.ArrayList(Asked) = .empty,
     /// The view whose handlers its own stand for: a list's rows act for the view that shows
     /// the list, which renders the list again in turn.
     host: ?core.Id = null,
+
+    const Asked = struct { type_id: usize, from: usize };
+
+    /// Whether the state just asked for goes by an order that changed since the last render,
+    /// so that it is another one than it was then.
+    fn moved(n: *ViewNode, now: Asked) bool {
+        const i = n.state_calls - 1;
+        if (i < n.asked.items.len) {
+            const was = n.asked.items[i];
+            if (std.meta.eql(was, now)) return false;
+            // Those after it moved for the same reason.
+            n.asked.shrinkRetainingCapacity(i);
+            n.asked.append(n.app.gpa, now) catch {};
+            return true;
+        }
+        n.asked.append(n.app.gpa, now) catch {};
+        return false;
+    }
 
     fn run(ctx: *anyopaque, _: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
         const n: *ViewNode = @ptrCast(@alignCast(ctx));
@@ -1323,6 +1346,7 @@ pub fn releaseId(app: *App, id: core.Id) void {
     app.cancelWithin(@intFromPtr(node.ptr), node.size);
     app.unwatchWithin(@intFromPtr(node.ptr), node.size);
     const r: Released = .{ .window = node.owner_window, .memory = node.memory, .view = .{ .states = node.states, .ptr = node.ptr, .destroy = node.destroy } };
+    node.asked.deinit(app.gpa);
     app.gpa.destroy(node);
     app.views_version +%= 1;
     app.freeLater(r);
@@ -1426,6 +1450,17 @@ fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
     return app.rootOf(@fromBackingInt(id));
 }
 
+/// The tree a window of the view shows: one whose tree is another view, as one that returns a
+/// list, shows that one's.
+pub fn shownRoot(app: *App, id: core.Id) error{OutOfMemory}!?struct { view: core.Id, root: *Element } {
+    var shown = id;
+    while (true) {
+        const root = try app.rootOf(shown) orelse return null;
+        if (root.kind != .view) return .{ .view = shown, .root = root };
+        shown = @fromBackingInt(root.data.view.id);
+    }
+}
+
 /// The view's tree, rendering it first if it changed.
 pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
@@ -1450,6 +1485,7 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
         // The last tree is gone with its memory, until this render makes the next.
         node.root = null;
         node.mount_gen +%= 1;
+        node.asked.shrinkRetainingCapacity(@min(node.asked.items.len, node.state_calls));
         node.state_calls = 0;
         var b: ui.Build = .{ .arena = node.memory.arena.allocator(), .stack_top = if (builtin.mode == .debug) @frameAddress() else 0 };
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id, .owner = node.host orelse id };
@@ -4908,4 +4944,31 @@ test "a mounted view whose box would leave goes at once when what holds the box 
         try h.advance(500);
         try testing.expectEqual(@as(u32, 1), Gone.count);
     }
+}
+
+test "a state asked for in another order than before is told of in debug builds" {
+    const Bar = struct {
+        extra: bool = false,
+        const Open = struct { open: bool = false };
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            if (self.extra) _ = cx.state(Open, .none);
+            _ = cx.state(Open, .none);
+            _ = cx.state(Open, .of("named"));
+            return ui.div(cx, .{});
+        }
+    };
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Bar, .{});
+    const node = app.views.get(v.id).?.*;
+    _ = try app.rootOf(v.id);
+    v.notify(app);
+    _ = try app.rootOf(v.id);
+    if (builtin.mode != .debug) return;
+    const first = node.asked.items[0];
+    try testing.expectEqual(@as(usize, 1), node.asked.items.len);
+    node.state_calls = 1;
+    try testing.expect(!node.moved(first));
+    try testing.expect(node.moved(.{ .type_id = first.type_id, .from = first.from + 1 }));
 }

@@ -1652,3 +1652,37 @@ test "a color picker: drag, keys, hue, typed hex, and a grey keeps its hue; a we
     try h.press("escape");
     try testing.expect(named.f(&h, "Opacity") == null);
 }
+
+test "a list's rows are as tall as they say, whatever is in them" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const ui = element.ui;
+    const Names = struct {
+        list: List = .{},
+
+        fn row(_: *@This(), cx: *App.RenderCx, r: Row) *element.Element {
+            return ui.div(cx, .{}).child(ui.textf(cx, .{}, "{d}", .{r.index}));
+        }
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.list.deinit(app);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return list(cx, .{ .count = 1000, .row_height = 40, .list = &self.list, .style = .{ .height = .px(300) } }, self, row);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Names, .{});
+    var h: app_mod.Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    v.get(app).?.list.scrollTo(500, .start);
+    v.notify(app);
+    try h.settle();
+    const shown = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(shown);
+    // The window's root is the list's own view.
+    const at = std.mem.indexOf(u8, shown, "text \"500\" 0 0 ").?;
+    try testing.expect(std.mem.indexOf(u8, shown[0..at], "400x40") != null);
+}
