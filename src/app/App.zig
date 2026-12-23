@@ -40,6 +40,8 @@ fonts: text.Fonts,
 images: Images,
 /// Jobs running off the UI thread: see `spawn`.
 tasks: Tasks,
+/// In use by the render under way (`RenderCx.state`).
+stand_ins: ?*StandIn = null,
 texts: text.Cache = .{},
 /// Default family when `Style.font` matches no registered or system family.
 default_family: text.Fonts.FamilyId,
@@ -1120,20 +1122,9 @@ pub const RenderCx = struct {
     /// conditional.
     /// Handlers bound to it re-render this view on `cx.notify()`.
     pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
-        const Fallback = struct {
-            var value: T = .{};
-        };
-        const node = (cx.app.views.get(cx.view) orelse {
-            cx.build.failed = true;
-            Fallback.value = .{};
-            return &Fallback.value;
-        }).*;
+        const node = (cx.app.views.get(cx.view) orelse return cx.standIn(T)).*;
         const k: Element.Key = if (key != .none) cx.scoped(key) else blk: {
-            const nth = node.asked.next(cx.app.gpa, cx.scope, typeId(T), @returnAddress()) catch {
-                cx.build.failed = true;
-                Fallback.value = .{};
-                return &Fallback.value;
-            };
+            const nth = node.asked.next(cx.app.gpa, cx.scope, typeId(T), @returnAddress()) catch return cx.standIn(T);
             if (nth.moved) std.log.scoped(.zui).warn("a state of type {s} got another's place among those of its type: give those after a conditional one a key", .{@typeName(T)});
             break :blk @fromBackingInt(std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&nth.n)) | 1 << 63);
         };
@@ -1142,19 +1133,34 @@ pub const RenderCx = struct {
             entry.gen = node.mount_gen;
             return @ptrCast(@alignCast(entry.ptr));
         }
-        const ptr = cx.app.gpa.create(T) catch {
-            cx.build.failed = true;
-            Fallback.value = .{};
-            return &Fallback.value;
-        };
+        const ptr = cx.app.gpa.create(T) catch return cx.standIn(T);
         ptr.* = .{};
         node.states.put(cx.app.gpa, sk, .{ .ptr = ptr, .destroy = stateDestroyer(T), .gen = node.mount_gen }) catch {
             cx.app.gpa.destroy(ptr);
-            cx.build.failed = true;
-            Fallback.value = .{};
-            return &Fallback.value;
+            return cx.standIn(T);
         };
         return ptr;
+    }
+
+    /// A `T` for the rest of a render that has no memory for one, which fails: `rootOf`
+    /// releases it with what it came to hold.
+    fn standIn(cx: *RenderCx, comptime T: type) *T {
+        const S = struct {
+            var value: T = .{};
+            var link: StandIn = .{ .release = clear };
+
+            fn clear(app: *App) void {
+                endState(app, &value);
+                value = .{};
+            }
+        };
+        cx.build.failed = true;
+        if (!S.link.used) {
+            S.link.used = true;
+            S.link.next = cx.app.stand_ins;
+            cx.app.stand_ins = &S.link;
+        }
+        return &S.value;
     }
 
     /// The size in logical pixels of the window rendering, for views that change with it
@@ -1187,14 +1193,21 @@ fn stateDestroyer(comptime T: type) *const fn (*App, *anyopaque) void {
     return struct {
         fn f(a: *App, p: *anyopaque) void {
             const t: *T = @ptrCast(@alignCast(p));
-            if (@hasDecl(T, "deinit")) t.deinit(a);
-            a.cancelWithin(@intFromPtr(t), @sizeOf(T));
-            a.unwatchWithin(@intFromPtr(t), @sizeOf(T));
-            reactive.release(&a.graph, t);
+            endState(a, t);
             a.gpa.destroy(t);
         }
     }.f;
 }
+
+/// Releases all a state holds, and what is under way for it.
+fn endState(app: *App, state: anytype) void {
+    const T = @TypeOf(state.*);
+    if (@hasDecl(T, "deinit")) state.deinit(app);
+    app.cancelWithin(@intFromPtr(state), @sizeOf(T));
+    app.unwatchWithin(@intFromPtr(state), @sizeOf(T));
+    reactive.release(&app.graph, state);
+}
+
 const MountedEntry = struct { id: core.Id, gen: u64 };
 
 /// Where a view's tree lives. A render reuses it, unless leaving boxes hold it: then it
@@ -1491,6 +1504,22 @@ pub fn shownRoot(app: *App, id: core.Id) error{OutOfMemory}!?struct { view: core
     }
 }
 
+/// What stands in for one type's states when there is no memory for them.
+const StandIn = struct {
+    release: *const fn (app: *App) void,
+    used: bool = false,
+    next: ?*StandIn = null,
+};
+
+fn releaseStandIns(app: *App) void {
+    while (app.stand_ins) |s| {
+        app.stand_ins = s.next;
+        s.next = null;
+        s.used = false;
+        s.release(app);
+    }
+}
+
 /// The view's tree, rendering it first if it changed.
 pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
@@ -1520,7 +1549,9 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id, .owner = node.host orelse id };
         const prev = app.graph.begin(node.node);
         const root = node.render(node.ptr, &cx);
-        try app.graph.end(prev);
+        const ended = app.graph.end(prev);
+        app.releaseStandIns();
+        try ended;
         if (b.failed) {
             node.root = null;
             return error.OutOfMemory;
@@ -5008,4 +5039,33 @@ test "a state without a key goes by those of its type before it, and one that ta
     const second = try asked.next(testing.allocator, 0, 1, 20);
     try testing.expectEqual(@as(u32, 0), second.n);
     try testing.expectEqual(builtin.mode == .debug, second.moved);
+}
+
+test "a state there is no memory for is released with what it came to hold" {
+    const Keeps = struct {
+        text: ?[]u8 = null,
+
+        pub fn deinit(self: *@This(), app: *App) void {
+            if (self.text) |t| app.gpa.free(t);
+        }
+    };
+    const Shows = struct {
+        short: ?*std.testing.FailingAllocator = null,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            if (self.short) |f| f.fail_index = f.alloc_index;
+            const keeps = cx.state(Keeps, .of("keeps"));
+            if (self.short) |f| f.fail_index = std.math.maxInt(usize);
+            if (keeps.text == null) keeps.text = cx.app.gpa.dupe(u8, "kept") catch null;
+            return ui.div(cx, .{});
+        }
+    };
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    const app: *App = try .create(failing.allocator(), .{});
+    defer app.destroy();
+    const v = try app.view(Shows, .{ .short = &failing });
+    try testing.expectError(error.OutOfMemory, app.rootOf(v.id));
+    v.get(app).?.short = null;
+    v.notify(app);
+    _ = try app.rootOf(v.id);
 }

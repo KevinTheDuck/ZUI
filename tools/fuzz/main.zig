@@ -213,7 +213,7 @@ pub fn main(init: std.process.Init) !void {
         } else return error.UnknownArgument;
     }
     if (a.at != null or a.note != null) {
-        inline for (names) |n| if (std.mem.eql(u8, n, a.only orelse "")) return one(init.io, n, a);
+        inline for (names) |n| if (std.mem.eql(u8, n, a.only orelse "")) return if (a.at != null) one(init.io, n, a, true) else one(init.io, n, a, false);
         return error.UnknownTarget;
     }
 
@@ -280,9 +280,10 @@ const Watch = struct {
     }
 };
 
-/// Runs `name` until the time is up, or its run `args.at` alone.
-fn one(io: std.Io, comptime name: []const u8, args: Args) !void {
-    var debug: std.heap.DebugAllocator(.{ .enable_memory_limit = true, .stack_trace_frames = if (args_trace) 8 else 0 }) = .init;
+/// Runs `name` until the time is up, or its run `args.at` alone; `traced` says where what
+/// leaks was allocated.
+fn one(io: std.Io, comptime name: []const u8, args: Args, comptime traced: bool) !void {
+    var debug: std.heap.DebugAllocator(.{ .enable_memory_limit = true, .stack_trace_frames = if (traced) 12 else 0 }) = .init;
     debug.requested_memory_limit = 1 << 30;
     const gpa = debug.allocator();
     const f = @field(targets, name);
@@ -307,5 +308,3 @@ fn one(io: std.Io, comptime name: []const u8, args: Args) !void {
         if (args.at != null) return;
     }
 }
-
-const args_trace = @import("builtin").mode == .debug;
