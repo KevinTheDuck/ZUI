@@ -101,6 +101,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer hosts.deinit(app.gpa);
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
     app.open_url = platform.Platform.openUrl;
+    app.system_theme.set(app, platform.Platform.systemTheme());
     defer app.open_url = null;
     defer {
         // No dialog opens over a window on its way out.
@@ -149,6 +150,10 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 for (hosts.items) |h| {
                     if (!allowClose(app, &h.window, h.opts)) break;
                 } else return;
+                continue;
+            }
+            if (e == .system_theme) {
+                app.system_theme.set(app, e.system_theme);
                 continue;
             }
             const id = e.window() orelse {

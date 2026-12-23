@@ -48,6 +48,9 @@ theme: *const style.Theme,
 theme_version: u64 = 0,
 /// Transitions jump and animations play once instantly; see `setReducedMotion`.
 reduced_motion: bool = false,
+/// Whether the system asks for light or dark apps, for one that follows it: `get` it in a view,
+/// or `app.watch` it. `run` keeps it current.
+system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
 /// Asked for by `reveal`, for the next frame a window draws.
 /// The last reveal asked for, and how many have been: each window plays the ones it has not.
 last_reveal: Reveal = .{},
@@ -4749,4 +4752,24 @@ test "a list's rows keep state under the same key apart" {
     v.notify(app);
     try h.settle();
     try testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, v.get(app).?.seen[0..3]);
+}
+
+test "what follows the system's theme hears it change" {
+    const Follows = struct {
+        dark: ?bool = null,
+
+        fn changed(self: *@This(), _: core.event.SystemTheme, to: core.event.SystemTheme) void {
+            self.dark = to == .dark;
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var f: Follows = .{};
+    const w = try app.watch(&app.system_theme, &f, Follows.changed);
+    defer app.unwatch(w);
+    try app.graph.flush();
+    try testing.expectEqual(null, f.dark);
+    app.system_theme.set(app, .dark);
+    try app.graph.flush();
+    try testing.expectEqual(true, f.dark.?);
 }

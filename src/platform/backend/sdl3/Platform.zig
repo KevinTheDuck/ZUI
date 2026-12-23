@@ -110,6 +110,15 @@ pub fn now(_: *const Platform) i64 {
     return @intCast(c.SDL_GetTicks());
 }
 
+/// Whether the system asks for light or dark apps now; events say when it changes.
+pub fn systemTheme() event.SystemTheme {
+    return switch (c.SDL_GetSystemTheme()) {
+        c.SDL_SYSTEM_THEME_LIGHT => .light,
+        c.SDL_SYSTEM_THEME_DARK => .dark,
+        else => .unknown,
+    };
+}
+
 /// A monotonic clock in nanoseconds, for timing.
 pub fn ticksNs() u64 {
     return c.SDL_GetTicksNS();
@@ -307,6 +316,7 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             } };
         },
         c.SDL_EVENT_USER => .wake,
+        c.SDL_EVENT_SYSTEM_THEME_CHANGED => .{ .system_theme = systemTheme() },
         else => null,
     };
 }

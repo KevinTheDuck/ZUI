@@ -32,15 +32,20 @@ pub const Event = union(enum) {
     wake,
     /// The window lost keyboard focus: held keys and buttons are let go.
     focus_lost: WindowId,
+    /// The system changed between light and dark.
+    system_theme: SystemTheme,
 
-    /// The window the event is for; null for the app's (`quit`, `wake`).
+    /// The window the event is for; null for the app's (`quit`, `wake`, `system_theme`).
     pub fn window(e: Event) ?WindowId {
         return switch (e) {
-            .quit, .wake => null,
+            .quit, .wake, .system_theme => null,
             inline else => |v| if (@TypeOf(v) == WindowId) v else v.window,
         };
     }
 };
+
+/// Whether the system asks for light or dark apps; `unknown` where it does not say.
+pub const SystemTheme = enum { unknown, light, dark };
 
 /// `text` points into the platform event scratch buffer and is valid until the next poll/wait.
 pub const TextInput = struct {
