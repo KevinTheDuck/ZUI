@@ -201,7 +201,8 @@ pub fn destroy(app: *App) void {
 fn releaseAll(app: *App) void {
     var it = app.views.iterator();
     while (it.next()) |id| app.releaseId(id);
-    while (app.released.pop()) |r| r.free(app);
+    // In the order they went: what is mounted in a view goes before it, and may still use it.
+    while (app.released.items.len > 0) app.released.orderedRemove(0).free(app);
 }
 
 pub fn setTheme(app: *App, theme: *const style.Theme) void {

@@ -680,18 +680,22 @@ fn inlineLines(t: *Tree, id: NodeId, kids: []const NodeId, s: *const Computed, p
     }
 }
 
-/// The reach of `id`'s in-flow children from its padding box, padding included.
+/// The reach of `id`'s in-flow children from its padding box, padding included, and the margins
+/// after them where it clips or scrolls, so that scrolling ends past the last one's.
 fn setContent(t: *Tree, id: NodeId, pb: [4]f32, size: [2]f32) void {
     const styles = t.nodes.items(.style);
     const rects = t.nodes.items(.rect);
     const s = styles[id];
+    const clips = s.overflow_x != .visible or s.overflow_y != .visible;
+    const basis = @max(0, size[0] - along(pb, 0));
     var reach: [2]f32 = .{ 0, 0 };
     for (t.childrenOf(id)) |child| {
         // Absolute boxes add theirs once placed.
         if (!inFlow(styles[child])) continue;
         const cr = rects[child];
-        reach[0] = @max(reach[0], cr.x + cr.w - s.border.left);
-        reach[1] = @max(reach[1], cr.y + cr.h - s.border.top);
+        const after: [2]f32 = if (clips) .{ margins(styles[child], basis)[right] orelse 0, t.outerMargin(child, bottom, basis) } else .{ 0, 0 };
+        reach[0] = @max(reach[0], cr.x + cr.w + @max(0, after[0]) - s.border.left);
+        reach[1] = @max(reach[1], cr.y + cr.h + @max(0, after[1]) - s.border.top);
     }
     const end: [2]f32 = .{ s.border.right + s.gutter[0], s.border.bottom + s.gutter[1] };
     const inner: [2]f32 = .{ size[0] - s.border.left - end[0], size[1] - s.border.top - end[1] };
@@ -1947,6 +1951,24 @@ test "margins collapse through a plain block's edges, and stop at padding, scrol
         try t.setChildren(root, &.{ wrap, after });
         try t.compute(root, .{ 100, 300 }, null);
         try testing.expectEqual([3]f32{ c.y, c.h, c.after }, [3]f32{ t.rect(wrap).y, t.rect(wrap).h, t.rect(after).y });
+    }
+}
+
+test "scrolling ends past the last child's margin, its own or one that passes its edge" {
+    const item_s: Computed = .{ .height = .{ .px = 90 }, .margin = .{ .top = .zero, .right = .zero, .bottom = .{ .px = 15 }, .left = .zero } };
+    for ([_]Computed{ .{ .overflow_y = .auto }, .{ .overflow_y = .auto, .display = .flex, .flex_direction = .column } }) |scroll| {
+        var s = scroll;
+        s.height = .{ .px = 50 };
+        s.padding = .all(.{ .px = 4 });
+        var t: Tree = .init(testing.allocator);
+        defer t.deinit();
+        const root = try t.add(&s, null);
+        const inner = try t.add(&.{ .flex_shrink = 0 }, null);
+        const item = try t.add(&item_s, null);
+        try t.setChildren(inner, &.{item});
+        try t.setChildren(root, &.{inner});
+        try t.compute(root, .{ 100, 50 }, null);
+        try testing.expectEqual(@as(f32, 4 + 90 + 15 + 4), t.contentSize(root)[1]);
     }
 }
 

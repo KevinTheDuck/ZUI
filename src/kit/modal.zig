@@ -36,6 +36,8 @@ pub const Options = struct {
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
+    /// Over the look's backdrop: a blur of what is behind, another padding.
+    backdrop: ?style.Style = null,
 };
 
 /// Focus for what is modal, kept with `cx.state`: it goes in as it first renders, and back
@@ -133,6 +135,7 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
         .key = opts.key,
         .overlay = .{ .anchor = .window },
         .class = &.{&l.backdrop},
+        .style = opts.backdrop,
         .on_click = if (opts.alert) .on0(cx, close, stop) else .on(cx, close, Close.backdrop, .{}),
         .on_mouse_down = .on0(cx, d, Dialog.pressOut),
         .on_dismiss = opts.on_close,
