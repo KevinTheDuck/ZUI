@@ -1,0 +1,111 @@
+//! A screen of the kit's components, used at random: clicked, typed in, scrolled, resized.
+
+const std = @import("std");
+const zui = @import("zui");
+const damage = @import("damage.zig");
+const ui = zui.ui;
+const kit = zui.kit;
+
+const Fruit = enum { apple, pear, plum };
+const Page = enum { fields, list, text };
+
+const Screen = struct {
+    page: Page = .fields,
+    fruit: Fruit = .pear,
+    wrap: bool = false,
+    volume: f32 = 40,
+    side: f32 = 120,
+    open: bool = false,
+    rows: usize = 40,
+    name: zui.TextField = .{},
+    bio: zui.TextField = .{},
+    list: kit.List = .{},
+    source: []const u8,
+
+    pub fn deinit(self: *Screen, app: *zui.App) void {
+        self.name.deinit(app.gpa);
+        self.bio.deinit(app.gpa);
+        self.list.deinit(app);
+    }
+
+    pub fn render(self: *Screen, cx: *zui.RenderCx) *zui.Element {
+        const body = switch (self.page) {
+            .fields => ui.col(cx, .{ .style = .{ .gap = .px(6) } }).children(.{
+                kit.textField(cx, .{ .label = "Name", .clearable = true }, &self.name),
+                kit.textField(cx, .{ .label = "Bio", .multiline = true }, &self.bio),
+                kit.checkbox(cx, .{ .text = "Wrap", .bind = &self.wrap }),
+                kit.toggleSwitch(cx, .{ .text = "Wrap too", .bind = &self.wrap }),
+                kit.radioGroup(cx, Fruit, .{ .bind = &self.fruit, .label = "Fruit" }),
+                kit.select(cx, Fruit, .{ .bind = &self.fruit, .label = "Pick" }),
+                kit.slider(cx, .{ .bind = &self.volume, .label = "Volume" }),
+                if (self.wrap) kit.tooltip(cx, .{ .text = "Now it wraps" }, kit.button(cx, .{ .text = "Hint" })) else null,
+            }),
+            .list => ui.col(cx, .{}).children(.{
+                kit.button(cx, .{ .text = "More", .on_click = .on(cx, self, more, .{@as(usize, 1000)}) }),
+                kit.button(cx, .{ .text = "None", .on_click = .on(cx, self, more, .{@as(usize, 0)}) }),
+                kit.list(cx, .{ .count = self.rows, .row_height = if (self.wrap) 24 else null, .list = &self.list, .on_activate = .on(cx, self, opened, .{}), .style = .{ .height = .px(160) } }, self, row),
+            }),
+            .text => kit.markdown(cx, .{ .source = self.source }),
+        };
+        return ui.col(cx, .{ .style = .{ .width = .pct(100), .height = .pct(100) } }).children(.{
+            kit.segmented(cx, Page, .{ .bind = &self.page, .label = "Page" }),
+            kit.menuButton(cx, .{ .button = .{ .text = "Menu" }, .items = &.{ .{ .text = "Ask", .on_click = .on(cx, self, ask, .{true}) }, .{ .text = "Off", .disabled = true } } }),
+            kit.splitPane(cx, .{ .bind = &self.side, .min = 40, .max = 300, .label = "Side", .style = .{ .flex_grow = 1 } }, ui.div(cx, .{}).child("side"), kit.scrollView(cx, .{}, body)),
+            if (self.open) kit.modal(cx, .{ .title = "Sure?", .on_close = .on(cx, self, ask, .{false}) }, .{kit.button(cx, .{ .text = "OK", .on_click = .on(cx, self, ask, .{false}) })}) else null,
+        });
+    }
+
+    fn row(self: *Screen, cx: *zui.RenderCx, r: kit.Row) *zui.Element {
+        return ui.div(cx, .{ .style = .{ .height = .px(if (self.wrap) 24 else 16 + @as(f32, @floatFromInt(r.index % 5))) } }).child(ui.fmt(cx, "row {d}", .{r.index}));
+    }
+
+    fn more(self: *Screen, cx: *zui.EventCx, n: usize) void {
+        self.rows = if (n == 0) 0 else self.rows + n;
+        cx.notify();
+    }
+
+    fn opened(self: *Screen, cx: *zui.EventCx, e: *kit.ListEvent) void {
+        self.rows = e.index;
+        cx.notify();
+    }
+
+    fn ask(self: *Screen, cx: *zui.EventCx, on: bool) void {
+        self.open = on;
+        cx.notify();
+    }
+};
+
+const presses = [_][]const u8{ "tab", "tab", "shift-tab", "enter", "space", "escape", "up", "down", "left", "right", "shift-left", "shift-down", "home", "end", "pageup", "pagedown", "backspace", "delete", "ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "ctrl-shift-z", "ctrl-left", "ctrl-backspace" };
+
+pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const source = try damage.damaged(arena.allocator(), r, damage.markdown, &damage.markdown_pieces);
+    const app: *zui.App = try .create(gpa, .{});
+    defer app.destroy();
+    const v = try app.view(Screen, .{ .source = source });
+    var size: [2]f32 = .{ 420, 360 };
+    var h: zui.app.Headless = .init(app, v, size);
+    defer h.deinit();
+    try h.settle();
+    for (0..steps) |_| {
+        const x = r.float(f32) * size[0];
+        const y = r.float(f32) * size[1];
+        switch (r.uintLessThan(u8, 16)) {
+            0...3 => try h.click(x, y),
+            4 => try h.rightClick(x, y),
+            5 => try h.move(x, y),
+            6 => try h.pointer(x, y, r.intRangeAtMost(u8, 1, 3), .{ .shift = r.boolean() }, .{ r.float(f32) * size[0], r.float(f32) * size[1] }),
+            7 => try h.wheel(x, y, r.float(f32) * 20 - 10),
+            8...10 => try h.press(presses[r.uintLessThan(usize, presses.len)]),
+            11, 12 => try h.textInput(damage.typed[r.uintLessThan(usize, damage.typed.len)]),
+            13 => try h.textEditing(damage.typed[r.uintLessThan(usize, damage.typed.len)], r.intRangeAtMost(i32, -1, 4), 0),
+            14 => {
+                size = .{ r.float(f32) * 800, r.float(f32) * 600 };
+                h.window.resize(size, 1);
+                try h.settle();
+            },
+            else => try h.advance(r.intRangeLessThan(i64, 0, 600)),
+        }
+    }
+}
