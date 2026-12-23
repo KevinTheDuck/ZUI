@@ -175,6 +175,11 @@ pub const ColorRef = union(enum) {
         return .{ .color = c };
     }
 
+    /// The theme's color `t`: `.background = &.{.color(.tok(tokens.panel))}`.
+    pub fn tok(t: ColorToken) ColorRef {
+        return .{ .token = t };
+    }
+
     pub fn rgba8(r: u8, g: u8, b: u8, a: f32) ColorRef {
         return .{ .color = .rgba8(r, g, b, a) };
     }

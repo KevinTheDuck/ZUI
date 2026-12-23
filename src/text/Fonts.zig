@@ -417,12 +417,20 @@ const Prepared = struct {
 };
 
 fn openInto(gpa: std.mem.Allocator, out: *?system.Lookup, prepared: *[prepare_names.len * prepare_weights.len]?Prepared) void {
+    // The system reads the environment as it opens and as it first matches a family, and keeps
+    // what it read: the rest leaves the GPU device, which changes it, free to start.
+    var locked = true;
     environ.lock();
-    defer environ.unlock();
+    defer if (locked) environ.unlock();
     out.* = system.Lookup.open();
     const lookup = if (out.*) |*l| l else return;
     for (prepare_names, 0..) |name, i| for (prepare_weights, 0..) |w, j| {
-        const m = (lookup.family(gpa, name, w) catch null) orelse continue;
+        const found = lookup.family(gpa, name, w) catch null;
+        if (locked) {
+            environ.unlock();
+            locked = false;
+        }
+        const m = found orelse continue;
         // A face the system names but does not number is found on the main thread, which has
         // FreeType.
         if (m.postscript != null) {

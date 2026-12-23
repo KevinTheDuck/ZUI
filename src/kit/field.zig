@@ -37,10 +37,17 @@ pub const Options = struct {
     end: ?*Element = null,
     /// Lines that wrap and grow, as `ui.textArea`; the primary modifier with Enter submits.
     multiline: bool = false,
+    /// Shows dots for its characters, as a password field, and keeps them out of the
+    /// clipboard.
+    secret: bool = false,
     size: Look.Size = .md,
     disabled: bool = false,
     on_change: ?Handler(element.ChangeEvent) = null,
     on_submit: ?Handler(element.SubmitEvent) = null,
+    /// The input's: as it takes and loses focus, and the keys pressed in it.
+    on_focus: ?Handler(element.FocusEvent) = null,
+    on_blur: ?Handler(element.FocusEvent) = null,
+    on_key_down: ?Handler(element.KeyEvent) = null,
     /// The input's focus key; one is made when none is given.
     focus: Element.Key = .none,
     key: Element.Key = .none,
@@ -125,6 +132,10 @@ pub fn textField(cx: *RenderCx, opts: Options, field: *text.Field) *Element {
         },
         .on_change = .on(cx, f, Field.changed, .{}),
         .on_submit = opts.on_submit,
+        .on_focus = opts.on_focus,
+        .on_blur = opts.on_blur,
+        .on_key_down = opts.on_key_down,
+        .secret = opts.secret,
     };
     const box = ui.div(cx, .{
         .class = box_classes,

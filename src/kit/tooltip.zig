@@ -39,28 +39,20 @@ const Tip = struct {
     hovered: bool = false,
     focused: bool = false,
     timer: ?App.TimerId = null,
-    app: ?*App = null,
-    view: core.Id = .none,
     delay_ms: i64 = 0,
 
-    fn notify(self: *Tip) void {
-        const app = self.app orelse return;
-        const cx: EventCx = .{ .app = app, .graph = &app.graph, .window = app.active_window, .view = self.view };
-        cx.notify();
-    }
-
-    fn reveal(self: *Tip) void {
+    fn reveal(self: *Tip, cx: *EventCx) void {
         self.timer = null;
         if (self.shown or !(self.hovered or self.focused)) return;
         self.shown = true;
-        self.notify();
+        cx.notify();
     }
 
     fn want(self: *Tip, cx: *EventCx) void {
         if (self.shown or self.timer != null) return;
         const clock = cx.app.global(Clock) catch return;
-        if (cx.app.now_ms - clock.hidden_at < warm_ms) return self.reveal();
-        self.timer = cx.app.after(self.delay_ms, self, reveal) catch null;
+        if (cx.app.now_ms - clock.hidden_at < warm_ms) return self.reveal(cx);
+        self.timer = cx.after(self.delay_ms, self, reveal) catch null;
     }
 
     fn hide(self: *Tip, cx: *EventCx) void {
@@ -88,7 +80,7 @@ const Tip = struct {
         self.focused = true;
         if (self.timer) |t| cx.app.cancel(t);
         self.timer = null;
-        self.reveal();
+        self.reveal(cx);
     }
 
     fn focusOut(self: *Tip, cx: *EventCx) void {
@@ -112,11 +104,9 @@ const Tip = struct {
 };
 
 /// Wraps `anchor` in a box that shows the tooltip, laid out as `inline-flex`.
-pub fn tooltip(cx: *RenderCx, opts: Options, anchor: *Element) *Element {
+pub fn tooltip(cx: *RenderCx, opts: Options, anchor: anytype) *Element {
     const l = kit.look(cx);
     const t = cx.state(Tip, opts.key);
-    t.app = cx.app;
-    t.view = cx.view;
     t.delay_ms = opts.delay_ms;
     const box = ui.div(cx, .{
         .key = opts.key,
@@ -127,7 +117,7 @@ pub fn tooltip(cx: *RenderCx, opts: Options, anchor: *Element) *Element {
         .on_focus_in = .on(cx, t, Tip.focusIn, .{}),
         .on_focus_out = .on0(cx, t, Tip.focusOut),
         .on_key_down = .on(cx, t, Tip.keys, .{}),
-    }).child(anchor);
+    }).children(anchor);
     if (t.shown) box.add(ui.div(cx, .{
         .overlay = .{ .side = opts.side, .@"align" = opts.@"align", .gap = 6, .margin = 8 },
         .class = &.{&l.tooltip},

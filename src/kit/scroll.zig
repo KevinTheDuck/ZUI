@@ -69,6 +69,6 @@ pub fn scrollView(cx: *RenderCx, opts: Options, content: anytype) *Element {
         .style = opts.style,
         .on_scroll = opts.on_scroll,
     });
-    if (@TypeOf(content) == *Element) _ = view.child(content) else _ = view.children(content);
+    _ = view.children(content);
     return view;
 }

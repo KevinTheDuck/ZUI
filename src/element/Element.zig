@@ -302,9 +302,29 @@ pub fn add(self: *Element, item: anytype) void {
     _ = self.child(item);
 }
 
+/// Whether `child` takes a `T`: an element, a string, an optional of either, or `null`.
+fn isItem(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .null => true,
+        .optional => |o| isItem(o.child),
+        .pointer => |p| switch (p.size) {
+            .slice => p.child == u8,
+            .one => p.child == Element or switch (@typeInfo(p.child)) {
+                .array => |a| a.child == u8,
+                else => false,
+            },
+            else => false,
+        },
+        else => false,
+    };
+}
+
 /// Appends every element in a slice, array, or tuple `list`, skipping `null` and `ui.none`.
+/// One item, as `child` takes, goes in alone, so what takes a component's content by it takes
+/// either.
 pub fn children(self: *Element, list: anytype) *Element {
     const T = @TypeOf(list);
+    if (comptime isItem(T)) return self.child(list);
     switch (@typeInfo(T)) {
         .array => {
             for (list) |item| _ = self.child(item);

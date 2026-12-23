@@ -1514,3 +1514,58 @@ test "values are the same by content" {
     try testing.expectEqual(Key.of(Doc{ .path = &a }), Key.of(Doc{ .path = &b }));
     try testing.expect(Key.of(Doc{ .path = &a }) != Key.of(Doc{ .path = "note" }));
 }
+
+const Browser = struct {
+    page: usize = 5,
+    secret: @import("text").Field = .{},
+    enters: u32 = 0,
+
+    pub fn deinit(self: *Browser, app: *App) void {
+        self.secret.deinit(app.gpa);
+    }
+
+    fn typed(self: *Browser, _: *App.EventCx, e: *@import("element").KeyEvent) void {
+        if (e.code == .enter) self.enters += 1;
+    }
+
+    pub fn render(self: *Browser, cx: *App.RenderCx) *@import("element").Element {
+        const ui = @import("element").ui;
+        return ui.div(cx, .{}).children(.{
+            kit.pager(cx, .{ .pages = 10, .bind = &self.page }),
+            kit.pager(cx, .{ .pages = 1 }),
+            kit.textField(cx, .{ .secret = true, .focus = .of("pin"), .on_key_down = .on(cx, self, typed, .{}) }, &self.secret),
+            kit.scrollView(cx, .{}, "one string"),
+            kit.tooltip(cx, .{ .text = "Tip" }, if (self.page > 5) ui.text(cx, .{}, "late") else null),
+        });
+    }
+};
+
+test "a pager steps and jumps; a field passes keys on and hides a secret" {
+    const testing = std.testing;
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Browser, .{});
+    const b = v.get(app).?;
+    var h: @import("app").Headless = .init(app, v, .{ 600, 300 });
+    defer h.deinit();
+    try h.settle();
+    const press = struct {
+        fn f(hl: *@import("app").Headless, label: []const u8) !void {
+            for (hl.window.frame.hits.items) |hit| if (hit.el.a11y) |a| if (a.label) |l| if (std.mem.eql(u8, l, label)) {
+                const r = hit.el.bounds;
+                return hl.click(r.x + r.w / 2, r.y + r.h / 2);
+            };
+            return error.NoSuchButton;
+        }
+    }.f;
+    try press(&h, "Next page");
+    try testing.expectEqual(@as(usize, 6), b.page);
+    try press(&h, "Page 10");
+    try testing.expectEqual(@as(usize, 10), b.page);
+    try testing.expectError(error.NoSuchButton, press(&h, "Page 6"));
+    h.window.input.focus(.of("pin"));
+    try h.settle();
+    try h.press("enter");
+    try testing.expectEqual(@as(u32, 1), b.enters);
+    try testing.expect(b.secret.secret);
+}

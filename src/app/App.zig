@@ -211,17 +211,26 @@ const Timer = struct {
     id: TimerId,
     at_ms: i64,
     ctx: *anyopaque,
-    f: *const fn (ctx: *anyopaque) void,
+    f: *const fn (ctx: *anyopaque, cx: *EventCx) void,
+    /// The view and window it was scheduled from, which its `EventCx` acts for.
+    view: core.Id,
+    window: ?*Window,
 };
 
 /// A callback `after` scheduled, to `cancel` it.
 pub const TimerId = enum(u64) { _ };
 
-/// Calls `f(ctx)` on the UI thread once `ms` have passed, then draws a frame: a toast that
-/// dismisses itself, a debounce, a step of a demo. Call `after` again from `f` to repeat.
+/// Calls `f(ctx)`, or `f(ctx, cx)` with an `*EventCx`, on the UI thread once `ms` have passed,
+/// then draws a frame: a toast that dismisses itself, a debounce, a step of a demo. Call
+/// `after` again from `f` to repeat. Scheduled with `EventCx.after`, `cx` acts for the same
+/// view and window, as in a handler: `cx.notify()` renders the view again.
 /// `ctx` must live until then: a view, or a field of one, whose timers are dropped when the
 /// view is released.
-pub fn after(app: *App, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
+pub fn after(app: *App, ms: i64, ctx: anytype, comptime f: anytype) error{OutOfMemory}!TimerId {
+    return app.afterFor(null, .none, ms, ctx, f);
+}
+
+fn afterFor(app: *App, window: ?*Window, view_id: core.Id, ms: i64, ctx: anytype, comptime f: anytype) error{OutOfMemory}!TimerId {
     const Ctx = @TypeOf(ctx);
     const id: TimerId = @fromBackingInt(@intCast(app.next_timer));
     app.next_timer += 1;
@@ -230,12 +239,28 @@ pub fn after(app: *App, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) voi
         .at_ms = app.now_ms + @max(ms, 0),
         .ctx = @ptrCast(@constCast(ctx)),
         .f = struct {
-            fn call(p: *anyopaque) void {
-                f(@as(Ctx, @ptrCast(@alignCast(p))));
+            fn call(p: *anyopaque, cx: *EventCx) void {
+                const c: Ctx = @ptrCast(@alignCast(p));
+                switch (@typeInfo(@TypeOf(f)).@"fn".param_types.len) {
+                    1 => f(c),
+                    2 => f(c, cx),
+                    else => @compileError("a timer's callback takes its context, and an *EventCx if it wants one"),
+                }
             }
         }.call,
+        .view = view_id,
+        .window = window,
     });
     return id;
+}
+
+/// Forgets `window`, closing: callbacks scheduled from it run without it.
+pub fn forgetWindow(app: *App, window: *Window) void {
+    if (app.active_window == window) app.active_window = null;
+    app.tasks.forgetWindow(window);
+    for (app.timers.items) |*t| if (t.window == window) {
+        t.window = null;
+    };
 }
 
 /// Drops a callback `after` scheduled, if it has not run.
@@ -417,7 +442,8 @@ pub fn runTimers(app: *App, now_ms: i64) void {
             due = i;
         };
         const t = app.timers.orderedRemove(due orelse return);
-        t.f(t.ctx);
+        var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = t.window orelse app.active_window, .view = t.view };
+        t.f(t.ctx, &cx);
         app.wantFrame();
     }
 }
@@ -800,8 +826,10 @@ pub const EventCx = struct {
         self.app.setTheme(theme);
     }
 
-    pub fn after(self: *const EventCx, ms: i64, ctx: anytype, comptime f: fn (@TypeOf(ctx)) void) error{OutOfMemory}!TimerId {
-        return self.app.after(ms, ctx, f);
+    /// Calls `f(ctx)`, or `f(ctx, cx)` to act for this view, once `ms` have passed:
+    /// `cx.after(700, self, Setup.poll)`. See `App.after`.
+    pub fn after(self: *const EventCx, ms: i64, ctx: anytype, comptime f: anytype) error{OutOfMemory}!TimerId {
+        return self.app.afterFor(self.window, self.view, ms, ctx, f);
     }
 
     /// Opens `url` with the system, as a link does: a web page in the browser. Whether it did.
@@ -936,7 +964,9 @@ pub const RenderCx = struct {
     scope_calls: u64 = 0,
 
     /// What `Handler(E).on` calls: a handler for event `E` that calls `f` on `ptr` with
-    /// `args`, copied into the view's arena.
+    /// `args`, copied into the view's arena. Only the values themselves: what a slice or
+    /// pointer among them points to must last until the view renders again, as `ui.fmt`'s
+    /// strings and the view's own fields do, and a local array does not.
     pub fn bindHandler(cx: *RenderCx, comptime E: type, ptr: anytype, comptime f: anytype, args: anytype) element.Handler(E) {
         const Bound = Binding(f, *E, @TypeOf(args)).Bound(@TypeOf(ptr));
         const S = struct {
@@ -996,7 +1026,7 @@ pub const RenderCx = struct {
             cx.build.failed = true;
             return @constCast(ui.none);
         }).*;
-        var mk: MountedKey = .{ .key = key, .type_id = typeId(T) };
+        var mk: MountedKey = .{ .key = cx.scoped(key), .type_id = typeId(T) };
         while (parent.mounted.getPtr(mk)) |entry| : (mk.nth += 1) {
             if (entry.gen == parent.mount_gen) continue;
             if (cx.app.views.get(entry.id)) |child_ptr| {
@@ -1036,15 +1066,28 @@ pub const RenderCx = struct {
         return cx.app.images.getFor(source, cx.view, cx.app.now_ms);
     }
 
+    /// `key` within the scope: each row of a list has its own of the keys its content uses.
+    fn scoped(cx: *const RenderCx, key: Element.Key) Element.Key {
+        if (cx.scope == 0 or key == .none) return key;
+        return @fromBackingInt(std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&key)) & ~(@as(u64, 1) << 63) | 1);
+    }
+
+    /// A `T` this view keeps across its renders, for a component's own state (whether its
+    /// menu is open): made from `T`'s field defaults on first use, and released, after its
+    /// `deinit(self, app)` if it has one, by a render that does not ask for it. `key` tells
+    /// apart those of one type, in a list's row those of the row; with `.none` they go by the
+    /// order they are asked for, so give one a key when what comes before it is conditional.
+    /// Handlers bound to it re-render this view on `cx.notify()`.
     pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
         const Fallback = struct {
             var value: T = .{};
         };
         const node = (cx.app.views.get(cx.view) orelse {
             cx.build.failed = true;
+            Fallback.value = .{};
             return &Fallback.value;
         }).*;
-        const k: Element.Key = if (key != .none) key else if (cx.scope != 0) blk: {
+        const k: Element.Key = if (key != .none) cx.scoped(key) else if (cx.scope != 0) blk: {
             const h = std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&cx.scope_calls));
             cx.scope_calls += 1;
             break :blk @fromBackingInt(h | 1 << 63);
@@ -1059,12 +1102,14 @@ pub const RenderCx = struct {
         }
         const ptr = cx.app.gpa.create(T) catch {
             cx.build.failed = true;
+            Fallback.value = .{};
             return &Fallback.value;
         };
         ptr.* = .{};
         node.states.put(cx.app.gpa, sk, .{ .ptr = ptr, .destroy = stateDestroyer(T), .gen = node.mount_gen }) catch {
             cx.app.gpa.destroy(ptr);
             cx.build.failed = true;
+            Fallback.value = .{};
             return &Fallback.value;
         };
         return ptr;
@@ -1153,6 +1198,8 @@ const ViewNode = struct {
     size: usize,
     render: *const fn (ptr: *anyopaque, cx: *RenderCx) *Element,
     destroy: *const fn (app: *App, ptr: *anyopaque) void,
+    /// Its `mounted`, until called.
+    mount: ?*const fn (ptr: *anyopaque, cx: *EventCx) void = null,
     node: core.Id = .none,
     memory: *Memory,
     /// Leaving boxes that hold its trees, this one and any before it.
@@ -1180,7 +1227,8 @@ const ViewNode = struct {
     }
 };
 
-/// Makes a view from `value`. Its `Signal` and `Derived` fields are released with it, after
+/// Makes a view from `value`. Its `mounted(self, cx: *EventCx)`, if it has one, is called once,
+/// right before it first renders: the place to start loading what it shows. Its `Signal` and `Derived` fields are released with it, after
 /// its `deinit(self, app)` if it has one. `value` is the app's from the call on: on failure
 /// it is released the same way.
 pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
@@ -1209,6 +1257,11 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
             }
         }.f,
         .destroy = destroyer(T),
+        .mount = if (@hasDecl(T, "mounted")) struct {
+            fn f(p: *anyopaque, cx: *EventCx) void {
+                T.mounted(@ptrCast(@alignCast(p)), cx);
+            }
+        }.f else null,
     };
     node.node = try app.graph.observer(node, ViewNode.run);
     errdefer app.graph.remove(node.node);
@@ -1354,6 +1407,13 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
     const node = (app.views.get(id) orelse return null).*;
     if (node.leaving) return null;
     if (app.active_window) |w| app.claimView(id, w.id);
+    if (node.mount) |f| {
+        node.mount = null;
+        var cx: EventCx = .{ .app = app, .graph = &app.graph, .window = app.active_window, .view = node.host orelse id };
+        f(node.ptr, &cx);
+        // It may have released itself.
+        if (app.views.get(id) == null or node.gone) return null;
+    }
     if (node.dirty or node.root == null or app.graph.stale(node.node)) {
         // Leaving boxes of the last tree still show: it stays, with the state it points at.
         const leaving: ?*Memory = if (node.memory.holds > 0) node.memory else null;
@@ -4616,4 +4676,77 @@ test "scroll bars answer where they show, under no overlay; keys bound to nothin
     v.notify(app);
     try h.settle();
     try testing.expectEqual(@as(u64, 0), h.window.input.caret_gid);
+}
+
+const Poller = struct {
+    log: std.ArrayList(u8) = .empty,
+    n: u32 = 0,
+    renders: u32 = 0,
+
+    pub fn deinit(self: *Poller, app: *App) void {
+        self.log.deinit(app.gpa);
+    }
+
+    pub fn mounted(self: *Poller, cx: *EventCx) void {
+        self.log.appendSlice(cx.app.gpa, "mounted ") catch {};
+        _ = cx.after(50, self, poll) catch {};
+    }
+
+    fn poll(self: *Poller, cx: *EventCx) void {
+        self.n += 1;
+        if (self.n < 3) _ = cx.after(50, self, poll) catch {};
+        cx.notify();
+    }
+
+    pub fn render(self: *Poller, cx: *RenderCx) *Element {
+        self.log.appendSlice(cx.app.gpa, "render ") catch {};
+        self.renders += 1;
+        return ui.div(cx, .{}).child(ui.fmt(cx, "{d}", .{self.n}));
+    }
+};
+
+test "a view is told once before it first renders, and its timers act for it" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Poller, .{});
+    const p = v.get(app).?;
+    try testing.expectEqual(@as(usize, 0), p.log.items.len);
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqualStrings("mounted render ", p.log.items);
+    for (0..5) |_| try h.advance(50);
+    try testing.expectEqual(@as(u32, 3), p.n);
+    try testing.expectEqualStrings("mounted render render render render ", p.log.items);
+}
+
+const KeyedRows = struct {
+    first: u32 = 0,
+    seen: [4]u32 = @splat(0),
+
+    const Kept = struct { row: ?u32 = null };
+
+    pub fn render(self: *KeyedRows, cx: *RenderCx) *Element {
+        for (self.first..self.first + 2) |i| {
+            cx.scope = 100 + i;
+            defer cx.scope = 0;
+            const k = cx.state(Kept, .of("open"));
+            if (k.row == null) k.row = @intCast(i);
+            self.seen[i] = k.row.?;
+        }
+        return ui.div(cx, .{});
+    }
+};
+
+test "a list's rows keep state under the same key apart" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(KeyedRows, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    v.get(app).?.first = 1;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, v.get(app).?.seen[0..3]);
 }

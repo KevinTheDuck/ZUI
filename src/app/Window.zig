@@ -114,8 +114,7 @@ fn revealClip(self: *Window) ?scene_mod.Bounds {
 }
 
 pub fn deinit(self: *Window) void {
-    if (self.app.active_window == self) self.app.active_window = null;
-    self.app.tasks.forgetWindow(self);
+    self.app.forgetWindow(self);
     self.app.texts.forget(self.id);
     if (self.pending.title) |t| self.app.gpa.free(t);
     self.app.releaseWindowViews(self.id);

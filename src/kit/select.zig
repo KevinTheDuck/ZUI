@@ -1,5 +1,5 @@
 //! A select: a button showing the picked value that opens a list of the others. Its options
-//! are a radio group's (`kit.Option`); for an enum, its fields when none are given.
+//! are a radio group's (`kit.Option`); for an enum, its fields when null.
 //!
 //!   kit.select(cx, Theme, .{ .bind = &self.theme, .label = "Theme" })
 
@@ -22,7 +22,8 @@ const Popup = popup_mod.Popup;
 
 pub fn Options(comptime T: type) type {
     return struct {
-        options: []const choice.Option(T) = &.{},
+        /// The choices, in order; for an enum, its fields when null. Empty shows none.
+        options: ?[]const choice.Option(T) = null,
         /// Shown until a value is picked.
         placeholder: []const u8 = "Select",
         /// Its accessible name. Copied.

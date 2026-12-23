@@ -192,12 +192,15 @@ fn addCsszig(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTa
 
 /// Compiles CSS stylesheets using ZUI's `csszig` tool into a Zig module importing `zui`, along
 /// with the translation report. Downstream `build.zig` files can call `@import("zui").compileCss`.
+/// `root` is the class of the page's outermost box, whose variants the module's `rooted` styles take.
 pub fn compileCss(
     b: *std.Build,
     zui_dep: *std.Build.Dependency,
     sheets: []const std.Build.LazyPath,
+    opts: struct { root: []const u8 = "app" },
 ) struct { module: *std.Build.Module, report: std.Build.LazyPath } {
     const gen = b.addRunArtifact(zui_dep.artifact("csszig"));
+    gen.addArgs(&.{ "--root", opts.root });
     gen.addArg("-o");
     const styles = gen.addOutputFileArg("styles.zig");
     gen.addArg("--report");

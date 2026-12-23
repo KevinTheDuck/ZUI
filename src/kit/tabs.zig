@@ -152,7 +152,7 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     return row;
 }
 
-/// The row of tabs over `content`, the picked tab's panel: an element or a tuple of them.
+/// The row of tabs over `content`, the picked tab's panel: one item or a tuple of them.
 pub fn tabs(cx: *RenderCx, comptime T: type, opts: Options(T), content: anytype) *Element {
     const l = kit.look(cx);
     var row_opts = opts;
@@ -166,7 +166,7 @@ pub fn tabs(cx: *RenderCx, comptime T: type, opts: Options(T), content: anytype)
         name = t.text;
     };
     const panel = ui.div(cx, .{ .class = &.{&l.tab_panel}, .a11y = .{ .role = .tab_panel, .label = name } });
-    if (@TypeOf(content) == *Element) _ = panel.child(content) else _ = panel.children(content);
+    _ = panel.children(content);
     return ui.div(cx, .{
         .key = opts.key,
         .class = state.classes(cx, &.{&l.tabs}, opts.class),
@@ -179,7 +179,7 @@ fn tabsOf(comptime T: type, given: ?[]const Tab(T)) []const Tab(T) {
     if (given) |g| return g;
     if (@typeInfo(T) != .@"enum") return &.{};
     return comptime blk: {
-        const named = choice.optionsOf(T, &.{});
+        const named = choice.optionsOf(T, null);
         var out: [named.len]Tab(T) = undefined;
         for (named, 0..) |o, i| out[i] = .{ .value = o.value, .text = o.text };
         const all = out;

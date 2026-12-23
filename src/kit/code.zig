@@ -74,8 +74,6 @@ pub fn codeBlock(cx: *RenderCx, opts: Options) *Element {
 
 /// The text the button copies, kept with its state, as the frame's is gone by the click.
 fn keep(cx: *RenderCx, copy: *Copy, text: []const u8) void {
-    copy.app = cx.app;
-    copy.view = cx.owner;
     if (std.mem.eql(u8, copy.text, text)) return;
     const owned = cx.app.gpa.dupe(u8, text) catch {
         cx.build.failed = true;
@@ -93,11 +91,9 @@ fn copied(copy: *Copy, cx: *EventCx, _: *element.MouseEvent) void {
     cx.notify();
 }
 
-fn settle(copy: *Copy) void {
+fn settle(copy: *Copy, cx: *EventCx) void {
     copy.timer = null;
     copy.copied = false;
-    const app = copy.app orelse return;
-    const cx: EventCx = .{ .app = app, .graph = &app.graph, .window = app.active_window, .view = copy.view };
     cx.notify();
 }
 

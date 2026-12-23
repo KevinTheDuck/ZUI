@@ -4,8 +4,8 @@
 //!
 //! What the tree points to and how long it must live:
 //! - `.style` and strings (text, `ui.fmt`) are copied: build them anywhere.
-//! - `.class` and `.leave` styles are not: make them `const`s at file scope, or fields of
-//!   something that outlives the view. Debug builds stop with a message when one is on
+//! - `.class` and `.leave` styles are not: make them `const`s at file scope, fields of
+//!   something that outlives the view, or `ui.keep(cx, style)` for one made in `render`. Debug builds stop with a message when one is on
 //!   `render`'s stack.
 //! - Handlers' arguments are copied; the pointer they are bound to (`.on(cx, self, ...)`) must
 //!   outlive the view, as a view's own `self` does.
@@ -247,9 +247,16 @@ fn stackPanic(comptime what: []const u8, s: *const style.Style) noreturn {
 
 /// Classes for `.class`, some of them only when a condition holds, as Vue's `:class` object:
 /// `ui.classes(cx, .{ &cls.tab, .{ open, &cls.tab_open }, .{ i == active, &cls.tab_on } })`.
-/// Entries are a class, an optional class, or a `.{ condition, class }` pair; order is kept.
+/// Entries are a class, an optional class, a `.{ condition, class }` pair, or a slice of
+/// classes, as a component's `class` option is; order is kept.
 pub fn classes(cx: anytype, list: anytype) []const *const style.Style {
-    var buf: [list.len]*const style.Style = undefined;
+    const b = buildOf(cx);
+    var most: usize = 0;
+    inline for (list) |item| most += if (@TypeOf(item) == []const *const style.Style) item.len else 1;
+    const buf = b.arena.alloc(*const style.Style, most) catch {
+        b.failed = true;
+        return &.{};
+    };
     var n: usize = 0;
     inline for (list) |item| {
         const T = @TypeOf(item);
@@ -262,19 +269,35 @@ pub fn classes(cx: anytype, list: anytype) []const *const style.Style {
                 buf[n] = cl;
                 n += 1;
             },
-            .pointer => {
+            .pointer => if (T == []const *const style.Style) {
+                @memcpy(buf[n..][0..item.len], item);
+                n += item.len;
+            } else {
                 buf[n] = item;
                 n += 1;
             },
-            else => @compileError("ui.classes takes classes, optional classes and .{ condition, class } pairs, not " ++ @typeName(T)),
+            else => @compileError("ui.classes takes classes, optional classes, slices of them and .{ condition, class } pairs, not " ++ @typeName(T)),
         }
     }
-    const b = buildOf(cx);
-    return b.arena.dupe(*const style.Style, buf[0..n]) catch {
-        b.failed = true;
-        return &.{};
-    };
+    return buf[0..n];
 }
+
+/// A style made in `render`, kept with the tree, for `.class` and `.leave`, which are not
+/// copied: `.leave = ui.keep(cx, fadeTo(side))`.
+pub fn keep(cx: anytype, s: style.Style) *const style.Style {
+    const b = buildOf(cx);
+    const p = b.arena.create(style.Style) catch {
+        b.failed = true;
+        return &no_style;
+    };
+    p.* = style.deep_copy.copy(b.arena, s) catch {
+        b.failed = true;
+        return &no_style;
+    };
+    return p;
+}
+
+const no_style: style.Style = .{};
 
 /// A string formatted into the view's arena, for a text child: `.child(ui.fmt(cx, "{d} items", .{n}))`.
 pub fn fmt(cx: anytype, comptime f: []const u8, args: anytype) []const u8 {
@@ -624,4 +647,27 @@ test "ui.Options.cls provides a single-class shorthand compatible with semantic 
     try std.testing.expectEqualStrings("row", r.class[0].name.?);
     try std.testing.expectEqual(&card, r.class[1]);
     try std.testing.expectEqual(&extra, r.class[2]);
+}
+
+test "classes from a slice, a kept style, and content that is one item or many" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var b: Build = .{ .arena = arena.allocator() };
+    const one: style.Style = .{ .width = .px(1) };
+    const two: style.Style = .{ .width = .px(2) };
+    const given: []const *const style.Style = &.{ &two, &one };
+    const got = classes(&b, .{ &one, .{ false, &two }, given, @as(?*const style.Style, null) });
+    try std.testing.expectEqualSlices(*const style.Style, &.{ &one, &two, &one }, got);
+
+    var width: f32 = 3;
+    const kept = keep(&b, .{ .width = .px(width) });
+    width = 4;
+    try std.testing.expectEqual(@as(f32, 3), kept.width.?.calc.px);
+
+    const gone: ?*Element = null;
+    const box = div(&b, .{}).children("text").children(div(&b, .{})).children(gone).children(none).children(.{ "a", "b" });
+    var n: usize = 0;
+    var it = box.first;
+    while (it) |c| : (it = c.next) n += 1;
+    try std.testing.expectEqual(@as(usize, 4), n);
 }

@@ -26,9 +26,9 @@ pub fn Option(comptime T: type) type {
 
 pub fn Options(comptime T: type) type {
     return struct {
-        /// The choices, in order; for an enum, its fields when left empty, each shown as its
-        /// name with a capital and spaces (`last_week` as "Last week").
-        options: []const Option(T) = &.{},
+        /// The choices, in order; for an enum, its fields when null, each shown as its name
+        /// with a capital and spaces (`last_week` as "Last week"). Empty shows none.
+        options: ?[]const Option(T) = null,
         /// The group's accessible name. Copied.
         label: ?[]const u8 = null,
         value: ?T = null,
@@ -92,8 +92,9 @@ const radio_row: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .column_
 const round: style.Style = .{ .radius = .all(.px(8)) };
 
 /// `given`, or for an enum with none given, its fields.
-pub fn optionsOf(comptime T: type, given: []const Option(T)) []const Option(T) {
-    if (given.len > 0 or @typeInfo(T) != .@"enum") return given;
+pub fn optionsOf(comptime T: type, given: ?[]const Option(T)) []const Option(T) {
+    if (given) |g| return g;
+    if (@typeInfo(T) != .@"enum") return &.{};
     return comptime blk: {
         const names = @typeInfo(T).@"enum".field_names;
         var out: [names.len]Option(T) = undefined;
@@ -115,8 +116,9 @@ fn title(comptime name: []const u8) []const u8 {
 
 test "an enum's fields name its options" {
     const Range = enum { day, last_week };
-    const o = optionsOf(Range, &.{});
+    const o = optionsOf(Range, null);
     try std.testing.expectEqual(@as(usize, 2), o.len);
     try std.testing.expectEqualStrings("Last week", o[1].text);
     try std.testing.expectEqual(Range.last_week, o[1].value);
+    try std.testing.expectEqual(@as(usize, 0), optionsOf(Range, &.{}).len);
 }

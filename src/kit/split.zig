@@ -138,8 +138,8 @@ pub fn splitPane(cx: *RenderCx, opts: Options, first: anytype, second: anytype) 
         .{ .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(opts.min_end) };
     const one = ui.div(cx, .{ .class = &.{&l.split_pane}, .style = first_style });
     const two = ui.div(cx, .{ .class = &.{&l.split_pane}, .style = second_style });
-    if (@TypeOf(first) == *Element) _ = one.child(first) else _ = one.children(first);
-    if (@TypeOf(second) == *Element) _ = two.child(second) else _ = two.children(second);
+    _ = one.children(first);
+    _ = two.children(second);
 
     const divider = ui.div(cx, .{
         .focus = p.key(),

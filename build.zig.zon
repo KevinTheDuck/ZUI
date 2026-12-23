@@ -34,5 +34,5 @@
             .hash = "N-V-__8AABchEAAlECji-MmwhoTDo_4aoyB1HkgVStV-vfho",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "tools", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "tools" },
 }
