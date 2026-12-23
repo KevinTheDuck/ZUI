@@ -220,15 +220,12 @@ const ListView = struct {
         });
         _ = root.child(spacer(cx, v.top(v.first)));
         const scope_was = cx.scope;
-        const calls_was = cx.scope_calls;
         defer {
             cx.scope = scope_was;
-            cx.scope_calls = calls_was;
         }
         for (v.first..v.end) |i| {
             const active = ls.active == i;
             cx.scope = std.hash.Wyhash.hash(@intFromPtr(ls), std.mem.asBytes(&i)) | 1;
-            cx.scope_calls = 0;
             const content = p.row(p.ctx, cx, .{ .index = i, .active = active });
             const wrap = ui.div(cx, .{
                 .key = .of(i),

@@ -998,7 +998,6 @@ pub const RenderCx = struct {
     /// While nonzero, `state` with no key goes by the order of the calls since `scope` was
     /// set, apart from other scopes: rows of a list keep their own as rows come and go.
     scope: u64 = 0,
-    scope_calls: u64 = 0,
 
     /// What `Handler(E).on` calls: a handler for event `E` that calls `f` on `ptr` with
     /// `args`, copied into the view's arena. Only the values themselves: what a slice or
@@ -1113,7 +1112,8 @@ pub const RenderCx = struct {
     /// menu is open): made from `T`'s field defaults on first use, and released, after its
     /// `deinit(self, app)` if it has one, by a render that does not ask for it. `key` tells
     /// apart those of one type, in a list's row those of the row; with `.none` they go by the
-    /// order they are asked for, so give one a key when what comes before it is conditional.
+    /// order they are asked for, so give one a key when another of its type before it is
+    /// conditional.
     /// Handlers bound to it re-render this view on `cx.notify()`.
     pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
         const Fallback = struct {
@@ -1124,15 +1124,14 @@ pub const RenderCx = struct {
             Fallback.value = .{};
             return &Fallback.value;
         }).*;
-        const k: Element.Key = if (key != .none) cx.scoped(key) else if (cx.scope != 0) blk: {
-            const h = std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&cx.scope_calls));
-            cx.scope_calls += 1;
-            break :blk @fromBackingInt(h | 1 << 63);
-        } else blk: {
-            node.state_calls += 1;
-            if (builtin.mode == .debug and node.moved(.{ .type_id = typeId(T), .from = @returnAddress() }))
-                std.log.scoped(.zui).warn("a state of type {s} got another's place in the order they are asked for: give those after a conditional one a key", .{@typeName(T)});
-            break :blk @fromBackingInt(@as(u64, 1) << 63 | (node.state_calls - 1));
+        const k: Element.Key = if (key != .none) cx.scoped(key) else blk: {
+            const nth = node.asked.next(cx.app.gpa, cx.scope, typeId(T), @returnAddress()) catch {
+                cx.build.failed = true;
+                Fallback.value = .{};
+                return &Fallback.value;
+            };
+            if (nth.moved) std.log.scoped(.zui).warn("a state of type {s} got another's place among those of its type: give those after a conditional one a key", .{@typeName(T)});
+            break :blk @fromBackingInt(std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&nth.n)) | 1 << 63);
         };
         const sk: MountedKey = .{ .key = k, .type_id = typeId(T) };
         if (node.states.getPtr(sk)) |entry| {
@@ -1228,6 +1227,41 @@ const Memory = struct {
     }
 };
 
+/// The states a view asks for without a key, each known by how many of its type came before it
+/// in the render, or in its row of a list.
+const Asked = struct {
+    counts: std.AutoHashMapUnmanaged(struct { scope: u64, type_id: usize }, u32) = .empty,
+    /// Who asked for each in the last render, in debug builds: one that another asks for next
+    /// is not the one it was.
+    by: if (checked) std.AutoHashMapUnmanaged(struct { scope: u64, type_id: usize, n: u32 }, Asker) else void = if (checked) .empty else {},
+    render: u32 = 0,
+
+    const checked = builtin.mode == .debug;
+    const Asker = struct { from: usize, render: u32 };
+
+    fn deinit(self: *Asked, gpa: std.mem.Allocator) void {
+        self.counts.deinit(gpa);
+        if (checked) self.by.deinit(gpa);
+    }
+
+    fn begin(self: *Asked) void {
+        self.counts.clearRetainingCapacity();
+        self.render +%= 1;
+    }
+
+    fn next(self: *Asked, gpa: std.mem.Allocator, scope: u64, type_id: usize, from: usize) error{OutOfMemory}!struct { n: u32, moved: bool } {
+        const count = try self.counts.getOrPutValue(gpa, .{ .scope = scope, .type_id = type_id }, 0);
+        const n = count.value_ptr.*;
+        count.value_ptr.* += 1;
+        // Rows come and go, and go by their own keys.
+        if (!checked or scope != 0) return .{ .n = n, .moved = false };
+        const was = try self.by.getOrPut(gpa, .{ .scope = scope, .type_id = type_id, .n = n });
+        const moved = was.found_existing and was.value_ptr.render +% 1 == self.render and was.value_ptr.from != from;
+        was.value_ptr.* = .{ .from = from, .render = self.render };
+        return .{ .n = n, .moved = moved };
+    }
+};
+
 const ViewNode = struct {
     app: *App,
     ptr: *anyopaque,
@@ -1253,31 +1287,10 @@ const ViewNode = struct {
     mounted: std.AutoHashMapUnmanaged(MountedKey, MountedEntry) = .empty,
     mount_gen: u64 = 0,
     states: std.AutoHashMapUnmanaged(MountedKey, StateEntry) = .empty,
-    state_calls: u64 = 0,
-    /// Who asked for each state without a key in the last render, to tell when they move. In
-    /// debug builds only.
-    asked: std.ArrayList(Asked) = .empty,
+    asked: Asked = .{},
     /// The view whose handlers its own stand for: a list's rows act for the view that shows
     /// the list, which renders the list again in turn.
     host: ?core.Id = null,
-
-    const Asked = struct { type_id: usize, from: usize };
-
-    /// Whether the state just asked for goes by an order that changed since the last render,
-    /// so that it is another one than it was then.
-    fn moved(n: *ViewNode, now: Asked) bool {
-        const i = n.state_calls - 1;
-        if (i < n.asked.items.len) {
-            const was = n.asked.items[i];
-            if (std.meta.eql(was, now)) return false;
-            // Those after it moved for the same reason.
-            n.asked.shrinkRetainingCapacity(i);
-            n.asked.append(n.app.gpa, now) catch {};
-            return true;
-        }
-        n.asked.append(n.app.gpa, now) catch {};
-        return false;
-    }
 
     fn run(ctx: *anyopaque, _: *reactive.Graph, _: core.Id) error{OutOfMemory}!void {
         const n: *ViewNode = @ptrCast(@alignCast(ctx));
@@ -1498,8 +1511,7 @@ pub fn rootOf(app: *App, id: core.Id) error{OutOfMemory}!?*Element {
         // The last tree is gone with its memory, until this render makes the next.
         node.root = null;
         node.mount_gen +%= 1;
-        node.asked.shrinkRetainingCapacity(@min(node.asked.items.len, node.state_calls));
-        node.state_calls = 0;
+        node.asked.begin();
         var b: ui.Build = .{ .arena = node.memory.arena.allocator(), .stack_top = if (builtin.mode == .debug) @frameAddress() else 0 };
         var cx: RenderCx = .{ .app = app, .graph = &app.graph, .build = &b, .view = id, .owner = node.host orelse id };
         const prev = app.graph.begin(node.node);
@@ -4959,29 +4971,37 @@ test "a mounted view whose box would leave goes at once when what holds the box 
     }
 }
 
-test "a state asked for in another order than before is told of in debug builds" {
+test "a state without a key goes by those of its type before it, and one that takes another's place is told of" {
+    const Open = struct { times: u32 = 0 };
+    const Hint = struct { shown: bool = false };
     const Bar = struct {
         extra: bool = false,
-        const Open = struct { open: bool = false };
+        times: u32 = 0,
 
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
-            if (self.extra) _ = cx.state(Open, .none);
-            _ = cx.state(Open, .none);
-            _ = cx.state(Open, .of("named"));
+            if (self.extra) _ = cx.state(Hint, .none);
+            const open = cx.state(Open, .none);
+            open.times += 1;
+            self.times = open.times;
             return ui.div(cx, .{});
         }
     };
     const app: *App = try .create(testing.allocator, .{});
     defer app.destroy();
     const v = try app.view(Bar, .{});
-    const node = app.views.get(v.id).?.*;
     _ = try app.rootOf(v.id);
+    v.get(app).?.extra = true;
     v.notify(app);
     _ = try app.rootOf(v.id);
-    if (builtin.mode != .debug) return;
-    const first = node.asked.items[0];
-    try testing.expectEqual(@as(usize, 1), node.asked.items.len);
-    node.state_calls = 1;
-    try testing.expect(!node.moved(first));
-    try testing.expect(node.moved(.{ .type_id = first.type_id, .from = first.from + 1 }));
+    try testing.expectEqual(@as(u32, 2), v.get(app).?.times);
+
+    var asked: Asked = .{};
+    defer asked.deinit(testing.allocator);
+    asked.begin();
+    try testing.expectEqual(@as(u32, 0), (try asked.next(testing.allocator, 0, 1, 10)).n);
+    try testing.expectEqual(@as(u32, 1), (try asked.next(testing.allocator, 0, 1, 20)).n);
+    asked.begin();
+    const second = try asked.next(testing.allocator, 0, 1, 20);
+    try testing.expectEqual(@as(u32, 0), second.n);
+    try testing.expectEqual(builtin.mode == .debug, second.moved);
 }
