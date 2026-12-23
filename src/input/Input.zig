@@ -703,10 +703,10 @@ fn dragSelect(self: *Input, frame: *const Frame, s: Selecting, x: f32, y: f32) v
 /// The byte offset of the `n`th codepoint of `s`, or its end for a negative `n`.
 fn codepointsToBytes(s: []const u8, n: i32) u32 {
     if (n < 0) return @intCast(s.len);
-    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+    var i: usize = 0;
     var k: i32 = 0;
-    while (k < n) : (k += 1) _ = it.nextCodepointSlice() orelse break;
-    return @intCast(it.i);
+    while (k < n and i < s.len) : (k += 1) i += core.utf8.at(s, i).len;
+    return @intCast(i);
 }
 
 fn focusedIndex(frame: *const Frame, key: Element.Key) ?u32 {
