@@ -17,6 +17,7 @@ test {
     _ = Marks;
     _ = casing;
     _ = @import("breaks.zig");
+    _ = @import("bidi.zig");
     _ = @import("boundaries.zig");
     _ = @import("gamma.zig");
     _ = @import("system.zig");

@@ -129,7 +129,15 @@ fn shownLayout(el: *const Element, env: *const Env, fit: Fit, width: ?f32) Error
     const lines = self.field.view.lines.getPtr(fit);
     const when: Paragraphs.When = if (self.multiline and el.computed.field_sizing == .fixed) .later else .now;
     try lines.update(env.gpa, env.fonts, if (empty) self.placeholder else s, st, width, env.scale, when);
+    if (width) |w| place(el, lines, w);
     return .{ .lines = lines, .empty = empty };
+}
+
+/// Aligns a text area's lines in `w`.
+fn place(el: *const Element, lines: *Paragraphs, w: f32) void {
+    if (!el.data.input.multiline) return;
+    lines.@"align" = el.computed.text_align;
+    lines.room = @max(w, lines.width);
 }
 
 /// The field's text as it was last painted; null while it is empty.
@@ -244,6 +252,7 @@ pub fn paint(frame: *Frame, el: *Element, env: *const Env, sc: *scene.Scene, atl
     if (self.multiline and !scrolls) v.wrap = wrapIn(el, env, box.w);
     const shown = try shownLayout(el, env, fit, if (self.multiline) v.wrap else null);
     const lines = shown.lines;
+    if (self.multiline and v.wrap == null) place(el, lines, box.w - caret_w);
     const line = try lineLayout(el, env, " ");
     v.painted = if (shown.empty) null else fit;
     const focused = env.caret.gid != 0 and env.caret.gid == el.gid;
@@ -261,10 +270,13 @@ pub fn paint(frame: *Frame, el: *Element, env: *const Env, sc: *scene.Scene, atl
     v.reveal = false;
     v.extent = extent;
     v.size = .{ box.w, box.h };
+    const rtl = lines.rtlAt(0);
     const @"align": f32 = if (self.multiline) 0 else switch (c.text_align) {
+        .left => 0,
         .center => 0.5,
-        .right, .end => 1,
-        else => 0,
+        .right => 1,
+        .start => if (rtl) 1 else 0,
+        .end => if (rtl) 0 else 1,
     };
     const dx = @max(0, box.w - extent[0]) * @"align";
     const ox = @round((box.x - v.scroll[0] + dx) * env.scale) / env.scale;
@@ -539,6 +551,20 @@ pub fn indexAt(el: *const Element, x: f32, y: f32) u32 {
 pub fn caretX(el: *const Element, index: u32) f32 {
     const lines = painted(el) orelse return 0;
     return lines.caret(el.data.input.field.displayIndex(index))[0];
+}
+
+/// Where the caret goes from byte `index` to the next place on its line to the right or the
+/// left, where text runs both ways; null at the line's end, and in text from left to right.
+pub fn besideIndex(el: *const Element, index: u32, right: bool) ?u32 {
+    const f = el.data.input.field;
+    const lines = painted(el) orelse return null;
+    return toValue(f, lines.beside(f.displayIndex(index), right) orelse return null);
+}
+
+/// Whether byte `index` is in a paragraph that runs from right to left.
+pub fn rtlAt(el: *const Element, index: u32) bool {
+    const lines = painted(el) orelse return false;
+    return lines.rtlAt(el.data.input.field.displayIndex(index));
 }
 
 /// Where the caret goes `rows` laid-out lines down from byte `index` (up when negative),

@@ -514,7 +514,10 @@ pub const Align = enum { auto, start, end, center, stretch, baseline };
 /// `justify-content` and `align-content`; `stretch` is also `normal`, which flexbox treats as
 /// start and grid as stretching auto tracks.
 pub const Justify = enum { start, end, center, space_between, space_around, space_evenly, stretch };
-pub const TextAlign = enum { start, left, center, right, end };
+/// `start` is where a paragraph starts reading: the right for Arabic and Hebrew.
+pub const TextAlign = @import("text").Layout.Align;
+/// Which way text runs: each paragraph as its first letter does, or all of it one way.
+pub const Direction = @import("text").Layout.Direction;
 pub const TextOverflow = enum { clip, ellipsis };
 /// How an image fills its box, as CSS `object-fit`: stretched to it, whole inside it keeping
 /// its aspect, covering it keeping its aspect (cropped), at its own size, or as `none` but

@@ -832,7 +832,8 @@ fn inputOf(frame: *const Frame, i: u32) ?*const Element {
     return if (el.kind == .input and !el.disabled and !el.leaving) el else null;
 }
 
-/// The actions that go by laid-out lines: Up and Down, and in a text area Home, End and
+/// The actions that go by laid-out lines: Up and Down, Left and Right in text that runs from
+/// right to left, and in a text area Home, End and
 /// deleting to them. Null for the rest.
 fn lineAction(el: *const Element, gpa: std.mem.Allocator, action: element.Action) error{OutOfMemory}!?editing.Outcome {
     const f = el.data.input.field;
@@ -844,6 +845,16 @@ fn lineAction(el: *const Element, gpa: std.mem.Allocator, action: element.Action
         f.view.goal_x = x;
         return .{ .handled = true };
     }
+    if (action.as(editing.Move)) |m| if (m.by == .char or m.by == .word) {
+        // Left and right are where they are seen, whichever way the text there runs.
+        if (m.by == .char and (m.select or f.anchor == f.head)) if (TI.besideIndex(el, f.head, m.forward)) |to| {
+            f.moveTo(to, m.select);
+            return .{ .handled = true };
+        };
+        if (!TI.rtlAt(el, f.head)) return null;
+        f.move(m.by, !m.forward, m.select);
+        return .{ .handled = true };
+    };
     if (!el.data.input.multiline) return null;
     if (action.as(editing.Move)) |m| if (m.by == .line) {
         f.moveTo(TI.rowEdge(el, f.head, m.forward), m.select);

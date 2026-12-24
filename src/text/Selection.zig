@@ -29,10 +29,9 @@ pub const Item = struct {
     origin: [2]f32,
     /// From where `origin` is to the window: a scrolled or transformed box's.
     transform: Transform = .identity,
-    /// Lines drawn moved by `align` (0 left, 0.5 center, 1 right) of the room they leave in
-    /// `width`, as `Layout.drawAligned` draws them.
+    /// Lines are where `align` puts them in `width`, as `Layout.drawAligned` draws them.
     width: f32 = 0,
-    @"align": f32 = 0,
+    @"align": Layout.Align = .left,
 
     /// A point in the window, from the layout's top-left.
     pub fn local(it: Item, point: [2]f32) [2]f32 {
@@ -114,7 +113,7 @@ pub fn itemBox(it: Item) Bounds {
 
 /// The lines' box from the layout's top-left: across `width` when they are aligned in it.
 fn localBox(it: Item) Bounds {
-    const w = if (it.@"align" != 0) @max(it.width, it.layout.width) else it.layout.width;
+    const w = if (it.@"align" != .left) @max(it.width, it.layout.width) else it.layout.width;
     return .{ .x = 0, .y = 0, .w = w, .h = it.layout.height };
 }
 
@@ -188,7 +187,15 @@ pub fn extend(self: *Selection, by: Unit, forward: bool) void {
     if (self.items.items.len == 0) return;
     self.anchor = self.clamp(self.anchor);
     self.byChar();
-    self.focus = self.beside(self.clamp(self.focus), by, forward);
+    const from = self.clamp(self.focus);
+    const layout = self.items.items[from.item].layout;
+    // Left and right are where they are seen, whichever way the text there runs.
+    if (by == .char) if (layout.beside(from.index, forward)) |i| {
+        self.focus = .{ .item = from.item, .index = i };
+        return;
+    };
+    const turned = (by == .char or by == .word) and layout.rtlAt(from.index);
+    self.focus = self.beside(from, by, forward != turned);
 }
 
 fn beside(self: *const Selection, from: Pos, by: Unit, forward: bool) Pos {
@@ -282,8 +289,8 @@ pub fn focusCaret(self: *const Selection) ?Bounds {
     const it = self.items.items[p.item];
     if (it.layout.lines.items.len == 0) return null;
     const line = it.layout.lines.items[rowAt(it.layout, p.index)];
-    const at = it.layout.caret(p.index);
-    return .{ .x = it.origin[0] + at[0] + Layout.shift(line, it.width, it.@"align"), .y = it.origin[1] + line.top, .w = 1, .h = line.height };
+    const at = it.layout.caretAligned(p.index, it.width, it.@"align");
+    return .{ .x = it.origin[0] + at[0], .y = it.origin[1] + line.top, .w = 1, .h = line.height };
 }
 
 fn focusBox(self: *const Selection) ?Bounds {

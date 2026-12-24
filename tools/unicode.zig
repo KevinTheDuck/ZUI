@@ -11,6 +11,7 @@ const Icu = struct {
     brkSetText: *const fn (*anyopaque, [*]const u16, i32, *c_int) callconv(.c) void,
     brkIsBoundary: *const fn (*anyopaque, i32) callconv(.c) i8,
     brkClose: *const fn (*anyopaque) callconv(.c) void,
+    pairedBracket: *const fn (i32) callconv(.c) i32,
     valueName: *const fn (c_int, i32, c_int) callconv(.c) ?[*:0]const u8,
     maxValue: *const fn (c_int) callconv(.c) i32,
     version: [4]u8,
@@ -29,6 +30,8 @@ const prop_east_asian_width = 0x1004;
 const prop_line_break = 0x1008;
 const prop_block = 0x1001;
 const prop_script = 0x100A;
+const prop_bidi_class = 0x1000;
+const prop_bracket_type = 0x1015;
 const gc_unassigned = 0;
 const gc_nonspacing_mark = 6;
 const gc_spacing_mark = 8;
@@ -169,6 +172,20 @@ pub fn main(init: std.process.Init) !void {
     try enumeration(w, icu, prop_block, "Block", "block",
         \\/// Unicode blocks, with ICU's codes.
     , "no_block");
+    try enumeration(w, icu, prop_bidi_class, "BidiClass", "bidi_class",
+        \\/// Bidi_Class values (UAX #9), with ICU's codes.
+    , "left_to_right");
+    try w.writeAll(
+        \\
+        \\/// Brackets that pair up (UAX #9, BD14 and BD15): one, its other half, whether it opens.
+        \\pub const brackets = [_]struct { u21, u21, bool }{
+        \\
+    );
+    for (0..0x110000) |i| {
+        const kind = icu.intValue(@intCast(i), prop_bracket_type);
+        if (kind != 0) try w.print("    .{{ 0x{X}, 0x{X}, {} }},\n", .{ i, @as(u32, @intCast(icu.pairedBracket(@intCast(i)))), kind == 1 });
+    }
+    try w.writeAll("};\n");
     try w.writeAll(
         \\
         \\/// Whether `cp` is in one of the sorted `ranges`.
@@ -287,6 +304,7 @@ fn load(lib: *std.DynLib) !Icu {
             .brkSetText = lib.lookup(@FieldType(Icu, "brkSetText"), try std.fmt.bufPrintSentinel(&name, "ubrk_setText_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .brkIsBoundary = lib.lookup(@FieldType(Icu, "brkIsBoundary"), try std.fmt.bufPrintSentinel(&name, "ubrk_isBoundary_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .brkClose = lib.lookup(@FieldType(Icu, "brkClose"), try std.fmt.bufPrintSentinel(&name, "ubrk_close_{d}", .{v}, 0)) orelse return error.IcuNotFound,
+            .pairedBracket = lib.lookup(@FieldType(Icu, "pairedBracket"), try std.fmt.bufPrintSentinel(&name, "u_getBidiPairedBracket_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .valueName = lib.lookup(@FieldType(Icu, "valueName"), try std.fmt.bufPrintSentinel(&name, "u_getPropertyValueName_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .maxValue = lib.lookup(@FieldType(Icu, "maxValue"), try std.fmt.bufPrintSentinel(&name, "u_getIntPropertyMaxValue_{d}", .{v}, 0)) orelse return error.IcuNotFound,
             .version = undefined,

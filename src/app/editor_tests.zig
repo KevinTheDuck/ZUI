@@ -352,3 +352,77 @@ test "a long text opens on what shows, keeps its place while the rest is measure
     const drawn = o.h.window.scene.mono_sprites.items.len;
     try testing.expect(drawn > 100 and drawn < 2000);
 }
+
+test "in a field that runs from right to left, keys and clicks go where they are seen" {
+    const gpa = testing.allocator;
+    const Page = struct {
+        field: text.Field = .{},
+        area: text.Field = .{},
+
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.field.deinit(app.gpa);
+            self.area.deinit(app.gpa);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{}).children(.{
+                ui.input(cx, .{ .style = .{ .width = .px(300), .height = .px(30) } }, &self.field),
+                ui.textArea(cx, .{ .style = .{ .width = .px(300), .height = .px(90) } }, &self.area),
+            });
+        }
+    };
+    const app: *App = try .create(gpa, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const f = &v.get(app).?.field;
+    try f.set(gpa, "אבגד");
+    var h: Headless = .init(app, v, .{ 300, 120 });
+    defer h.deinit();
+    try h.settle();
+    // It starts at the right: a click past it there is before all of it.
+    try h.click(298, 15);
+    try testing.expectEqual(@as(u32, 0), f.head);
+    try testing.expect(f.view.caret.?.x > 290);
+    try h.press("left left");
+    try testing.expectEqual(@as(u32, 4), f.head);
+    try h.press("right");
+    try testing.expectEqual(@as(u32, 2), f.head);
+    try h.press("shift-left shift-left");
+    try testing.expectEqualStrings("בג", f.selected());
+    // Without Shift a selection ends on the side gone to.
+    try h.press("left");
+    try testing.expectEqual(@as(u32, 6), f.head);
+    try h.press("end");
+    try testing.expectEqual(@as(u32, 8), f.head);
+    const at = f.view.caret.?.x;
+    try h.textInput("ה");
+    try testing.expect(f.view.caret.?.x < at);
+    try h.press("backspace backspace");
+    try testing.expectEqualStrings("אבג", f.text());
+
+    // English typed into it goes the other way, and the caret passes through it in order.
+    try h.press("end");
+    try h.textInput(" ab");
+    try h.press("home");
+    var x = f.view.caret.?.x;
+    for (0..6) |_| {
+        try h.press("left");
+        try testing.expect(f.view.caret.?.x < x);
+        x = f.view.caret.?.x;
+    }
+    try testing.expectEqual(@as(u32, @intCast(f.text().len)), f.head);
+
+    // A text area aligns each paragraph by its own direction, and goes on to the next line.
+    const a = &v.get(app).?.area;
+    try a.set(gpa, "ab\nאב");
+    v.notify(app);
+    try h.settle();
+    try h.click(2, 40);
+    try testing.expectEqual(@as(u32, 0), a.head);
+    try h.press("right right right");
+    try testing.expectEqual(@as(u32, 3), a.head);
+    try testing.expect(a.view.caret.?.x > 280);
+    try h.press("right");
+    try testing.expectEqual(@as(u32, 2), a.head);
+    try h.press("down");
+    try testing.expectEqual(@as(u32, 7), a.head);
+}

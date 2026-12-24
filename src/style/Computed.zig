@@ -104,6 +104,7 @@ letter_spacing: f32 = 0,
 tab_size: f32 = 8,
 font_features: []const v.FontFeature = &.{},
 text_align: v.TextAlign = .start,
+direction: v.Direction = .auto,
 white_space: v.WhiteSpace = .normal,
 writing_mode: v.WritingMode = .horizontal_tb,
 text_transform: v.TextTransform = .none,
@@ -246,6 +247,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.tab_size = p.tab_size;
         c.font_features = p.font_features;
         c.text_align = p.text_align;
+        c.direction = p.direction;
         c.white_space = p.white_space;
         c.writing_mode = p.writing_mode;
         c.text_transform = p.text_transform;
@@ -283,6 +285,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     // Copied, as the style it comes from may be a view's, gone when the view renders again.
     if (s.font_features) |f| c.font_features = try cx.arena.dupe(v.FontFeature, f);
     set(&c.text_align, s.text_align);
+    set(&c.direction, s.direction);
     set(&c.white_space, s.white_space);
     set(&c.writing_mode, s.writing_mode);
     set(&c.text_transform, s.text_transform);
@@ -698,6 +701,7 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         a.tab_size == b.tab_size and
         featuresEql(a.font_features, b.font_features) and
         a.white_space == b.white_space and
+        a.direction == b.direction and
         a.writing_mode == b.writing_mode and
         a.text_transform == b.text_transform and
         a.text_overflow == b.text_overflow and
@@ -728,6 +732,7 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         a.tab_size == b.tab_size and
         featuresEql(a.font_features, b.font_features) and
         a.text_align == b.text_align and
+        a.direction == b.direction and
         a.white_space == b.white_space and
         a.text_transform == b.text_transform and
         a.text_decoration == b.text_decoration and
@@ -767,6 +772,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
         lh_tag,
         @backingInt(c.font_style),
         @backingInt(c.text_align),
+        @backingInt(c.direction),
         @backingInt(c.white_space),
         @backingInt(c.writing_mode),
         @backingInt(c.text_transform),

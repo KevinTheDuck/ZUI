@@ -735,12 +735,19 @@ pub const Features = struct {
 /// Shapes `text` as one left-to-right run with `features` on all of it, appending glyphs in
 /// font units to `out`.
 pub fn shape(self: *Fonts, id: FontId, text: []const u8, features: []const Feature, out: *std.ArrayList(Shaped)) Error!void {
+    return self.shapePart(id, text, .{ 0, @intCast(text.len) }, false, features, out);
+}
+
+/// As `shape`, of the bytes of `part` only, which join what is around them, as Arabic letters
+/// do. Glyphs come in the order they are read in, so that from the right to the left with `rtl`,
+/// with clusters from the start of `text`.
+pub fn shapePart(self: *Fonts, id: FontId, text: []const u8, part: [2]u32, rtl: bool, features: []const Feature, out: *std.ArrayList(Shaped)) Error!void {
     const f = self.get(id);
     const buf = self.buffer;
     c.hb_buffer_clear_contents(buf);
-    c.hb_buffer_add_utf8(buf, text.ptr, @intCast(text.len), 0, @intCast(text.len));
+    c.hb_buffer_add_utf8(buf, text.ptr, @intCast(text.len), part[0], @intCast(part[1] - part[0]));
     c.hb_buffer_guess_segment_properties(buf);
-    c.hb_buffer_set_direction(buf, c.HB_DIRECTION_LTR);
+    c.hb_buffer_set_direction(buf, if (rtl) c.HB_DIRECTION_RTL else c.HB_DIRECTION_LTR);
     var hb_features: [Features.max]c.hb_feature_t = undefined;
     const count = @min(features.len, Features.max);
     for (features[0..count], hb_features[0..count]) |x, *h| h.* = .{
@@ -763,6 +770,7 @@ pub fn shape(self: *Fonts, id: FontId, text: []const u8, features: []const Featu
             .offset = .{ @floatFromInt(pos.x_offset), @floatFromInt(-pos.y_offset) },
         });
     }
+    if (rtl) std.mem.reverse(Shaped, out.items[out.items.len - n ..]);
 }
 
 const load_no_scale = 1 << 0;

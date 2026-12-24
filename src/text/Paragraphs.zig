@@ -25,6 +25,9 @@ text: std.ArrayList(u8) = .empty,
 style: Layout.Style = undefined,
 wrap: ?f32 = null,
 scale: f32 = 1,
+/// Where its lines go: as `align` puts them in `room`.
+room: f32 = 0,
+@"align": Layout.Align = .left,
 /// The widest line known, and all of them together.
 width: f32 = 0,
 height: f32 = 0,
@@ -429,7 +432,7 @@ pub fn caret(self: *Paragraphs, index: u32) [2]f32 {
     const i = self.paragraphAt(index);
     const laid = self.linesOf(i);
     const p = &self.items.items[i];
-    const at = laid.caret(index - p.start);
+    const at = laid.caretAligned(index - p.start, self.room, self.@"align");
     return .{ at[0], @floatCast(p.top + at[1]) };
 }
 
@@ -439,7 +442,22 @@ pub fn indexAt(self: *Paragraphs, x: f32, y: f32) u32 {
     const i = self.paragraphUnder(y);
     const laid = self.linesOf(i);
     const p = &self.items.items[i];
-    return p.start + laid.indexAt(x, @floatCast(y - p.top));
+    return p.start + laid.indexAtAligned(x, @floatCast(y - p.top), self.room, self.@"align");
+}
+
+/// Where the caret goes to the right or the left on its line, as `Layout.beside`.
+pub fn beside(self: *Paragraphs, index: u32, right: bool) ?u32 {
+    if (self.items.items.len == 0) return null;
+    const i = self.paragraphAt(index);
+    const to = self.linesOf(i).beside(index - self.items.items[i].start, right) orelse return null;
+    return self.items.items[i].start + to;
+}
+
+/// Whether the paragraph of byte `index` runs from right to left.
+pub fn rtlAt(self: *Paragraphs, index: u32) bool {
+    if (self.items.items.len == 0) return false;
+    const i = self.paragraphAt(index);
+    return self.linesOf(i).rtlAt(index - self.items.items[i].start);
 }
 
 /// The highlight of bytes `start` to `end`, as `Layout.selectionRects`, on the lines between
@@ -456,7 +474,7 @@ pub fn selectionRects(self: *Paragraphs, start: u32, end: u32, band: [2]f32, out
         const a = start -| p.start;
         if (a > len) continue;
         const from = out.items.len;
-        try laid.selectionRects(a, @min(end - p.start, len), end - p.start > len, out, gpa);
+        try laid.selectionRectsAligned(a, @min(end - p.start, len), end - p.start > len, self.room, self.@"align", out, gpa);
         for (out.items[from..]) |*r| r.y = @floatCast(p.top + r.y);
     }
 }
@@ -478,8 +496,8 @@ pub fn draw(self: *Paragraphs, fonts: *Fonts, scene: *scene_mod.Scene, gpa: std.
         if (tints) |t| {
             var own = t;
             own.base += p.start;
-            try laid.drawTinted(fonts, scene, gpa, atlas, at, color, own);
-        } else try laid.draw(fonts, scene, gpa, atlas, at, color);
+            try laid.drawTinted(fonts, scene, gpa, atlas, at, color, self.room, self.@"align", own);
+        } else try laid.drawAligned(fonts, scene, gpa, atlas, at, color, self.room, self.@"align");
     }
 }
 

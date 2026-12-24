@@ -14,6 +14,8 @@ const breaks = @import("breaks.zig");
 const gamma = @import("gamma.zig");
 const emoji = @import("emoji.zig");
 const boundaries = @import("boundaries.zig");
+const bidi = @import("bidi.zig");
+const unicode = @import("unicode_data.zig");
 
 const Layout = @This();
 
@@ -36,6 +38,14 @@ height: f32 = 0,
 tabs: std.ArrayList(u32) = .empty,
 walk: TabWalk = .{},
 tab_size: f32 = 8,
+/// Each byte's direction, even from left to right and odd from right to left; empty when all
+/// of it runs from left to right.
+levels: std.ArrayList(u8) = .empty,
+
+pub const Direction = bidi.Direction;
+
+/// Where lines go in the room they leave: `start` is where a line starts reading.
+pub const Align = enum { start, left, center, right, end };
 
 /// How far tabs up to a place on a line move it, kept to go on from as lines are broken.
 const TabWalk = struct { start: u32 = std.math.maxInt(u32), end: u32 = 0, next: usize = 0, room: f32 = 0 };
@@ -78,6 +88,8 @@ pub const Style = struct {
     white_space: WhiteSpace = .normal,
     /// OpenType features for all of the text.
     features: Fonts.Features = .{},
+    /// Which way its paragraphs run: each as its first letter does, unless given.
+    direction: Direction = .auto,
 };
 
 /// A piece of a paragraph; unset fields inherit the paragraph's style.
@@ -129,7 +141,7 @@ pub const Glyph = struct {
     /// Byte offset of its cluster in `text`.
     cluster: u32,
     run: u32,
-    /// Pen position relative to its line's start, and the advance after it.
+    /// Its left edge from its line's, and the advance to its right one.
     x: f32,
     advance: f32,
     offset: [2]f32,
@@ -145,6 +157,8 @@ pub const Line = struct {
     top: f32,
     baseline: f32,
     height: f32,
+    /// Its paragraph runs from right to left.
+    rtl: bool = false,
 };
 
 pub fn deinit(self: *Layout, gpa: std.mem.Allocator) void {
@@ -153,6 +167,7 @@ pub fn deinit(self: *Layout, gpa: std.mem.Allocator) void {
     self.lines.deinit(gpa);
     self.runs.deinit(gpa);
     self.tabs.deinit(gpa);
+    self.levels.deinit(gpa);
 }
 
 pub fn lineText(self: *const Layout, line: Line) []const u8 {
@@ -171,6 +186,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     self.lines.clearRetainingCapacity();
     self.runs.clearRetainingCapacity();
     self.tabs.clearRetainingCapacity();
+    self.levels.clearRetainingCapacity();
     self.walk = .{};
     self.scale = opts.scale;
     self.keep_spaces = style.white_space == .pre;
@@ -192,6 +208,11 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     for (self.runs.items) |*r| {
         r.text_start = @min(r.text_start, len);
         r.text_end = @min(r.text_end, len);
+    }
+
+    if (style.direction == .rtl or !bidi.plain(self.text.items)) {
+        try self.levels.resize(gpa, len);
+        try bidi.levels(gpa, self.text.items, style.direction, self.levels.items);
     }
 
     // Newlines take part in breaking but shape as spaces.
@@ -223,21 +244,21 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
         var sub = seg_start;
         var found: Fonts.Found = .{};
         while (sub < seg_end) {
-            const item = try itemize(fonts, a.font, shaped_text, sub, seg_end, &found);
+            const item = try itemize(fonts, a.font, shaped_text, self.levels.items, sub, seg_end, &found);
             shaped.clearRetainingCapacity();
-            try fonts.shape(item.font, shaped_text[sub..item.end], style.features.slice(), &shaped);
+            try fonts.shapePart(item.font, shaped_text, .{ sub, item.end }, self.levelAt(sub) & 1 == 1, style.features.slice(), &shaped);
             const item_font = fonts.get(item.font);
             const k = a.px / item_font.upem / opts.scale;
             // Bitmap fonts advance by the strike's whole-pixel advance, scaled, as Skia measures them.
             const strike = fonts.strikeFor(item.font, a.px);
             try self.glyphs.ensureUnusedCapacity(gpa, shaped.items.len);
             for (shaped.items, 0..) |g, i| {
-                const cluster = sub + g.cluster;
+                const cluster = g.cluster;
                 while (ri < last and cluster >= self.runs.items[ri].text_end) ri += 1;
                 // Chromium keeps advances unrounded and places glyphs at quarter pixels.
                 var advance = if (strike) |st| @round(g.advance * st / item_font.upem) * a.px / st / opts.scale else g.advance * k;
                 const last_of_cluster = i + 1 == shaped.items.len or shaped.items[i + 1].cluster != g.cluster;
-                if (last_of_cluster) advance += self.runs.items[ri].letter_spacing;
+                if (last_of_cluster and !item.joined) advance += self.runs.items[ri].letter_spacing;
                 self.glyphs.appendAssumeCapacity(.{
                     .id = g.id,
                     .font = item.font,
@@ -311,6 +332,8 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
         if (g.cluster == std.math.maxInt(u32)) g.cluster = len;
     }
 
+    if (self.levels.items.len > 0 or style.direction == .rtl) try self.arrange(gpa, style.direction);
+
     self.verticalMetrics(fonts);
     self.width = 0;
     for (self.lines.items) |line| self.width = @max(self.width, line.width);
@@ -327,12 +350,15 @@ fn makeRoom(self: *Layout, spans: []const Span) f32 {
     for (glyphs, 0..) |*g, i| {
         g.x += added;
         const room = if (g.run > 0) spans[g.run - 1].room else continue;
-        if (i == 0 or glyphs[i - 1].run != g.run) {
+        // The left is after the last glyph of one that runs from right to left.
+        const ends = [2]bool{ i == 0 or glyphs[i - 1].run != g.run, i + 1 == glyphs.len or glyphs[i + 1].run != g.run };
+        const rtl = self.levelAt(g.cluster) & 1;
+        if (ends[rtl]) {
             g.offset[0] += room[0];
             g.advance += room[0];
             added += room[0];
         }
-        if (i + 1 == glyphs.len or glyphs[i + 1].run != g.run) {
+        if (ends[1 - rtl]) {
             g.advance += room[1];
             added += room[1];
         }
@@ -340,14 +366,82 @@ fn makeRoom(self: *Layout, spans: []const Span) f32 {
     return added;
 }
 
-/// The longest piece of text[start..end] drawn in one font: the color emoji font for emoji
+/// The direction of byte `index`.
+fn levelAt(self: *const Layout, index: u32) u8 {
+    return if (index < self.levels.items.len) self.levels.items[index] else 0;
+}
+
+/// Puts the glyphs of each line, which are in the order they are read in, where they show.
+fn arrange(self: *Layout, gpa: std.mem.Allocator, direction: Direction) !void {
+    const text = self.text.items;
+    const Stretch = struct { start: u32, end: u32 };
+    var stretches: std.ArrayList(Stretch) = .empty;
+    defer stretches.deinit(gpa);
+    var lv: std.ArrayList(u8) = .empty;
+    defer lv.deinit(gpa);
+    var order: std.ArrayList(u32) = .empty;
+    defer order.deinit(gpa);
+    var base = bidi.baseOf(text, direction);
+    for (self.lines.items, 0..) |*line, n| {
+        if (n > 0 and line.text_start > 0 and bidi.parts(utf8.last(text[0..line.text_start]).cp)) base = bidi.baseOf(text[line.text_start..], direction);
+        line.rtl = base == 1;
+        if (self.levels.items.len == 0) continue;
+        // The spaces a line ends with go where the paragraph does.
+        var e = line.text_end;
+        while (e > line.text_start) {
+            const last = utf8.last(text[line.text_start..e]);
+            if (!bidi.trails(last.cp)) break;
+            @memset(self.levels.items[e - last.len .. e], base);
+            e -= last.len;
+        }
+        const glyphs = self.glyphs.items[line.glyph_start..line.glyph_end];
+        stretches.clearRetainingCapacity();
+        lv.clearRetainingCapacity();
+        order.clearRetainingCapacity();
+        var total: f32 = 0;
+        for (glyphs, 0..) |g, i| {
+            total += g.advance;
+            const level = if (g.cluster < line.text_end) self.levels.items[g.cluster] else base;
+            if (lv.items.len > 0 and lv.items[lv.items.len - 1] == level) {
+                stretches.items[stretches.items.len - 1].end = @intCast(i + 1);
+                continue;
+            }
+            try order.append(gpa, @intCast(stretches.items.len));
+            try stretches.append(gpa, .{ .start = @intCast(i), .end = @intCast(i + 1) });
+            try lv.append(gpa, level);
+        }
+        bidi.reorder(lv.items, order.items);
+        // Spaces past the end hang out of the left of a line from right to left.
+        var x = if (line.rtl) line.width - total else 0;
+        for (order.items) |k| {
+            const part = glyphs[stretches.items[k].start..stretches.items[k].end];
+            if (lv.items[k] & 1 == 0) {
+                for (part) |*g| {
+                    g.x = x;
+                    x += g.advance;
+                }
+            } else {
+                var i = part.len;
+                while (i > 0) {
+                    i -= 1;
+                    part[i].x = x;
+                    x += part[i].advance;
+                }
+            }
+        }
+    }
+}
+
+/// The longest piece of text[start..end] in one direction and script drawn in one font: the color emoji font for emoji
 /// sequences, `primary` where it has the characters, else a fallback font, kept for the following
 /// characters while it has them, as Chromium reshapes a run of missing glyphs with the font found
 /// for its first character.
-fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, end: u32, found: *Fonts.Found) !struct { font: Fonts.FontId, end: u32 } {
+fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, levels: []const u8, start: u32, end: u32, found: *Fonts.Found) !struct { font: Fonts.FontId, end: u32, joined: bool } {
     var i = start;
     var current: ?Fonts.FontId = null;
+    var script: unicode.Script = .common;
     while (i < end) {
+        if (levels.len > 0 and levels[i] != levels[start]) break;
         // An emoji sequence needs a character beyond ASCII: a keycap's U+20E3, at least.
         const plain = text[i] < 0x80 and (i + 1 >= end or text[i + 1] < 0x80);
         if (!plain) if (emoji.sequenceEnd(text[0..end], i)) |seq_end| {
@@ -362,6 +456,12 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
         };
         const c = utf8.at(text[0..end], i);
         const cp = c.cp;
+        // Each script shapes by its own rules.
+        const own = scriptOf(cp);
+        if (own != .common) {
+            if (script != .common and script != own) break;
+            script = own;
+        }
         const f = if (current != null and joinsPrevious(cp))
             current.?
         else if (cp == ' ' or fonts.has(primary, cp))
@@ -376,7 +476,26 @@ fn itemize(fonts: *Fonts, primary: Fonts.FontId, text: []const u8, start: u32, e
         current = f;
         i += c.len;
     }
-    return .{ .font = current orelse primary, .end = i };
+    return .{ .font = current orelse primary, .end = i, .joined = joins(script) };
+}
+
+/// The script of a letter, `common` for what any script has. Those written together in Chinese,
+/// Japanese and Korean count as one.
+fn scriptOf(cp: u21) unicode.Script {
+    if (cp < 0x80) return if (std.ascii.isAlphabetic(@intCast(cp))) .latin else .common;
+    return switch (unicode.script(cp)) {
+        .common, .inherited, .unknown => .common,
+        .hiragana, .katakana, .bopomofo, .hangul => .han,
+        else => |s| s,
+    };
+}
+
+/// Whether the letters of `script` join, which letter spacing would pull apart.
+fn joins(script: unicode.Script) bool {
+    return switch (script) {
+        .arabic, .syriac, .nko, .mongolian, .mandaic, .phags_pa, .hanifi_rohingya => true,
+        else => false,
+    };
 }
 
 /// Combining marks, joiners and variation selectors stay in the font of the character before.
@@ -613,50 +732,154 @@ fn verticalMetrics(self: *Layout, fonts: *Fonts) void {
 
 /// The byte offset in `text` closest to the point, for carets and selection.
 pub fn indexAt(self: *const Layout, x: f32, y: f32) u32 {
-    return self.indexAtAligned(x, y, 0, 0);
+    return self.indexAtAligned(x, y, 0, .left);
 }
 
-/// As `indexAt`, with lines drawn moved by `align` of the room they leave in `width`, as
-/// `drawAligned` draws them.
-pub fn indexAtAligned(self: *const Layout, x: f32, y: f32, width: f32, @"align": f32) u32 {
+/// As `indexAt`, with lines drawn where `align` puts them in `width`, as `drawAligned` draws
+/// them.
+pub fn indexAtAligned(self: *const Layout, x: f32, y: f32, width: f32, @"align": Align) u32 {
     if (self.lines.items.len == 0) return 0;
     var row: usize = 0;
     while (row + 1 < self.lines.items.len and y >= self.lines.items[row + 1].top) row += 1;
     const line = self.lines.items[row];
     const lx = x - shift(line, width, @"align");
-    for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
-        if (g.cluster >= line.text_end) break;
-        if (lx < g.x + g.advance / 2) return g.cluster;
+    if (self.levels.items.len == 0) {
+        for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
+            if (g.cluster >= line.text_end) break;
+            if (lx < g.x + g.advance / 2) return g.cluster;
+        }
+        return line.text_end;
     }
-    return line.text_end;
+    if (lx == -std.math.inf(f32)) return line.text_start;
+    var best = line.text_end;
+    var least = @abs(lx - self.edge(line, line.glyph_end));
+    var stops = self.stopsOf(line);
+    while (stops.next()) |k| {
+        const d = @abs(lx - self.edge(line, k));
+        if (d >= least) continue;
+        least = d;
+        best = self.glyphs.items[k].cluster;
+    }
+    return best;
 }
 
-/// How far `drawAligned` moves `line` across: `align` of the room it leaves in `width`.
-pub fn shift(line: Line, width: f32, @"align": f32) f32 {
-    return if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
+/// The first glyph of each cluster of a line: where the caret can be.
+const Stops = struct {
+    glyphs: []const Glyph,
+    k: u32,
+    line: Line,
+
+    fn next(self: *Stops) ?u32 {
+        while (self.k < self.line.glyph_end) {
+            const k = self.k;
+            self.k += 1;
+            const cluster = self.glyphs[k].cluster;
+            if (cluster >= self.line.text_end) return null;
+            if (k == self.line.glyph_start or self.glyphs[k - 1].cluster != cluster) return k;
+        }
+        return null;
+    }
+};
+
+fn stopsOf(self: *const Layout, line: Line) Stops {
+    return .{ .glyphs = self.glyphs.items, .k = line.glyph_start, .line = line };
+}
+
+/// How far `drawAligned` moves `line` across, for `align` in `width`.
+pub fn shift(line: Line, width: f32, @"align": Align) f32 {
+    const room = width - line.width;
+    return switch (@"align") {
+        .left => 0,
+        .center => @max(0, room) * 0.5,
+        .right => @max(0, room),
+        // One that starts at the right goes past the left when it is too long.
+        .start => if (line.rtl) room else 0,
+        .end => if (line.rtl) 0 else @max(0, room),
+    };
 }
 
 /// The caret position before byte `index`: x and the line's top.
 pub fn caret(self: *const Layout, index: u32) [2]f32 {
+    return self.caretAligned(index, 0, .left);
+}
+
+/// As `caret`, with lines where `indexAtAligned` has them.
+pub fn caretAligned(self: *const Layout, index: u32, width: f32, @"align": Align) [2]f32 {
     if (self.lines.items.len == 0) return .{ 0, 0 };
+    const line = self.lines.items[self.rowOf(index)];
+    return .{ self.edge(line, self.glyphFrom(line, index)) + shift(line, width, @"align"), line.top };
+}
+
+fn rowOf(self: *const Layout, index: u32) usize {
     var row: usize = 0;
     while (row + 1 < self.lines.items.len and self.lines.items[row + 1].text_start <= index) row += 1;
-    const line = self.lines.items[row];
-    for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
-        if (g.cluster >= index) return .{ g.x, line.top };
+    return row;
+}
+
+/// The first glyph of `line` at byte `index` or after it, or the line's end.
+fn glyphFrom(self: *const Layout, line: Line, index: u32) u32 {
+    const by = struct {
+        fn f(i: u32, g: Glyph) bool {
+            return g.cluster < i;
+        }
+    }.f;
+    return line.glyph_start + @as(u32, @intCast(std.sort.partitionPoint(Glyph, self.glyphs.items[line.glyph_start..line.glyph_end], index, by)));
+}
+
+/// Where the caret before glyph `k` of `line` is, `glyph_end` for the line's end. Between two
+/// directions there are two places, and it is at the one of the text around, so that each
+/// place on a line is that of one caret.
+fn edge(self: *const Layout, line: Line, k: u32) f32 {
+    const glyphs = self.glyphs.items;
+    const ends = k >= line.glyph_end or glyphs[k].cluster >= line.text_end;
+    if (self.levels.items.len == 0) return if (k < line.glyph_end) glyphs[k].x else if (line.rtl) 0 else line.width;
+    const base: u8 = @intFromBool(line.rtl);
+    const after = if (ends) base else self.levels.items[glyphs[k].cluster];
+    const before = if (k == line.glyph_start) base else self.levelAt(glyphs[k - 1].cluster);
+    if (after <= before) {
+        if (ends) return if (line.rtl) 0 else line.width;
+        return if (after & 1 == 0) glyphs[k].x else glyphs[k].x + glyphs[k].advance;
     }
-    return .{ line.width, line.top };
+    if (k == line.glyph_start) return if (line.rtl) line.width else 0;
+    return if (before & 1 == 0) glyphs[k - 1].x + glyphs[k - 1].advance else glyphs[k - 1].x;
+}
+
+/// Where the caret goes from byte `index` to the next place on its line to the right or the
+/// left; null at the line's end, and where the text all runs from left to right.
+pub fn beside(self: *const Layout, index: u32, right: bool) ?u32 {
+    if (self.levels.items.len == 0 or self.lines.items.len == 0) return null;
+    const line = self.lines.items[self.rowOf(index)];
+    const from = self.edge(line, self.glyphFrom(line, index));
+    var best: ?u32 = null;
+    var least = std.math.inf(f32);
+    var stops = self.stopsOf(line);
+    while (true) {
+        const k = stops.next() orelse line.glyph_end;
+        const x = self.edge(line, k);
+        const d = if (right) x - from else from - x;
+        if (d > 0.01 and d < least) {
+            least = d;
+            best = if (k < line.glyph_end) self.glyphs.items[k].cluster else line.text_end;
+        }
+        if (k == line.glyph_end) return best;
+    }
+}
+
+/// Whether byte `index` is on a line whose paragraph runs from right to left.
+pub fn rtlAt(self: *const Layout, index: u32) bool {
+    return self.lines.items.len > 0 and self.lines.items[self.rowOf(index)].rtl;
 }
 
 /// The highlight of text[start..end] as Chromium paints a selection: each line's part spans the
 /// line box, hanging spaces included, plus a space's width for a selected line break.
 /// `continues` says the selection goes on past this layout, selecting its last line break too.
+/// Where directions mix, a line has a rectangle for each stretch that shows together.
 pub fn selectionRects(self: *const Layout, start: u32, end: u32, continues: bool, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
-    return self.selectionRectsAligned(start, end, continues, 0, 0, out, gpa);
+    return self.selectionRectsAligned(start, end, continues, 0, .left, out, gpa);
 }
 
-/// As `selectionRects`, with lines moved as `indexAtAligned` says.
-pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continues: bool, width: f32, @"align": f32, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
+/// As `selectionRects`, with lines where `indexAtAligned` has them.
+pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continues: bool, width: f32, @"align": Align, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
     const len: u32 = @intCast(self.text.items.len);
     for (self.lines.items, 0..) |line, i| {
         if (start > line.text_end or end < line.text_start) continue;
@@ -665,13 +888,41 @@ pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continue
         const newline = (hard and end > line.text_end) or (last and continues);
         const a = @max(start, line.text_start);
         const b = @min(end, line.text_end);
-        const x0 = self.xIn(line, a);
-        var x1 = self.xIn(line, b);
-        if (newline) x1 += self.runs.items[self.runAt(line.text_end)].space;
-        if (x1 <= x0) continue;
         const dx = shift(line, width, @"align");
-        try out.append(gpa, .{ .x = x0 + dx, .y = line.top, .w = x1 - x0, .h = line.height });
+        const space = if (newline) self.runs.items[self.runAt(line.text_end)].space else 0;
+        if (self.levels.items.len == 0) {
+            const x0 = self.xIn(line, a);
+            const x1 = self.xIn(line, b) + space;
+            if (x1 <= x0) continue;
+            try out.append(gpa, .{ .x = x0 + dx, .y = line.top, .w = x1 - x0, .h = line.height });
+            continue;
+        }
+        const from = out.items.len;
+        for (self.glyphs.items[self.glyphFrom(line, a)..self.glyphFrom(line, b)]) |g| try addSpan(gpa, out, from, line, g.x + dx, g.advance);
+        if (space > 0) {
+            const x = self.edge(line, line.glyph_end) + dx;
+            try addSpan(gpa, out, from, line, if (line.rtl) x - space else x, space);
+        }
     }
+}
+
+/// Adds a stretch of `line` to those from `first` on, joining the ones it touches.
+fn addSpan(gpa: std.mem.Allocator, out: *std.ArrayList(scene_mod.Bounds), first: usize, line: Line, x: f32, w: f32) !void {
+    if (w <= 0) return;
+    var x0 = x;
+    var x1 = x + w;
+    var i = first;
+    while (i < out.items.len) {
+        const r = out.items[i];
+        if (r.x > x1 + 0.01 or r.x + r.w < x0 - 0.01) {
+            i += 1;
+            continue;
+        }
+        x0 = @min(x0, r.x);
+        x1 = @max(x1, r.x + r.w);
+        _ = out.swapRemove(i);
+    }
+    try out.append(gpa, .{ .x = x0, .y = line.top, .w = x1 - x0, .h = line.height });
 }
 
 /// The x of the cluster at `index` within `line`, or the end of its last glyph.
@@ -701,7 +952,7 @@ pub fn wordAt(self: *const Layout, index: u32) [2]u32 {
 
 /// Adds the glyphs to `scene` with the layout's top-left at `origin`, in each span's color or `color`.
 pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color) !void {
-    return self.drawAligned(fonts, scene, gpa, atlas, origin, color, 0, 0);
+    return self.drawAligned(fonts, scene, gpa, atlas, origin, color, 0, .left);
 }
 
 /// Colors for ranges of a text, asked for as its glyphs are drawn.
@@ -716,12 +967,10 @@ pub const Tints = struct {
 };
 
 /// As `draw`, in the colors `tints` gives.
-pub fn drawTinted(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, tints: Tints) !void {
-    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, 0, 0, null, tints);
+pub fn drawTinted(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align, tints: Tints) !void {
+    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, tints);
 }
 
-/// As `draw`, with each line moved by `align` (0 left, 0.5 center, 1 right) of the room it
-/// leaves in `width`, as `text-align` does.
 const Memo = struct {
     font: Fonts.FontId = undefined,
     id: u32 = 0,
@@ -732,7 +981,8 @@ const Memo = struct {
     tile: ?Atlas.Tile = null,
 };
 
-pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32) !void {
+/// As `draw`, with each line where `align` puts it in `width`, as `text-align` does.
+pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align) !void {
     return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, null);
 }
 
@@ -741,12 +991,12 @@ pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.m
 pub const Shadow = struct { offset: [2]f32, blur: f32, color: Color };
 
 /// Draws `shadow` of the text `drawAligned` would draw with the same arguments.
-pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, shadow: Shadow, width: f32, @"align": f32) !void {
+pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, shadow: Shadow, width: f32, @"align": Align) !void {
     if (shadow.color.a <= 0) return;
     return self.drawGlyphs(fonts, scene, gpa, atlas, .{ origin[0] + shadow.offset[0], origin[1] + shadow.offset[1] }, shadow.color, width, @"align", shadow.blur, null);
 }
 
-fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32, blur: ?f32, tints: ?Tints) !void {
+fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align, blur: ?f32, tints: ?Tints) !void {
     const s = self.scale;
     if (!(s > 0) or !std.math.isFinite(s)) return;
     // A blurred glyph reaches three sigmas past its own.
@@ -891,6 +1141,65 @@ test "pre keeps trailing spaces in the width; elsewhere they hang" {
     try testing.expectEqual(bare, layout.width);
     try layout.build(testing.allocator, &fonts, "Go to  ", .{ .font = font, .size = 16, .white_space = .pre }, .{});
     try testing.expect(layout.width > bare + 4);
+}
+
+test "Hebrew in English and English in Hebrew show in their own order" {
+    var fonts, const font = try testFonts();
+    defer fonts.deinit();
+    fonts.use_system = false;
+    var layout: Layout = .{};
+    defer layout.deinit(testing.allocator);
+    const gpa = testing.allocator;
+    // Read: a b, three letters, c. Shown: the three from the last to the first.
+    try layout.build(gpa, &fonts, "ab אבג c", .{ .font = font, .size = 20 }, .{});
+    const g = layout.glyphs.items;
+    try testing.expect(g[2].x < g[5].x and g[5].x < g[4].x and g[4].x < g[3].x and g[3].x < g[6].x);
+    try testing.expectApproxEqAbs(layout.width, g[7].x + g[7].advance, 1e-3);
+    try testing.expect(!layout.lines.items[0].rtl);
+    // The caret stops at every place once, going right and coming back, and is found there.
+    var at: u32 = 0;
+    var x: f32 = -1;
+    var n: usize = 0;
+    while (true) {
+        const now = layout.caret(at)[0];
+        try testing.expect(now > x);
+        try testing.expectEqual(at, layout.indexAt(now, 5));
+        x = now;
+        n += 1;
+        const to = layout.beside(at, true) orelse break;
+        try testing.expectEqual(at, layout.beside(to, false).?);
+        at = to;
+    }
+    try testing.expectEqual(@as(usize, 9), n);
+    try testing.expectEqual(@as(u32, @intCast(layout.text.items.len)), at);
+    // From within English into Hebrew: a stretch of each.
+    var rects: std.ArrayList(scene_mod.Bounds) = .empty;
+    defer rects.deinit(gpa);
+    try layout.selectionRects(1, 5, false, &rects, gpa);
+    try testing.expectEqual(@as(usize, 2), rects.items.len);
+    try testing.expectApproxEqAbs(g[3].x, rects.items[1].x, 1e-3);
+
+    // A Hebrew paragraph starts at the right, its spaces hang at the left, and it goes there.
+    try layout.build(gpa, &fonts, "אבג ab גג  דד", .{ .font = font, .size = 20 }, .{ .width = 90 });
+    try testing.expect(layout.lines.items.len > 1);
+    for (layout.lines.items) |line| {
+        try testing.expect(line.rtl);
+        const first = layout.glyphs.items[line.glyph_start];
+        try testing.expectApproxEqAbs(line.width, first.x + first.advance, 1e-3);
+        try testing.expectApproxEqAbs(200 - line.width, shift(line, 200, .start), 1e-3);
+        try testing.expectEqual(@as(f32, 0), shift(line, 200, .end));
+        try testing.expectApproxEqAbs(line.width, layout.caret(line.text_start)[0], 1e-3);
+    }
+    // Asked to run the other way, and with only an ellipsis' room.
+    try layout.build(gpa, &fonts, "ab.", .{ .font = font, .size = 20, .direction = .rtl }, .{});
+    try testing.expect(layout.glyphs.items[2].x < layout.glyphs.items[0].x);
+    try layout.build(gpa, &fonts, "אבגדהוזחט", .{ .font = font, .size = 20 }, .{ .width = 60, .ellipsis = true });
+    const all = layout.glyphs.items;
+    try testing.expectEqual(@as(f32, 0), all[all.len - 1].x);
+    try testing.expect(layout.width <= 60);
+    // Each paragraph its own way.
+    try layout.build(gpa, &fonts, "ab\nאב\n1", .{ .font = font, .white_space = .pre }, .{});
+    try testing.expect(!layout.lines.items[0].rtl and layout.lines.items[1].rtl and !layout.lines.items[2].rtl);
 }
 
 test "hit testing finds the nearest cluster" {

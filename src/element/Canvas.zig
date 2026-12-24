@@ -258,7 +258,11 @@ pub fn text(c: *Canvas, s: []const u8, at: [2]f32, opts: Text) void {
         .bottom => at[1] - lines.height,
         .baseline => at[1] - if (lines.lines.items.len > 0) lines.lines.items[0].baseline else 0,
     };
-    lines.drawAligned(c.env.fonts, c.sc, c.env.gpa, c.atlas, .{ at[0] - w * share, y }, c.color(opts.color), w, share) catch |err| {
+    lines.drawAligned(c.env.fonts, c.sc, c.env.gpa, c.atlas, .{ at[0] - w * share, y }, c.color(opts.color), w, switch (opts.x) {
+        .start => .left,
+        .center => .center,
+        .end => .right,
+    }) catch |err| {
         c.failed = c.failed or err == error.OutOfMemory;
     };
 }

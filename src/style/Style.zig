@@ -88,6 +88,9 @@ letter_spacing: ?v.Len = null,
 /// features it names (`tabular-nums` is `tnum`). The list replaces the parent's.
 font_features: ?[]const v.FontFeature = null,
 text_align: ?v.TextAlign = null,
+/// Which way paragraphs run, inherited: each as its first letter does unless given. Boxes are
+/// laid out from left to right either way.
+direction: ?v.Direction = null,
 white_space: ?v.WhiteSpace = null,
 /// How many spaces wide a tab is where white space is kept: 8 unless given.
 tab_size: ?f32 = null,

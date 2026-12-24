@@ -903,6 +903,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "text-align")) return set(cx, out, "text_align", try keyword(cx, v, &.{
         .{ "start", ".start" }, .{ "left", ".left" }, .{ "center", ".center" }, .{ "right", ".right" }, .{ "end", ".end" },
     }));
+    if (is(name, "direction")) return set(cx, out, "direction", try keyword(cx, v, &.{ .{ "ltr", ".ltr" }, .{ "rtl", ".rtl" } }));
     if (is(name, "white-space")) return set(cx, out, "white_space", try keyword(cx, v, &.{
         .{ "normal", ".normal" }, .{ "nowrap", ".nowrap" }, .{ "pre", ".pre" }, .{ "pre-wrap", ".pre_wrap" }, .{ "pre-line", ".pre_line" },
     }));

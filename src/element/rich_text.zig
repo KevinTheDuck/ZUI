@@ -55,7 +55,7 @@ pub const Rich = struct {
     spans: []const Span,
     origin: [2]f32 = .{ 0, 0 },
     width: f32 = 0,
-    @"align": f32 = 0,
+    @"align": style.TextAlign = .left,
 };
 
 /// The element's spans laid out at `width`, through the text cache.
@@ -71,6 +71,7 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
         .tab_size = c.tab_size,
         .features = .of(c.font_features),
         .white_space = c.white_space,
+        .direction = c.direction,
     };
     const spans = try env.arena.alloc(text.Layout.Span, rich.spans.len);
     var caser = text_boxes.caserOf(c.text_transform);
@@ -136,8 +137,11 @@ fn paintBox(b: Box, el: *const Element, env: *const Env, sc: *scene.Scene, lines
     const color = if (b.border) |col| style.Computed.resolveColor(col, el.computed.color, env.theme) else Color.transparent;
     for (rects, 0..) |r, n| {
         const line = lineAt(lines, r.y) orelse continue;
-        const first = n == 0;
-        const last = n + 1 == rects.len;
+        // One read from right to left starts at the right.
+        const ends = [2]bool{ n == 0, n + 1 == rects.len };
+        const rtl = @intFromBool(lines.rtlAt(run.text_start));
+        const first = ends[rtl];
+        const last = ends[1 - rtl];
         const box = snap(.{
             .x = origin[0] + r.x,
             .y = origin[1] + line.baseline - ascent / env.scale - over,

@@ -87,7 +87,7 @@ pub const Items = struct {
         if (el.computed.display == .none) return;
         if (selectable(frame, el)) |at| {
             if (frame.hits.items[el.hit].inverse.invert()) |t| {
-                try self.sel.addItem(gpa, .{ .layout = el.lines.?, .origin = .{ at[0], at[1] }, .transform = t, .width = at[2], .@"align" = alignOf(el) });
+                try self.sel.addItem(gpa, .{ .layout = el.lines.?, .origin = .{ at[0], at[1] }, .transform = t, .width = at[2], .@"align" = el.computed.text_align });
                 try self.gids.append(gpa, el.gid);
             }
         }
@@ -146,14 +146,6 @@ pub const Items = struct {
         s.goal_x = null;
     }
 };
-
-pub fn alignOf(el: *const Element) f32 {
-    return switch (el.computed.text_align) {
-        .center => 0.5,
-        .right, .end => 1,
-        else => 0,
-    };
-}
 
 /// The part of a text box a selection covers, in bytes of its laid-out text, the end clamped
 /// when painted; `continues` when the selection goes on past it.

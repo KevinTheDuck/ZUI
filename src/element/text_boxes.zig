@@ -118,5 +118,6 @@ pub fn styleOf(el: *const Element, env: *const Env, white_space: text.Layout.Whi
         .tab_size = c.tab_size,
         .features = .of(c.font_features),
         .white_space = white_space,
+        .direction = c.direction,
     };
 }

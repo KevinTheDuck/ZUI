@@ -317,7 +317,7 @@ fn optColorEql(a: ?Color, b: ?Color) bool {
 
 pub fn styleEql(a: Layout.Style, b: Layout.Style) bool {
     return a.font == b.font and a.size == b.size and a.letter_spacing == b.letter_spacing and a.tab_size == b.tab_size and
-        a.white_space == b.white_space and lineHeightEql(a.line_height, b.line_height) and a.features.eql(b.features);
+        a.white_space == b.white_space and lineHeightEql(a.line_height, b.line_height) and a.features.eql(b.features) and a.direction == b.direction;
 }
 
 fn optsEql(a: Layout.Options, b: Layout.Options) bool {
@@ -335,7 +335,7 @@ fn hashKey(style: Layout.Style, opts: Layout.Options, spans: []const Layout.Span
     hashStyle(&h, style.font, style.size, style.line_height, style.letter_spacing);
     for (style.features.slice()) |f| h.update(std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
     h.update(std.mem.asBytes(&[_]f32{ opts.width orelse -1, opts.scale, style.tab_size }));
-    h.update(std.mem.asBytes(&[_]u32{ @backingInt(style.white_space), opts.max_lines, @intFromBool(opts.ellipsis), @intCast(spans.len) }));
+    h.update(std.mem.asBytes(&[_]u32{ @backingInt(style.white_space), @backingInt(style.direction), opts.max_lines, @intFromBool(opts.ellipsis), @intCast(spans.len) }));
     for (spans) |raw_sp| {
         const sp = normalizeSpan(raw_sp);
         h.update(std.mem.asBytes(&@as(u64, sp.text.len)));

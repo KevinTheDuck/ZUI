@@ -151,7 +151,7 @@ fn anonymousItem(c: *const style.Computed, box: [2]f32, size: [2]f32) struct { a
 
 /// The part of a text box's lines a selection covers, snapped to device pixels, behind its
 /// glyphs.
-fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, @"align": f32, color: @import("core").Color) Error!void {
+fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, @"align": style.TextAlign, color: @import("core").Color) Error!void {
     const len: u32 = @intCast(lines.text.items.len);
     var rects: std.ArrayList(scene.Bounds) = .empty;
     try lines.selectionRectsAligned(@min(r.start, len), @min(r.end, len), r.continues, width, @"align", &rects, env.arena);
@@ -508,28 +508,23 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             origin[1] += item.at[1];
             width = item.width;
         }
-        const @"align": f32 = switch (c.text_align) {
-            .center => 0.5,
-            .right, .end => 1,
-            else => 0,
-        };
         const at_text = origin;
         if (turned == null and el.hit < self.hits.items.len and self.hits.items[el.hit].el == el) self.hits.items[el.hit].text_at = .{ origin[0], origin[1], width };
         if (el.kind == .rich) {
             // Where a turned box's lines are, the pointer finds no links.
             el.data.rich.origin = if (turned != null) .{ std.math.inf(f32), 0 } else origin;
             el.data.rich.width = width;
-            el.data.rich.@"align" = @"align";
+            el.data.rich.@"align" = c.text_align;
             try rich_text.paintBackgrounds(el, env, sc, lines, origin);
         }
-        if (turned == null) if (env.selection) |h| if (h.of(el)) |r| try paintSelection(env, sc, lines, r, origin, width, @"align", c.selection_color orelse TextInput.default_selection);
+        if (turned == null) if (env.selection) |h| if (h.of(el)) |r| try paintSelection(env, sc, lines, r, origin, width, c.text_align, c.selection_color orelse TextInput.default_selection);
         var k = c.text_shadows.len;
         while (k > 0) {
             k -= 1;
             const ts = c.text_shadows[k];
-            try lines.drawShadow(env.fonts, sc, gpa, atlas, at_text, .{ .offset = .{ ts.x, ts.y }, .blur = ts.blur, .color = ts.color }, width, @"align");
+            try lines.drawShadow(env.fonts, sc, gpa, atlas, at_text, .{ .offset = .{ ts.x, ts.y }, .blur = ts.blur, .color = ts.color }, width, c.text_align);
         }
-        try lines.drawAligned(env.fonts, sc, gpa, atlas, at_text, c.color, width, @"align");
+        try lines.drawAligned(env.fonts, sc, gpa, atlas, at_text, c.color, width, c.text_align);
         if (el.kind == .rich) try rich_text.paintDecorations(el, env, sc, lines, origin);
         if (c.text_decoration.any() and lines.lines.items.len > 0) {
             const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
@@ -539,7 +534,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             const descent = fnt.descent * c.font_size / fnt.upem;
             for (lines.lines.items) |line| {
                 if (line.width <= 0) continue;
-                const dx = if (@"align" == 0) 0 else @max(0, width - line.width) * @"align";
+                const dx = text.Layout.shift(line, width, c.text_align);
                 const lx = @round((origin[0] + dx) * env.scale) / env.scale;
                 const lw = @round(line.width * env.scale) / env.scale;
                 const base_y = origin[1] + line.baseline;
