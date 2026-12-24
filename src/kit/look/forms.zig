@@ -66,6 +66,7 @@ pub fn make(comptime p: Look.Palette) Forms {
         .required = .{ .color = p.danger, .margin = .{ .left = .px(3) } },
         .steps = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .align_self = .stretch, .margin = .{ .right = .px(-10) }, .border = .{ .width = .{ .left = 1 }, .color = .all(p.border) } },
         .step = .{
+            .touch_action = .none,
             .display = .flex,
             .align_items = .center,
             .justify_content = .center,

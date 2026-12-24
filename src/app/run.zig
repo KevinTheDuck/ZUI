@@ -428,7 +428,7 @@ const Host = struct {
     fn fromPopup(h: *Host, s: anytype, e: core.event.Event) ?core.event.Event {
         var out = e;
         switch (out) {
-            inline .mouse_moved, .mouse_down, .mouse_up, .mouse_wheel, .pinch, .drop_moved, .dropped => |*v| {
+            inline .mouse_moved, .mouse_down, .mouse_up, .mouse_wheel, .scroll_released, .touch, .pinch, .drop_moved, .dropped => |*v| {
                 v.x += s.bounds.x;
                 v.y += s.bounds.y;
             },

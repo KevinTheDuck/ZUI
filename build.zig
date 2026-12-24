@@ -115,6 +115,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "settings", zui, target, optimize);
     addExample(b, "bidi", zui, target, optimize);
     addExample(b, "tray", zui, target, optimize);
+    addExample(b, "scroll", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
     addFuzz(b, zui, target, optimize);

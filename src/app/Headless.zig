@@ -95,6 +95,38 @@ pub fn wheel(self: *Headless, x: f32, y: f32, notches: f32) Error!void {
     try self.settle();
 }
 
+/// Taps a point with a finger on a touch screen, which clicks what is there.
+pub fn tap(self: *Headless, x: f32, y: f32) Error!void {
+    try self.touch(.start, x, y);
+    try self.touch(.end, x, y);
+}
+
+/// Holds a finger on a point until it does what that does there, and lifts it.
+pub fn longPress(self: *Headless, x: f32, y: f32) Error!void {
+    try self.touch(.start, x, y);
+    try self.advance(600);
+    try self.touch(.end, x, y);
+}
+
+/// Moves a finger from one point to another over `ms`, at a steady speed, and lifts it there;
+/// `advance` lets what it scrolled go on.
+pub fn swipe(self: *Headless, from: [2]f32, to: [2]f32, ms: u32) Error!void {
+    try self.touch(.start, from[0], from[1]);
+    const steps = @max(1, ms / 16);
+    for (1..steps + 1) |i| {
+        const f = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+        try self.advance(@divFloor(ms, steps));
+        try self.touch(.move, from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f);
+    }
+    try self.touch(.end, to[0], to[1]);
+}
+
+/// One step of a finger on a touch screen.
+pub fn touch(self: *Headless, phase: core.event.Touch.Phase, x: f32, y: f32) Error!void {
+    _ = try self.window.handle(.{ .touch = .{ .window = 0, .finger = 1, .x = x, .y = y, .phase = phase } }, self.now_ms);
+    try self.settle();
+}
+
 /// Spreads two fingers on a touchpad with the pointer at a point, to `scale` times as far.
 pub fn pinch(self: *Headless, x: f32, y: f32, scale: f32) Error!void {
     for ([_]core.event.Pinch.Phase{ .start, .move, .end }) |phase| {

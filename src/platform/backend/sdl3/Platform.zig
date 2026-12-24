@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("sdl3");
 const core = @import("core");
 const event = core.event;
@@ -20,6 +21,8 @@ drop_text: std.ArrayList(u8) = .empty,
 drag_source: DragSource = .{},
 /// The tray icon, menu bar and notifications.
 desktop: Desktop = .{},
+/// When fingers on a touchpad last scrolled, where the system does not tell them from a wheel.
+touchpad_ns: u64 = 0,
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -32,6 +35,8 @@ comptime {
 pub fn init() Error!Platform {
     // The last window's close is its own to refuse: SDL would quit the app besides.
     _ = c.SDL_SetHint(c.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+    // Fingers are told as fingers, not as a mouse too.
+    _ = c.SDL_SetHint(c.SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.PlatformInit;
     return .{ .drag_source = .init() };
 }
@@ -321,6 +326,16 @@ fn copyEventText(self: *Platform, raw: [*c]const u8) []const u8 {
     return copyUtf8Truncated(&self.event_buf, std.mem.span(ptr));
 }
 
+/// Whether fingers on a touchpad scrolled. SDL does not tell: Wayland does, and elsewhere only
+/// they go by parts of a notch, though now and then by a whole one.
+fn byTouchpad(self: *Platform, w: *const c.SDL_MouseWheelEvent) bool {
+    if (self.drag_source.touchpad()) |is| return is;
+    const lately = 200 * std.time.ns_per_ms;
+    if (w.x == @round(w.x) and w.y == @round(w.y) and (self.touchpad_ns == 0 or w.timestamp -| self.touchpad_ns > lately)) return false;
+    self.touchpad_ns = w.timestamp;
+    return true;
+}
+
 fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
     return switch (e.type) {
         c.SDL_EVENT_QUIT => .quit,
@@ -375,15 +390,40 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             const p = logical(w.windowID, w.mouse_x, w.mouse_y);
             // With natural scrolling SDL gives what the system wants scrolled, flipped already:
             // `w.direction` only tells which way the fingers went.
-            // A notch scrolls 120 px, as Chromium does on Linux and Windows; SDL reports
-            // touchpads in fractions of a notch.
-            const step: f32 = 120;
+            // A notch scrolls 120 px, and a touchpad by as much of it, as in Chromium on Linux
+            // and Windows. On macOS a wheel's line is 40, and SDL gives a tenth of the pixels
+            // the system wants a touchpad to scroll.
+            const touchpad = self.byTouchpad(&w);
+            const step: f32 = if (builtin.os.tag != .macos) 120 else if (touchpad) 10 else 40;
             break :blk .{ .mouse_wheel = .{
                 .window = w.windowID,
                 .x = p[0],
                 .y = p[1],
                 .dx = w.x * step,
                 .dy = -w.y * step,
+                .touchpad = touchpad,
+                .mods = mods(c.SDL_GetModState()),
+            } };
+        },
+        c.SDL_EVENT_FINGER_DOWN, c.SDL_EVENT_FINGER_MOTION, c.SDL_EVENT_FINGER_UP, c.SDL_EVENT_FINGER_CANCELED => blk: {
+            const f = e.tfinger;
+            // Fingers on a touchpad move the pointer, and a pen is one.
+            if (c.SDL_GetTouchDeviceType(f.touchID) != c.SDL_TOUCH_DEVICE_DIRECT) break :blk null;
+            var w: c_int = 0;
+            var h: c_int = 0;
+            if (!c.SDL_GetWindowSize(c.SDL_GetWindowFromID(f.windowID) orelse break :blk null, &w, &h)) break :blk null;
+            const p = logical(f.windowID, f.x * @as(f32, @floatFromInt(w)), f.y * @as(f32, @floatFromInt(h)));
+            break :blk .{ .touch = .{
+                .window = f.windowID,
+                .finger = f.fingerID,
+                .x = p[0],
+                .y = p[1],
+                .phase = switch (e.type) {
+                    c.SDL_EVENT_FINGER_DOWN => .start,
+                    c.SDL_EVENT_FINGER_MOTION => .move,
+                    c.SDL_EVENT_FINGER_UP => .end,
+                    else => .cancel,
+                },
                 .mods = mods(c.SDL_GetModState()),
             } };
         },
@@ -452,6 +492,14 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_USER => switch (e.user.code) {
             Desktop.picked => .{ .menu_picked = @intCast(@intFromPtr(e.user.data1)) },
             Desktop.clicked => .{ .notification_clicked = @intCast(@intFromPtr(e.user.data1)) },
+            DragSource.scroll_released => blk: {
+                var x: f32 = 0;
+                var y: f32 = 0;
+                _ = c.SDL_GetMouseState(&x, &y);
+                const id = c.SDL_GetWindowID(c.SDL_GetMouseFocus() orelse break :blk null);
+                const p = logical(id, x, y);
+                break :blk .{ .scroll_released = .{ .window = id, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
+            },
             else => blk: {
                 self.desktop.serve();
                 break :blk if (self.drag_source.done()) |d| .{ .drag_out_done = d } else .wake;

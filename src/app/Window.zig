@@ -204,7 +204,7 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
     const turn: Turn = .begin(self, now_ms);
     defer turn.end();
     switch (e) {
-        .key_down, .mouse_down, .mouse_wheel => self.used_ms = now_ms,
+        .key_down, .mouse_down, .mouse_wheel, .touch => self.used_ms = now_ms,
         .focus_lost, .minimized, .occluded => self.used_ms = null,
         else => {},
     }

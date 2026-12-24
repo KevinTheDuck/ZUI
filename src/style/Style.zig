@@ -109,6 +109,7 @@ writing_mode: ?v.WritingMode = null,
 
 cursor: ?v.Cursor = null,
 pointer_events: ?bool = null,
+touch_action: ?v.TouchAction = null,
 /// An icon's strokes drawn as dashes and gaps of these lengths, in the icon's view units, as
 /// SVG's `stroke-dasharray`; inherited. Empty draws them whole.
 stroke_dasharray: ?[]const f32 = null,

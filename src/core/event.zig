@@ -23,6 +23,9 @@ pub const Event = union(enum) {
     mouse_down: Button,
     mouse_up: Button,
     mouse_wheel: Wheel,
+    /// The fingers left the touchpad they were scrolling on.
+    scroll_released: Pointer,
+    touch: Touch,
     pinch: Pinch,
     key_down: Key,
     key_up: Key,
@@ -124,7 +127,23 @@ pub const Wheel = struct {
     y: f32,
     dx: f32,
     dy: f32,
+    /// By fingers on a touchpad, which the content follows, rather than by a wheel's steps.
+    touchpad: bool = false,
     mods: Mods,
+};
+
+/// A finger on a touch screen.
+pub const Touch = struct {
+    window: WindowId,
+    /// The same from its start to its end.
+    finger: u64,
+    x: f32,
+    y: f32,
+    phase: Phase,
+    mods: Mods = .{},
+
+    /// Cancelled, the system took it for a gesture of its own.
+    pub const Phase = enum { start, move, end, cancel };
 };
 
 /// Two fingers spread or closed on a touchpad, over the pointer.

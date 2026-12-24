@@ -630,7 +630,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             if (c.overflow_y.scrolls()) @max(0, content[1] - s.client[1]) else 0,
         };
         if (s.virtual) |v| self.measureRows(el, v, s);
-        if (s.stick_end and s.motion == null and s.glide == null and s.pressed == null) {
+        if (s.stick_end and !s.moving() and s.pressed == null) {
             for (0..2) |i| if (at_end[i]) {
                 s.offset[i] = s.max[i];
             };

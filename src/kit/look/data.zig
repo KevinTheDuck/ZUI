@@ -79,7 +79,7 @@ pub fn make(comptime p: Look.Palette) Data {
         },
         .title_sorts = .{ .cursor = .pointer, .hover = &.{ .color = p.text, .background = &.{.color(ColorRef.mixed(p.text, 5, .transparent))} } },
         .title_arrow = .{ .flex_shrink = 0, .color = p.text },
-        .grip = .{ .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .right = .px(-4) }, .width = .px(8), .z = 1, .display = .flex, .justify_content = .center, .align_items = .center, .cursor = .col_resize, .group_hover = &.{}, .hover = &.{ .color = p.accent }, .color = p.border },
+        .grip = .{ .touch_action = .none, .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .right = .px(-4) }, .width = .px(8), .z = 1, .display = .flex, .justify_content = .center, .align_items = .center, .cursor = .col_resize, .group_hover = &.{}, .hover = &.{ .color = p.accent }, .color = p.border },
         .grip_line = .{ .width = .px(1), .height = .px(16), .background = &.{.color(.current)} },
         .drop_before = before,
         .drop_after = after,

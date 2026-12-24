@@ -12,6 +12,7 @@ const Keymap = @import("Keymap.zig");
 const editing = @import("editing.zig");
 const Dragging = @import("Dragging.zig");
 const Gestures = @import("Gestures.zig");
+const Touch = @import("Touch.zig");
 const ev = core.event;
 const Frame = element.Frame;
 const Element = element.Element;
@@ -52,6 +53,10 @@ scratch: std.ArrayList(u64) = .empty,
 dragging: Dragging = .{},
 /// A press that may become a long press or a pan.
 gestures: Gestures = .{},
+/// Fingers on a touch screen.
+touch: Touch = .{},
+/// The box fingers on a touchpad scroll, by gid, and how fast.
+coast: ?struct { gid: u64, at: [2]f32 = .{ 0, 0 }, trail: Gestures.Trail = .{} } = null,
 /// A scrollbar thumb being dragged.
 drag: ?Drag = null,
 /// Focus moved from code: the next frame scrolls the focused box into view.
@@ -195,7 +200,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.dragging.isOut()) return .{ .cursor = .grabbing };
             if (self.dragging.active and !self.dragging.external or try self.beginDrag(frame, p)) {
                 try self.dragTo(frame, p, now_ms);
-                const out = if (self.dragging.leaves(frame)) self.dragging.out else null;
+                // The system takes drags of the pointer alone.
+                const out = if (!self.touch.pressing() and self.dragging.leaves(frame)) self.dragging.out else null;
                 return .{ .redraw = true, .cursor = self.cursor(frame), .drag_out = out };
             }
             const panned = self.gestures.panning();
@@ -241,6 +247,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.focused_before = self.focused;
             _ = self.endPan(frame);
             const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
+            _ = Touch.halt(frame, frame.hitTest(b.x, b.y));
             if (dismissed) fx.redraw = true;
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
                 fx.redraw = true;
@@ -359,11 +366,19 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     fx.redraw = true;
                 }
             };
-            if (we.scroll) fx.redraw = (if (hit) |t|
+            if (we.scroll and w.touchpad) {
+                fx.redraw = self.follow(frame, hit, d, now_ms) or fx.redraw;
+            } else if (we.scroll) fx.redraw = (if (hit) |t|
                 self.scrollFrom(frame, t, d, .wheel, now_ms)
             else
                 self.scrollBy(&frame.viewport, d, .wheel, now_ms)) or fx.redraw;
         },
+        .scroll_released => if (self.coast) |*k| {
+            const v = k.trail.velocity(k.at, now_ms);
+            if (scrollAt(frame, k.gid)) |s| fx.redraw = s.flingAt(v, now_ms);
+            self.coast = null;
+        },
+        .touch => |t| fx = try Touch.handle(self, frame, t, now_ms),
         .pinch => |p| {
             self.point(p.x, p.y);
             fx.redraw = try self.rehover(frame);
@@ -442,18 +457,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .focus_lost => {
             self.text_scrolled_ms = 0;
-            fx.redraw = self.active.items.len > 0 or self.pending_len > 0;
-            if (self.active.items.len > 0) self.states_version +%= 1;
-            self.active.clearRetainingCapacity();
-            self.pressed = null;
-            self.selecting = null;
-            self.text_selection.dragging = false;
-            self.text_pressed = false;
-            self.release(frame);
-            fx.redraw = self.endPan(frame) or fx.redraw;
+            fx.redraw = self.pending_len > 0;
             self.clearPending();
-            if (!self.dragging.external and !self.dragging.isOut()) fx.redraw = try self.endDrag(frame, false) or fx.redraw;
-            self.dragging.press = null;
+            fx.redraw = try self.dropPress(frame) or fx.redraw;
+            self.touch.reset();
             if (dismissPopups(frame)) fx.redraw = true;
         },
         // A popup window does not go with it.
@@ -463,6 +470,39 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
     if (self.tellFocus(frame)) fx.redraw = true;
     fx.cursor = self.cursor(frame);
     return fx;
+}
+
+/// Lets go of what is pressed, dragged or selected, with no click; whether there was any.
+pub fn dropPress(self: *Input, frame: *Frame) Error!bool {
+    var any = self.active.items.len > 0;
+    self.text_scrolled_ms = 0;
+    if (any) self.states_version +%= 1;
+    self.active.clearRetainingCapacity();
+    self.pressed = null;
+    self.selecting = null;
+    self.text_selection.dragging = false;
+    self.text_pressed = false;
+    self.release(frame);
+    any = self.endPan(frame) or any;
+    if (!self.dragging.external and !self.dragging.isOut()) any = try self.endDrag(frame, false) or any;
+    self.dragging.press = null;
+    return any;
+}
+
+/// Scrolls with fingers on a touchpad, at once, and notes how fast for when they let go.
+fn follow(self: *Input, frame: *Frame, hit: ?u32, d: [2]f32, now_ms: i64) bool {
+    const gid = scrollerAt(frame, hit, d) orelse {
+        self.coast = null;
+        return false;
+    };
+    if (self.coast == null or self.coast.?.gid != gid) {
+        self.coast = .{ .gid = gid };
+        self.coast.?.trail.add(.{ 0, 0 }, now_ms);
+    }
+    const k = &self.coast.?;
+    k.at = .{ k.at[0] + d[0], k.at[1] + d[1] };
+    k.trail.add(k.at, now_ms);
+    return scrollAt(frame, gid).?.by(d[0], d[1]);
 }
 
 fn point(self: *Input, x: f32, y: f32) void {
@@ -547,6 +587,7 @@ pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
         };
         return .{ .redraw = true, .cursor = self.cursor(frame) };
     }
+    if (self.touch.due(now_ms)) return Touch.tick(self, frame, now_ms) catch .{};
     if (self.held) |h| if (!h.started and now_ms >= h.since_ms + autoscroll_delay_ms) {
         _ = self.glideHeld(frame, now_ms);
         return .{ .redraw = true, .cursor = self.cursor(frame) };
@@ -571,6 +612,7 @@ pub fn deadline(self: *const Input) ?i64 {
     if (self.text_scrolled_ms != 0) at = earliest(at, self.text_scrolled_ms + text_scroll_step_ms);
     if (self.dragging.deadline()) |t| at = earliest(at, t);
     if (self.gestures.deadline()) |t| at = earliest(at, t);
+    if (self.touch.deadline()) |t| at = earliest(at, t);
     if (self.caret_gid != 0) {
         const t = self.now_ms - self.caret_since;
         if (t < blink_for_ms) at = earliest(at, self.caret_since + (@divFloor(t, blink_ms) + 1) * blink_ms);
@@ -664,7 +706,7 @@ pub fn dispatchFrom(self: *Input, frame: *const Frame, at: u32, action: element.
 }
 
 /// Tells `e` where it is on the box at hit `i`.
-fn aim(frame: *const Frame, i: u32, e: *element.MouseEvent) void {
+pub fn aim(frame: *const Frame, i: u32, e: *element.MouseEvent) void {
     const h = frame.hits.items[i];
     const p = h.local(e.x, e.y);
     e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
@@ -844,7 +886,7 @@ fn tellFocus(self: *Input, frame: *const Frame) bool {
 }
 
 /// The input at hit `i`, if it is one that takes edits.
-fn inputOf(frame: *const Frame, i: u32) ?*const Element {
+pub fn inputOf(frame: *const Frame, i: u32) ?*const Element {
     const el = frame.hits.items[i].el;
     return if (el.kind == .input and !el.disabled and !el.leaving) el else null;
 }
@@ -1033,7 +1075,7 @@ fn find(_: *const Input, frame: *const Frame, path: []const u64) ?u32 {
     return hitOf(frame, path[0]);
 }
 
-fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
+pub fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
     if (self.dragging.active) return if (self.dragging.refused) .not_allowed else .grabbing;
     const at = if (self.pressed != null) self.find(frame, self.active.items) else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
     const i = at orelse return .default;
@@ -1297,8 +1339,50 @@ fn scrollBy(self: *const Input, s: *element.Scroll, d: [2]f32, kind: element.Scr
     return if (self.smooth_scroll) s.animateBy(d, kind, now_ms) else s.by(d[0], d[1]);
 }
 
-fn userScrolls(o: style.Overflow) bool {
+pub fn userScrolls(o: style.Overflow) bool {
     return o == .auto or o == .scroll;
+}
+
+/// The innermost box from hit `hit` out, or the page, that the user can scroll by `d` or some of
+/// it, by gid.
+pub fn scrollerAt(frame: *Frame, hit: ?u32, d: [2]f32) ?u64 {
+    var i = hit orelse Frame.no_parent;
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
+        const el = frame.hits.items[i].el;
+        if (Frame.isScroller(el.computed)) {
+            const s = frame.scrollOf(el);
+            if (userScrolls(el.computed.overflow_x) and gives(s, 0, d[0])) return el.gid;
+            if (userScrolls(el.computed.overflow_y) and gives(s, 1, d[1])) return el.gid;
+        }
+        if (el.a11y != null and el.a11y.?.modal) return null;
+    }
+    if (hit != null and modalOf(frame) != null) return null;
+    return if (gives(&frame.viewport, 0, d[0]) or gives(&frame.viewport, 1, d[1])) viewport_gid else null;
+}
+
+fn gives(s: *const element.Scroll, axis: u1, d: f32) bool {
+    return (d < 0 and s.offset[axis] > 0) or (d > 0 and s.offset[axis] < s.max[axis]);
+}
+
+/// The scroll state of a box, or the page, by gid.
+pub fn scrollAt(frame: *Frame, gid: u64) ?*element.Scroll {
+    return (barsOf(frame, gid) orelse return null).s;
+}
+
+/// Whether a press at a point is on a scrollbar that shows.
+pub fn onBar(frame: *Frame, hit: ?u32, x: f32, y: f32, now_ms: i64) bool {
+    if (frame.onViewportBar(x, y)) return true;
+    var i = hit orelse return false;
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
+        if (!Frame.isScroller(frame.hits.items[i].el.computed)) continue;
+        const bars = barsOf(frame, frame.hits.items[i].el.gid).?;
+        if (bars.s.shown(bars.sb, now_ms) <= 0) continue;
+        const px, const py = bars.inverse.apply(x, y);
+        for ([_]u1{ 0, 1 }) |axis| if (bars.bar(axis)) |b| {
+            if (inside(b.track, px, py)) return true;
+        };
+    }
+    return false;
 }
 
 /// A press on a scrollbar: on the thumb it starts a drag, on an arrow it steps a line, and
@@ -1322,7 +1406,7 @@ fn pressBar(self: *Input, frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
 
 /// Shows the bars that hide when idle of the boxes under the pointer; whether any was
 /// fading or hidden.
-fn wakeBars(frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
+pub fn wakeBars(frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
     var woke = false;
     var i = frame.hitTest(x, y) orelse return false;
     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
@@ -1336,7 +1420,7 @@ fn wakeBars(frame: *Frame, x: f32, y: f32, now_ms: i64) bool {
 }
 
 /// The drag of the viewport's thumb, which no element has.
-const viewport_gid = std.math.maxInt(u64);
+pub const viewport_gid = std.math.maxInt(u64);
 
 /// A container's scroll and where its bars are.
 const Bars = struct {

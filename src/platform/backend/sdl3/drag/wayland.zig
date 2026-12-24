@@ -1,6 +1,7 @@
 //! Drags out of a window on Wayland, which SDL does not do: a data source on the connection SDL
 //! has. The system lets only the press under way start one, and SDL does not tell which that
-//! was, so a pointer of its own listens for it.
+//! was, so a pointer of its own listens for it. That pointer also tells a touchpad from a wheel,
+//! and when the fingers leave it, which SDL does not either.
 //!
 //! While a drag is out, a thread answers for it: the app may be the one reading what it gives,
 //! when it is dropped on a window of its own, and would wait for itself.
@@ -52,7 +53,11 @@ manager_version: u32 = 0,
 seats: [4]Seat = @splat(.{}),
 /// The seat pressed last.
 pressed: ?*Seat = null,
+/// What scrolled last, where the desktop tells.
+source: ?Source = null,
 drag: ?*Drag = null,
+
+const Source = enum(u32) { wheel, finger, continuous, wheel_tilt, _ };
 
 const Seat = struct {
     of: *Wayland = undefined,
@@ -61,6 +66,8 @@ const Seat = struct {
     /// The surface the pointer is over, and the press on it.
     surface: ?*Proxy = null,
     serial: u32 = 0,
+    /// The fingers stopped scrolling, in the frame of events under way.
+    stopped: bool = false,
 };
 
 /// A drag that is out, and its thread's until `over`.
@@ -128,7 +135,7 @@ fn global(self: *Wayland, registry: *Proxy, name: u32, interface: [*:0]const u8,
         const s = for (&self.seats) |*s| {
             if (s.seat == null) break s;
         } else return;
-        s.* = .{ .of = self, .seat = self.bind(registry, name, interface, self.fns.wl_seat_interface, 1) };
+        s.* = .{ .of = self, .seat = self.bind(registry, name, interface, self.fns.wl_seat_interface, @min(version, 5)) };
         if (s.seat) |p| _ = self.fns.wl_proxy_add_listener(p, &seat_listener, s);
     }
 }
@@ -149,7 +156,7 @@ fn capabilities(s: *Seat, seat: *Proxy, has: u32) callconv(.c) void {
     const fns = &s.of.fns;
     if (has & 1 != 0 and s.pointer == null) {
         var args = [_]Arg{.{ .n = 0 }};
-        s.pointer = fns.wl_proxy_marshal_array_constructor_versioned(seat, 0, &args, fns.wl_pointer_interface, 1);
+        s.pointer = fns.wl_proxy_marshal_array_constructor_versioned(seat, 0, &args, fns.wl_pointer_interface, fns.wl_proxy_get_version(seat));
         if (s.pointer) |p| _ = fns.wl_proxy_add_listener(p, &pointer_listener, s);
     } else if (has & 1 == 0) if (s.pointer) |p| {
         fns.wl_proxy_destroy(p);
@@ -166,6 +173,10 @@ const pointer_listener: extern struct {
     motion: *const fn (*Seat, *Proxy, u32, i32, i32) callconv(.c) void = motion,
     button: *const fn (*Seat, *Proxy, u32, u32, u32, u32) callconv(.c) void = button,
     axis: *const fn (*Seat, *Proxy, u32, u32, i32) callconv(.c) void = axis,
+    frame: *const fn (*Seat, *Proxy) callconv(.c) void = framed,
+    axis_source: *const fn (*Seat, *Proxy, u32) callconv(.c) void = axisSource,
+    axis_stop: *const fn (*Seat, *Proxy, u32, u32) callconv(.c) void = axisStop,
+    axis_discrete: *const fn (*Seat, *Proxy, u32, i32) callconv(.c) void = axisDiscrete,
 } = .{};
 
 fn entered(s: *Seat, _: *Proxy, _: u32, surface: ?*Proxy, _: i32, _: i32) callconv(.c) void {
@@ -185,6 +196,29 @@ fn button(s: *Seat, _: *Proxy, serial: u32, _: u32, _: u32, state: u32) callconv
 }
 
 fn axis(_: *Seat, _: *Proxy, _: u32, _: u32, _: i32) callconv(.c) void {}
+
+fn axisSource(s: *Seat, _: *Proxy, source: u32) callconv(.c) void {
+    s.of.source = @fromBackingInt(source);
+}
+
+fn axisStop(s: *Seat, _: *Proxy, _: u32, _: u32) callconv(.c) void {
+    s.stopped = true;
+}
+
+fn axisDiscrete(_: *Seat, _: *Proxy, _: u32, _: i32) callconv(.c) void {}
+
+fn framed(s: *Seat, _: *Proxy) callconv(.c) void {
+    if (!s.stopped) return;
+    s.stopped = false;
+    if (s.of.source != .finger) return;
+    var e: c.SDL_Event = std.mem.zeroes(c.SDL_Event);
+    e.user = .{ .type = c.SDL_EVENT_USER, .code = @import("../DragSource.zig").scroll_released };
+    _ = c.SDL_PushEvent(&e);
+}
+
+pub fn touchpad(self: *const Wayland) ?bool {
+    return (self.source orelse return null) != .wheel;
+}
 
 /// Hands the press under way to the system as a drag of `out`, which must last until it ends;
 /// false when it cannot.

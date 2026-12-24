@@ -1,0 +1,204 @@
+//! Fingers on a touch screen and a touchpad, in a window.
+
+const std = @import("std");
+const element = @import("element");
+const style = @import("style");
+const core = @import("core");
+const App = @import("App.zig");
+const Headless = @import("Headless.zig");
+const ui = element.ui;
+const testing = std.testing;
+
+const Card = struct { id: u32 };
+
+const Page = struct {
+    clicks: u32 = 0,
+    doubles: u32 = 0,
+    menus: u32 = 0,
+    long: u32 = 0,
+    zoom: f32 = 1,
+    presses: u32 = 0,
+    moves: u32 = 0,
+    dropped: u32 = 0,
+    scroll: element.Scroll = .{},
+
+    const list: style.Style = .{ .width = .px(200), .height = .px(200), .overflow = .auto };
+    const row: style.Style = .{ .height = .px(100) };
+    const spot: style.Style = .{ .position = .absolute, .width = .px(100), .height = .px(100) };
+
+    const first: style.Style = .{ .inset = .{ .left = .px(0), .top = .px(0) } };
+    const middle: style.Style = .{ .inset = .{ .left = .px(100), .top = .px(0) } };
+    const last: style.Style = .{ .inset = .{ .left = .px(200), .top = .px(0) } };
+
+    fn click(self: *Page, e: *element.MouseEvent) void {
+        self.clicks += 1;
+        if (e.clicks == 2) self.doubles += 1;
+    }
+    fn menu(self: *Page, _: *element.MouseEvent) void {
+        self.menus += 1;
+    }
+    fn hold(self: *Page, _: *element.MouseEvent) void {
+        self.long += 1;
+    }
+    fn pinch(self: *Page, e: *element.PinchEvent) void {
+        self.zoom *= e.scale;
+    }
+    fn press(self: *Page, _: *element.MouseEvent) void {
+        self.presses += 1;
+    }
+    fn move(self: *Page, e: *element.MouseEvent) void {
+        if (e.held == .left) self.moves += 1;
+    }
+    fn drop(self: *Page, d: *const element.dragging.Drop(Card)) void {
+        self.dropped = d.item.id;
+    }
+
+    pub fn render(self: *Page, cx: *App.RenderCx) *element.Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .key = .of("list"), .style = list, .scroll = &self.scroll, .on_click = .on0(cx, self, click), .on_context_menu = .on0(cx, self, menu) }).children(.{
+                ui.div(cx, .{ .style = row, .on_long_press = .on0(cx, self, hold) }),
+                ui.div(cx, .{ .style = row }),
+                ui.div(cx, .{ .style = .{ .height = .px(4800) } }),
+            }),
+            ui.div(cx, .{ .style = .{ .position = .absolute, .inset = .{ .left = .px(200), .top = .px(0) }, .width = .px(400), .height = .px(100) } }).children(.{
+                ui.div(cx, .{ .class = &.{ &spot, &first }, .style = .{ .touch_action = .pan_y }, .on_mouse_down = .on0(cx, self, press), .on_mouse_move = .on0(cx, self, move) }),
+                ui.div(cx, .{ .class = &.{ &spot, &middle }, .drag = .of(cx, Card{ .id = 7 }), .on_click = .on0(cx, self, click), .on_pinch = .on0(cx, self, pinch) }),
+                ui.div(cx, .{ .class = &.{ &spot, &last }, .drops = &.{.on(cx, self, drop, .{})} }),
+            }),
+        });
+    }
+};
+
+test "a finger that taps clicks, twice for a double click, and leaves nothing hovered" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    try h.tap(50, 150);
+    try testing.expectEqual(1, page.clicks);
+    try h.advance(100);
+    try h.tap(52, 151);
+    try testing.expectEqual(2, page.clicks);
+    try testing.expectEqual(1, page.doubles);
+    try testing.expectEqual(0, h.window.input.hovered.items.len);
+}
+
+test "a finger scrolls what is under it, which goes on when let go and stops under the next" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    try h.swipe(.{ 50, 180 }, .{ 50, 60 }, 100);
+    const let_go = page.scroll.offset[1];
+    try testing.expect(let_go > 80 and let_go <= 120);
+    try h.advance(100);
+    try testing.expect(page.scroll.offset[1] > let_go + 40);
+    try h.touch(.start, 50, 100);
+    const stopped = page.scroll.offset[1];
+    try h.advance(200);
+    try testing.expectEqual(stopped, page.scroll.offset[1]);
+    try h.touch(.end, 50, 100);
+    try testing.expectEqual(0, page.clicks);
+    // Let go of after resting, it stays.
+    try h.touch(.start, 50, 100);
+    try h.touch(.move, 50, 60);
+    try h.touch(.move, 50, 40);
+    const there = page.scroll.offset[1];
+    try h.advance(300);
+    try h.touch(.end, 50, 40);
+    try h.advance(300);
+    try testing.expectEqual(there, page.scroll.offset[1]);
+    // It ends at the end.
+    for (0..12) |_| {
+        try h.swipe(.{ 50, 190 }, .{ 50, 10 }, 48);
+        try h.advance(1500);
+    }
+    try testing.expectEqual(page.scroll.max[1], page.scroll.offset[1]);
+    try testing.expect(!page.scroll.moving());
+}
+
+test "a finger held is a long press, a menu or a lift, and never a click" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    try h.longPress(50, 50);
+    try testing.expectEqual(1, page.long);
+    try testing.expectEqual(0, page.menus);
+    try h.longPress(50, 150);
+    try testing.expectEqual(1, page.menus);
+    try h.touch(.start, 350, 50);
+    try h.advance(600);
+    try h.touch(.move, 420, 50);
+    try h.touch(.move, 450, 50);
+    try h.touch(.end, 450, 50);
+    try testing.expectEqual(7, page.dropped);
+    try testing.expectEqual(0, page.clicks);
+}
+
+test "a box that asks for the finger along an axis has it as a press" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    try h.swipe(.{ 250, 20 }, .{ 250, 90 }, 64);
+    try testing.expectEqual(0, page.presses);
+    try h.swipe(.{ 210, 50 }, .{ 290, 50 }, 64);
+    try testing.expectEqual(1, page.presses);
+    try testing.expect(page.moves > 1);
+    // Taken by the system, a press is let go of.
+    try h.touch(.start, 210, 50);
+    try h.touch(.move, 250, 50);
+    try h.touch(.cancel, 250, 50);
+    try testing.expectEqual(null, h.window.input.pressed);
+}
+
+test "two fingers pinch where it is heard" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    const Step = struct { u64, core.event.Touch.Phase, f32 };
+    for ([_]Step{ .{ 1, .start, 340 }, .{ 2, .start, 360 }, .{ 1, .move, 330 }, .{ 2, .move, 370 }, .{ 2, .end, 370 }, .{ 1, .move, 310 }, .{ 1, .end, 310 } }) |s|
+        _ = try h.window.handle(.{ .touch = .{ .window = 0, .finger = s[0], .phase = s[1], .x = s[2], .y = 50 } }, h.now_ms);
+    try testing.expectApproxEqAbs(2, page.zoom, 0.001);
+    try testing.expectEqual(0, page.clicks);
+    try h.tap(350, 50);
+    try testing.expectEqual(1, page.clicks);
+}
+
+test "a touchpad scrolls at once and goes on when its fingers lift" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    for (1..9) |i| {
+        _ = try h.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = 50, .y = 50, .dx = 0, .dy = 10, .touchpad = true, .mods = .{} } }, h.now_ms);
+        try h.settle();
+        try testing.expectEqual(@as(f32, @floatFromInt(i * 10)), page.scroll.offset[1]);
+        try h.advance(10);
+    }
+    _ = try h.window.handle(.{ .scroll_released = .{ .window = 0, .x = 50, .y = 50, .mods = .{} } }, h.now_ms);
+    try h.advance(200);
+    try testing.expect(page.scroll.offset[1] > 150);
+    try h.advance(2000);
+    try testing.expect(!page.scroll.moving());
+}

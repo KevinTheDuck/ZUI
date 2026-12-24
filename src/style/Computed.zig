@@ -127,6 +127,7 @@ text_overflow: v.TextOverflow = .clip,
 object_fit: v.ObjectFit = .fill,
 object_position: [2]Length = .{ .{ .pct = 50, .rel = true }, .{ .pct = 50, .rel = true } },
 field_sizing: v.FieldSizing = .fixed,
+touch_action: v.TouchAction = .auto,
 line_clamp: u8 = 0,
 
 pub fn Sides(comptime T: type) type {
@@ -299,6 +300,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     set(&c.object_fit, s.object_fit);
     if (s.object_position) |pos| c.object_position = .{ length(pos[0], em, cx), length(pos[1], em, cx) };
     set(&c.field_sizing, s.field_sizing);
+    set(&c.touch_action, s.touch_action);
     set(&c.line_clamp, s.line_clamp);
 
     set(&c.display, s.display);

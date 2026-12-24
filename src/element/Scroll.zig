@@ -23,6 +23,8 @@ bars: [2]bool = .{ false, false },
 motion: ?Motion = null,
 /// A held arrow or track scrolling at a steady speed; layout moves `offset` along it.
 glide: ?Glide = null,
+/// Let go of while moving; layout moves `offset` along it.
+fling: ?Fling = null,
 /// The part of a bar held down, which paints pressed.
 pressed: ?Pressed = null,
 /// The offset `on_scroll` last heard of; null until the first layout, which it is not told.
@@ -55,6 +57,50 @@ pub const Glide = struct {
     fn at(g: Glide, now_ms: i64) f32 {
         const gone = g.speed * @as(f32, @floatFromInt(@max(0, now_ms - g.start_ms))) / 1000;
         return if (g.to >= g.from) @min(g.to, g.from + gone) else @max(g.to, g.from - gone);
+    }
+};
+
+/// From `from` at `start_ms`, slowing down evenly from `velocity`, in pixels a second, as Chromium
+/// does on a desktop: however fast it was let go of, it goes no further than three times what
+/// shows.
+pub const Fling = struct {
+    from: [2]f32,
+    velocity: [2]f32,
+    /// How far it goes, and how long that takes, in seconds.
+    far: f32,
+    seconds: f32,
+    start_ms: i64,
+
+    const slowing = 2646;
+    const longest = 1.7;
+    const most_boxes = 3;
+    /// Slower than this, what is let go of stays.
+    const slowest = 50;
+
+    fn init(from: [2]f32, velocity: [2]f32, client: [2]f32, now_ms: i64) ?Fling {
+        const v = std.math.hypot(velocity[0], velocity[1]);
+        if (!(v >= slowest)) return null;
+        const box = if (@abs(velocity[0]) > @abs(velocity[1])) client[0] else client[1];
+        return .{
+            .from = from,
+            .velocity = velocity,
+            .far = @min(v * v / (2 * slowing), most_boxes * box),
+            .seconds = @min(v / slowing, longest),
+            .start_ms = now_ms,
+        };
+    }
+
+    fn at(f: Fling, now_ms: i64) [2]f32 {
+        const v = std.math.hypot(f.velocity[0], f.velocity[1]);
+        const t = @min(1, @as(f32, @floatFromInt(@max(0, now_ms - f.start_ms))) / 1000 / f.seconds);
+        // It starts as fast as it was let go of, unless it would be there at once.
+        const bend = std.math.clamp(v * f.seconds / @max(1, f.far), 2, 4);
+        const gone = f.far * (1 - std.math.pow(f32, 1 - t, bend));
+        return .{ f.from[0] + f.velocity[0] / v * gone, f.from[1] + f.velocity[1] / v * gone };
+    }
+
+    fn over(f: Fling, now_ms: i64) bool {
+        return @as(f32, @floatFromInt(now_ms - f.start_ms)) / 1000 >= f.seconds;
     }
 };
 
@@ -104,6 +150,7 @@ pub const wheel_step = 120;
 pub fn to(self: *Scroll, x: f32, y: f32) void {
     self.motion = null;
     self.glide = null;
+    self.fling = null;
     self.offset = .{ x, y };
     self.clamp();
 }
@@ -122,6 +169,25 @@ pub fn shift(self: *Scroll, axis: u1, d: f32) void {
         g.from += d;
         g.to += d;
     };
+    if (self.fling) |*f| f.from[axis] += d;
+}
+
+/// Goes on from where it is at `velocity`, in pixels a second, slowing down; whether it moves.
+pub fn flingAt(self: *Scroll, velocity: [2]f32, now_ms: i64) bool {
+    var v = velocity;
+    for (&v, self.offset, self.max) |*d, o, m| {
+        if (m <= 0 or (d.* < 0 and o <= 0) or (d.* > 0 and o >= m)) d.* = 0;
+    }
+    const f = Fling.init(self.offset, v, self.client, now_ms) orelse return false;
+    self.motion = null;
+    self.glide = null;
+    self.fling = f;
+    return true;
+}
+
+/// Whether it moves on its own: smoothly, steadily, or let go of.
+pub fn moving(self: *const Scroll) bool {
+    return self.motion != null or self.glide != null or self.fling != null;
 }
 
 /// Where the content is headed: the end of a smooth scroll, or where it is.
@@ -144,6 +210,7 @@ pub fn animateBy(self: *Scroll, d: [2]f32, kind: Kind, now_ms: i64) bool {
 /// Chromium's `ScrollOffsetAnimationCurve::UpdateTarget` does.
 pub fn animateTo(self: *Scroll, to_: [2]f32, kind: Kind, now_ms: i64) void {
     self.glide = null;
+    self.fling = null;
     // Within the content; an axis given no number stays where it is headed.
     var dest = self.target();
     for (&dest, to_, self.max) |*o, x, m| {
@@ -181,6 +248,18 @@ pub fn animateTo(self: *Scroll, to_: [2]f32, kind: Kind, now_ms: i64) void {
 
 /// Moves `offset` along a smooth scroll to `now_ms`; whether it is still under way.
 pub fn step(self: *Scroll, now_ms: i64) bool {
+    if (self.fling) |f| {
+        const free = f.at(now_ms);
+        self.offset = free;
+        self.clamp();
+        // Up against the end of every axis it moves along, it has nowhere to go.
+        const stuck = for (f.velocity, free, self.offset) |v, x, o| {
+            if (v != 0 and x == o) break false;
+        } else true;
+        if (!stuck and !f.over(now_ms)) return true;
+        self.fling = null;
+        return false;
+    }
     if (self.glide) |g| {
         self.offset[g.axis] = g.at(now_ms);
         if (self.offset[g.axis] != g.to) return true;
@@ -241,6 +320,7 @@ pub fn glideTo(self: *Scroll, axis: u1, to_: f32, speed: f32, now_ms: i64) void 
         break :blk if (g.axis == axis) g.at(now_ms) else self.offset[axis];
     } else self.offset[axis];
     self.motion = null;
+    self.fling = null;
     self.glide = .{ .axis = axis, .from = from, .to = end, .speed = speed, .start_ms = now_ms };
 }
 

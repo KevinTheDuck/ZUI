@@ -48,6 +48,18 @@ pub fn start(self: *DragSource, window: *c.SDL_Window, out: event.DragOut) bool 
     return started;
 }
 
+/// The user event that says the fingers left a touchpad they scrolled on.
+pub const scroll_released = 3;
+
+/// Whether the last scroll was by a touchpad; null where the system does not tell.
+pub fn touchpad(self: *const DragSource) ?bool {
+    if (!supported) return null;
+    return switch (self.system) {
+        .wayland => |w| w.touchpad(),
+        else => null,
+    };
+}
+
 /// Calls off the drag that is out, if one is.
 pub fn end(self: *DragSource) void {
     if (supported) switch (self.system) {

@@ -147,3 +147,21 @@ test "a menu button's items run actions where it is, and the system's menus and 
     try testing.expectError(error.NotThere, h.clickNotification("Shown"));
     try testing.expectError(error.NotThere, h.pickMenu("Gone"));
 }
+
+test "a finger opens a menu and its submenu by tapping, and picks from it" {
+    if (@import("builtin").os.tag == .macos) return error.SkipZigTest;
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    try app.setMenus(&menus);
+    const v = try app.view(Doc, .{});
+    const doc = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 600, 500 });
+    defer h.deinit();
+    try h.settle();
+    inline for (.{ .{ .menu_item, "View" }, .{ .menu_item, "Zoom" }, .{ .menu_item, "Twice" } }) |it| {
+        const p = try at(&h, it[0], it[1]);
+        try h.tap(p[0], p[1]);
+        try h.advance(400);
+    }
+    try testing.expectEqual(2, doc.shown);
+}

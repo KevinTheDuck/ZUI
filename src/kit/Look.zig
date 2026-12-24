@@ -891,7 +891,7 @@ pub fn make(comptime p: Palette) Look {
             .focus_visible = &.{ .background = &.{.color(p.focus)} },
         },
         .split_divider_vertical = .{ .width = .auto, .height = .px(1) },
-        .split_handle = .{ .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .left = .px(-4), .right = .px(-4) }, .cursor = .col_resize },
+        .split_handle = .{ .touch_action = .none, .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .left = .px(-4), .right = .px(-4) }, .cursor = .col_resize },
         .split_handle_vertical = .{ .inset = .{ .left = .px(0), .right = .px(0), .top = .px(-4), .bottom = .px(-4) }, .cursor = .row_resize },
         .image = .{ .name = "kit-image", .flex_shrink = 0, .min_width = .px(0) },
         .image_loading = .{ .background = &.{.color(p.border)} },
@@ -985,6 +985,7 @@ pub fn make(comptime p: Palette) Look {
         .slider = .{
             .name = "kit-slider",
             .position = .relative,
+            .touch_action = .pan_y,
             .flex_shrink = 0,
             .width = .px(200),
             .height = .px(20),
@@ -1006,6 +1007,7 @@ pub fn make(comptime p: Palette) Look {
         .color_area = .{
             .name = "kit-color-area",
             .position = .relative,
+            .touch_action = .none,
             .height = .px(140),
             .radius = .all(.px(6)),
             .cursor = .crosshair,

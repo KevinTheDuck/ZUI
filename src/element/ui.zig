@@ -158,9 +158,9 @@ fn hasHandlers(opts: Options) bool {
 fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style, opts: Options) *Element {
     const b = buildOf(cx);
     if (builtin.mode == .debug and b.stack_top != 0) {
-        if (opts.cls) |cl| if (onRenderStack(b, cl)) stackPanic("a `.cls` style", cl);
-        for (opts.class) |cl| if (onRenderStack(b, cl)) stackPanic("a class", cl);
-        if (opts.leave) |l| if (onRenderStack(b, l)) stackPanic("a `.leave` style", l);
+        if (opts.cls) |cl| if (onRenderStack(b, cl)) stackPanic("a `.cls` style");
+        for (opts.class) |cl| if (onRenderStack(b, cl)) stackPanic("a class");
+        if (opts.leave) |l| if (onRenderStack(b, l)) stackPanic("a `.leave` style");
     }
     const e = b.arena.create(Element) catch {
         b.failed = true;
@@ -281,8 +281,9 @@ noinline fn onRenderStack(b: *const Build, ptr: *const anyopaque) bool {
     return at > @frameAddress() and at < b.stack_top;
 }
 
-fn stackPanic(comptime what: []const u8, s: *const style.Style) noreturn {
-    std.debug.panic(what ++ " ({s}) is on `render`'s stack, and the tree outlives it: make it a `const` at file scope, or give its fields in `.style`, which is copied", .{s.name orelse "unnamed"});
+// Its name is not told: the style may be gone already, made by a function `render` called.
+fn stackPanic(comptime what: []const u8) noreturn {
+    @panic(what ++ " is on `render`'s stack, and the tree outlives it: make it a `const` at file scope, or give its fields in `.style`, which is copied");
 }
 
 /// Classes for `.class`, some of them only when a condition holds, as Vue's `:class` object:

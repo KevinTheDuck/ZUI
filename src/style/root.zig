@@ -43,6 +43,7 @@ pub const Justify = values.Justify;
 pub const TextAlign = values.TextAlign;
 pub const TextOverflow = values.TextOverflow;
 pub const FieldSizing = values.FieldSizing;
+pub const TouchAction = values.TouchAction;
 pub const TextTransform = values.TextTransform;
 pub const FontStyle = values.FontStyle;
 pub const FontFeature = values.FontFeature;

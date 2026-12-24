@@ -40,7 +40,7 @@ const slop = 4;
 const long_press_ms = 500;
 
 /// Where the pointer lately was, for how fast it goes.
-const Trail = struct {
+pub const Trail = struct {
     points: [16]Point = undefined,
     len: usize = 0,
 
@@ -48,7 +48,7 @@ const Trail = struct {
     const apart_ms = 8;
     const window_ms = 100;
 
-    fn add(t: *Trail, at: [2]f32, ms: i64) void {
+    pub fn add(t: *Trail, at: [2]f32, ms: i64) void {
         if (t.len > 1 and ms - t.points[t.len - 2].ms < apart_ms) t.len -= 1;
         if (t.len == t.points.len) {
             std.mem.copyForwards(Point, t.points[0 .. t.len - 1], t.points[1..]);
@@ -59,7 +59,7 @@ const Trail = struct {
     }
 
     /// In pixels a second, over the last tenth of one.
-    fn velocity(t: *const Trail, at: [2]f32, ms: i64) [2]f32 {
+    pub fn velocity(t: *const Trail, at: [2]f32, ms: i64) [2]f32 {
         for (t.points[0..t.len]) |p| {
             if (ms - p.ms > window_ms) continue;
             const s = @as(f32, @floatFromInt(ms - p.ms)) / 1000;

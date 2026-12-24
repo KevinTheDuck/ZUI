@@ -528,6 +528,10 @@ pub const ObjectFit = enum { fill, contain, cover, none, scale_down };
 /// characters wide, a text area two lines tall), or `content` to fit its text, within its
 /// min and max sizes.
 pub const FieldSizing = enum { fixed, content };
+/// What a finger moving on a box does, as CSS `touch-action`: `auto` scrolls what it is in;
+/// `none` goes to the box, as a press of the primary button that moves; `pan_x` and `pan_y`
+/// scroll along that axis alone, the other going to the box.
+pub const TouchAction = enum { auto, none, pan_x, pan_y };
 pub const TextTransform = enum { none, uppercase, lowercase, capitalize };
 
 /// CSS `writing-mode` for text, inherited: `vertical_rl` turns its lines a quarter clockwise,

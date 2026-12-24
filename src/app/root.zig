@@ -32,4 +32,5 @@ test {
     _ = @import("canvas_tests.zig");
     _ = @import("editor_tests.zig");
     _ = @import("gesture_tests.zig");
+    _ = @import("touch_tests.zig");
 }
