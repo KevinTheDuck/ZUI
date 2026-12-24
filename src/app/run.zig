@@ -8,6 +8,7 @@ const platform = @import("platform");
 const render = @import("render");
 const trace = @import("trace");
 const input = @import("input");
+const a11y = @import("a11y");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const PopupWindows = @import("popup_windows.zig").PopupWindows;
@@ -122,6 +123,8 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer hosts.deinit(app.gpa);
     var outside: outside_mod.Outside = .{};
     defer outside.deinit(app.gpa);
+    var readers: a11y.Readers = try .open(app.gpa, opts.title);
+    defer readers.deinit();
     // The window used last: menus and notifications act there.
     var front: core.event.WindowId = 0;
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
@@ -137,7 +140,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         while (hosts.pop()) |h| h.close();
     }
     try hosts.ensureUnusedCapacity(app.gpa, 1);
-    hosts.appendAssumeCapacity(try Host.open(app, &p, device, root.id, opts, opts.title, false));
+    hosts.appendAssumeCapacity(try Host.open(app, &p, device, &readers, root.id, opts, opts.title, false));
 
     while (hosts.items.len > 0) {
         while (app.opening.items.len > 0) {
@@ -145,7 +148,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             defer app.gpa.free(o.title);
             if (app.views.get(o.root) == null) continue;
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            const h = Host.open(app, &p, device, o.root, o.opts, o.title, true) catch |err| {
+            const h = Host.open(app, &p, device, &readers, o.root, o.opts, o.title, true) catch |err| {
                 // The windows there are go on without it.
                 std.log.err("a window could not open ({s})", .{@errorName(err)});
                 finishClose(app, o.root, o.opts, true);
@@ -165,6 +168,17 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         };
 
         try outside.sync(app, &p);
+        readers.serve();
+        while (readers.take()) |r| {
+            defer readers.done(r);
+            const at = for (hosts.items, 0..) |h, n| {
+                if (h.pw.id() == r.window) break n;
+            } else continue;
+            const h = hosts.items[at];
+            _ = h.window.act(r.node, r.what, p.now()) catch |err| try h.failures.note("a screen reader's action", err);
+            if (!h.applyPending()) hosts.orderedRemove(at).close();
+        }
+        if (hosts.items.len == 0) return;
         _ = app.landImages(false);
         app.advanceClock(p.now());
         _ = app.landTasks(false);
@@ -230,6 +244,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 hi += 1;
             }
         }
+        if (readers.on()) for (hosts.items) |h| try h.read();
     }
 }
 
@@ -306,6 +321,7 @@ const Host = struct {
     p: *platform.Platform,
     pw: platform.Window,
     device: *render.Device,
+    readers: *a11y.Readers,
     renderer: render.Renderer,
     window: Window,
     popups: PopupWindows = .{},
@@ -318,10 +334,12 @@ const Host = struct {
     turn: platform.FrameTurn,
     pacer: Pacer = .{},
     failures: Failures = .{},
+    /// It drew since screen readers were last told of it.
+    unread: bool = true,
     /// Its size and place when neither maximized nor full screen, to remember.
     place: placing.Place,
 
-    fn open(app: *App, p: *platform.Platform, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
+    fn open(app: *App, p: *platform.Platform, device: *render.Device, readers: *a11y.Readers, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
         const h = try app.gpa.create(Host);
         errdefer app.gpa.destroy(h);
         var place: placing.Place = .{ .size = opts.size, .state = opts.state };
@@ -353,6 +371,7 @@ const Host = struct {
             .p = p,
             .pw = pw,
             .device = device,
+            .readers = readers,
             .renderer = try render.Renderer.initShared(device, pw),
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
             .opts = opts,
@@ -389,6 +408,7 @@ const Host = struct {
         };
         h.pw.setHitTest(null);
         h.p.endDragOut(h.pw.id());
+        h.readers.closed(h.pw.id());
         h.popups.deinit(app.gpa);
         h.window.deinit();
         h.renderer.deinit();
@@ -536,6 +556,23 @@ const Host = struct {
         return true;
     }
 
+    /// Shows screen readers the window as it is now.
+    fn read(h: *Host) error{OutOfMemory}!void {
+        const shown = try h.readers.window(h.pw.id());
+        const active = h.pw.hasFocus();
+        const title = h.pw.title();
+        const renamed = if (shown.tree.get(a11y.Tree.window_id)) |n| !std.mem.eql(u8, n.name, title) else true;
+        if (!shown.fresh and !h.unread and active == shown.active and !renamed) return;
+        try h.window.access(&shown.next, title);
+        const at = h.pw.position();
+        try h.readers.changed(shown, .{
+            .at = if (at) |xy| .{ @floatFromInt(xy[0]), @floatFromInt(xy[1]) } else null,
+            // Wayland's own units are logical.
+            .scale = if (at != null) h.pw.scale() else 1,
+        }, active);
+        h.unread = false;
+    }
+
     /// Runs the window's timers and draws a frame if it needs one and its pacing allows.
     /// Returns `false` when a pending close action requested shutting down this window.
     fn frame(h: *Host, p: *platform.Platform) !bool {
@@ -578,6 +615,7 @@ const Host = struct {
             };
         }
         h.failures.n = 0;
+        h.unread = true;
         w.stats.render_ns = platform.Platform.ticksNs() - start;
         h.pacer.last_ns = platform.Platform.ticksNs();
         trace.frame();

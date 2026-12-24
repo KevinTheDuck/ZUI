@@ -300,6 +300,7 @@ const Builder = struct {
         const n = &b.tree.nodes.items[at];
         const size = n.bounds;
         n.placeholder = try b.a.dupe(u8, data.placeholder);
+        if (n.name.len == 0) n.name = n.placeholder;
         n.read_only = n.read_only or data.read_only;
         n.secret = f.secret;
         n.can.set_text = !n.read_only and !n.disabled;

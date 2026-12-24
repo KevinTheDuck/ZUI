@@ -162,6 +162,11 @@ pub const Body = struct {
         b.u(@bitCast(v));
     }
 
+    pub fn double(b: *Body, v: f64) void {
+        b.pad(8);
+        b.raw(&std.mem.toBytes(std.mem.nativeToLittle(u64, @bitCast(v))));
+    }
+
     pub fn boolean(b: *Body, v: bool) void {
         b.u(@intFromBool(v));
     }
@@ -232,6 +237,11 @@ pub const Reader = struct {
         return @bitCast(try r.u());
     }
 
+    pub fn double(r: *Reader) error{Bad}!f64 {
+        try r.pad(8);
+        return @bitCast(std.mem.readInt(u64, (try r.take(8))[0..8], .little));
+    }
+
     pub fn str(r: *Reader) error{Bad}![]const u8 {
         const s = try r.take(try r.u());
         if (try r.byte() != 0) return error.Bad;
@@ -259,23 +269,25 @@ test "a message comes back as it was sent, and one cut short or made up is refus
     defer b.deinit();
     b.str("héllo");
     b.boolean(true);
+    b.double(-0.25);
     const a = b.open(8);
     b.entry("label", "s");
     b.str("Open");
     b.entry("id", "i");
     b.i(-7);
     b.close(a);
-    const sent: Message = .{ .kind = .signal, .serial = 9, .reply_to = 4, .path = "/Menu", .interface = "a.b", .member = "Changed", .destination = ":1.2", .signature = "sba{sv}", .body = b.done().? };
+    const sent: Message = .{ .kind = .signal, .serial = 9, .reply_to = 4, .path = "/Menu", .interface = "a.b", .member = "Changed", .destination = ":1.2", .signature = "sbda{sv}", .body = b.done().? };
     const bytes = try sent.encode(gpa);
     defer gpa.free(bytes);
     try std.testing.expectEqual(bytes.len, sizeOf(bytes[0..16]).?);
     const m: Message = try .decode(bytes);
     try std.testing.expect(m.kind == .signal and m.serial == 9 and m.reply_to == 4 and m.is("a.b", "Changed"));
     try std.testing.expectEqualStrings("/Menu", m.path);
-    try std.testing.expectEqualStrings("sba{sv}", m.signature);
+    try std.testing.expectEqualStrings("sbda{sv}", m.signature);
     var r = m.reader();
     try std.testing.expectEqualStrings("héllo", try r.str());
     try std.testing.expectEqual(@as(u32, 1), try r.u());
+    try std.testing.expectEqual(@as(f64, -0.25), try r.double());
     const end = try r.array(8);
     try r.pad(8);
     try std.testing.expectEqualStrings("label", try r.str());

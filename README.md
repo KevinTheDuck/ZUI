@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
 
 ZUI is pre-1.0, and minor versions may break its API. The [changelog](CHANGELOG.md) says what to change. It needs Zig 0.17.1.
 
-It is developed and used on Linux. Windows and macOS pass the same test suite on every change, but have had little use on real machines yet. Screen readers are not connected yet. [Platforms](https://kevintheduck.github.io/ZUI/platforms.html) has the details.
+It is developed and used on Linux. Windows and macOS pass the same test suite on every change, but have had little use on real machines yet. Screen readers work on Linux only so far. [Platforms](https://kevintheduck.github.io/ZUI/platforms.html) has the details.
 
 ## Getting started
 

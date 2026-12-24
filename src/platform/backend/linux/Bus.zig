@@ -11,6 +11,7 @@ const gpa = std.heap.c_allocator;
 
 pub const Message = wire.Message;
 pub const Body = wire.Body;
+pub const Reader = wire.Reader;
 
 const longest = 1 << 24;
 

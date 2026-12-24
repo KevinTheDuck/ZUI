@@ -15,6 +15,7 @@ The first version, for Zig 0.17.1.
 - Drag and drop, touch and touchpad gestures
 - Several windows, menus, tray icons, notifications and file dialogs
 - Background jobs with progress and cancelling
+- Screen readers on Linux, over AT-SPI
 - `zui.app.Headless`, which tests an app without a window
 
-Not in it yet: a connection to screen readers, and files dragged out to other apps on Windows and macOS.
+Not in it yet, on Windows and macOS: screen readers, and files dragged out to other apps.

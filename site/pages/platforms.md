@@ -11,7 +11,7 @@
 - **Linux** is where ZUI is developed and used.
 - **Windows and macOS** build and pass the test suite on every change, but have had little use on real machines yet. Expect rough edges, and please [report them](https://github.com/KevinTheDuck/ZUI/issues).
 
-What is missing: files dragged out to other apps work on Linux only, and [screen readers](accessibility.html#screen-readers) are not connected on any system.
+What is missing: files dragged out to other apps work on Linux only, and so do [screen readers](accessibility.html#screen-readers).
 
 ## Building on Linux
 

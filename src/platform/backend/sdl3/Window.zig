@@ -253,8 +253,18 @@ pub fn id(self: Window) WindowId {
     return c.SDL_GetWindowID(self.handle);
 }
 
-pub fn setTitle(self: Window, title: [:0]const u8) void {
-    _ = c.SDL_SetWindowTitle(self.handle, title);
+/// Good until it is set again.
+pub fn title(self: Window) []const u8 {
+    return std.mem.span(c.SDL_GetWindowTitle(self.handle));
+}
+
+/// Whether keys go to it.
+pub fn hasFocus(self: Window) bool {
+    return c.SDL_GetWindowFlags(self.handle) & c.SDL_WINDOW_INPUT_FOCUS != 0;
+}
+
+pub fn setTitle(self: Window, to: [:0]const u8) void {
+    _ = c.SDL_SetWindowTitle(self.handle, to);
 }
 
 pub fn setMinSize(self: Window, width: u32, height: u32) void {

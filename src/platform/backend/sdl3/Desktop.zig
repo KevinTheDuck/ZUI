@@ -136,7 +136,12 @@ pub fn serve(self: *Desktop) void {
 }
 
 fn openBus(self: *Desktop) ?*Bus {
-    if (self.bus) |b| return b;
+    if (self.bus == null) self.bus = sessionBus();
+    return self.bus;
+}
+
+/// A connection of its own to the user's bus, or null when there is none.
+pub fn sessionBus() ?*Bus {
     const wake = @import("Platform.zig").wake;
     var buf: [256]u8 = undefined;
     const address = if (c.SDL_getenv("DBUS_SESSION_BUS_ADDRESS")) |a|
@@ -145,8 +150,7 @@ fn openBus(self: *Desktop) ?*Bus {
         std.fmt.bufPrint(&buf, "unix:path={s}/bus", .{dir}) catch return null
     else
         return null;
-    self.bus = .open(address, wake);
-    return self.bus;
+    return .open(address, wake);
 }
 
 fn closeBus(self: *Desktop) void {

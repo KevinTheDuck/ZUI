@@ -1,10 +1,14 @@
+const builtin = @import("builtin");
 const event = @import("core").event;
 
 pub const Platform = @import("backend/sdl3/Platform.zig");
 pub const MenuItem = @import("desktop.zig").MenuItem;
 pub const Picture = @import("desktop.zig").Picture;
 pub const Window = @import("backend/sdl3/Window.zig");
+/// The desktop's message buses, on Linux.
+pub const Bus = if (builtin.os.tag == .linux) @import("backend/linux/Bus.zig") else void;
 pub const FrameTurn = @import("backend/sdl3/FrameTurn.zig");
+pub const sessionBus = @import("backend/sdl3/Desktop.zig").sessionBus;
 pub const Event = event.Event;
 pub const WindowId = event.WindowId;
 pub const Pointer = event.Pointer;

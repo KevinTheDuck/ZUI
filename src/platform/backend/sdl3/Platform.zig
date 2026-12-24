@@ -363,6 +363,8 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             break :blk .{ .mouse_moved = .{ .window = e.window.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
         },
         c.SDL_EVENT_WINDOW_FOCUS_LOST => .{ .focus_lost = e.window.windowID },
+        // The loop has it from the window itself.
+        c.SDL_EVENT_WINDOW_FOCUS_GAINED => .wake,
         c.SDL_EVENT_MOUSE_MOTION => blk: {
             const p = logical(e.motion.windowID, e.motion.x, e.motion.y);
             break :blk .{ .mouse_moved = .{ .window = e.motion.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };

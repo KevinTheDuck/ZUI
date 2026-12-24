@@ -30,8 +30,12 @@ snippets.zig access
 
 ## Screen readers
 
+On Linux your windows are shown to screen readers, such as Orca, and to other assistive technology over AT-SPI. There is nothing to turn on: the app joins when the desktop says that something listens, and builds no tree for it until then.
+
+Readers get every element with its place, hear what changes, and can click, step, focus, select and edit. An element with `.live` set is read aloud when its text changes.
+
 > [!IMPORTANT]
-> The accessibility tree is complete and tested, but 0.1.0 does not hand it to screen readers yet. That connection is the next thing on ZUI's list.
+> Windows and macOS are not connected yet. The tree is the same there, and so are your tests, but screen readers do not see it.
 
 ## Other settings
 

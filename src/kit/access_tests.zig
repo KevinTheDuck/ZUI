@@ -218,3 +218,22 @@ fn expectAccess(h: *Headless, expected: []const u8) !void {
     defer testing.allocator.free(s);
     try testing.expectEqualStrings(expected, s);
 }
+
+test "an input without a label is named by its placeholder" {
+    const Bare = struct {
+        field: text.Field = .{},
+
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.field.deinit(app.gpa);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{}).child(ui.input(cx, .{ .placeholder = "Search", .style = .{ .width = .px(100), .height = .px(30) } }, &self.field));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var h: Headless = .init(app, try app.view(Bare, .{}), .{ 300, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expect((try h.access()).find(.text_input, "Search") != null);
+}

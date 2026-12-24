@@ -3,7 +3,10 @@
 
 pub const Tree = @import("Tree.zig");
 pub const Node = Tree.Node;
+pub const Readers = @import("Readers.zig").Readers;
+pub const Place = @import("Readers.zig").Place;
 
 test {
     _ = Tree;
+    _ = @import("Readers.zig");
 }
