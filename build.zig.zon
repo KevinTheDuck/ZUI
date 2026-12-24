@@ -1,6 +1,6 @@
 .{
     .name = .zui,
-    .version = "0.0.0",
+    .version = "0.1.0",
     .fingerprint = 0xc00160dbafd882db,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
@@ -34,5 +34,5 @@
             .hash = "N-V-__8AABchEAAlECji-MmwhoTDo_4aoyB1HkgVStV-vfho",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "tools" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "tools", "LICENSE", "THIRD_PARTY.md", "README.md", "CHANGELOG.md" },
 }
