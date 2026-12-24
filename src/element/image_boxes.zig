@@ -83,8 +83,13 @@ pub fn paintSurface(frame: *Frame, el: *const Element, b: scene.Bounds, cb_width
         at = placed(.{ @floatFromInt(px.width), @floatFromInt(px.height) }, content, c.object_fit, c.object_position);
         s.size = .{ px.width, px.height };
         s.source = .{ .pixels = px.* };
+    } else if (from.shader) |shader| {
+        std.debug.assert(from.params.len <= scene.Shader.max_params);
+        s.size = pixelsOf(content, env.scale);
+        s.source = .{ .shader = .{ .shader = shader, .params = @splat(0), .now_ms = env.now_ms } };
+        @memcpy(s.source.shader.params[0..from.params.len], from.params);
     } else if (from.gpu) |draw| {
-        s.size = .{ @intFromFloat(@max(1, @round(content.w * env.scale))), @intFromFloat(@max(1, @round(content.h * env.scale))) };
+        s.size = pixelsOf(content, env.scale);
         s.source = .{ .draw = .{ .ctx = draw.ctx, .f = draw.f, .now_ms = env.now_ms } };
     } else return;
     const radii = paint_box.contentRadii(c, b, content);
@@ -93,6 +98,10 @@ pub fn paintSurface(frame: *Frame, el: *const Element, b: scene.Bounds, cb_width
     defer if (whole == null) sc.popClip();
     const shows = try sc.addSurface(env.gpa, at, s, .{ .corner_radii = if (whole orelse false) radii else .{} });
     if (shows and from.animate) frame.animating = true;
+}
+
+fn pixelsOf(content: scene.Bounds, scale: f32) [2]u32 {
+    return .{ @intFromFloat(@max(1, @round(content.w * scale))), @intFromFloat(@max(1, @round(content.h * scale))) };
 }
 
 /// Whether something at `at` fills `content`; null when it reaches past it.

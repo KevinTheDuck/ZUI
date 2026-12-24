@@ -469,8 +469,9 @@ pub fn canvas(cx: anytype, opts: Options, draw: events.Handler(Canvas)) *Element
 }
 
 /// A texture the app fills: `ui.surface(cx, opts, .{ .pixels = &self.frame })` for pixels it
-/// writes, as a video's, or `.{ .gpu = .on0(cx, self, draw) }` for what it draws with the GPU,
-/// `fn draw(self: *Scene, gpu: *zui.Gpu) void`. Sized by its style, with children over it.
+/// writes, as a video's, `.{ .shader = &waves, .animate = true }` for a shader that colors it
+/// (see `zui.Shader`), or `.{ .gpu = .on0(cx, self, draw) }` for what it draws with the GPU
+/// itself, `fn draw(self: *Scene, gpu: *zui.Gpu) void`. Sized by its style, with children over it.
 pub fn surface(cx: anytype, opts: Options, source: Element.Surface) *Element {
     const e = make(cx, .surface, opts);
     if (e.kind == .none) return e;
@@ -480,6 +481,7 @@ pub fn surface(cx: anytype, opts: Options, source: Element.Surface) *Element {
         return @constCast(none);
     };
     kept.* = source;
+    kept.params = b.arena.dupe(f32, source.params) catch &.{};
     e.data = .{ .surface = kept };
     return e;
 }

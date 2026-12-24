@@ -26,6 +26,8 @@ sharp_sampler: *c.SDL_GPUSampler,
 atlas_pages: Atlas,
 /// One set per target format the device has drawn to.
 sets: std.ArrayList(*Pipelines) = .empty,
+/// The apps' own shaders, by where they are kept.
+custom: std.AutoHashMapUnmanaged(*const scene_mod.Shader, *c.SDL_GPUGraphicsPipeline) = .empty,
 
 /// Which GPU draws on a machine with two.
 pub const Gpu = enum {
@@ -109,6 +111,9 @@ pub fn destroy(self: *Device) void {
         self.gpa.destroy(set);
     }
     self.sets.deinit(self.gpa);
+    var custom = self.custom.valueIterator();
+    while (custom.next()) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl.*);
+    self.custom.deinit(self.gpa);
     self.atlas_pages.deinit();
     c.SDL_ReleaseGPUSampler(self.handle, self.sampler);
     c.SDL_ReleaseGPUSampler(self.handle, self.mirror_sampler);
@@ -152,6 +157,23 @@ pub fn pipelines(self: *Device, format: c.SDL_GPUTextureFormat) Error!*const Pip
     set.blur = try createPipeline(self.handle, format, blur_layout);
     self.sets.appendAssumeCapacity(set);
     return set;
+}
+
+/// The pipeline coloring a whole texture of `format` with an app's `shader`, made at its first use.
+pub fn shaderPipeline(self: *Device, shader: *const scene_mod.Shader, format: c.SDL_GPUTextureFormat) Error!*c.SDL_GPUGraphicsPipeline {
+    const slot = try self.custom.getOrPut(self.gpa, shader);
+    if (!slot.found_existing) {
+        errdefer _ = self.custom.remove(shader);
+        const frag: shaders.Stage = .{ .spv = shader.spv, .msl = shader.msl, .dxil = shader.dxil, .entry = "ps_main" };
+        slot.value_ptr.* = try createPipeline(self.handle, format, .{
+            .program = .{ .vert = shaders.blur.vert, .frag = frag },
+            .vert_storage = 0,
+            .vert_uniforms = 0,
+            .frag_uniforms = 1,
+            .blend = false,
+        });
+    }
+    return slot.value_ptr.*;
 }
 
 fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
@@ -243,6 +265,7 @@ fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUS
         info.format = c.SDL_GPU_SHADERFORMAT_DXIL;
         break :blk stage.dxil;
     } else return error.Shader;
+    if (code.len == 0) return error.Shader;
     info.code = code.ptr;
     info.code_size = code.len;
     info.entrypoint = stage.entry;

@@ -1,0 +1,30 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _20
+{
+    float2 _m0;
+    float _m1;
+    float _m2;
+    float4 _m3[4];
+};
+
+struct ps_main_out
+{
+    float4 m_45 [[color(0)]];
+};
+
+struct ps_main_in
+{
+    float2 m_42 [[user(locn0)]];
+};
+
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]], constant _20& _22 [[buffer(0)]])
+{
+    ps_main_out out = {};
+    out.m_45 = float4(in.m_42, _22._m3[0].x, 1.0);
+    return out;
+}
+

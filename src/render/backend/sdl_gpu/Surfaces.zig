@@ -4,6 +4,7 @@
 const std = @import("std");
 const c = @import("sdl3");
 const scene = @import("scene");
+const Device = @import("Device.zig");
 
 const Surfaces = @This();
 
@@ -31,8 +32,10 @@ pub fn texture(self: *const Surfaces, id: u64) ?*c.SDL_GPUTexture {
     return if (self.entries.get(id)) |e| e.texture else null;
 }
 
-/// Fills the textures of `list`: with new pixels, or by the app's drawing on `cmd`.
-pub fn fill(self: *Surfaces, gpa: std.mem.Allocator, device: *c.SDL_GPUDevice, cmd: *c.SDL_GPUCommandBuffer, list: []const scene.Surface, scale: f32, frame: u64) error{ OutOfMemory, Texture, Buffer }!void {
+/// Fills the textures of `list`: with new pixels, by a shader, or by the app's drawing on `cmd`.
+pub fn fill(self: *Surfaces, on: *Device, cmd: *c.SDL_GPUCommandBuffer, list: []const scene.Surface, scale: f32, frame: u64) Device.Error!void {
+    const gpa = on.gpa;
+    const device = on.handle;
     for (list) |*s| {
         const slot = try self.entries.getOrPut(gpa, s.id);
         if (!slot.found_existing or !std.meta.eql(slot.value_ptr.size, s.size)) {
@@ -54,6 +57,15 @@ pub fn fill(self: *Surfaces, gpa: std.mem.Allocator, device: *c.SDL_GPUDevice, c
                 e.version = null;
                 var gpu: scene.Gpu = .{ .device = device, .commands = cmd, .texture = e.texture, .width = s.size[0], .height = s.size[1], .scale = scale, .now_ms = d.now_ms };
                 d.f(d.ctx, &gpu);
+            },
+            .shader => |sh| {
+                e.version = null;
+                shade(cmd, e, try on.shaderPipeline(sh.shader, format), .{
+                    .size = .{ @floatFromInt(s.size[0]), @floatFromInt(s.size[1]) },
+                    .time = @as(f32, @floatFromInt(sh.now_ms)) / 1000,
+                    .scale = scale,
+                    .params = sh.params,
+                });
             },
         }
     }
@@ -80,6 +92,21 @@ fn create(device: *c.SDL_GPUDevice, s: *const scene.Surface) ?*c.SDL_GPUTexture 
     info.layer_count_or_depth = 1;
     info.num_levels = 1;
     return c.SDL_CreateGPUTexture(device, &info);
+}
+
+/// A shader's `cbuffer`.
+const Uniforms = extern struct { size: [2]f32, time: f32, scale: f32, params: [scene.Shader.max_params]f32 };
+
+fn shade(cmd: *c.SDL_GPUCommandBuffer, e: *const Entry, pipeline: *c.SDL_GPUGraphicsPipeline, uniforms: Uniforms) void {
+    var target = std.mem.zeroes(c.SDL_GPUColorTargetInfo);
+    target.texture = e.texture;
+    target.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
+    target.store_op = c.SDL_GPU_STOREOP_STORE;
+    const pass = c.SDL_BeginGPURenderPass(cmd, &target, 1, null) orelse return;
+    defer c.SDL_EndGPURenderPass(pass);
+    c.SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    c.SDL_PushGPUFragmentUniformData(cmd, 0, &uniforms, @sizeOf(Uniforms));
+    c.SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 }
 
 fn upload(device: *c.SDL_GPUDevice, cmd: *c.SDL_GPUCommandBuffer, e: *const Entry, rgba: []const u8) error{Buffer}!void {
@@ -178,4 +205,32 @@ test "a surface shows what the app draws on it with the GPU" {
     try testing.expectEqual(@as(u32, 1), drawn.times);
     try testing.expectEqual([3]u8{ 0, 255, 255 }, pixel(px, 40, 20, 20));
     try testing.expectEqual([3]u8{ 0, 0, 0 }, pixel(px, 40, 5, 5));
+}
+
+test "a surface shows what an app's shader colors, with its numbers" {
+    const Renderer = @import("Renderer.zig");
+    const gpa = testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    var r = Renderer.initHeadless(gpa, .{}) catch return error.SkipZigTest;
+    defer r.deinit();
+    var sc: scene.Scene = .{};
+    defer sc.deinit(gpa);
+    // Its `uv` in red and green, its first number in blue.
+    const probe: scene.Shader = .{
+        .spv = @embedFile("shaders/bin/probe.frag.spv"),
+        .msl = @embedFile("shaders/bin/probe.frag.msl"),
+        .dxil = @embedFile("shaders/bin/probe.frag.dxil"),
+    };
+    var params: [scene.Shader.max_params]f32 = @splat(0);
+    params[0] = 1;
+    _ = try sc.addSurface(gpa, .{ .x = 10, .y = 10, .w = 20, .h = 20 }, .{ .id = 1, .size = .{ 20, 20 }, .source = .{ .shader = .{ .shader = &probe, .params = params, .now_ms = 0 } } }, .{});
+    try sc.finish(gpa);
+    const px = try r.snapshot(gpa, &sc, .{ 40, 40 }, .black);
+    defer gpa.free(px);
+    try testing.expectEqual([3]u8{ 0, 0, 0 }, pixel(px, 40, 5, 5));
+    const near = pixel(px, 40, 10, 29);
+    try testing.expect(near[0] < 12 and near[1] > 243 and near[2] == 255);
+    const far = pixel(px, 40, 29, 10);
+    try testing.expect(far[0] > 243 and far[1] < 12 and far[2] == 255);
 }

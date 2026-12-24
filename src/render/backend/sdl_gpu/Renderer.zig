@@ -388,7 +388,7 @@ fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, ro
     const scale = scene.scale;
     try self.uploadScene(cmd, scene);
     self.frame_index += 1;
-    if (fresh) try self.surfaces.fill(self.device.gpa, self.device.handle, cmd, scene.surfaces.items, scale, self.frame_index);
+    if (fresh) try self.surfaces.fill(self.device, cmd, scene.surfaces.items, scale, self.frame_index);
     self.pool.beginFrame();
     const layers = scene.layers.items;
     try self.layer_slots.resize(self.device.gpa, layers.len);

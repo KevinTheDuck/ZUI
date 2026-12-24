@@ -203,10 +203,14 @@ pub const Data = union {
     surface: *const Surface,
 };
 
-/// What fills a surface: one of `pixels` and `gpu`.
+/// What fills a surface: one of `pixels`, `shader` and `gpu`.
 pub const Surface = struct {
     /// Pixels the app keeps, which must outlive the view, fitted by `object_fit`.
     pixels: ?*const scene.Pixels = null,
+    /// Colors the box, and must outlive the view, as a constant does.
+    shader: ?*const scene.Shader = null,
+    /// Up to 16 numbers for the shader, its `params`.
+    params: []const f32 = &.{},
     /// Draws on a texture as large as the box, each time the window paints.
     gpu: ?events.Handler(scene.Gpu) = null,
     /// Paints again and again, for what moves by itself.

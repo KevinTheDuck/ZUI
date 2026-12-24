@@ -25,6 +25,32 @@ pub const Gpu = struct {
     now_ms: i64,
 };
 
+/// A shader that colors a box, compiled for every GPU from one HLSL file, whose entry is
+///
+///   cbuffer Box : register(b0, space3) {
+///       float2 size;     // in device pixels
+///       float time;      // in seconds
+///       float scale;     // device pixels in a logical one
+///       float4 params[4]; // the app's own
+///   };
+///   float4 ps_main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+///
+/// `uv` is 0 to 1 from the top left; the color is multiplied by its alpha. Compile it with
+///
+///   glslc -x hlsl -O -fshader-stage=frag -fentry-point=ps_main waves.hlsl -o waves.spv
+///   spirv-cross --msl --msl-version 20100 waves.spv --output waves.msl
+///   dxc -T ps_6_0 -E ps_main waves.hlsl -Fo waves.dxil
+pub const Shader = struct {
+    /// For Vulkan, Metal and Direct3D, as `@embedFile("waves.spv")`; one may be left out where
+    /// the app does not run.
+    spv: []const u8 = "",
+    msl: []const u8 = "",
+    dxil: []const u8 = "",
+
+    /// How many numbers an app may give one.
+    pub const max_params = 16;
+};
+
 pub const Surface = struct {
     /// What its texture is kept under between frames.
     id: u64,
@@ -32,6 +58,7 @@ pub const Surface = struct {
     source: union(enum) {
         pixels: Pixels,
         draw: struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, gpu: *Gpu) void, now_ms: i64 },
+        shader: struct { shader: *const Shader, params: [Shader.max_params]f32, now_ms: i64 },
     },
     /// Blended between pixels when stretched, or each one a sharp square.
     smooth: bool = true,

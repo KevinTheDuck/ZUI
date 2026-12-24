@@ -37,6 +37,11 @@ const features = [_]Feature{
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
 const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite", "blur" };
+/// Shaders as apps have them, for `ui.surface`.
+const surface_shaders = [_]struct { src: []const u8, out: []const u8 }{
+    .{ .src = shader_dir ++ "/probe.hlsl", .out = shader_dir ++ "/bin/probe" },
+    .{ .src = "brand/banner.hlsl", .out = "brand/bin/banner" },
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -116,6 +121,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "bidi", zui, target, optimize);
     addExample(b, "tray", zui, target, optimize);
     addExample(b, "scroll", zui, target, optimize);
+    addProgram(b, "banner", "brand/banner.zig", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
     addFuzz(b, zui, target, optimize);
@@ -359,22 +365,33 @@ fn addExample(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
 ) void {
-    if (!exists(b, "examples/" ++ name ++ "/main.zig")) return;
+    addProgram(b, name, "examples/" ++ name ++ "/main.zig", zui, target, optimize);
+}
+
+fn addProgram(
+    b: *std.Build,
+    comptime name: []const u8,
+    comptime path: []const u8,
+    zui: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) void {
+    if (!exists(b, path)) return;
     const exe = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
+            .root_source_file = b.path(path),
             .target = target,
             .optimize = optimize,
             .imports = &.{.{ .name = "zui", .module = zui }},
         }),
     });
     const install = b.addInstallArtifact(exe, .{});
-    b.step(name, "Build the " ++ name ++ " example").dependOn(&install.step);
+    b.step(name, "Build " ++ name).dependOn(&install.step);
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     run.step.dependOn(&install.step);
-    b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
+    b.step("run-" ++ name, "Run " ++ name).dependOn(&run.step);
 }
 
 /// Examples are kept out of the repository, so each is built only where it is on disk.
@@ -383,38 +400,41 @@ fn exists(b: *std.Build, sub_path: []const u8) bool {
     return true;
 }
 
+const Stage = struct { ext: []const u8, entry: []const u8, profile: []const u8 };
+
+fn compileShader(b: *std.Build, update: *std.Build.Step.UpdateSourceFiles, src: std.Build.LazyPath, st: Stage, base: []const u8) void {
+    const common = b.path(shader_dir ++ "/common.hlsl");
+    const spv = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "--target-env=vulkan1.0", "-O", "-fauto-combined-image-sampler" });
+    spv.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
+    const spv_out = spv.addOutputFileArg("shader.spv");
+    spv.addFileArg(src);
+    spv.addFileInput(common);
+
+    const msl = b.addSystemCommand(&.{ "spirv-cross", "--msl", "--msl-version", "20100", "--output" });
+    const msl_out = msl.addOutputFileArg("shader.msl");
+    msl.addFileArg(spv_out);
+
+    const dxil = b.addSystemCommand(&.{ "dxc", "-Wno-ignored-attributes", "-T", st.profile, "-E", st.entry, "-Fo" });
+    const dxil_out = dxil.addOutputFileArg("shader.dxil");
+    dxil.addFileArg(src);
+    dxil.addFileInput(common);
+
+    update.addCopyFileToSource(spv_out, b.fmt("{s}.spv", .{base}));
+    update.addCopyFileToSource(msl_out, b.fmt("{s}.msl", .{base}));
+    update.addCopyFileToSource(dxil_out, b.fmt("{s}.dxil", .{base}));
+}
+
 /// Regenerates the committed shader blobs. Needs glslc, spirv-cross and dxc on PATH.
 fn addShaderStep(b: *std.Build) void {
-    const Stage = struct { ext: []const u8, entry: []const u8, profile: []const u8 };
     const stages = [_]Stage{
         .{ .ext = "vert", .entry = "vs_main", .profile = "vs_6_0" },
         .{ .ext = "frag", .entry = "ps_main", .profile = "ps_6_0" },
     };
     const update = b.addUpdateSourceFiles();
-    const common = b.path(shader_dir ++ "/common.hlsl");
     for (shader_programs) |program| {
         const src = b.path(b.fmt("{s}/{s}.hlsl", .{ shader_dir, program }));
-        for (stages) |st| {
-            const spv = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "--target-env=vulkan1.0", "-O", "-fauto-combined-image-sampler" });
-            spv.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
-            const spv_out = spv.addOutputFileArg("shader.spv");
-            spv.addFileArg(src);
-            spv.addFileInput(common);
-
-            const msl = b.addSystemCommand(&.{ "spirv-cross", "--msl", "--msl-version", "20100", "--output" });
-            const msl_out = msl.addOutputFileArg("shader.msl");
-            msl.addFileArg(spv_out);
-
-            const dxil = b.addSystemCommand(&.{ "dxc", "-Wno-ignored-attributes", "-T", st.profile, "-E", st.entry, "-Fo" });
-            const dxil_out = dxil.addOutputFileArg("shader.dxil");
-            dxil.addFileArg(src);
-            dxil.addFileInput(common);
-
-            const base = b.fmt("{s}/bin/{s}.{s}", .{ shader_dir, program, st.ext });
-            update.addCopyFileToSource(spv_out, b.fmt("{s}.spv", .{base}));
-            update.addCopyFileToSource(msl_out, b.fmt("{s}.msl", .{base}));
-            update.addCopyFileToSource(dxil_out, b.fmt("{s}.dxil", .{base}));
-        }
+        for (stages) |st| compileShader(b, update, src, st, b.fmt("{s}/bin/{s}.{s}", .{ shader_dir, program, st.ext }));
     }
+    for (surface_shaders) |s| compileShader(b, update, b.path(s.src), stages[1], b.fmt("{s}.frag", .{s.out}));
     b.step("shaders", "Compile HLSL shaders to SPIR-V, MSL and DXIL").dependOn(&update.step);
 }

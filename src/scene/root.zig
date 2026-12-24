@@ -10,6 +10,7 @@ pub const surface = @import("surface.zig");
 pub const Surface = surface.Surface;
 pub const Pixels = surface.Pixels;
 pub const Gpu = surface.Gpu;
+pub const Shader = surface.Shader;
 pub const Icon = Scene.Icon;
 pub const Svg = Scene.Svg;
 pub const Bounds = primitives.Bounds;
