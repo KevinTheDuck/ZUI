@@ -137,13 +137,14 @@ fn damaged(gpa: Allocator, r: Random, good: []const u8, pieces: []const []const 
     return gpa.dupe(u8, try damage.damaged(arena.allocator(), r, good, pieces));
 }
 
-/// The pixels a PNG, BMP or TGA says it has.
+/// The pixels a PNG, BMP, GIF or TGA says it has.
 fn pixels(s: []const u8) u64 {
     if (s.len < 30) return 0;
     const int = std.mem.readInt;
     if (s[0] == 0x89) return @as(u64, int(u32, s[16..20], .big)) *| int(u32, s[20..24], .big);
     if (s[0] == 'B') return @as(u64, @abs(int(i32, s[18..22], .little))) *| @abs(int(i32, s[22..26], .little));
     if (s[0] == 0xff) return 0;
+    if (s[0] == 'G') return @as(u64, int(u16, s[6..8], .little)) * int(u16, s[8..10], .little);
     return @as(u64, int(u16, s[12..14], .little)) * int(u16, s[14..16], .little);
 }
 
