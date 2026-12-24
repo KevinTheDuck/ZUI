@@ -23,6 +23,7 @@ const element = @import("element");
 const App = @import("app").App;
 const kit = @import("root.zig");
 const Lines = @import("Lines.zig");
+const Selection = @import("Selection.zig");
 const state = @import("state.zig");
 const KeyCode = @import("core").event.KeyCode;
 
@@ -44,9 +45,45 @@ pub const Row = struct {
     nth: usize = 0,
     /// Build the header of `group` instead of a row.
     header: bool = false,
+    /// Build what stays over all the rows instead of one, as `Options.head` asks.
+    head: bool = false,
     /// The row arrows and Enter act on.
     active: bool = false,
+    /// It is in `Options.selection`.
+    selected: bool = false,
 };
+
+/// Gives a row its id, by its index: `.id = .of(self, Self.fileId)`.
+pub const RowId = struct {
+    ctx: *const anyopaque,
+    f: *const fn (*const anyopaque, usize) u64,
+
+    pub fn of(ptr: anytype, comptime f: fn (@TypeOf(ptr), usize) u64) RowId {
+        return .{ .ctx = @ptrCast(ptr), .f = struct {
+            fn call(ctx: *const anyopaque, i: usize) u64 {
+                return f(@ptrCast(@alignCast(@constCast(ctx))), i);
+            }
+        }.call };
+    }
+};
+
+/// What a row is to assistive technology beyond its place in the list, by its index: how deep
+/// in a tree, whether it is open.
+pub const RowA11y = struct {
+    ctx: *const anyopaque,
+    f: *const fn (*const anyopaque, usize) element.A11y,
+
+    pub fn of(ptr: anytype, comptime f: fn (@TypeOf(ptr), usize) element.A11y) RowA11y {
+        return .{ .ctx = @ptrCast(ptr), .f = struct {
+            fn call(ctx: *const anyopaque, i: usize) element.A11y {
+                return f(@ptrCast(@alignCast(@constCast(ctx))), i);
+            }
+        }.call };
+    }
+};
+
+/// What a list is to assistive technology.
+pub const Kind = enum { list, table, tree };
 
 /// A row picked or activated.
 pub const Event = struct { index: usize, group: usize = 0, nth: usize = 0 };
@@ -80,6 +117,8 @@ pub const List = struct {
     count: usize = 0,
     on_select: ?Handler(Event) = null,
     on_activate: ?Handler(Event) = null,
+    selection: ?*Selection = null,
+    id: ?RowId = null,
     /// A scroll asked for before the rows were laid out.
     pending: ?Pending = null,
     /// The row to keep in place as rows change around it, when a splice moved it.
@@ -91,6 +130,11 @@ pub const List = struct {
     const Pending = struct { index: usize, how: Align };
     /// What is at the start of the box: a row's line, or the header over it.
     const Top = struct { row: u32, header: bool };
+
+    /// The id row `i` has: its index, unless the app gives rows their own.
+    pub fn idOf(self: *const List, i: usize) u64 {
+        return if (self.id) |id| id.f(id.ctx, i) else i;
+    }
 
     pub fn deinit(self: *List, app: *App) void {
         if (self.rows) |*v| v.deinit();
@@ -114,7 +158,7 @@ pub const List = struct {
         const h = heights.height(i) - if (i + 1 < heights.count) self.gap else 0;
         const t: f32 = @as(f32, @floatCast(heights.top(i))) + heights.lead;
         // The header covers what is at the start.
-        const over = if (self.lines.headers) heights.height(self.lines.startOf(self.lines.groupOf(row))) else 0;
+        const over = (heights.head orelse 0) + if (self.lines.headers) heights.height(self.lines.startOf(self.lines.groupOf(row))) else 0;
         const c = self.scroll.client[a];
         const at = self.scroll.target()[a];
         const y = switch (how) {
@@ -184,11 +228,29 @@ pub const Options = struct {
     on_select: ?Handler(Event) = null,
     /// Enter or a double click on the active row.
     on_activate: ?Handler(Event) = null,
+    /// Lets rows be picked, several at once, and keeps which are.
+    selection: ?*Selection = null,
+    /// Gives rows ids for `selection`, when they do not keep their indices.
+    id: ?RowId = null,
+    row_a11y: ?RowA11y = null,
+    /// The row function builds, when `row.head` is set, what stays at the start over all the
+    /// rows: a table's column titles.
+    head: bool = false,
+    /// Rows are at least this wide, scrolling across when that is more than the list is; in a
+    /// list across, this tall.
+    room: ?f32 = null,
+    /// Told of keys before the list acts on them; one it stops, the list does not.
+    on_key_down: ?Handler(element.KeyEvent) = null,
+    kind: Kind = .list,
     /// Its accessible name. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
+
+    fn picks(o: *const Options) bool {
+        return o.on_select != null or o.on_activate != null or o.selection != null;
+    }
 };
 
 /// The list, building row `i` as `row(ctx, cx, .{ .index = i, ... })` for the rows in view.
@@ -249,6 +311,9 @@ const ListView = struct {
         ls.count = n;
         ls.on_select = o.on_select;
         ls.on_activate = o.on_activate;
+        ls.selection = o.selection;
+        ls.id = o.id;
+        if (!o.head) v.head = null else if (v.head == null) v.head = 0;
         ls.scroll.stick_end = o.stick_to_end;
         ls.scroll.virtual = v;
         if (ls.active) |a| if (a >= n) {
@@ -260,7 +325,7 @@ const ListView = struct {
         const range = v.rangeFor(ls.scroll.offset[v.axis] - v.lead, client);
         v.first = range[0];
         v.end = range[1];
-        const b: Builder = .{ .cx = cx, .p = p, .v = v, .l = l, .picks = o.on_select != null or o.on_activate != null };
+        const b: Builder = .{ .cx = cx, .p = p, .v = v, .l = l, .picks = o.picks() };
         const root = ui.div(cx, .{
             .key = p.key,
             .focus = if (b.picks) p.key else .none,
@@ -273,14 +338,25 @@ const ListView = struct {
                     .always => &l.scroll_bars_always,
                     .none => &l.scroll_bars_none,
                 },
-                &l.list,
+                if (o.room != null) (if (down) &scrolls_across else &scrolls_down) else &l.list,
             }, o.class),
             .style = o.style,
-            .a11y = .{ .role = if (b.picks) .list_box else .list, .label = o.label },
-            .on_key_down = if (b.picks) .on(cx, ls, keys, .{}) else null,
+            .a11y = .{
+                .role = switch (o.kind) {
+                    .list => if (b.picks) .list_box else .list,
+                    .table => if (b.picks) .grid else .table,
+                    .tree => .tree,
+                },
+                .label = o.label,
+            },
+            .on_key_down = if (b.picks) .on(cx, ls, keyed, .{o.on_key_down}) else o.on_key_down,
         });
         const scope_was = cx.scope;
         defer cx.scope = scope_was;
+        if (o.head) {
+            cx.scope = b.scope("head");
+            root.add(ui.div(cx, .{ .key = .of("head"), .style = b.wide(.{}), .class = &.{&l.list_head} }).child(p.row(p.ctx, cx, .{ .index = 0, .head = true })));
+        }
         v.sections.clearRetainingCapacity();
         if (!ls.lines.headers or v.first == v.end) {
             root.add(b.spacer(0, v.first));
@@ -307,6 +383,14 @@ const Builder = struct {
     l: *const kit.Look,
     picks: bool,
 
+    /// `st`, as wide as the rows are asked to be.
+    fn wide(b: Builder, st: style.Style) style.Style {
+        const w = b.p.opts.room orelse return st;
+        var out = st;
+        if (b.v.axis == 1) out.min_width = .px(w) else out.min_height = .px(w);
+        return out;
+    }
+
     /// In place of lines `from` to `to`. The gap after the last line is no part of the list.
     fn spacer(b: Builder, from: u32, to: u32) *Element {
         const gap = if (to == b.v.count and to > from) b.p.opts.gap else 0;
@@ -324,7 +408,7 @@ const Builder = struct {
         b.v.sections.appendAssumeCapacity(.{ .header = header, .first = first, .end = last });
         const box = ui.div(b.cx, .{
             .key = .of(.{ "group", g }),
-            .style = .{ .display = .flex, .flex_direction = if (b.v.axis == 1) .column else .row, .flex_shrink = 0 },
+            .style = b.wide(.{ .display = .flex, .flex_direction = if (b.v.axis == 1) .column else .row, .flex_shrink = 0 }),
             .a11y = .{ .role = .group },
         });
         box.add(b.line(header));
@@ -342,6 +426,7 @@ const Builder = struct {
         const down = b.v.axis == 1;
         const size: ?f32 = if (at.header) null else if (down) o.row_height else o.row_width;
         var st: style.Style = if (size) |h| (if (down) .{ .height = .px(h) } else .{ .width = .px(h) }) else .{};
+        st = b.wide(st);
         if (o.gap > 0 and i + 1 < b.v.count) st.margin = if (down) .{ .bottom = .px(o.gap) } else .{ .right = .px(o.gap) };
         if (at.header) {
             cx.scope = b.scope(.{ "header", at.group });
@@ -363,14 +448,25 @@ const Builder = struct {
         const cx = b.cx;
         const ls = b.p.list;
         const active = ls.active == i;
+        const several = b.p.opts.selection != null;
+        const on = if (b.p.opts.selection) |s| s.has(ls.idOf(i)) else active;
         cx.scope = b.scope(@as(usize, i));
-        const content = b.p.row(b.p.ctx, cx, .{ .index = i, .group = group, .nth = i - ls.lines.firstOf(group), .active = active });
+        const content = b.p.row(b.p.ctx, cx, .{ .index = i, .group = group, .nth = i - ls.lines.firstOf(group), .active = active, .selected = on });
+        var a11y: element.A11y = if (b.p.opts.row_a11y) |f| f.f(f.ctx, i) else .{};
+        a11y.role = switch (b.p.opts.kind) {
+            .list => if (b.picks) .option else .list_item,
+            .table => .row,
+            .tree => .tree_item,
+        };
+        a11y.focusable = false;
+        a11y.toggled = if (!b.picks) null else if (on) .on else .off;
         return ui.div(cx, .{
             .key = .of(@as(usize, i)),
-            .selected = active,
+            .selected = on,
             .style = st,
-            .class = if (b.picks) &.{ &b.l.list_row, &b.l.list_row_picks } else &.{&b.l.list_row},
-            .a11y = if (b.picks) .{ .role = .option, .focusable = false, .toggled = if (active) .on else .off } else .{ .role = .list_item },
+            .class = if (!b.picks) &.{&b.l.list_row} else if (several and active) &.{ &b.l.list_row, &b.l.list_row_picks, &b.l.list_row_active } else &.{ &b.l.list_row, &b.l.list_row_picks },
+            .a11y = a11y,
+            .on_mouse_down = if (several) .on(cx, ls, pressed, .{@as(usize, i)}) else null,
             .on_click = if (b.picks) .on(cx, ls, clicked, .{@as(usize, i)}) else null,
         }).child(content);
     }
@@ -380,6 +476,9 @@ const Builder = struct {
         return std.hash.Wyhash.hash(@intFromPtr(b.p.list), std.mem.asBytes(&@backingInt(Element.Key.of(name)))) | 1;
     }
 };
+
+const scrolls_across: style.Style = .{ .name = "kit-list", .overflow_x = .auto };
+const scrolls_down: style.Style = .{ .name = "kit-list", .overflow_y = .auto };
 
 fn topLine(ls: *const List, v: *const Virtual) u32 {
     return v.indexAt(@max(0, ls.scroll.offset[v.axis] - v.lead));
@@ -486,13 +585,68 @@ fn activate(ls: *List, i: usize) void {
     }
 }
 
+/// Picks what is not picked yet as it is pressed, so that dragging it, or its menu, is about
+/// it; what is waits for the click, so that all that is picked can be dragged.
+fn pressed(ls: *List, cx: *EventCx, e: *element.MouseEvent, i: usize) void {
+    const s = ls.selection orelse return;
+    if (i >= ls.count or e.mods.shift or e.mods.primary() or s.has(ls.idOf(i))) return;
+    s.only(cx.app.gpa, ls.idOf(i)) catch return;
+    pick(ls, cx, i);
+    cx.notify();
+}
+
 fn clicked(ls: *List, cx: *EventCx, e: *element.MouseEvent, i: usize) void {
+    if (i >= ls.count) return;
+    if (ls.selection) |s| {
+        if (e.mods.shift) extend(ls, s, cx, i, e.mods.primary()) else if (e.mods.primary())
+            s.toggle(cx.app.gpa, ls.idOf(i)) catch return
+        else
+            s.only(cx.app.gpa, ls.idOf(i)) catch return;
+        cx.notify();
+    }
     pick(ls, cx, i);
     if (e.clicks == 2) activate(ls, i);
 }
 
+/// Picks from the anchor's row to `i`, and nothing else unless `keep`.
+fn extend(ls: *const List, s: *Selection, cx: *EventCx, i: usize, keep: bool) void {
+    const gpa = cx.app.gpa;
+    const anchor = s.anchor orelse if (ls.active) |a| ls.idOf(@min(a, ls.count - 1)) else ls.idOf(i);
+    const from = for (0..ls.count) |k| {
+        if (ls.idOf(k) == anchor) break k;
+    } else i;
+    if (!keep) s.ids.clearRetainingCapacity();
+    s.anchor = ls.idOf(from);
+    for (@min(from, i)..@max(from, i) + 1) |k| s.add(gpa, ls.idOf(k)) catch return;
+}
+
+fn keyed(ls: *List, cx: *EventCx, e: *element.KeyEvent, first: ?Handler(element.KeyEvent)) void {
+    if (first) |h| {
+        h.call(e);
+        if (!e.propagate) return;
+    }
+    if (ls.selection) |s| {
+        if (ls.count == 0) return;
+        if (e.mods.primary() and e.code == KeyCode.char('a')) {
+            e.stop();
+            for (0..ls.count) |i| s.add(cx.app.gpa, ls.idOf(i)) catch return;
+            return cx.notify();
+        }
+        if (e.code == KeyCode.char(' ') and !e.mods.shift and !e.mods.alt) if (ls.active) |a| {
+            e.stop();
+            s.toggle(cx.app.gpa, ls.idOf(@min(a, ls.count - 1))) catch return;
+            return cx.notify();
+        };
+    }
+    keys(ls, cx, e);
+}
+
 fn keys(ls: *List, cx: *EventCx, e: *element.KeyEvent) void {
-    if (ls.count == 0 or @as(u8, @bitCast(e.mods)) != 0) return;
+    if (ls.count == 0) return;
+    if (e.mods.alt or (ls.selection == null and @as(u8, @bitCast(e.mods)) != 0)) return;
+    // With several picked, Shift goes on from the last one and the primary modifier moves
+    // without picking.
+    const how: enum { only, extend, move } = if (e.mods.shift) .extend else if (e.mods.primary()) .move else .only;
     const v = if (ls.rows) |*v| v else return;
     const last = ls.count - 1;
     const a: ?u32 = if (ls.active) |at| @intCast(@min(at, last)) else null;
@@ -516,12 +670,13 @@ fn keys(ls: *List, cx: *EventCx, e: *element.KeyEvent) void {
         .page_down, .page_up => blk: {
             const at = a orelse break :blk 0;
             const h = @max(1, v.height(ls.lines.lineOf(at)));
-            const page: i64 = @max(1, @as(i64, @intFromFloat(@min(1e6, @floor(ls.scroll.client[v.axis] / h)))) - 1);
+            const page: i64 = @max(1, @as(i64, @intFromFloat(@min(1e6, @floor((ls.scroll.client[v.axis] - (v.head orelse 0)) / h)))) - 1);
             break :blk ls.lines.beside(at, if (e.code == .page_down) page else -page);
         },
         .home => 0,
         .end => last,
         .enter => {
+            if (how != .only) return;
             e.stop();
             if (a) |at| activate(ls, at);
             return;
@@ -529,6 +684,14 @@ fn keys(ls: *List, cx: *EventCx, e: *element.KeyEvent) void {
         else => return,
     };
     e.stop();
+    if (ls.selection) |s| {
+        switch (how) {
+            .only => s.only(cx.app.gpa, ls.idOf(to)) catch return,
+            .extend => extend(ls, s, cx, to, false),
+            .move => {},
+        }
+        cx.notify();
+    }
     pick(ls, cx, to);
     // Already there, it still scrolls into view, as after the app scrolled away.
     ls.scrollTo(to, .nearest);

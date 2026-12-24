@@ -178,11 +178,11 @@ pub fn ticksNs() u64 {
     return c.SDL_GetTicksNS();
 }
 
-/// The date and time where the user is.
-pub fn dateTime() core.DateTime {
-    var t: c.SDL_Time = 0;
+/// The date and time where the user is, now or `at` seconds after 1970 began.
+pub fn dateTime(at: ?i64) core.DateTime {
+    var t: c.SDL_Time = if (at) |s| s *| std.time.ns_per_s else 0;
     var d: c.SDL_DateTime = std.mem.zeroes(c.SDL_DateTime);
-    if (!c.SDL_GetCurrentTime(&t) or !c.SDL_TimeToDateTime(t, &d, true)) return .{ .date = .fromDays(0), .time = .{ .hour = 0 } };
+    if ((at == null and !c.SDL_GetCurrentTime(&t)) or !c.SDL_TimeToDateTime(t, &d, true)) return .{ .date = .fromDays(0), .time = .{ .hour = 0 } };
     return .{
         .date = core.Date.of(d.year, d.month, d.day) orelse .fromDays(0),
         // A leap second counts as the one before.

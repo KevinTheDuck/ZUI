@@ -60,7 +60,7 @@ system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
 locale: core.Locale = .{},
 /// The time where the user is, from the system while `run` runs the app. Without it `now` is
 /// always noon on 1 January 2026, so tests see the same day.
-wall_clock: ?*const fn () core.DateTime = null,
+wall_clock: ?*const fn (at: ?i64) core.DateTime = null,
 /// Asked for by `reveal`, for the next frame a window draws.
 /// The last reveal asked for, and how many have been: each window plays the ones it has not.
 last_reveal: Reveal = .{},
@@ -316,8 +316,14 @@ fn cancelWithin(app: *App, start: usize, len: usize) void {
 
 /// The date and time where the user is.
 pub fn now(app: *const App) core.DateTime {
-    if (app.wall_clock) |f| return f();
+    if (app.wall_clock) |f| return f(null);
     return .{ .date = .{ .year = 2026, .month = 1, .day = 1 }, .time = .{ .hour = 12 } };
+}
+
+/// The date and time it was where the user is, `seconds` after 1970 began in UTC, as file times
+/// are given. In tests it is UTC's.
+pub fn timeOf(app: *const App, seconds: i64) core.DateTime {
+    return if (app.wall_clock) |f| f(seconds) else .utc(seconds);
 }
 
 /// Moves the app's clock to `now_ms`, never back: timers scheduled from now count from it.

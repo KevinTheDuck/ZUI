@@ -154,6 +154,19 @@ pub const KeyCode = enum(u32) {
     enter = 0x0d,
     escape = 0x1b,
     delete = 0x7f,
+    f1 = 0x4000003a,
+    f2 = 0x4000003b,
+    f3 = 0x4000003c,
+    f4 = 0x4000003d,
+    f5 = 0x4000003e,
+    f6 = 0x4000003f,
+    f7 = 0x40000040,
+    f8 = 0x40000041,
+    f9 = 0x40000042,
+    f10 = 0x40000043,
+    f11 = 0x40000044,
+    f12 = 0x40000045,
+    insert = 0x40000049,
     home = 0x4000004a,
     page_up = 0x4000004b,
     end = 0x4000004d,
@@ -168,7 +181,7 @@ pub const KeyCode = enum(u32) {
         return @fromBackingInt(@intCast(ch));
     }
 
-    /// F1 to F12.
+    /// F1 to F12, by number.
     pub fn function(n: u8) KeyCode {
         std.debug.assert(n >= 1 and n <= 12);
         return @fromBackingInt(0x4000003a + @as(u32, n) - 1);

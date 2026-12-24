@@ -58,6 +58,34 @@ fn has(list: []const u8, country: []const u8) bool {
     return false;
 }
 
+/// For `{f}`, the date as it is written here: `ui.fmt(cx, "Due {f}", .{cx.app.locale.date(d)})`.
+pub fn date(l: *const Locale, d: Date) std.fmt.Alt(DateText, DateText.format) {
+    return .{ .data = .{ .l = l, .d = d } };
+}
+
+/// For `{f}`, the time, without seconds.
+pub fn time(l: *const Locale, t: Time) std.fmt.Alt(TimeText, TimeText.format) {
+    return .{ .data = .{ .l = l, .t = t } };
+}
+
+const DateText = struct {
+    l: *const Locale,
+    d: Date,
+
+    fn format(x: DateText, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        return x.l.writeDate(w, x.d);
+    }
+};
+
+const TimeText = struct {
+    l: *const Locale,
+    t: Time,
+
+    fn format(x: TimeText, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        return x.l.writeTime(w, x.t, false);
+    }
+};
+
 pub fn writeDate(l: *const Locale, w: *std.Io.Writer, d: Date) std.Io.Writer.Error!void {
     const s = l.separator;
     const y = @abs(d.year);

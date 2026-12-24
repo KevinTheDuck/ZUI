@@ -43,6 +43,8 @@ fit: ?Fit = null,
 sections: std.ArrayList(Section) = .empty,
 /// How far the rows start into the scrolled content, past the box's padding.
 lead: f32 = 0,
+/// The box's first child is no row but stays over them, and covers this much of the box.
+head: ?f32 = null,
 
 pub const Anchor = struct { index: u32, top: f64 };
 

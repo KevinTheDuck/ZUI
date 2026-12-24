@@ -25,7 +25,7 @@ required: bool = false,
 invalid: bool = false,
 /// Announced when it changes, as `aria-live`: toasts and status lines.
 live: Live = .off,
-/// A heading's level, 1 to 6.
+/// A heading's level, 1 to 6, or a tree item's, from 1.
 level: u8 = 0,
 /// Shuts out the rest of the window, as `aria-modal` with a backdrop: Tab keeps focus in the
 /// topmost such box, and the wheel scrolls nothing behind it.
@@ -103,7 +103,7 @@ pub const Role = enum {
     /// what acts.
     pub fn activatedBy(r: Role, key: enum { enter, space }) bool {
         return switch (r) {
-            .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio, .combo_box => true,
+            .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio, .combo_box, .column_header => true,
             .link => key == .enter,
             .checkbox, .@"switch", .radio => key == .space,
             else => false,
@@ -118,6 +118,7 @@ pub const Role = enum {
             .menu_item, .menu_item_checkbox, .menu_item_radio => .{ .roles = &.{ .menu, .menu_bar }, .axis = .vertical, .select = false },
             .option => .{ .roles = &.{.list_box}, .axis = .vertical, .select = false },
             .tree_item => .{ .roles = &.{.tree}, .axis = .vertical, .select = false },
+            .column_header => .{ .roles = &.{.row}, .axis = .horizontal, .select = false },
             .button => .{ .roles = &.{.toolbar}, .axis = .horizontal, .select = false },
             else => null,
         };

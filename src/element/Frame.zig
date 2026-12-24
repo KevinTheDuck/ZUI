@@ -444,8 +444,13 @@ fn measureRows(self: *Frame, el: *const Element, v: *Virtual, s: *Scroll) void {
     // A spacer, the rows or the groups they are in, a spacer: anything else is a tree the view
     // has not built for these.
     const grouped = v.sections.items.len > 0;
-    const lead = el.first orelse return;
-    if (kidsOf(el) != if (grouped) v.sections.items.len + 2 else v.end - v.first + 2) return;
+    var lead = el.first orelse return;
+    if (v.head != null) {
+        const box = self.tree.rect(lead.node);
+        v.head = if (a == 1) box.h else box.w;
+        lead = lead.next orelse return;
+    }
+    if (kidsOf(el) - @intFromBool(v.head != null) != if (grouped) v.sections.items.len + 2 else v.end - v.first + 2) return;
     const box = self.tree.rect(lead.node);
     v.room = if (a == 1) box.w else box.h;
     v.lead = if (a == 1) box.y - el.computed.border.top else box.x - el.computed.border.left;

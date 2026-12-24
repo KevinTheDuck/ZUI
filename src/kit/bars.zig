@@ -47,7 +47,7 @@ pub const Crumb = struct {
     icon: ?*const scene.Icon = null,
     on_click: ?Handler(element.MouseEvent) = null,
     /// What may be dropped on it: files moved to a folder above.
-    drops: []const element.dragging.DropHandler = &.{},
+    drop: ?element.dragging.DropHandler = null,
 };
 
 pub const BreadcrumbsOptions = struct {
@@ -85,7 +85,7 @@ pub fn breadcrumbs(cx: *RenderCx, opts: BreadcrumbsOptions) *Element {
             .class = if (last) &.{ &l.crumb, &l.crumb_current } else &.{&l.crumb},
             .a11y = .{ .role = if (last) .list_item else .link, .label = c.text },
             .on_click = c.on_click,
-            .drops = c.drops,
+            .drops = if (c.drop) |d| &.{d} else &.{},
         }).children(.{
             if (c.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,
             c.text,

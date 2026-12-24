@@ -15,6 +15,7 @@ const Look = @This();
 pub const Feedback = @import("look/feedback.zig");
 pub const Structure = @import("look/structure.zig");
 pub const Forms = @import("look/forms.zig");
+pub const Data = @import("look/data.zig");
 
 button: Style,
 variant: Variants,
@@ -143,6 +144,9 @@ list_row_picks: Style,
 /// A line of rows side by side, and a group's header, which sticks to the start while it shows.
 list_line: Style,
 list_header: Style,
+/// The row keys are on, in a list where several can be picked, and what stays over all rows.
+list_row_active: Style,
+list_head: Style,
 slider: Style,
 slider_track: Style,
 slider_fill: Style,
@@ -166,6 +170,7 @@ svg_view: SvgView,
 feedback: Feedback,
 structure: Structure,
 forms: Forms,
+data: Data,
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
@@ -913,6 +918,7 @@ pub fn make(comptime p: Palette) Look {
         .feedback = .make(p),
         .structure = .make(p),
         .forms = .make(p),
+        .data = .make(p),
         .svg_view = .{
             .root = .{ .name = "kit-svg-view", .position = .relative, .display = .flex, .flex_direction = .column, .min_width = .px(0) },
             .pan = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .auto, .min_width = .px(0), .scrollbar = bars(p, true) },
@@ -951,6 +957,8 @@ pub fn make(comptime p: Palette) Look {
         },
         .list_line = .{ .display = .flex, .flex_shrink = 0 },
         .list_header = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0), .left = .px(0) }, .background = &.{.color(p.surface)}, .color = p.muted },
+        .list_row_active = .{ .outline = .{ .width = 1, .color = ColorRef.mixed(p.focus, 60, .transparent), .offset = -1 } },
+        .list_head = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0) }, .z = 1, .background = &.{.color(p.surface)}, .color = p.muted },
         .slider = .{
             .name = "kit-slider",
             .position = .relative,

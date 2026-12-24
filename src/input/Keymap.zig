@@ -72,7 +72,8 @@ pub const Keystroke = struct {
             .right => "→",
             .up => "↑",
             .down => "↓",
-            _ => null,
+            .insert => "Ins",
+            else => null,
         };
         if (named) |n| return w.writeAll(n);
         const k = @backingInt(self.code);
@@ -81,7 +82,7 @@ pub const Keystroke = struct {
         if (k == ' ') return w.writeAll("Space");
         if (k < 0x80) return w.writeByte(std.ascii.toUpper(@intCast(k)));
         var buf: [4]u8 = undefined;
-        // Keys past Unicode are the platform's named keys: Insert, F13 and on, the keypad.
+        // Keys past Unicode are the platform's named keys: F13 and on, the keypad.
         const cp = std.math.cast(u21, k) orelse return w.writeAll("?");
         const n = std.unicode.utf8Encode(cp, &buf) catch return w.writeAll("?");
         try w.writeAll(buf[0..n]);
@@ -108,7 +109,7 @@ fn keyCode(name: []const u8) ?ev.KeyCode {
         .{ "backspace", ev.KeyCode.backspace }, .{ "delete", ev.KeyCode.delete }, .{ "space", ev.KeyCode.char(' ') },
         .{ "home", ev.KeyCode.home },           .{ "end", ev.KeyCode.end },       .{ "pageup", ev.KeyCode.page_up },
         .{ "pagedown", ev.KeyCode.page_down },  .{ "up", ev.KeyCode.up },         .{ "down", ev.KeyCode.down },
-        .{ "left", ev.KeyCode.left },           .{ "right", ev.KeyCode.right },
+        .{ "left", ev.KeyCode.left },           .{ "right", ev.KeyCode.right },   .{ "insert", ev.KeyCode.insert },
     };
     inline for (named) |n| if (eql(name, n[0])) return n[1];
     if (name.len == 1) return @fromBackingInt(std.ascii.toLower(name[0]));
