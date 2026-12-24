@@ -10,6 +10,9 @@ const input = @import("input");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const Element = element.Element;
+const Color = core.Color;
+const Platform = @import("platform").Platform;
+const Renderer = @import("render").Renderer;
 
 const Headless = @This();
 
@@ -193,6 +196,37 @@ pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) (Error || std.Io.Write
     defer out.deinit();
     try self.dump(&out.writer);
     return out.toOwnedSlice();
+}
+
+pub const Picture = struct {
+    /// Pixels for each logical one.
+    scale: f32 = 1,
+    /// Behind what the view paints.
+    background: Color = .hex("#ffffff"),
+};
+
+/// Draws the window as it is now and writes it to `path` as a PNG: `try h.savePicture(io,
+/// "settings.png", .{ .scale = 2 })`. Needs a GPU, or a software Vulkan driver.
+pub fn savePicture(self: *Headless, io: std.Io, path: []const u8, opts: Picture) !void {
+    const gpa = self.window.app.gpa;
+    var platform = try Platform.init();
+    defer platform.deinit();
+    var renderer = try Renderer.initHeadless(gpa, .{});
+    defer renderer.deinit();
+    const size = self.window.size;
+    self.window.resize(size, opts.scale);
+    try self.settle();
+    self.window.dirty = true;
+    _ = try self.window.draw(renderer.atlas());
+    const px: [2]u32 = .{ @intFromFloat(@round(size[0] * opts.scale)), @intFromFloat(@round(size[1] * opts.scale)) };
+    const pixels = try renderer.snapshot(gpa, &self.window.scene, px, opts.background);
+    defer gpa.free(pixels);
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer file.close(io);
+    var buf: [64 * 1024]u8 = undefined;
+    var w = file.writer(io, &buf);
+    try core.png.writeRgba(&w.interface, px[0], px[1], pixels);
+    try w.interface.flush();
 }
 
 fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Writer.Error!void {
