@@ -101,6 +101,7 @@ font_style: v.FontStyle = .normal,
 color: Color = .black,
 line_height: text.Layout.LineHeight = .normal,
 letter_spacing: f32 = 0,
+tab_size: f32 = 8,
 font_features: []const v.FontFeature = &.{},
 text_align: v.TextAlign = .start,
 white_space: v.WhiteSpace = .normal,
@@ -242,6 +243,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         c.color = p.color;
         c.line_height = p.line_height;
         c.letter_spacing = p.letter_spacing;
+        c.tab_size = p.tab_size;
         c.font_features = p.font_features;
         c.text_align = p.text_align;
         c.white_space = p.white_space;
@@ -277,6 +279,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .len => |l| .{ .px = length(l, em, cx).of(em) },
     };
     if (s.letter_spacing) |l| c.letter_spacing = length(l, em, cx).px;
+    if (s.tab_size) |n| c.tab_size = @max(0, n);
     // Copied, as the style it comes from may be a view's, gone when the view renders again.
     if (s.font_features) |f| c.font_features = try cx.arena.dupe(v.FontFeature, f);
     set(&c.text_align, s.text_align);
@@ -692,6 +695,7 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         a.font_style == b.font_style and
         lineHeightEql(a.line_height, b.line_height) and
         a.letter_spacing == b.letter_spacing and
+        a.tab_size == b.tab_size and
         featuresEql(a.font_features, b.font_features) and
         a.white_space == b.white_space and
         a.writing_mode == b.writing_mode and
@@ -721,6 +725,7 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
         colorEql(a.color, b.color) and
         lineHeightEql(a.line_height, b.line_height) and
         a.letter_spacing == b.letter_spacing and
+        a.tab_size == b.tab_size and
         featuresEql(a.font_features, b.font_features) and
         a.text_align == b.text_align and
         a.white_space == b.white_space and
@@ -754,7 +759,7 @@ pub fn inheritedHash(c: *const Computed) u64 {
         .px => |x| normF32(x),
         .factor => |x| normF32(x),
     };
-    h.update(std.mem.asBytes(&[_]f32{ normF32(c.font_size), lh_val, normF32(c.letter_spacing) }));
+    h.update(std.mem.asBytes(&[_]f32{ normF32(c.font_size), lh_val, normF32(c.letter_spacing), normF32(c.tab_size) }));
     h.update(std.mem.asBytes(&[_]u16{c.weight}));
     h.update(std.mem.asBytes(&@as(u64, c.font_features.len)));
     for (c.font_features) |f| h.update(std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));

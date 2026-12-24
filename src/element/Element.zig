@@ -71,6 +71,8 @@ pub const Handlers = struct {
     on_change: ?events.Handler(events.ChangeEvent) = null,
     /// For an input: Enter.
     on_submit: ?events.Handler(events.SubmitEvent) = null,
+    /// For an input: its caret moved, or its selection or text changed, told once it is painted.
+    on_caret: ?events.Handler(events.CaretEvent) = null,
     /// A click on a link in rich text inside it (see `ui.rich`).
     on_link: ?events.Handler(events.LinkEvent) = null,
     /// A text selection ended or was cleared: see `SelectEvent`.

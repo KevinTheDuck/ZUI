@@ -16,6 +16,8 @@ description: ?[]const u8 = null,
 toggled: ?Toggled = null,
 /// Whether what it opens (a menu, a disclosure, a combo box's list) is open.
 expanded: ?bool = null,
+/// Its text can be read and copied but not changed.
+read_only: bool = false,
 /// A slider's or progress bar's value in its range.
 range: ?Range = null,
 /// Announced when it changes, as `aria-live`: toasts and status lines.

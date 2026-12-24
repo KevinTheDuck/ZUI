@@ -6,6 +6,8 @@ const std = @import("std");
 const utf8 = @import("core").utf8;
 const boundaries = @import("boundaries.zig");
 const Paragraphs = @import("Paragraphs.zig");
+const Marks = @import("Marks.zig");
+const Bounds = @import("scene").Bounds;
 
 const Field = @This();
 
@@ -31,6 +33,8 @@ secret: bool = false,
 /// It was secret once, as a password field that can show its text: its memory is wiped before
 /// it is let go. `ui.input` sets it.
 wipe: bool = false,
+/// Colors, highlights and underlines on ranges of it: see `setMarks`.
+marks: Marks = .{},
 /// How it was last shown, kept as it paints.
 view: View = .{},
 
@@ -53,6 +57,20 @@ pub const View = struct {
     lines: std.EnumArray(Fit, Paragraphs) = .initFill(.{}),
     /// Which of them it last painted; null while it is empty.
     painted: ?Fit = null,
+    /// How wide a text area's lines may be; null when they do not wrap.
+    wrap: ?f32 = null,
+    /// How wide its gutter is.
+    gutter: f32 = 0,
+    /// How many lines the value has, at version `counted`.
+    count: u32 = 1,
+    counted: u32 = 0,
+    /// The version its scroll bars were last settled for; null when its text turned out to be
+    /// another size than taken.
+    settled: ?u32 = null,
+    /// The caret's box in the window, as last painted.
+    caret: ?Bounds = null,
+    /// The anchor, head and version `on_caret` last heard of.
+    told: ?[3]u32 = null,
 
     pub const Fit = enum { box, widest, narrowest };
 };
@@ -93,6 +111,7 @@ pub fn deinit(self: *Field, gpa: std.mem.Allocator) void {
     self.clearHistory(gpa);
     self.undos.deinit(gpa);
     self.redos.deinit(gpa);
+    self.marks.deinit(gpa);
     for (&self.view.lines.values) |*l| {
         self.wiped(l.text.allocatedSlice());
         l.deinit();
@@ -118,8 +137,18 @@ pub fn set(self: *Field, gpa: std.mem.Allocator, value: []const u8) error{OutOfM
     self.head = self.anchor;
     self.endComposition();
     self.clearHistory(gpa);
+    self.marks.clear();
     self.version +%= 1;
     self.moved();
+}
+
+/// Draws `marks`, in any order, on the text: colors, highlights and underlines over ranges of
+/// bytes. They replace the ones set before under the same name; names set later draw over
+/// earlier ones: `field.setMarks(gpa, "problems", &.{.{ .start = 4, .end = 9, .underline = .{ .shape
+/// = .wavy, .color = .hex("#e5534b") } }})`. Edits move them with the text they are on, and
+/// `set` clears them.
+pub fn setMarks(self: *Field, gpa: std.mem.Allocator, name: []const u8, marks: []const Marks.Mark) error{OutOfMemory}!void {
+    try self.marks.set(gpa, name, marks, @intCast(self.value.items.len));
 }
 
 fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
@@ -204,6 +233,40 @@ pub fn wordAt(self: *const Field, index: u32) [2]u32 {
     return boundaries.wordAt(self.value.items, index);
 }
 
+/// The line around byte `index`, its newline too.
+pub fn lineAt(self: *const Field, index: u32) [2]u32 {
+    const end = self.step(index, .line, true);
+    return .{ self.step(index, .line, false), @min(end + 1, @as(u32, @intCast(self.value.items.len))) };
+}
+
+/// The caret's line and column, from 1, in characters.
+pub fn place(self: *Field) struct { line: u32, column: u32 } {
+    const start = self.step(self.head, .line, false);
+    const before = self.value.items[0..start];
+    return .{
+        .line = 1 + @as(u32, @intCast(std.mem.countScalar(u8, before, '\n'))),
+        .column = 1 + self.characters(start, self.head),
+    };
+}
+
+/// How many characters `[from, to)` has, as the caret steps over them.
+pub fn characters(self: *const Field, from: u32, to: u32) u32 {
+    var n: u32 = 0;
+    var i = from;
+    while (i < to) : (n += 1) i = boundaries.nextChar(self.value.items, i);
+    return n;
+}
+
+/// How many lines the value has.
+pub fn lineCount(self: *Field) u32 {
+    const v = &self.view;
+    if (v.counted != self.version) {
+        v.count = 1 + @as(u32, @intCast(std.mem.countScalar(u8, self.value.items, '\n')));
+        v.counted = self.version;
+    }
+    return v.count;
+}
+
 pub fn selectAll(self: *Field) void {
     self.select(0, @intCast(self.value.items.len));
 }
@@ -216,6 +279,8 @@ pub fn moveTo(self: *Field, index: u32, extend: bool) void {
     self.last = .none;
     self.moved();
 }
+
+pub const nextChar = boundaries.nextChar;
 
 /// Where the caret goes moving `by` from `from`, back or forward.
 pub fn step(self: *const Field, from: u32, by: Unit, forward: bool) u32 {
@@ -311,6 +376,7 @@ pub fn replace(self: *Field, gpa: std.mem.Allocator, from: u32, to: u32, new: []
 fn put(self: *Field, a: u32, b: u32, s: []const u8) void {
     self.value.replaceRangeAssumeCapacity(a, b - a, s);
     self.wiped(self.value.unusedCapacitySlice());
+    self.marks.edited(a, b - a, @intCast(s.len));
     self.head = a + @as(u32, @intCast(s.len));
     self.version +%= 1;
     self.moved();
@@ -375,59 +441,18 @@ pub fn commit(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMe
 /// A secret field's character, as browsers show them.
 pub const bullet = "\u{2022}";
 
-/// What shows: the value with the composition at the caret, tabs as spaces up to the next
-/// eighth column, masked when `secret`.
+/// What shows: the value with the composition at the caret, masked when `secret`.
 pub fn display(self: *const Field, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const plain = if (self.composing.items.len == 0)
         self.value.items
     else
         try std.mem.concat(arena, u8, &.{ self.value.items[0..self.head], self.composing.items, self.value.items[self.head..] });
-    if (!self.secret and !self.tabbed()) return plain;
+    if (!self.secret) return plain;
     var out: std.ArrayList(u8) = .empty;
-    try out.ensureTotalCapacity(arena, plain.len);
-    var walk: Walk = .{ .field = self };
-    while (walk.next()) |c| {
-        if (self.secret) {
-            try out.appendSlice(arena, bullet);
-        } else if (plain[c.at] == '\t') {
-            try out.appendNTimes(arena, ' ', c.shown_len);
-        } else try out.appendSlice(arena, plain[c.at..][0..c.len]);
-    }
+    var i: usize = 0;
+    while (i < plain.len) : (i += utf8.at(plain, i).len) try out.appendSlice(arena, bullet);
     return out.items;
 }
-
-/// Whether tabs make what shows longer than the value.
-fn tabbed(self: *const Field) bool {
-    return std.mem.indexOfScalar(u8, self.value.items, '\t') != null or std.mem.indexOfScalar(u8, self.composing.items, '\t') != null;
-}
-
-/// The characters of the unmasked display, and where each is in `display`.
-const Walk = struct {
-    field: *const Field,
-    at: u32 = 0,
-    shown: u32 = 0,
-    column: u32 = 0,
-
-    const Char = struct { at: u32, len: u32, shown: u32, shown_len: u32 };
-
-    fn next(self: *Walk) ?Char {
-        const f = self.field;
-        const composed: u32 = @intCast(f.composing.items.len);
-        const rest = if (self.at < f.head)
-            f.value.items[self.at..f.head]
-        else if (self.at < f.head + composed)
-            f.composing.items[self.at - f.head ..]
-        else
-            f.value.items[self.at - composed ..];
-        if (rest.len == 0) return null;
-        const len = utf8.at(rest, 0).len;
-        const shown_len: u32 = if (f.secret) bullet.len else if (rest[0] == '\t') 8 - self.column % 8 else len;
-        self.column = if (rest[0] == '\n') 0 else if (rest[0] == '\t') self.column + shown_len else self.column + 1;
-        defer self.at += len;
-        defer self.shown += shown_len;
-        return .{ .at = self.at, .len = len, .shown = self.shown, .shown_len = shown_len };
-    }
-};
 
 /// Where byte `index` of the value is in `display`.
 pub fn displayIndex(self: *const Field, index: u32) u32 {
@@ -441,7 +466,7 @@ pub fn displayCaret(self: *const Field) u32 {
 }
 
 /// Where byte `index` of `display` is in the value; inside the composition counts as the
-/// caret, and inside a tab as its nearer side.
+/// caret.
 pub fn valueIndex(self: *const Field, index: u32) u32 {
     const plain = self.unmasked(index);
     const n: u32 = @intCast(self.composing.items.len);
@@ -451,20 +476,32 @@ pub fn valueIndex(self: *const Field, index: u32) u32 {
 
 /// The byte in `display` of byte `plain` of the unmasked display.
 pub fn masked(self: *const Field, plain: u32) u32 {
-    if (!self.secret and !self.tabbed()) return plain;
-    var walk: Walk = .{ .field = self };
-    while (walk.at < plain) _ = walk.next() orelse break;
-    return walk.shown;
+    if (!self.secret) return plain;
+    var at: u32 = 0;
+    var shown: u32 = 0;
+    while (at < plain) : (shown += bullet.len) at += self.lenAt(at) orelse break;
+    return shown;
 }
 
 /// The byte of the unmasked display that byte `index` of `display` shows.
 fn unmasked(self: *const Field, index: u32) u32 {
-    if (!self.secret and !self.tabbed()) return index;
-    var walk: Walk = .{ .field = self };
-    while (walk.next()) |c| {
-        if (c.shown + c.shown_len > index) return if (2 * (index - c.shown) > c.shown_len) c.at + c.len else c.at;
-    }
-    return walk.at;
+    if (!self.secret) return index;
+    var at: u32 = 0;
+    var shown: u32 = 0;
+    while (shown + bullet.len <= index) : (shown += bullet.len) at += self.lenAt(at) orelse break;
+    return at;
+}
+
+/// How long the character at byte `at` of the unmasked display is; null at its end.
+fn lenAt(self: *const Field, at: u32) ?u32 {
+    const composed: u32 = @intCast(self.composing.items.len);
+    const rest = if (at < self.head)
+        self.value.items[at..self.head]
+    else if (at < self.head + composed)
+        self.composing.items[at - self.head ..]
+    else
+        self.value.items[at - composed ..];
+    return if (rest.len == 0) null else utf8.at(rest, 0).len;
 }
 
 const testing = std.testing;
@@ -563,28 +600,6 @@ test "composition shows at the caret and commits as typed text" {
     try f.commit(gpa, "\u{65E5}");
     try testing.expectEqualStrings("a\u{65E5}b", f.text());
     try testing.expectEqual(@as(u32, 4), f.head);
-}
-
-test "tabs show as spaces to the next eighth column, and places in them map to their sides" {
-    const gpa = testing.allocator;
-    var f: Field = .{};
-    defer f.deinit(gpa);
-    try f.set(gpa, "a\t\u{65e5}b\n\tc");
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    try testing.expectEqualStrings("a       \u{65e5}b\n        c", try f.display(arena.allocator()));
-    try testing.expectEqual(@as(u32, 8), f.displayIndex(2));
-    try testing.expectEqual(@as(u32, 11), f.displayIndex(5));
-    for ([_][2]u32{ .{ 0, 0 }, .{ 1, 1 }, .{ 3, 1 }, .{ 6, 2 }, .{ 8, 2 }, .{ 11, 5 }, .{ 21, 8 }, .{ 99, 9 } }) |c|
-        try testing.expectEqual(c[1], f.valueIndex(c[0]));
-    // Composed at the start, it moves the tab's column.
-    f.moveTo(0, false);
-    try f.compose(gpa, "xy", 2);
-    try testing.expectEqualStrings("xya     \u{65e5}b\n        c", try f.display(arena.allocator()));
-    try testing.expectEqual(@as(u32, 0), f.valueIndex(1));
-    // Moving the caret ends it.
-    f.moveTo(1, false);
-    try testing.expectEqual(@as(usize, 0), f.composing.items.len);
 }
 
 test "deleting forward joins into one undo step" {

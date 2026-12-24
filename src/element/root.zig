@@ -7,6 +7,8 @@ pub const Popups = @import("Popups.zig");
 pub const Overlay = @import("Overlay.zig");
 pub const Canvas = @import("Canvas.zig");
 pub const TextInput = @import("TextInput.zig");
+pub const Gutter = @import("Gutter.zig");
+pub const CaretEvent = events.CaretEvent;
 pub const A11y = @import("A11y.zig");
 pub const WindowRegion = Element.WindowRegion;
 pub const ui = @import("ui.zig");
@@ -57,6 +59,7 @@ test {
     _ = Popups;
     _ = Canvas;
     _ = TextInput;
+    _ = Gutter;
     _ = A11y;
     _ = ui;
     _ = paint;

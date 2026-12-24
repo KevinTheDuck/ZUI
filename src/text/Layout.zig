@@ -32,13 +32,21 @@ keep_spaces: bool = false,
 /// The paragraph's OpenType features, which its ellipsis shapes with too.
 features: Fonts.Features = .{},
 height: f32 = 0,
+/// The tabs' glyphs, which are as wide as the next stop is far from where they fall on their line.
+tabs: std.ArrayList(u32) = .empty,
+walk: TabWalk = .{},
+tab_size: f32 = 8,
+
+/// How far tabs up to a place on a line move it, kept to go on from as lines are broken.
+const TabWalk = struct { start: u32 = std.math.maxInt(u32), end: u32 = 0, next: usize = 0, room: f32 = 0 };
 
 pub const WhiteSpace = enum {
     /// Collapse spaces and newlines, wrap.
     normal,
     /// Collapse, no wrapping.
     nowrap,
-    /// Keep spaces and newlines, no wrapping; tabs stop every 8 columns.
+    /// Keep spaces and newlines, no wrapping; tabs stop every `tab_size` spaces, here and in
+    /// `pre_wrap`.
     pre,
     /// Keep spaces and newlines, wrap.
     pre_wrap,
@@ -66,6 +74,7 @@ pub const Style = struct {
     size: f32 = 14,
     line_height: LineHeight = .normal,
     letter_spacing: f32 = 0,
+    tab_size: f32 = 8,
     white_space: WhiteSpace = .normal,
     /// OpenType features for all of the text.
     features: Fonts.Features = .{},
@@ -143,6 +152,7 @@ pub fn deinit(self: *Layout, gpa: std.mem.Allocator) void {
     self.glyphs.deinit(gpa);
     self.lines.deinit(gpa);
     self.runs.deinit(gpa);
+    self.tabs.deinit(gpa);
 }
 
 pub fn lineText(self: *const Layout, line: Line) []const u8 {
@@ -160,9 +170,12 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     self.glyphs.clearRetainingCapacity();
     self.lines.clearRetainingCapacity();
     self.runs.clearRetainingCapacity();
+    self.tabs.clearRetainingCapacity();
+    self.walk = .{};
     self.scale = opts.scale;
     self.keep_spaces = style.white_space == .pre;
     self.features = style.features;
+    self.tab_size = style.tab_size;
 
     try self.runs.ensureTotalCapacity(gpa, spans.len + 1);
     self.runs.appendAssumeCapacity(makeRun(fonts, style, .{ .text = "" }, 0, opts.scale));
@@ -185,7 +198,7 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     const shaped_text = try gpa.dupe(u8, self.text.items);
     defer gpa.free(shaped_text);
     for (shaped_text) |*ch| {
-        if (ch.* == '\n' or ch.* == '\r') ch.* = ' ';
+        if (ch.* == '\n' or ch.* == '\r' or ch.* == '\t') ch.* = ' ';
     }
 
     // Consecutive runs in the same font shape together, as Blink does, keeping kerning across them.
@@ -240,6 +253,9 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
         }
     }
     const total = pen + self.makeRoom(spans);
+    if (std.mem.findScalar(u8, self.text.items, '\t') != null) for (self.glyphs.items, 0..) |g, i| {
+        if (self.text.items[g.cluster] == '\t') try self.tabs.append(gpa, @intCast(i));
+    };
 
     var opportunities: std.ArrayList(breaks.Break) = .empty;
     defer opportunities.deinit(gpa);
@@ -278,7 +294,18 @@ pub fn buildSpans(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, spans: [
     for (self.lines.items) |line| {
         if (line.glyph_start == line.glyph_end) continue;
         const x0 = self.glyphs.items[line.glyph_start].x;
-        for (self.glyphs.items[line.glyph_start..line.glyph_end]) |*g| g.x -= x0;
+        if (self.tabs.items.len == 0) {
+            for (self.glyphs.items[line.glyph_start..line.glyph_end]) |*g| g.x -= x0;
+            continue;
+        }
+        var room: f32 = 0;
+        for (self.glyphs.items[line.glyph_start..line.glyph_end]) |*g| {
+            g.x += room - x0;
+            if (g.cluster >= len or self.text.items[g.cluster] != '\t') continue;
+            const wide = self.tabWidth(g.*, g.x);
+            room += wide - g.advance;
+            g.advance = wide;
+        }
     }
     for (self.glyphs.items) |*g| {
         if (g.cluster == std.math.maxInt(u32)) g.cluster = len;
@@ -413,7 +440,6 @@ fn makeRun(fonts: *Fonts, style: Style, sp: Span, start: u32, scale: f32) Run {
 const Normalizer = struct {
     mode: WhiteSpace,
     space: bool = true,
-    column: usize = 0,
 
     fn append(self: *Normalizer, gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u8)) !void {
         switch (self.mode) {
@@ -431,16 +457,7 @@ const Normalizer = struct {
                     self.space = false;
                 }
             },
-            .pre, .pre_wrap => for (text) |ch| {
-                if (ch == '\t') {
-                    const n = 8 - self.column % 8;
-                    try out.appendNTimes(gpa, ' ', n);
-                    self.column += n;
-                    continue;
-                }
-                try out.append(gpa, ch);
-                if (ch == '\n') self.column = 0 else if (ch & 0xC0 != 0x80) self.column += 1;
-            },
+            .pre, .pre_wrap => try out.appendSlice(gpa, text),
         }
     }
 
@@ -468,10 +485,40 @@ fn glyphAt(self: *const Layout, index: u32) u32 {
 
 /// The width of text[start..end] without trailing spaces, which hang past the line end,
 /// unless kept.
-fn span(self: *const Layout, start: u32, end: u32, total: f32) f32 {
+fn span(self: *Layout, start: u32, end: u32, total: f32) f32 {
     var e = end;
-    while (e > start and isSpace(self.text.items[e - 1]) and !(self.keep_spaces and self.text.items[e - 1] == ' ')) e -= 1;
-    return self.xAt(e, total) - self.xAt(start, total);
+    while (e > start and isSpace(self.text.items[e - 1]) and !(self.keep_spaces and (self.text.items[e - 1] == ' ' or self.text.items[e - 1] == '\t'))) e -= 1;
+    return self.xAt(e, total) - self.xAt(start, total) + self.tabRoom(start, e, total);
+}
+
+/// How much further along byte `end` is on a line from byte `start` for the tabs between them.
+fn tabRoom(self: *Layout, start: u32, end: u32, total: f32) f32 {
+    const tabs = self.tabs.items;
+    if (tabs.len == 0) return 0;
+    const glyphs = self.glyphs.items;
+    const w = &self.walk;
+    if (w.start != start or end < w.end) {
+        w.* = .{ .start = start };
+        const from = self.glyphAt(start);
+        while (w.next < tabs.len and tabs[w.next] < from) w.next += 1;
+    }
+    w.end = end;
+    const x0 = self.xAt(start, total);
+    while (w.next < tabs.len and tabs[w.next] < glyphs.len and glyphs[tabs[w.next]].cluster < end) : (w.next += 1) {
+        const g = glyphs[tabs[w.next]];
+        w.room += self.tabWidth(g, g.x - x0 + w.room) - g.advance;
+    }
+    return w.room;
+}
+
+/// How wide a tab at `x` on its line is, as Blink has it: to the next stop, or the one after
+/// when that is less than half a space off.
+fn tabWidth(self: *const Layout, g: Glyph, x: f32) f32 {
+    const space = self.runs.items[g.run].space;
+    const every = self.tab_size * space;
+    if (!(every > 0)) return 0;
+    const left = every - @mod(x, every);
+    return if (left < space / 2) left + every else left;
 }
 
 fn isSpace(ch: u8) bool {
@@ -529,7 +576,7 @@ fn addEllipsis(self: *Layout, gpa: std.mem.Allocator, fonts: *Fonts, line: *Line
     self.glyphs.shrinkRetainingCapacity(line.glyph_end);
     try self.glyphs.append(gpa, .{ .id = g.id, .font = ellipsis_font, .cluster = std.math.maxInt(u32), .run = 0, .x = x, .advance = ew, .offset = .{ 0, 0 } });
     line.glyph_end += 1;
-    line.width = x + ew - (if (line.glyph_start < self.glyphs.items.len) self.glyphs.items[line.glyph_start].x else 0);
+    line.width = x + ew + self.tabRoom(line.text_start, end, total) - (if (line.glyph_start < self.glyphs.items.len) self.glyphs.items[line.glyph_start].x else 0);
 }
 
 /// A line box spans the paragraph's strut and every run with glyphs on the line, aligned at the
@@ -657,6 +704,22 @@ pub fn draw(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allo
     return self.drawAligned(fonts, scene, gpa, atlas, origin, color, 0, 0);
 }
 
+/// Colors for ranges of a text, asked for as its glyphs are drawn.
+pub const Tints = struct {
+    ctx: *const anyopaque,
+    /// The color at a byte, null for the text's own, and the byte that holds up to.
+    f: *const fn (ctx: *const anyopaque, index: u32) Tint,
+    /// Added to a layout's bytes to ask with.
+    base: u32 = 0,
+
+    pub const Tint = struct { color: ?Color, until: u32 };
+};
+
+/// As `draw`, in the colors `tints` gives.
+pub fn drawTinted(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, tints: Tints) !void {
+    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, 0, 0, null, tints);
+}
+
 /// As `draw`, with each line moved by `align` (0 left, 0.5 center, 1 right) of the room it
 /// leaves in `width`, as `text-align` does.
 const Memo = struct {
@@ -670,7 +733,7 @@ const Memo = struct {
 };
 
 pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32) !void {
-    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null);
+    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, null);
 }
 
 /// A shadow of the text: its glyphs blurred by a Gaussian of `blur` / 2 and moved by
@@ -680,10 +743,10 @@ pub const Shadow = struct { offset: [2]f32, blur: f32, color: Color };
 /// Draws `shadow` of the text `drawAligned` would draw with the same arguments.
 pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, shadow: Shadow, width: f32, @"align": f32) !void {
     if (shadow.color.a <= 0) return;
-    return self.drawGlyphs(fonts, scene, gpa, atlas, .{ origin[0] + shadow.offset[0], origin[1] + shadow.offset[1] }, shadow.color, width, @"align", shadow.blur);
+    return self.drawGlyphs(fonts, scene, gpa, atlas, .{ origin[0] + shadow.offset[0], origin[1] + shadow.offset[1] }, shadow.color, width, @"align", shadow.blur, null);
 }
 
-fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32, blur: ?f32) !void {
+fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": f32, blur: ?f32, tints: ?Tints) !void {
     const s = self.scale;
     if (!(s > 0) or !std.math.isFinite(s)) return;
     // A blurred glyph reaches three sigmas past its own.
@@ -700,12 +763,26 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
     var em: f32 = 0;
     // Recent lookups, as text repeats few glyphs many times; spaces stay null here too.
     var memo: [64]Memo = @splat(.{});
+    // The bytes the tint asked for last holds for.
+    var tinted: [2]u32 = .{ 0, 0 };
     for (self.lines.items) |line| {
         // A line's glyphs may reach past its box by about its height.
         const top = origin[1] + line.top;
         if (top + 2 * line.height + reach < vis.y or top - line.height - reach > vis.y + vis.h) continue;
         const dx = shift(line, width, @"align");
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
+            if (tints) |t| {
+                const at = t.base + g.cluster;
+                if (at < tinted[0] or at >= tinted[1]) {
+                    const got = t.f(t.ctx, at);
+                    tinted = .{ at, @max(at + 1, got.until) };
+                    fill = got.color orelse color;
+                    lum = gamma.level(fill);
+                    run = self.runs.items[g.run];
+                    em = run.px / s;
+                    current = g.run;
+                }
+            }
             if (g.run != current) {
                 current = g.run;
                 run = self.runs.items[g.run];
@@ -794,7 +871,7 @@ test "pre keeps newlines and clamp ends with an ellipsis" {
     defer layout.deinit(testing.allocator);
     try layout.build(testing.allocator, &fonts, "a\n\tb\n", .{ .font = font, .white_space = .pre }, .{});
     try testing.expectEqual(@as(usize, 2), layout.lines.items.len);
-    try testing.expectEqualStrings("        b", layout.lineText(layout.lines.items[1]));
+    try testing.expectEqualStrings("\tb", layout.lineText(layout.lines.items[1]));
 
     try layout.build(testing.allocator, &fonts, "alpha beta gamma delta", .{ .font = font }, .{ .width = 60, .max_lines = 2, .ellipsis = true });
     try testing.expectEqual(@as(usize, 2), layout.lines.items.len);
@@ -1079,4 +1156,40 @@ test "a long line clipped to a window looks up only the glyphs that can show" {
     try testing.expect(scene.mono_sprites.items.len >= reaching);
     try testing.expect(counting.gets < 20);
     try testing.expect(layout.glyphs.items.len == 200);
+}
+
+test "a tab goes to the next stop, eight spaces apart, on whichever line it is" {
+    const gpa = testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var l: Layout = .{};
+    defer l.deinit(gpa);
+    const style: Style = .{ .font = font, .size = 16, .white_space = .pre };
+    try l.build(gpa, &fonts, " ", style, .{});
+    const stop = 8 * l.width;
+    try l.build(gpa, &fonts, "a\tb\n\t\tc\td", style, .{});
+    try testing.expectEqualStrings("a\tb\n\t\tc\td", l.text.items);
+    try testing.expectApproxEqAbs(stop, l.caret(2)[0], 0.01);
+    try testing.expectApproxEqAbs(stop, l.caret(5)[0], 0.01);
+    try testing.expectApproxEqAbs(2 * stop, l.caret(6)[0], 0.01);
+    try testing.expectApproxEqAbs(3 * stop, l.caret(8)[0], 0.01);
+    // Its own width, highlighted and pointed at by halves.
+    try testing.expectEqual(@as(u32, 4), l.indexAt(stop * 0.4, l.lines.items[1].top + 1));
+    try testing.expectEqual(@as(u32, 5), l.indexAt(stop * 0.6, l.lines.items[1].top + 1));
+
+    var narrow = style;
+    narrow.tab_size = 2;
+    try l.build(gpa, &fonts, "\tb", narrow, .{});
+    try testing.expectApproxEqAbs(stop / 4, l.caret(1)[0], 0.01);
+
+    // Wrapped, a line's stops count from its own start.
+    const wraps: Style = .{ .font = font, .size = 16, .white_space = .pre_wrap };
+    try l.build(gpa, &fonts, "some words go here and on\ty", wraps, .{ .width = stop * 4 });
+    const last = l.lines.items[l.lines.items.len - 1];
+    const y = l.caret(@intCast(l.text.items.len - 1));
+    try testing.expect(l.lines.items.len > 1);
+    try testing.expectEqual(last.top, y[1]);
+    try testing.expectApproxEqAbs(@as(f32, 0), @mod(y[0] + 0.01, stop), 0.02);
+    for (l.lines.items) |line| try testing.expect(line.width <= stop * 4 + 0.01);
 }

@@ -23,6 +23,7 @@ const dragging = @import("dragging.zig");
 const Scroll = @import("Scroll.zig");
 const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
+const Gutter = @import("Gutter.zig");
 const A11y = @import("A11y.zig");
 const rich_text = @import("rich_text.zig");
 pub const Span = rich_text.Span;
@@ -100,6 +101,7 @@ pub const Options = struct {
     on_dismiss: ?events.Handler(events.DismissEvent) = null,
     on_change: ?events.Handler(events.ChangeEvent) = null,
     on_submit: ?events.Handler(events.SubmitEvent) = null,
+    on_caret: ?events.Handler(events.CaretEvent) = null,
     /// A click on a link span of rich text inside it.
     on_link: ?events.Handler(events.LinkEvent) = null,
     /// A text selection started in it ended or was cleared.
@@ -109,6 +111,14 @@ pub const Options = struct {
     /// For an input: shows bullets for its text and keeps it from being copied (sets the
     /// field's `secret`), as a password field.
     secret: bool = false,
+    /// For an input: its text is selected and copied but not changed.
+    read_only: bool = false,
+    /// For an input: how many characters it takes; what is typed or pasted past them is left out.
+    max_length: ?u32 = null,
+    /// For a text area: line numbers beside the text, or what the app draws there.
+    gutter: ?Gutter = null,
+    /// For a text area: behind the line the caret is on.
+    current_line: ?style.ColorRef = null,
     /// Its role, name and state for assistive technology, which also give controls their
     /// keyboard behavior: `.a11y = .{ .role = .checkbox, .toggled = .on }`. Copied.
     a11y: ?A11y = null,
@@ -477,14 +487,19 @@ pub fn input(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
 }
 
 /// Lines of text the user edits, as `input`: they wrap, Enter starts a new one (Ctrl+Enter,
-/// Command+Enter on macOS, submits), and the box scrolls up and down. Two lines tall unless
-/// styled, or fitting its text with `field_sizing = .content`.
+/// Command+Enter on macOS, submits), and the box scrolls as any with `overflow = .auto` does.
+/// With `white_space = .pre` lines do not wrap and it scrolls sideways too. Two lines tall unless
+/// styled, or fitting its text with `field_sizing = .content`. A long text is laid out as it comes
+/// into view. For an editor: `.gutter`, `.current_line`, `.read_only`, `.on_caret`, and colors and
+/// underlines over ranges with the field's `setMarks`.
 pub fn textArea(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
     return makeInput(cx, opts, field, true);
 }
 
 fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool) *Element {
-    const e = makeWithBase(cx, .input, if (multiline) &TextInput.area_base else &TextInput.base, withRole(opts, if (multiline) .multiline_text_input else .text_input));
+    var own = withRole(opts, if (multiline) .multiline_text_input else .text_input);
+    if (opts.read_only) own.a11y.?.read_only = true;
+    const e = makeWithBase(cx, .input, if (multiline) &TextInput.area_base else &TextInput.base, own);
     if (e.kind == .none) return e;
     const b = buildOf(cx);
     const spec = b.arena.create(TextInput) catch {
@@ -493,10 +508,18 @@ fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool
     };
     field.secret = opts.secret;
     if (opts.secret) field.wipe = true;
-    spec.* = .{ .field = field, .multiline = multiline, .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
-        b.failed = true;
-        return @constCast(none);
-    } };
+    spec.* = .{
+        .field = field,
+        .multiline = multiline,
+        .read_only = opts.read_only,
+        .max_length = opts.max_length,
+        .gutter = if (multiline) opts.gutter else null,
+        .current_line = if (multiline) opts.current_line else null,
+        .placeholder = b.arena.dupe(u8, opts.placeholder) catch {
+            b.failed = true;
+            return @constCast(none);
+        },
+    };
     e.data = .{ .input = spec };
     return e;
 }

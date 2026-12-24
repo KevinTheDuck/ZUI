@@ -483,12 +483,17 @@ pub fn paint(frame: *Frame, el: *const Element, b: Bounds, cb_width: f32, env: *
     const inside: Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = b.w - border.left - border.right, .h = b.h - border.top - border.bottom };
     try sc.pushClip(env.gpa, inside, paint_box.radii(cp, b.w, b.h).fit(b.w, b.h).inner(border));
     defer sc.popClip();
-    const to_box: scene.Transform = .translate(content.x, content.y);
+    try paintIn(frame, el, content, env, sc, atlas, el.data.canvas);
+}
+
+/// Runs `draw` on a canvas over `part` of `el`.
+pub fn paintIn(frame: *Frame, el: *const Element, part: Bounds, env: *const Frame.Env, sc: *scene.Scene, atlas: scene.Atlas, draw: anytype) Frame.Error!void {
+    const to_box: scene.Transform = .translate(part.x, part.y);
     try sc.pushTransform(env.gpa, to_box);
     defer sc.popTransform();
     var c: Canvas = .{
-        .width = content.w,
-        .height = content.h,
+        .width = part.w,
+        .height = part.h,
         .now_ms = env.now_ms,
         .reduced_motion = env.reduced_motion,
         .scale = env.scale,
@@ -500,7 +505,7 @@ pub fn paint(frame: *Frame, el: *const Element, b: Bounds, cb_width: f32, env: *
         .atlas = atlas,
         .to_box = to_box,
     };
-    el.data.canvas.call(&c);
+    draw.call(&c);
     c.popTo(0);
     if (c.failed) return error.OutOfMemory;
 }
@@ -516,7 +521,7 @@ pub const Region = struct {
 /// The region of the box at hit `i` that the window's point (x, y) is on.
 pub fn regionAt(frame: *const Frame, i: u32, x: f32, y: f32) ?usize {
     const h = frame.hits.items[i];
-    if (h.el.kind != .canvas) return null;
+    if (h.el.kind != .canvas and h.el.kind != .input) return null;
     const p = h.local(x, y);
     var k = frame.regions.items.len;
     while (k > 0) {

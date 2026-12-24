@@ -4,6 +4,7 @@ pub const Paragraphs = @import("Paragraphs.zig");
 pub const Cache = @import("Cache.zig");
 pub const Selection = @import("Selection.zig");
 pub const Field = @import("Field.zig");
+pub const Marks = @import("Marks.zig");
 pub const casing = @import("casing.zig");
 
 test {
@@ -13,6 +14,7 @@ test {
     _ = Cache;
     _ = Selection;
     _ = Field;
+    _ = Marks;
     _ = casing;
     _ = @import("breaks.zig");
     _ = @import("boundaries.zig");

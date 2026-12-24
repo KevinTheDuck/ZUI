@@ -27,6 +27,7 @@ const Scene = scene.Scene;
 const styling = @import("styling.zig");
 const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
+const TextInput = @import("TextInput.zig");
 const svg_outlines = @import("svg_outlines.zig");
 const paint_tree = @import("paint_tree.zig");
 const text_boxes = @import("text_boxes.zig");
@@ -56,6 +57,7 @@ pub const isScroller = scrolling.isScroller;
 const dropUnseenScrollers = scrolling.dropUnseenScrollers;
 const touchScrollers = scrolling.touchScrollers;
 const runLayoutPasses = scrolling.runLayoutPasses;
+const settleTexts = scrolling.settleTexts;
 const viewportClient = scrolling.viewportClient;
 
 const SvgText = svg_outlines.SvgText;
@@ -109,6 +111,10 @@ visit_gen: u32 = 0,
 /// A smooth scroll, a transition or an animation is under way where it shows: draw another
 /// frame.
 animating: bool = false,
+/// The inputs whose caret moved since `on_caret` last heard, and whether an overlay is placed by
+/// one.
+carets: std.ArrayList(*const Element) = .empty,
+follows_caret: bool = false,
 /// When a frame is next due though nothing animates, as bars that hide when idle start to
 /// fade; null when none is.
 wake_ms: ?i64 = null,
@@ -370,6 +376,7 @@ pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
     self.shapes.deinit(self.gpa);
     self.regions.deinit(self.gpa);
+    self.carets.deinit(self.gpa);
     self.region_lines.deinit(self.gpa);
     self.shape_points.deinit(self.gpa);
     self.scrolls.deinit(self.gpa);
@@ -478,6 +485,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.wake_ms = null;
     self.again = false;
     self.follows_pointer = false;
+    self.follows_caret = false;
     std.mem.swap(std.ArrayList(*const Element), &self.moving, &self.was_moving);
     std.mem.swap(std.ArrayList(MotionSite), &self.moving_sites, &self.was_moving_sites);
     self.moving.clearRetainingCapacity();
@@ -558,6 +566,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         try self.runLayoutPasses(root);
     }
 
+    try self.settleTexts(root);
     self.passes.getPtr(self.pass).* += 1;
     if (self.moving_layout or self.presence.leaving > 0) self.animating = true;
     {
@@ -580,7 +589,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
             @max(0, r.w - c.border.left - c.border.right - c.gutter[0]),
             @max(0, r.h - c.border.top - c.border.bottom - c.gutter[1]),
         };
-        const content = self.tree.contentSize(el.node);
+        const content = try scrolling.contentOf(self, el);
         const at_end = [2]bool{ s.offset[0] >= s.max[0] - 0.5, s.offset[1] >= s.max[1] - 0.5 };
         s.max = .{
             if (c.overflow_x.scrolls()) @max(0, content[0] - s.client[0]) else 0,
@@ -595,6 +604,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         s.clamp();
         if (s.step(env.now_ms)) self.animating = true;
         s.clamp();
+        if (el.kind == .input and el.data.input.multiline) try TextInput.arrange(self, el, env, s, self.tree.contentBox(el.node));
         if (c.scrollbar.auto_hide) self.timeBars(s, env.now_ms);
         if (s.virtual) |v| if (!v.covers(s.offset[1] - v.lead, s.client[1]) or v.rewraps(s.client[0])) {
             if (env.views) |vs| if (vs.invalidate) |f| {
@@ -643,6 +653,15 @@ pub fn tellEvents(self: *Frame) bool {
         }
     }
     if (self.tellResized()) ran = true;
+    for (self.carets.items) |el| {
+        const f = el.data.input.field;
+        const r = f.selection();
+        const at = f.place();
+        var e: events.CaretEvent = .{ .start = r[0], .end = r[1], .head = f.head, .line = at.line, .column = at.column, .bounds = f.view.caret orelse el.bounds };
+        el.eventsOf().on_caret.?.call(&e);
+        ran = true;
+    }
+    self.carets.clearRetainingCapacity();
     for (self.transitions.ended.items) |gid| if (self.handlersOf(gid)) |hs| if (hs.on_transition_end) |h| {
         var e: events.MotionEvent = .{};
         h.call(&e);
@@ -751,6 +770,10 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Aroun
                 self.follows_pointer = true;
                 const p = self.pointer orelse .{ -1e4, -1e4 };
                 break :blk .{ .x = p[0], .y = p[1], .w = 0, .h = 0 };
+            },
+            .caret => |f| blk: {
+                self.follows_caret = true;
+                break :blk f.view.caret orelse parent;
             },
             .window => null,
         };

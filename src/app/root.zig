@@ -25,4 +25,5 @@ test {
     _ = @import("hostile_tests.zig");
     _ = @import("dragging_tests.zig");
     _ = @import("canvas_tests.zig");
+    _ = @import("editor_tests.zig");
 }

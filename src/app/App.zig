@@ -4581,6 +4581,7 @@ test "a text area: lines, Up and Down, Home and End by row, scrolling, wrapping 
     try testing.expect(h.window.input.caretRect(&h.window.frame).?.y >= before.y);
     const scrolled = n.body.view.scroll[1];
     try h.wheel(20, 10, -1);
+    try h.advance(250);
     try testing.expect(n.body.view.scroll[1] < scrolled);
 
     // A long line wraps in the box; one sized by its content grows with its lines.

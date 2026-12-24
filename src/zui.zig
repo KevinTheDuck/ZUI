@@ -65,6 +65,11 @@ pub const SelectEvent = element.SelectEvent;
 pub const Span = element.Span;
 /// What `ui.input` edits: keep one in the view, `name: zui.TextField = .{}`.
 pub const TextField = text.Field;
+/// A color, highlight or underline on a range of a field: see `TextField.setMarks`.
+pub const Mark = text.Marks.Mark;
+pub const Gutter = element.Gutter;
+pub const GutterLine = element.Gutter.Line;
+pub const CaretEvent = element.CaretEvent;
 /// The editing actions inputs bind keys to, in the `TextInput` key context.
 pub const editing = input.editing;
 pub const app = @import("app");

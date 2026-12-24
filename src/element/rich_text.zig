@@ -68,6 +68,7 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,
+        .tab_size = c.tab_size,
         .features = .of(c.font_features),
         .white_space = c.white_space,
     };

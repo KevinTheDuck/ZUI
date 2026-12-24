@@ -8,6 +8,7 @@ const Element = @import("Element.zig");
 const paint_box = @import("paint.zig");
 const Scroll = @import("Scroll.zig");
 const Frame = @import("Frame.zig");
+const TextInput = @import("TextInput.zig");
 
 const Error = Frame.Error;
 const no_parent = Frame.no_parent;
@@ -59,13 +60,36 @@ pub fn runLayoutPasses(self: *Frame, root: *Element) Error!void {
     // lay out again with those, as Chromium does when a scrollbar appears.
     var passes: u8 = 0;
     while (passes < 3) : (passes += 1) {
-        const inner = updateBars(self);
+        const inner = try updateBars(self);
         const outer = updateViewport(self, root);
         if (!inner and !outer) break;
         if (outer) self.tree.markDirty(root.node);
         try self.tree.compute(root.node, viewportClient(self), self.env);
     }
     self.layouts +%= 1;
+}
+
+/// Lays out again if the text of an area, which edits change without a layout, now needs other
+/// bars.
+pub fn settleTexts(self: *Frame, root: *Element) Error!void {
+    for (self.scrollers.items) |sc| {
+        if (sc.el.kind == .input and TextInput.unsettled(sc.el)) break;
+    } else return;
+    if (!try updateBars(self)) return;
+    try runLayoutPasses(self, root);
+}
+
+/// How big the content of `el` is, measured from its padding box: a text area's is its text.
+pub fn contentOf(self: *Frame, el: *Element) Error![2]f32 {
+    if (el.kind != .input or !el.data.input.multiline) return self.tree.contentSize(el.node);
+    const c = el.computed;
+    const r = self.tree.rect(el.node);
+    const box = self.tree.contentBox(el.node);
+    const size = try TextInput.sizeIn(el, self.env.?, box);
+    return .{
+        size[0] + r.w - c.border.left - c.border.right - c.gutter[0] - box[0],
+        size[1] + r.h - c.border.top - c.border.bottom - c.gutter[1] - box[1],
+    };
 }
 
 /// The room each of the page's bars takes from its content: none when they lie over it.
@@ -201,14 +225,14 @@ pub fn isScroller(c: *const style.Computed) bool {
 }
 
 /// Which bars each container needs for the layout just made; whether any changed.
-pub fn updateBars(self: *Frame) bool {
+pub fn updateBars(self: *Frame) Error!bool {
     var changed = false;
     for (self.scrollers.items) |sc| {
         const el = sc.el;
         const s = scrollOf(self, el);
         const c = sc.computed;
         const r = self.tree.rect(el.node);
-        const content = self.tree.contentSize(el.node);
+        const content = try contentOf(self, el);
         const client: [2]f32 = .{
             @max(0, r.w - c.border.left - c.border.right - c.gutter[0]),
             @max(0, r.h - c.border.top - c.border.bottom - c.gutter[1]),

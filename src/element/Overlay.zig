@@ -6,6 +6,7 @@
 const std = @import("std");
 const scene = @import("scene");
 const style = @import("style");
+const text = @import("text");
 
 const Overlay = @This();
 
@@ -38,6 +39,8 @@ pub const Anchor = union(enum) {
     /// The pointer, which it follows and does not get in the way of: what `side` and `gap` put
     /// beside it, as a preview of what is dragged.
     pointer,
+    /// The caret of an input's field, as what completes a word being typed.
+    caret: *const text.Field,
     /// The window, by the box's own insets, as `position: fixed` places it.
     window,
 };

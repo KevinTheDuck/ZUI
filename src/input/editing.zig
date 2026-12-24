@@ -127,9 +127,28 @@ pub const Outcome = struct {
     submit: bool = false,
 };
 
-/// Applies an editing action to `f`, a text area's when `multiline`. Moves by laid-out
-/// lines are the input's to make (see `Input`).
-pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboard: ?Clipboard, multiline: bool) error{OutOfMemory}!Outcome {
+/// What an input lets be done to its field.
+pub const Rules = struct {
+    multiline: bool = false,
+    /// The caret moves, and text is selected and copied, but nothing changes.
+    read_only: bool = false,
+    /// In characters: what goes past it is left out.
+    max_length: ?u32 = null,
+
+    pub fn of(spec: *const element.TextInput) Rules {
+        return .{ .multiline = spec.multiline, .read_only = spec.read_only, .max_length = spec.max_length };
+    }
+};
+
+fn changes(action: element.Action) bool {
+    inline for (.{ Delete, Cut, Paste, Undo, Redo, Newline }) |T| if (action.as(T) != null) return true;
+    return false;
+}
+
+/// Applies an editing action to `f`. Moves by laid-out lines are the input's to make (see
+/// `Input`).
+pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboard: ?Clipboard, rules: Rules) error{OutOfMemory}!Outcome {
+    if (rules.read_only and changes(action)) return .{};
     const before = f.version;
     var out: Outcome = .{ .handled = true };
     if (action.as(Move)) |m| {
@@ -156,7 +175,7 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
             f.wiped(got);
             gpa.free(got);
         }
-        try insertText(f, gpa, got, .other, multiline);
+        try insertText(f, gpa, got, .other, rules);
     } else if (action.as(Undo) != null) {
         out.changed = try f.undo(gpa);
         return out;
@@ -166,8 +185,8 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
     } else if (action.as(Submit) != null) {
         out.submit = true;
     } else if (action.as(Newline) != null) {
-        if (!multiline) return .{};
-        try insertText(f, gpa, "\n", .other, true);
+        if (!rules.multiline) return .{};
+        try insertText(f, gpa, "\n", .other, rules);
     } else return .{};
     out.changed = f.version != before;
     return out;
@@ -176,26 +195,38 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
 /// Puts `s` over the selection, ending any composition. On one line, line breaks are left
 /// out, as a browser's `<input>` does; in a text area they become `\n`. `.insert` joins
 /// typing into one undo step.
-pub fn insertText(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.Edit, multiline: bool) error{OutOfMemory}!void {
+pub fn insertText(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.Edit, rules: Rules) error{OutOfMemory}!void {
+    if (rules.read_only) return;
     f.endComposition();
     var buf: std.ArrayList(u8) = .empty;
     defer {
         f.wiped(buf.items);
         buf.deinit(gpa);
     }
-    const line = if (std.mem.indexOfScalar(u8, s, '\r') == null and (multiline or std.mem.indexOfScalar(u8, s, '\n') == null)) s else blk: {
+    const line = if (std.mem.indexOfScalar(u8, s, '\r') == null and (rules.multiline or std.mem.indexOfScalar(u8, s, '\n') == null)) s else blk: {
         try buf.ensureTotalCapacity(gpa, s.len);
         for (s, 0..) |c, i| {
             if (c == '\r' and i + 1 < s.len and s[i + 1] == '\n') continue;
             if (c == '\r' or c == '\n') {
-                if (multiline) try buf.append(gpa, '\n');
+                if (rules.multiline) try buf.append(gpa, '\n');
             } else try buf.append(gpa, c);
         }
         break :blk buf.items;
     };
     const r = f.selection();
-    if (line.len == 0 and r[0] == r[1]) return;
-    try f.replace(gpa, r[0], r[1], line, if (r[0] == r[1]) edit else .other);
+    const fits = if (rules.max_length) |most| fitting(line, most -| (f.characters(0, r[0]) + f.characters(r[1], @intCast(f.value.items.len)))) else line;
+    if (fits.len == 0 and (r[0] == r[1] or line.len > 0)) return;
+    try f.replace(gpa, r[0], r[1], fits, if (r[0] == r[1]) edit else .other);
+}
+
+/// The first `n` characters of `s`.
+fn fitting(s: []const u8, n: u32) []const u8 {
+    var end: u32 = 0;
+    for (0..n) |_| {
+        if (end >= s.len) break;
+        end = text.Field.nextChar(s, end);
+    }
+    return s[0..end];
 }
 
 const testing = std.testing;
@@ -221,31 +252,31 @@ test "editing actions: move, delete, select all, undo, and the clipboard" {
     defer board.held.deinit(gpa);
     const cb: Clipboard = .{ .ctx = &board, .get = Board.get, .set = Board.set };
 
-    _ = try apply(&f, gpa, .of(Move{ .by = .word, .forward = false, .select = true }), cb, false);
+    _ = try apply(&f, gpa, .of(Move{ .by = .word, .forward = false, .select = true }), cb, .{});
     try testing.expectEqualStrings("world", f.selected());
-    try testing.expect((try apply(&f, gpa, .of(Cut{}), cb, false)).changed);
+    try testing.expect((try apply(&f, gpa, .of(Cut{}), cb, .{})).changed);
     try testing.expectEqualStrings("hello ", f.text());
     try testing.expectEqualStrings("world", board.held.items);
-    _ = try apply(&f, gpa, .of(Move{ .by = .line, .forward = false }), cb, false);
+    _ = try apply(&f, gpa, .of(Move{ .by = .line, .forward = false }), cb, .{});
     try board.held.appendSlice(gpa, "\n");
-    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb, false)).changed);
+    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb, .{})).changed);
     try testing.expectEqualStrings("worldhello ", f.text());
-    try testing.expect((try apply(&f, gpa, .of(Undo{}), cb, false)).changed);
+    try testing.expect((try apply(&f, gpa, .of(Undo{}), cb, .{})).changed);
     try testing.expectEqualStrings("hello ", f.text());
-    _ = try apply(&f, gpa, .of(SelectAll{}), cb, false);
-    try testing.expect((try apply(&f, gpa, .of(Delete{ .by = .char, .forward = true }), cb, false)).changed);
+    _ = try apply(&f, gpa, .of(SelectAll{}), cb, .{});
+    try testing.expect((try apply(&f, gpa, .of(Delete{ .by = .char, .forward = true }), cb, .{})).changed);
     try testing.expectEqualStrings("", f.text());
-    try testing.expect((try apply(&f, gpa, .of(Submit{}), cb, false)).submit);
-    try testing.expect(!(try apply(&f, gpa, .of(struct {}{}), cb, false)).handled);
-    try testing.expect(!(try apply(&f, gpa, .of(Newline{}), cb, false)).handled);
-    try testing.expect((try apply(&f, gpa, .of(Newline{}), cb, true)).changed);
-    try insertText(&f, gpa, "a\r\nb\rc", .other, true);
+    try testing.expect((try apply(&f, gpa, .of(Submit{}), cb, .{})).submit);
+    try testing.expect(!(try apply(&f, gpa, .of(struct {}{}), cb, .{})).handled);
+    try testing.expect(!(try apply(&f, gpa, .of(Newline{}), cb, .{})).handled);
+    try testing.expect((try apply(&f, gpa, .of(Newline{}), cb, .{ .multiline = true })).changed);
+    try insertText(&f, gpa, "a\r\nb\rc", .other, .{ .multiline = true });
     try testing.expectEqualStrings("\na\nb\nc", f.text());
     // Bytes that are no text paste as replacement characters.
     board.held.clearRetainingCapacity();
     try board.held.appendSlice(gpa, "a\xffb");
-    _ = try apply(&f, gpa, .of(SelectAll{}), cb, false);
-    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb, false)).changed);
+    _ = try apply(&f, gpa, .of(SelectAll{}), cb, .{});
+    try testing.expect((try apply(&f, gpa, .of(Paste{}), cb, .{})).changed);
     try testing.expectEqualStrings("a\u{FFFD}b", f.text());
 }
 
@@ -254,4 +285,32 @@ test "the default bindings parse" {
     defer km.deinit();
     try bindDefaults(&km);
     try testing.expect(km.bindings.items.len > 20);
+}
+
+test "a read-only field is moved in and copied from; a longest length cuts what is typed and pasted" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "hello");
+    const only: Rules = .{ .multiline = true, .read_only = true };
+    try testing.expect((try apply(&f, gpa, .of(SelectAll{}), null, only)).handled);
+    for ([_]element.Action{ .of(Delete{ .by = .char, .forward = false }), .of(Cut{}), .of(Undo{}), .of(Newline{}) }) |a| try testing.expect(!(try apply(&f, gpa, a, null, only)).handled);
+    try insertText(&f, gpa, "x", .insert, only);
+    try testing.expectEqualStrings("hello", f.selected());
+
+    const short: Rules = .{ .max_length = 6 };
+    f.moveTo(5, false);
+    try insertText(&f, gpa, "e\u{301}!", .insert, short);
+    try testing.expectEqualStrings("helloe\u{301}", f.text());
+    try insertText(&f, gpa, "?", .insert, short);
+    try testing.expectEqualStrings("helloe\u{301}", f.text());
+    // What is replaced makes room, and a full field keeps its selection from nothing.
+    f.select(0, 2);
+    try insertText(&f, gpa, "abc", .insert, short);
+    try testing.expectEqualStrings("abllo" ++ "e\u{301}", f.text());
+    // Set longer from code, it can only get shorter.
+    try f.set(gpa, "0123456789");
+    f.select(0, 1);
+    try insertText(&f, gpa, "x", .insert, short);
+    try testing.expectEqualStrings("0123456789", f.text());
 }

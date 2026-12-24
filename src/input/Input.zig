@@ -85,7 +85,20 @@ text_told: u64 = 0,
 /// A selection dragged past the box that scrolls it: when it last scrolled, 0 when it is not.
 text_scrolled_ms: i64 = 0,
 
-const Selecting = struct { gid: u64, word: ?[2]u32 };
+/// A drag selecting in an input, by characters, words or lines, from what it started on.
+const Selecting = struct {
+    gid: u64,
+    by: enum { char, word, line },
+    from: [2]u32,
+
+    fn around(self: Selecting, f: *const text.Field, i: u32) [2]u32 {
+        return switch (self.by) {
+            .char => .{ i, i },
+            .word => f.wordAt(i),
+            .line => f.lineAt(i),
+        };
+    }
+};
 const text_select = element.selecting;
 
 const blink_ms = 500;
@@ -175,6 +188,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (frame.follows_pointer) fx.redraw = true;
             if (self.selecting) |s| if (self.pressed == .left) {
                 self.dragSelect(frame, s, p.x, p.y);
+                _ = try self.scrollText(frame, .{ p.x, p.y }, now_ms);
                 fx.redraw = true;
             };
             if (self.text_selection.dragging and self.pressed == .left) {
@@ -237,7 +251,9 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     _ = bubble(frame, t, "on_context_menu", &menu);
                 }
                 if (b.button == .left) if (inputOf(frame, t) != null) {
-                    self.pressInput(frame.hits.items[t], b);
+                    // Handled there, a press on the gutter leaves the text alone.
+                    const line = frame.regionAt(t, b.x, b.y);
+                    if (line == null or me.propagate) self.pressInput(frame.hits.items[t], b, line);
                     try self.clearText(frame);
                 } else if (!me.keeps_selection) {
                     // What can be dragged is not selected by dragging over it.
@@ -288,6 +304,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
+            if (self.selecting != null) self.text_scrolled_ms = 0;
             self.selecting = null;
             if (self.text_pressed and b.button == .left) {
                 self.text_pressed = false;
@@ -305,11 +322,6 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             const hit = frame.hitTest(w.x, w.y);
             var we: element.WheelEvent = .{ .x = w.x, .y = w.y, .dx = d[0], .dy = d[1], .mods = w.mods };
             if (hit) |t| fx.redraw = bubble(frame, t, "on_wheel", &we) or fx.redraw;
-            // A text area scrolls its own lines first, then what holds it.
-            if (we.scroll) if (hit) |t| if (inputOf(frame, t)) |el| if (el.data.input.multiline and element.TextInput.scrollBy(el, d[1])) {
-                fx.redraw = true;
-                we.scroll = false;
-            };
             if (we.scroll) fx.redraw = (if (hit) |t|
                 self.scrollFrom(frame, t, d, .wheel, now_ms)
             else
@@ -335,7 +347,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 if (te.propagate) if (inputOf(frame, target)) |el| {
                     const f = el.data.input.field;
                     const v = f.version;
-                    try editing.insertText(f, self.gpa, t.text, .insert, el.data.input.multiline);
+                    try editing.insertText(f, self.gpa, t.text, .insert, .of(el.data.input));
                     self.edited(el, .{ .handled = true, .changed = f.version != v });
                     fx.redraw = true;
                 };
@@ -345,7 +357,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.focusTarget(frame)) |target| {
                 var te: element.TextEditingEvent = .{ .text = t.text, .start = t.start, .length = t.length };
                 fx.redraw = bubbleFocused(frame, target, "on_text_editing", &te);
-                if (te.propagate) if (inputOf(frame, target)) |el| {
+                if (te.propagate) if (inputOf(frame, target)) |el| if (!el.data.input.read_only) {
                     try el.data.input.field.compose(self.gpa, t.text, codepointsToBytes(t.text, t.start));
                     self.caret_since = now_ms;
                     self.states_version +%= 1;
@@ -434,11 +446,11 @@ fn dropExternal(self: *Input, frame: *Frame, d: ev.Dropped, now_ms: i64) Error!v
     const hit = frame.hitTest(d.x, d.y) orelse return;
     const el = inputOf(frame, hit) orelse return;
     self.focusAt(frame, hit);
-    self.pressInput(frame.hits.items[hit], .{ .window = d.window, .x = d.x, .y = d.y, .button = .left, .clicks = 1, .mods = .{} });
+    self.pressInput(frame.hits.items[hit], .{ .window = d.window, .x = d.x, .y = d.y, .button = .left, .clicks = 1, .mods = .{} }, null);
     self.selecting = null;
     const f = el.data.input.field;
     const v = f.version;
-    try editing.insertText(f, self.gpa, d.text, .insert, el.data.input.multiline);
+    try editing.insertText(f, self.gpa, d.text, .insert, .of(el.data.input));
     self.edited(el, .{ .handled = true, .changed = f.version != v });
 }
 
@@ -543,7 +555,7 @@ pub fn dispatchFrom(self: *Input, frame: *const Frame, at: u32, action: element.
     if (inputOf(frame, i)) |el| {
         // An edit that cannot allocate is dropped, as a frame that cannot is.
         const out = (lineAction(el, self.gpa, action) catch return true) orelse
-            editing.apply(el.data.input.field, self.gpa, action, self.clipboard, el.data.input.multiline) catch return true;
+            editing.apply(el.data.input.field, self.gpa, action, self.clipboard, .of(el.data.input)) catch return true;
         if (out.handled) {
             self.edited(el, out);
             return true;
@@ -744,7 +756,7 @@ fn lineAction(el: *const Element, gpa: std.mem.Allocator, action: element.Action
         f.moveTo(TI.rowEdge(el, f.head, m.forward), m.select);
         return .{ .handled = true };
     };
-    if (action.as(editing.Delete)) |d| if (d.by == .line) {
+    if (action.as(editing.Delete)) |d| if (d.by == .line and !el.data.input.read_only) {
         const v = f.version;
         try f.deleteTo(gpa, TI.rowEdge(el, f.head, d.forward));
         return .{ .handled = true, .changed = f.version != v };
@@ -768,25 +780,31 @@ fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
     };
 }
 
-/// A press in an input puts the caret there, or selects the word on a double click and
-/// everything on a triple; Shift extends the selection.
-fn pressInput(self: *Input, hit: Frame.Hit, b: ev.Button) void {
+/// A press in an input puts the caret there, or selects the word on a double click and on a
+/// triple the line, everything where there is one; Shift extends the selection. On `line` of its
+/// gutter it selects that.
+fn pressInput(self: *Input, hit: Frame.Hit, b: ev.Button, line: ?usize) void {
     const el = hit.el;
     const f = el.data.input.field;
+    self.caret_since = self.now_ms;
+    if (line) |n| {
+        const r = element.TextInput.lineRange(el, n);
+        self.selecting = .{ .gid = el.gid, .by = .line, .from = if (b.mods.shift) .{ f.anchor, f.anchor } else r };
+        return selectTo(f, self.selecting.?, r);
+    }
     const p = hit.local(b.x, b.y);
     const i = element.TextInput.indexAt(el, p[0], p[1]);
-    var word: ?[2]u32 = null;
-    switch (b.clicks) {
-        0, 1 => f.moveTo(i, b.mods.shift),
-        2 => {
-            const w = f.wordAt(i);
-            f.select(w[0], w[1]);
-            word = w;
-        },
-        else => f.selectAll(),
-    }
-    self.selecting = .{ .gid = el.gid, .word = word };
-    self.caret_since = self.now_ms;
+    self.selecting = .{ .gid = el.gid, .by = .char, .from = .{ i, i } };
+    const s = &self.selecting.?;
+    if (b.clicks < 2) return f.moveTo(i, b.mods.shift);
+    s.by = if (b.clicks == 2) .word else .line;
+    s.from = s.around(f, i);
+    f.select(s.from[0], s.from[1]);
+}
+
+/// Selects from what `s` started on to `to`, whichever way.
+fn selectTo(f: *text.Field, s: Selecting, to: [2]u32) void {
+    if (to[0] < s.from[0]) f.select(s.from[1], to[0]) else f.select(s.from[0], @max(s.from[1], to[1]));
 }
 
 fn dragSelect(self: *Input, frame: *const Frame, s: Selecting, x: f32, y: f32) void {
@@ -794,12 +812,11 @@ fn dragSelect(self: *Input, frame: *const Frame, s: Selecting, x: f32, y: f32) v
     const el = frame.hits.items[at].el;
     if (el.kind != .input) return;
     const f = el.data.input.field;
-    const p = frame.hits.items[at].local(x, y);
+    var p = frame.hits.items[at].local(x, y);
+    // Past an area's edge it goes on by scrolling.
+    if (Frame.isScroller(el.computed)) p = element.TextInput.within(el, p);
     const i = element.TextInput.indexAt(el, p[0], p[1]);
-    if (s.word) |w| {
-        const o = f.wordAt(i);
-        if (o[0] < w[0]) f.select(w[1], o[0]) else f.select(w[0], @max(w[1], o[1]));
-    } else f.moveTo(i, true);
+    if (s.by == .char) f.moveTo(i, true) else selectTo(f, s, s.around(f, i));
     self.caret_since = self.now_ms;
 }
 
@@ -861,6 +878,9 @@ fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
         const q = frame.hits.items[i].local(p[0], p[1]);
         if (element.rich_text.linkAt(el, self.gpa, q[0], q[1]) != null) return .pointer;
     };
+    if (el.kind == .input and self.pressed == null) if (self.pointer) |p| {
+        if (frame.regionAt(i, p[0], p[1]) != null or overBar(frame, el, p)) return .default;
+    };
     // Over text that can be selected, as a browser's `cursor: auto` is.
     if (el.computed.cursor == .default and el.computed.user_select and (el.kind == .text or el.kind == .rich)) return .text;
     if (self.text_selection.dragging) return .text;
@@ -901,7 +921,12 @@ const text_scroll_rate = 10;
 /// extends the selection there; whether it scrolled.
 fn scrollText(self: *Input, frame: *Frame, p: [2]f32, now_ms: i64) Error!bool {
     const s = &self.text_selection;
-    const start = if (s.dragging) hitOf(frame, s.anchor.gid) else null;
+    const selecting = if (self.pressed == .left) self.selecting else null;
+    var start = if (selecting) |q| hitOf(frame, q.gid) else if (s.dragging) hitOf(frame, s.anchor.gid) else null;
+    // An input that does not scroll keeps its caret in view by itself.
+    if (selecting != null) if (start) |at| if (!Frame.isScroller(frame.hits.items[at].el.computed)) {
+        start = null;
+    };
     var i = start orelse {
         self.text_scrolled_ms = 0;
         return false;
@@ -925,7 +950,9 @@ fn scrollText(self: *Input, frame: *Frame, p: [2]f32, now_ms: i64) Error!bool {
     const target = if (el) |e| frame.scrollOf(e) else &frame.viewport;
     const c = if (el) |e| e.computed else null;
     const moved = target.by(if (c == null or userScrolls(c.?.overflow_x)) d[0] else 0, if (c == null or userScrolls(c.?.overflow_y)) d[1] else 0);
-    if (moved) _ = try self.dragText(frame, p[0], p[1]);
+    if (moved) if (selecting) |q| self.dragSelect(frame, q, p[0], p[1]) else {
+        _ = try self.dragText(frame, p[0], p[1]);
+    };
     return moved;
 }
 
@@ -1135,6 +1162,15 @@ const Bars = struct {
         return self.s.bar(axis, self.b, self.e, self.sb);
     }
 };
+
+/// Whether the window's point `p` is on a bar of `el`.
+fn overBar(frame: *const Frame, el: *const Element, p: [2]f32) bool {
+    if (!Frame.isScroller(el.computed)) return false;
+    const bars = barsOf(@constCast(frame), el.gid) orelse return false;
+    const q = bars.inverse.apply(p[0], p[1]);
+    for ([_]u1{ 0, 1 }) |axis| if (bars.bar(axis)) |b| if (inside(b.track, q[0], q[1])) return true;
+    return false;
+}
 
 fn barsOf(frame: *Frame, gid: u64) ?Bars {
     if (gid == viewport_gid) return .{ .s = &frame.viewport, .b = frame.viewportBounds(), .e = .{}, .sb = frame.viewport_scrollbar };

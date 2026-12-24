@@ -52,6 +52,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     self.overlay_hits.clearRetainingCapacity();
     self.popups.len = 0;
     self.regions.clearRetainingCapacity();
+    self.carets.clearRetainingCapacity();
     self.region_lines.points.clearRetainingCapacity();
     self.region_lines.contours.clearRetainingCapacity();
     svg_outlines.trimSvgText(self);
@@ -558,7 +559,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         }
     }
 
-    if (shown and el.kind == .input) try TextInput.paint(el, env, sc, gpa, atlas, at.cb_width);
+    if (shown and el.kind == .input) try TextInput.paint(self, el, env, sc, atlas, at.cb_width, here.transform);
 
     if (shown and el.kind == .image) try image_boxes.paint(el, b, at.cb_width, env, &self.wake_ms, sc, atlas);
 

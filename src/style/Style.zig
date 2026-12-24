@@ -89,6 +89,8 @@ letter_spacing: ?v.Len = null,
 font_features: ?[]const v.FontFeature = null,
 text_align: ?v.TextAlign = null,
 white_space: ?v.WhiteSpace = null,
+/// How many spaces wide a tab is where white space is kept: 8 unless given.
+tab_size: ?f32 = null,
 text_overflow: ?v.TextOverflow = null,
 /// How an image fills its content box, and where in it it sits (50% 50% centers it).
 object_fit: ?v.ObjectFit = null,

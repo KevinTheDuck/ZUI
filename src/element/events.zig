@@ -204,6 +204,20 @@ pub const SubmitEvent = struct {
     text: []const u8,
 };
 
+/// The caret of an input moved, or its selection or text changed.
+pub const CaretEvent = struct {
+    /// The selection, in bytes; the same when nothing is selected.
+    start: u32,
+    end: u32,
+    /// The caret: one of them.
+    head: u32,
+    /// Where it is, from 1, the column in characters.
+    line: u32,
+    column: u32,
+    /// Its box in the window.
+    bounds: scene.Bounds,
+};
+
 pub const TextInputEvent = struct {
     text: []const u8,
     propagate: bool = true,
