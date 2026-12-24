@@ -9,16 +9,16 @@
 const std = @import("std");
 const c = @import("sdl3");
 const uris = @import("uris.zig");
+const wayland = @import("../wayland.zig");
 const DragOut = @import("core").event.DragOut;
 
 const Wayland = @This();
 
-const Proxy = opaque {};
+const Proxy = wayland.Proxy;
 const Queue = opaque {};
-const Interface = opaque {};
-const Arg = extern union { i: i32, u: u32, s: ?[*:0]const u8, o: ?*Proxy, n: u32, h: i32 };
+const Interface = wayland.Interface;
+const Arg = wayland.Arg;
 
-/// What it calls of libwayland, which SDL has loaded.
 const Fns = struct {
     wl_proxy_marshal_array: *const fn (*Proxy, u32, ?[*]Arg) callconv(.c) void,
     wl_proxy_marshal_array_constructor_versioned: *const fn (*Proxy, u32, ?[*]Arg, *const Interface, u32) callconv(.c) ?*Proxy,
@@ -91,15 +91,9 @@ const Drag = struct {
 
 /// Null when the app is not on Wayland, or its desktop cannot do it.
 pub fn init(gpa: std.mem.Allocator) ?*Wayland {
-    const ptr = c.SDL_GetPointerProperty(c.SDL_GetGlobalProperties(), c.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return null;
-    const lib = c.SDL_LoadObject("libwayland-client.so.0") orelse return null;
-    var fns: Fns = undefined;
-    inline for (@typeInfo(Fns).@"struct".field_names) |name| {
-        const sym = c.SDL_LoadFunction(lib, name) orelse return null;
-        @field(fns, name) = @ptrCast(@alignCast(sym));
-    }
+    const display = wayland.display() orelse return null;
+    const fns = wayland.load(Fns) orelse return null;
     const self = gpa.create(Wayland) catch return null;
-    const display: *Proxy = @ptrCast(ptr);
     var args = [_]Arg{.{ .n = 0 }};
     const registry = fns.wl_proxy_marshal_array_constructor_versioned(display, 1, &args, fns.wl_registry_interface, 1) orelse {
         gpa.destroy(self);

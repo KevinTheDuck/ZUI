@@ -203,8 +203,9 @@ fn hasRootBackdrop(scene: *const Scene) bool {
     return false;
 }
 
-/// Draws a finished scene to the window at `scene.scale` and presents it.
-pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
+/// Draws a finished scene to the window at `scene.scale` and presents it; false when the window
+/// has no room to draw in.
+pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device.handle) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
     errdefer if (pending_cmd) |cb| {
@@ -229,7 +230,7 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     const swapchain = target orelse {
         pending_cmd = null;
         _ = c.SDL_SubmitGPUCommandBuffer(cmd);
-        return;
+        return false;
     };
     if (hasRootBackdrop(scene)) {
         try self.frame.ensure(self.device.handle, self.format, width, height);
@@ -247,6 +248,7 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     }
     pending_cmd = null;
     try self.submit(cmd);
+    return true;
 }
 
 /// Renders `scene`, `size` device pixels, into the frame `Scene.addFrozenFrame` draws, as

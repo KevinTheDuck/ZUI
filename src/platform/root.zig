@@ -4,6 +4,7 @@ pub const Platform = @import("backend/sdl3/Platform.zig");
 pub const MenuItem = @import("desktop.zig").MenuItem;
 pub const Picture = @import("desktop.zig").Picture;
 pub const Window = @import("backend/sdl3/Window.zig");
+pub const FrameTurn = @import("backend/sdl3/FrameTurn.zig");
 pub const Event = event.Event;
 pub const WindowId = event.WindowId;
 pub const Pointer = event.Pointer;

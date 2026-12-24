@@ -174,7 +174,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         for (hosts.items) |h| {
             deadline = earliest(deadline, h.window.deadline());
             if (h.failures.backingOff()) backing_off = true;
-            if (h.window.needsFrame()) {
+            if (h.window.needsFrame() and h.turn.ready()) {
                 const ms = h.pacer.waitMs(platform.Platform.ticksNs(), h.pw.refreshHz());
                 pace_ms = if (pace_ms) |m| @min(m, ms) else ms;
             }
@@ -315,6 +315,7 @@ const Host = struct {
     hits: Hits,
     hit_test: platform.Window.HitTest,
     default_release: bool,
+    turn: platform.FrameTurn,
     pacer: Pacer = .{},
     failures: Failures = .{},
     /// Its size and place when neither maximized nor full screen, to remember.
@@ -356,6 +357,7 @@ const Host = struct {
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
             .opts = opts,
             .place = place,
+            .turn = .init(pw),
             .default_release = default_release,
             .hits = undefined,
             .hit_test = undefined,
@@ -390,6 +392,7 @@ const Host = struct {
         h.popups.deinit(app.gpa);
         h.window.deinit();
         h.renderer.deinit();
+        h.turn.deinit();
         h.pw.close();
         app.gpa.destroy(h);
         finishClose(app, root, opts, default_release);
@@ -406,6 +409,7 @@ const Host = struct {
     fn hide(h: *Host) void {
         h.notePlace();
         h.pw.hide();
+        h.turn.forget();
         h.window.setVisible(false);
     }
 
@@ -542,7 +546,7 @@ const Host = struct {
         }
         w.tick(p.now()) catch |err| try h.failures.note("a timer", err);
         if (!h.applyPending()) return false;
-        if (!w.needsFrame()) return true;
+        if (!w.needsFrame() or !h.turn.ready()) return true;
         const hz = h.pw.refreshHz();
         if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return true;
         platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
@@ -559,11 +563,14 @@ const Host = struct {
         {
             const z = trace.zone(@src(), "render");
             defer z.end();
-            h.renderer.draw(&w.scene, h.background()) catch |err| {
+            h.turn.take();
+            const presented = h.renderer.draw(&w.scene, h.background()) catch |err| {
+                h.turn.forget();
                 w.dirty = true;
                 try h.failures.note("rendering", err);
                 return true;
             };
+            if (!presented) h.turn.forget();
             h.popups.show(w, h.pw, h.device) catch |err| {
                 w.dirty = true;
                 try h.failures.note("a popup", err);
