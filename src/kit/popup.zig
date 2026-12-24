@@ -6,6 +6,7 @@
 const std = @import("std");
 const element = @import("element");
 const App = @import("app").App;
+const Input = @import("input").Input;
 
 const Element = element.Element;
 const Handler = element.Handler;
@@ -23,8 +24,15 @@ pub const Popup = struct {
     path: [max_depth]u16 = @splat(0),
     depth: u8 = 0,
     /// Where focus goes back to when it closes: the focus key of the button that opens it,
-    /// set as it renders; none for a context menu.
+    /// set as it renders; none for one that gives it back to what had it, `restore`.
     button: Element.Key = .none,
+    /// What had focus as it opened.
+    restore: Element.Key = .none,
+    /// It is a menu bar's: left and right go on to the menus beside it, and its items run from
+    /// where focus was.
+    bar: bool = false,
+    /// When a press outside closed it, by the window's clock.
+    out_ms: ?i64 = null,
 
     /// A focus key for its button, when the app gives none.
     pub fn buttonKey(self: *const Popup) Element.Key {
@@ -52,16 +60,21 @@ pub const Popup = struct {
     pub fn show(self: *Popup, cx: *EventCx, first: usize) void {
         self.open = true;
         self.depth = 0;
+        self.out_ms = null;
+        if (cx.window) |w| {
+            self.restore = w.input.focused;
+            if (cx.app.global(Around)) |a| a.scope = w.input.scope else |_| {}
+        }
         cx.focus(self.itemKey(0, first));
         cx.notify();
     }
 
-    /// Closes it, giving focus back to its button if `refocus`.
+    /// Closes it, giving focus back if `refocus`.
     pub fn close(self: *Popup, cx: *EventCx, refocus: bool) void {
         self.open = false;
         self.depth = 0;
         self.at = null;
-        if (refocus and self.button != .none) cx.focus(self.button);
+        if (refocus) cx.focus(if (self.button != .none) self.button else self.restore);
         cx.notify();
     }
 
@@ -80,6 +93,10 @@ pub const Popup = struct {
         cx.notify();
     }
 };
+
+/// What the focused box offered as the popup last shown opened: its key contexts and the
+/// actions handled there.
+pub const Around = struct { scope: Input.Scope = .{} };
 
 /// A click that runs `inner`, then closes `popup` with focus back on its button.
 pub fn closing(cx: *RenderCx, popup: *Popup, inner: ?Handler(MouseEvent)) Handler(MouseEvent) {
@@ -124,7 +141,10 @@ pub fn buttonKeys(self: *Popup, cx: *EventCx, e: *element.KeyEvent, first: usize
 /// Escape closes the innermost level, with focus back on what opened it; a press outside
 /// closes without moving focus.
 pub fn dismissed(self: *Popup, cx: *EventCx, e: *element.DismissEvent, depth: u8) void {
-    if (depth == 0) return self.close(cx, e.reason == .escape);
+    if (depth == 0) {
+        if (e.reason == .outside_press) self.out_ms = cx.now();
+        return self.close(cx, e.reason == .escape);
+    }
     self.closeFrom(cx, depth - 1);
     if (e.reason == .escape) cx.focus(self.itemKey(depth - 1, self.path[depth - 1]));
 }

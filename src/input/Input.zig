@@ -35,6 +35,8 @@ hovered: std.ArrayList(u64) = .empty,
 active: std.ArrayList(u64) = .empty,
 pressed: ?ev.MouseButton = null,
 focused: Element.Key = .none,
+/// What had focus before the last press moved it.
+focused_before: Element.Key = .none,
 focus_visible: bool = false,
 /// The focus `on_focus` last went to: what `on_blur` goes to when it moves.
 focus_told: Element.Key = .none,
@@ -236,6 +238,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             // Another button pressed in a drag is not a press on what is under it.
             if (self.dragging.active) return .{ .cursor = self.cursor(frame) };
             self.dragging.press = null;
+            self.focused_before = self.focused;
             _ = self.endPan(frame);
             const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
             if (dismissed) fx.redraw = true;
@@ -657,7 +660,7 @@ pub fn dispatchFrom(self: *Input, frame: *const Frame, at: u32, action: element.
             return true;
         };
     }
-    return false;
+    return self.textAction(frame, action);
 }
 
 /// Tells `e` where it is on the box at hit `i`.
@@ -1179,13 +1182,19 @@ fn textKey(self: *Input, frame: *const Frame, k: ev.Key) bool {
     const s = &self.text_selection;
     if (s.area == 0) return false;
     const b = self.keymap.match(&.{Keystroke.of(k)}, &.{text_select.context}).exact orelse return false;
-    if (b.action.as(editing.Copy) != null) {
+    return self.textAction(frame, b.action);
+}
+
+fn textAction(self: *Input, frame: *const Frame, action: element.Action) bool {
+    const s = &self.text_selection;
+    if (s.area == 0) return false;
+    if (action.as(editing.Copy) != null) {
         const txt = self.selectedText(frame, self.gpa) catch return true;
         defer self.gpa.free(txt);
         if (txt.len > 0) if (self.clipboard) |cb| cb.set(cb.ctx, self.gpa, txt) catch {};
         return txt.len > 0;
     }
-    if (b.action.as(editing.SelectAll) != null) {
+    if (action.as(editing.SelectAll) != null) {
         const area = hitOf(frame, s.area) orelse return false;
         self.text_items.collect(self.gpa, frame, frame.hits.items[area].el) catch return false;
         self.text_items.sel.selectAll();
@@ -1575,9 +1584,13 @@ pub const Scope = struct {
     bytes_len: u16 = 0,
     actions: [128]element.ActionId = undefined,
     actions_len: u8 = 0,
+    /// It is an input, which takes the editing actions.
+    input: bool = false,
+    /// Text is selected, which can be copied.
+    selected: bool = false,
 
     pub fn of(frame: *const Frame, at: u32) Scope {
-        var s: Scope = .{};
+        var s: Scope = .{ .input = inputOf(frame, at) != null };
         var buf: ContextPath = undefined;
         for (contextPath(frame, at, &buf)) |name| {
             if (s.names_len == s.names.len or s.bytes_len + name.len > s.bytes.len) break;
@@ -1607,6 +1620,8 @@ pub const Scope = struct {
 
     /// Whether an action of type `id` would reach a handler.
     pub fn handles(self: *const Scope, id: element.ActionId) bool {
+        if (self.input and editing.isOne(id)) return true;
+        if (self.selected and (id == element.ActionId.of(editing.Copy) or id == element.ActionId.of(editing.SelectAll))) return true;
         return std.mem.indexOfScalar(element.ActionId, self.actions[0..self.actions_len], id) != null;
     }
 };
@@ -1632,6 +1647,7 @@ pub fn notePath(self: *Input, frame: *const Frame) error{OutOfMemory}!bool {
 /// Notes what the focused box offers, once a frame is laid out.
 pub fn keepScope(self: *Input, frame: *const Frame) void {
     self.scope = if (self.focusTarget(frame)) |i| .of(frame, i) else .{};
+    self.scope.selected = self.text_selection.area != 0;
 }
 
 /// The key contexts from the root down to the box at hit `at`, as the keymap matches them.

@@ -13,6 +13,7 @@ const Window = @import("Window.zig");
 const PopupWindows = @import("popup_windows.zig").PopupWindows;
 const placing = @import("placing.zig");
 const image = @import("image");
+const outside_mod = @import("outside.zig");
 
 pub const Options = struct {
     title: [:0]const u8 = "zui",
@@ -33,6 +34,9 @@ pub const Options = struct {
     max_size: ?[2]u32 = null,
     /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
     on_close_requested: ?*const fn (*App, *const Window) bool = null,
+    /// Closing the window hides it while the app has an icon in the tray, for an app that goes
+    /// on in the background: an item there shows it again with `cx.raiseWindow()`.
+    hide_on_close: bool = false,
     /// Called right after the window closes, before `release_on_close` frees its root view.
     on_closed: ?*const fn (*App, core.Id) void = null,
     /// Releases the window's root view when the window closes. Defaults to `true` for windows
@@ -116,6 +120,10 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer app.tasks.setWake(null);
     var hosts: std.ArrayList(*Host) = .empty;
     defer hosts.deinit(app.gpa);
+    var outside: outside_mod.Outside = .{};
+    defer outside.deinit(app.gpa);
+    // The window used last: menus and notifications act there.
+    var front: core.event.WindowId = 0;
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
     app.open_url = platform.Platform.openUrl;
     app.system_theme.set(app, platform.Platform.systemTheme());
@@ -152,10 +160,11 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         }
         if (app.only) |only| if (only.pending()) {
             const h = shows(app, hosts.items, only.view);
-            h.pw.raise();
+            h.bringUp();
             try only.land(&h.window);
         };
 
+        try outside.sync(app, &p);
         _ = app.landImages(false);
         app.advanceClock(p.now());
         _ = app.landTasks(false);
@@ -183,6 +192,17 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 app.system_theme.set(app, e.system_theme);
                 continue;
             }
+            if (e == .menu_picked or e == .notification_clicked) {
+                const at = for (hosts.items, 0..) |h, n| {
+                    if (h.pw.id() == front) break n;
+                } else 0;
+                const h = hosts.items[at];
+                if (e == .notification_clicked) h.bringUp();
+                const action = (if (e == .menu_picked) app.menus.picked(e.menu_picked) else app.menus.clicked(e.notification_clicked)) orelse continue;
+                _ = h.window.dispatch(action, p.now()) catch |err| try h.failures.note("an action", err);
+                if (!h.applyPending()) hosts.orderedRemove(at).close();
+                continue;
+            }
             const id = e.window() orelse {
                 var hi: usize = 0;
                 while (hi < hosts.items.len) {
@@ -198,6 +218,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 if (h.pw.id() == id or h.popups.find(id) != null) break n;
             } else continue;
             const host = hosts.items[at];
+            if (e == .mouse_down or e == .key_down) front = host.pw.id();
             const mine = if (host.popups.find(id)) |s| host.fromPopup(s, e) orelse continue else e;
             if (!try host.handle(&p, mine)) hosts.orderedRemove(at).close();
         }
@@ -374,6 +395,25 @@ const Host = struct {
         finishClose(app, root, opts, default_release);
     }
 
+    /// Whether the window goes now that it was asked to close, rather than stay or hide.
+    fn closes(h: *Host) bool {
+        if (!allowClose(h.app, &h.window, h.opts)) return false;
+        if (!h.opts.hide_on_close or !h.p.desktop.inTray()) return true;
+        h.hide();
+        return false;
+    }
+
+    fn hide(h: *Host) void {
+        h.notePlace();
+        h.pw.hide();
+        h.window.setVisible(false);
+    }
+
+    fn bringUp(h: *Host) void {
+        h.pw.raise();
+        h.window.setVisible(true);
+    }
+
     /// Takes note of where the window is, for the next run.
     fn notePlace(h: *Host) void {
         h.place.state = if (h.pw.isFullscreen()) .full_screen else if (h.pw.isMaximized()) .maximized else .normal;
@@ -417,7 +457,7 @@ const Host = struct {
             else => {},
         }
         switch (e) {
-            .close_requested => return !allowClose(h.app, w, h.opts),
+            .close_requested => return !h.closes(),
             .resized, .scale_changed => {
                 w.resize(logicalSize(h.pw), h.pw.scale());
                 if (e == .scale_changed) {
@@ -445,7 +485,7 @@ const Host = struct {
         if (fx.window) |action| switch (action) {
             .minimize => h.pw.minimize(),
             .toggle_maximize => h.pw.toggleMaximize(),
-            .close => if (allowClose(h.app, w, h.opts)) return false,
+            .close => if (h.closes()) return false,
         };
         return h.applyPending();
     }
@@ -465,7 +505,9 @@ const Host = struct {
         w.pending.size = null;
         if (w.pending.position) |at| h.pw.setPosition(at);
         w.pending.position = null;
-        if (w.pending.raise) h.pw.raise();
+        if (w.pending.hide) h.hide();
+        w.pending.hide = false;
+        if (w.pending.raise) h.bringUp();
         w.pending.raise = false;
         if (w.pending.text_input) |on| {
             if (on) h.pw.startTextInput() else h.pw.stopTextInput();
@@ -480,7 +522,7 @@ const Host = struct {
             switch (action) {
                 .minimize => h.pw.minimize(),
                 .toggle_maximize => h.pw.toggleMaximize(),
-                .close => return !allowClose(h.app, w, h.opts),
+                .close => return !h.closes(),
             }
         }
         return true;
@@ -592,16 +634,9 @@ const Failures = struct {
 
 fn setIcon(gpa: std.mem.Allocator, pw: platform.Window, im: *const image.Image) error{OutOfMemory}!void {
     const level = im.levels[0];
-    const straight = try gpa.dupe(u8, level.pixels);
-    defer gpa.free(straight);
-    var i: usize = 0;
-    while (i < straight.len) : (i += 4) {
-        const a: u32 = straight[i + 3];
-        if (a > 0) for (straight[i..][0..3]) |*v| {
-            v.* = @intCast(@min(255, (@as(u32, v.*) * 255 + a / 2) / a));
-        };
-    }
-    pw.setIcon(level.width, level.height, straight);
+    const rgba = try outside_mod.straight(gpa, level.pixels);
+    defer gpa.free(rgba);
+    pw.setIcon(level.width, level.height, rgba);
 }
 
 fn earliest(a: ?i64, b: ?i64) ?i64 {

@@ -156,11 +156,17 @@ pub fn setAlwaysOnTop(self: Window, on: bool) void {
     _ = c.SDL_SetWindowAlwaysOnTop(self.handle, on);
 }
 
-/// Brings the window to the front, or where the system does not let an app do so, marks it as
+/// Brings the window to the front, showing one that was hidden, or where the system does not let an app do so, marks it as
 /// wanting to be looked at.
 pub fn raise(self: Window) void {
+    if (c.SDL_GetWindowFlags(self.handle) & c.SDL_WINDOW_HIDDEN != 0) _ = c.SDL_ShowWindow(self.handle);
     if (self.isMinimized()) _ = c.SDL_RestoreWindow(self.handle);
     if (!c.SDL_RaiseWindow(self.handle)) _ = c.SDL_FlashWindow(self.handle, c.SDL_FLASH_UNTIL_FOCUSED);
+}
+
+/// Takes the window off the screen until `raise`.
+pub fn hide(self: Window) void {
+    _ = c.SDL_HideWindow(self.handle);
 }
 
 /// The picture the system shows for the window: `rgba` is `width * height * 4` bytes, not

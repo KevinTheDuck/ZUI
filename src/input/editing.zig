@@ -33,6 +33,14 @@ pub const Redo = struct {};
 /// Enter: the input's `on_submit`.
 pub const Submit = struct {};
 
+/// Whether actions of type `id` are these.
+pub fn isOne(id: element.ActionId) bool {
+    inline for (.{ Move, MoveVertically, Delete, Newline, SelectAll, Copy, Cut, Paste, Undo, Redo, Submit }) |A| {
+        if (id == element.ActionId.of(A)) return true;
+    }
+    return false;
+}
+
 const Binding = struct { []const u8, element.Action };
 
 fn moves(comptime keys: []const u8, comptime by: Unit, comptime forward: bool) [2]Binding {

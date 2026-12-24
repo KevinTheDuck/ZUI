@@ -1,6 +1,8 @@
 const event = @import("core").event;
 
 pub const Platform = @import("backend/sdl3/Platform.zig");
+pub const MenuItem = @import("desktop.zig").MenuItem;
+pub const Picture = @import("desktop.zig").Picture;
 pub const Window = @import("backend/sdl3/Window.zig");
 pub const Event = event.Event;
 pub const WindowId = event.WindowId;
@@ -16,4 +18,5 @@ test {
     _ = Platform;
     _ = Window;
     _ = @import("backend/sdl3/DragSource.zig");
+    _ = @import("backend/sdl3/Desktop.zig");
 }

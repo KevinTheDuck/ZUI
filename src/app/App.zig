@@ -28,6 +28,7 @@ const image_mod = @import("image");
 pub const Images = @import("Images.zig");
 pub const Tasks = @import("Tasks.zig");
 pub const Job = @import("Job.zig");
+pub const Menus = @import("Menus.zig");
 const ui = element.ui;
 const Element = element.Element;
 
@@ -96,6 +97,10 @@ own_clipboard: OwnClipboard,
 dialogs: ?Dialogs = null,
 /// The app's name to the system, from `Options.id`.
 id: ?[:0]const u8 = null,
+/// The menus, tray icon and notifications, which the system shows while `run` runs the app.
+menus: Menus,
+/// Told the errors handlers return; they are logged when null.
+on_error: ?*const fn (app: *App, err: anyerror) void = null,
 /// Asked to end, by `quit`.
 quitting: bool = false,
 /// What brings the app the arguments of its later copies.
@@ -184,6 +189,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .images = .init(gpa),
         .tasks = tasks,
         .own_clipboard = .{ .gpa = gpa },
+        .menus = .init(gpa),
         .theme = opts.theme,
         .id = opts.id,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
@@ -208,6 +214,7 @@ pub fn destroy(app: *App) void {
     app.globals.deinit(app.gpa);
     app.releaseAll();
     app.own_clipboard.deinit();
+    app.menus.deinit();
     app.views.deinit(app.gpa);
     app.released.deinit(app.gpa);
     app.tasks.deinit();
@@ -273,8 +280,8 @@ fn afterFor(app: *App, window: ?*Window, view_id: core.Id, ms: i64, ctx: anytype
             fn call(p: *anyopaque, cx: *EventCx) void {
                 const c: Ctx = @ptrCast(@alignCast(p));
                 switch (@typeInfo(@TypeOf(f)).@"fn".param_types.len) {
-                    1 => f(c),
-                    2 => f(c, cx),
+                    1 => cx.app.heed(f(c)),
+                    2 => cx.app.heed(f(c, cx)),
                     else => @compileError("a timer's callback takes its context, and an *EventCx if it wants one"),
                 }
             }
@@ -551,6 +558,26 @@ pub fn openWindow(app: *App, comptime T: type, value: T, opts: WindowOptions) er
 /// `on_close_requested` refuses keeps them all.
 pub fn quit(app: *App) void {
     app.quitting = true;
+    app.wantFrame();
+}
+
+/// The app's menus, in place of those it had: in the bar at the top of the screen on macOS, and
+/// where a view shows `kit.menuBar` elsewhere.
+pub fn setMenus(app: *App, menus: []const Menus.Menu) error{OutOfMemory}!void {
+    try app.menus.setBar(menus);
+    app.views_version +%= 1;
+    app.wantFrame();
+}
+
+/// Shows an icon in the system's tray, in place of the app's last one, or none.
+pub fn setTray(app: *App, tray: ?Menus.Tray) error{OutOfMemory}!void {
+    try app.menus.setTray(tray);
+    app.wantFrame();
+}
+
+/// Has the system show a notification.
+pub fn showNotification(app: *App, n: Menus.Notification) error{OutOfMemory}!void {
+    try app.menus.notify(n);
     app.wantFrame();
 }
 
@@ -975,7 +1002,17 @@ pub const EventCx = struct {
         if (self.window) |w| w.pending.size = size;
     }
 
-    /// Brings the window to the front, or has the system mark it where an app may not.
+    /// Takes the window off the screen while the app goes on, until `raiseWindow`.
+    pub fn hideWindow(self: *const EventCx) void {
+        if (self.window) |w| w.pending.hide = true;
+    }
+
+    /// Has the system show a notification: see `Menus.Notification`.
+    pub fn showNotification(self: *const EventCx, n: Menus.Notification) error{OutOfMemory}!void {
+        return self.app.showNotification(n);
+    }
+
+    /// Brings the window to the front, also one that was hidden, or has the system mark it where an app may not.
     pub fn raiseWindow(self: *const EventCx) void {
         if (self.window) |w| w.pending.raise = true;
     }
@@ -1023,6 +1060,13 @@ pub const EventCx = struct {
     }
 };
 
+/// Takes what a handler returned: nothing, or an error, which goes to `on_error` and the app
+/// goes on.
+fn heed(app: *App, result: anytype) void {
+    if (@typeInfo(@TypeOf(result)) != .error_union) return result;
+    result catch |err| if (app.on_error) |f| f(app, err) else std.log.err("a handler failed ({s})", .{@errorName(err)});
+}
+
 /// How `f` takes what a handler gives it: `(ptr, [*EventCx,] [event,] args...)`, the event
 /// as `P` (`*MouseEvent`, `*const Save`).
 fn Binding(comptime f: anytype, comptime P: type, comptime Args: type) type {
@@ -1049,8 +1093,8 @@ fn Binding(comptime f: anytype, comptime P: type, comptime Args: type) type {
                     if (self.app.views.get(self.view) == null) return;
                     if (with_cx) {
                         var evcx: EventCx = .{ .app = self.app, .graph = &self.app.graph, .window = self.app.active_window, .view = self.view };
-                        if (with_event) @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args) else @call(.auto, f, .{ self.ptr, &evcx } ++ self.args);
-                    } else if (with_event) @call(.auto, f, .{ self.ptr, e } ++ self.args) else @call(.auto, f, .{self.ptr} ++ self.args);
+                        self.app.heed(if (with_event) @call(.auto, f, .{ self.ptr, &evcx, e } ++ self.args) else @call(.auto, f, .{ self.ptr, &evcx } ++ self.args));
+                    } else self.app.heed(if (with_event) @call(.auto, f, .{ self.ptr, e } ++ self.args) else @call(.auto, f, .{self.ptr} ++ self.args));
                 }
             };
         }

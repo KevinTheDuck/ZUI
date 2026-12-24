@@ -224,8 +224,9 @@ pub fn clickOn(self: *Headless, role: Role, name: []const u8) (Error || error{No
     try self.act(role, name, .click);
 }
 
-/// Types `s` in place of what the input named `name` holds.
+/// Types `s` in place of what the input named `name` holds, and leaves focus in it.
 pub fn fill(self: *Headless, role: Role, name: []const u8, s: []const u8) (Error || error{NotThere})!void {
+    try self.act(role, name, .focus);
     try self.act(role, name, .{ .set_text = s });
 }
 
@@ -234,6 +235,38 @@ pub fn act(self: *Headless, role: Role, name: []const u8, what: input.Act) (Erro
     const n = (try self.access()).find(role, name) orelse return error.NotThere;
     const did = if (n.link) |l| try self.window.act(l[0], .{ .link = l[1] }, self.now_ms) else try self.window.act(n.id, what, self.now_ms);
     if (!did) return error.NotThere;
+    try self.settle();
+}
+
+/// Picks the item named `text` in the app's tray icon's menu or its menu bar, as the system
+/// tells of one.
+pub fn pickMenu(self: *Headless, text: []const u8) (Error || error{NotThere})!void {
+    const m = &self.window.app.menus;
+    const it = named(if (m.tray) |t| t.menu else &.{}, text) orelse for (m.bar) |menu| {
+        if (named(menu.items, text)) |found| break found;
+    } else return error.NotThere;
+    if (it.disabled) return error.NotThere;
+    _ = try self.window.dispatch(it.action orelse return error.NotThere, self.now_ms);
+    try self.settle();
+}
+
+fn named(items: []const App.Menus.Menu.Item, text: []const u8) ?App.Menus.Menu.Item {
+    for (items) |it| {
+        if (std.mem.eql(u8, it.text, text)) return it;
+        if (named(it.submenu, text)) |found| return found;
+    }
+    return null;
+}
+
+/// Clicks the notification the app showed with this title; it is gone then.
+pub fn clickNotification(self: *Headless, title: []const u8) (Error || error{NotThere})!void {
+    const m = &self.window.app.menus;
+    const i = for (m.notices.items, 0..) |n, i| {
+        if (std.mem.eql(u8, n.what.title, title)) break i;
+    } else return error.NotThere;
+    const n = m.notices.orderedRemove(i);
+    defer m.freeNotice(n);
+    if (m.clicked(n.id)) |a| _ = try self.window.dispatch(a, self.now_ms);
     try self.settle();
 }
 

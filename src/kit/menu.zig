@@ -3,6 +3,7 @@
 //!
 //!   kit.menuButton(cx, .{ .button = .{ .text = "Sort" }, .items = &.{
 //!       .{ .text = "Newest", .on_click = .on(cx, self, sort, .{.newest}) },
+//!       .{ .text = "Rename", .action = .of(Rename{}) },
 //!       .separator,
 //!       .{ .text = "More", .submenu = &.{ .{ .text = "By size", ... } } },
 //!   } })
@@ -16,6 +17,7 @@ const Look = @import("Look.zig");
 const kit = @import("root.zig");
 const state = @import("state.zig");
 const popup_mod = @import("popup.zig");
+const Input = @import("input").Input;
 
 const ui = element.ui;
 const Element = element.Element;
@@ -29,9 +31,11 @@ const Popup = popup_mod.Popup;
 pub const Item = struct {
     text: []const u8 = "",
     icon: ?*const scene.Icon = null,
-    /// Shown at the end, as "Ctrl+S"; the binding itself is the keymap's.
+    /// Shown at the end, as "Ctrl+S"; the keymap's for `action` when empty.
     shortcut: []const u8 = "",
     on_click: ?Handler(MouseEvent) = null,
+    /// What it runs, as a key bound to it would where the menu is.
+    action: ?element.Action = null,
     /// Makes it a checkable item, checked or not.
     checked: ?bool = null,
     danger: bool = false,
@@ -97,7 +101,7 @@ fn openAt(p: *Popup, cx: *EventCx, e: *MouseEvent, first: usize) void {
 }
 
 /// The indices of the first and last items focus can go to.
-fn firstLast(items: []const Item) [2]usize {
+pub fn firstLast(items: []const Item) [2]usize {
     var out: [2]usize = .{ 0, 0 };
     var seen = false;
     for (items, 0..) |it, i| if (it.focusable()) {
@@ -108,7 +112,7 @@ fn firstLast(items: []const Item) [2]usize {
     return out;
 }
 
-fn list(cx: *RenderCx, p: *Popup, items: []const Item, depth: u8, overlay: element.Overlay) *Element {
+pub fn list(cx: *RenderCx, p: *Popup, items: []const Item, depth: u8, overlay: element.Overlay) *Element {
     const l = kit.look(cx);
     const box = ui.div(cx, .{
         .overlay = overlay,
@@ -138,16 +142,19 @@ fn item(cx: *RenderCx, l: *const Look, p: *Popup, it: Item, depth: u8, i: u16, l
     // One with nothing to pick keeps focus on the item that opens it.
     const first = firstLast(it.submenu)[0];
     const enter: ?usize = if (has_sub and it.submenu[first].focusable()) first else null;
+    const keys = if (has_sub) null else shortcutOf(cx, it);
     const row = ui.div(cx, .{
         .focus = p.itemKey(depth, i),
         .class = &parts,
-        .disabled = it.disabled,
+        .disabled = it.disabled or (p.bar and !has_sub and it.action != null and !handled(cx, it.action.?)),
         .a11y = .{
             .role = if (it.checked != null) .menu_item_checkbox else .menu_item,
+            // Not its keys too.
+            .label = if (keys != null) it.text else null,
             .toggled = if (it.checked) |c| (if (c) .on else .off) else null,
             .expanded = if (has_sub) open else null,
         },
-        .on_click = if (has_sub) .on(cx, p, openSub, .{ depth, i, enter }) else popup_mod.closing(cx, p, it.on_click),
+        .on_click = if (has_sub) .on(cx, p, openSub, .{ depth, i, enter }) else .on(cx, p, picked, .{ it.on_click, it.action, p.itemKey(depth, i) }),
         .on_mouse_enter = .on(cx, p, hovered, .{ depth, i, has_sub }),
         .on_key_down = if (has_sub) .on(cx, p, subKeys, .{ depth, i, enter }) else null,
     });
@@ -160,8 +167,32 @@ fn item(cx: *RenderCx, l: *const Look, p: *Popup, it: Item, depth: u8, i: u16, l
     if (has_sub) {
         row.add(ui.div(cx, .{ .class = &.{&l.menu_end} }).child(ui.icon(cx, .{}, l.right_icon, 14)));
         if (open) row.add(list(cx, p, it.submenu, depth + 1, .{ .side = .right, .gap = 6, .margin = 8, .past_window = true }));
-    } else if (it.shortcut.len > 0) row.add(ui.div(cx, .{ .class = &.{&l.menu_end} }).child(it.shortcut));
+    } else if (keys) |s| row.add(ui.div(cx, .{ .class = &.{&l.menu_end} }).child(s));
     return row;
+}
+
+fn handled(cx: *RenderCx, action: element.Action) bool {
+    const around = cx.app.global(popup_mod.Around) catch return true;
+    return around.scope.handles(action.id);
+}
+
+fn shortcutOf(cx: *RenderCx, it: Item) ?[]const u8 {
+    if (it.shortcut.len > 0) return it.shortcut;
+    const around = cx.app.global(popup_mod.Around) catch return null;
+    var path: [16][]const u8 = undefined;
+    const b = cx.app.keymap.bindingFor(it.action orelse return null, around.scope.path(&path)) orelse return null;
+    return ui.fmt(cx, "{f}", .{b.*});
+}
+
+/// The menu closes first, so what the item does finds focus where it was and may move it.
+fn picked(p: *Popup, cx: *EventCx, e: *MouseEvent, on_click: ?Handler(MouseEvent), action: ?element.Action, key: Element.Key) void {
+    e.stop();
+    p.close(cx, true);
+    if (on_click) |h| h.call(e);
+    const w = cx.window orelse return;
+    const a = action orelse return;
+    const at = Input.hitOfKey(&w.frame, if (p.bar) p.restore else key) orelse return;
+    if (w.input.dispatchFrom(&w.frame, at, a)) w.dirty = true;
 }
 
 const none: style.Style = .{};
@@ -200,7 +231,7 @@ fn menuKeys(p: *Popup, cx: *EventCx, e: *KeyEvent, depth: u8) void {
             cx.focus(p.itemKey(depth - 1, p.path[depth - 1]));
             e.stop();
         },
-        .right => e.stop(),
+        .right => if (!p.bar) e.stop(),
         .tab => popup_mod.tabOut(p, cx, e),
         else => {},
     }

@@ -43,11 +43,14 @@ pub const Event = union(enum) {
     focus_lost: WindowId,
     /// The system changed between light and dark.
     system_theme: SystemTheme,
+    /// An item of the tray icon's menu or of the menu bar was picked, by its id.
+    menu_picked: u32,
+    notification_clicked: u32,
 
-    /// The window the event is for; null for the app's (`quit`, `wake`, `system_theme`).
+    /// The window the event is for; null for the app's, as `quit`.
     pub fn window(e: Event) ?WindowId {
         return switch (e) {
-            .quit, .wake, .system_theme => null,
+            .quit, .wake, .system_theme, .menu_picked, .notification_clicked => null,
             inline else => |v| if (@TypeOf(v) == WindowId) v else v.window,
         };
     }

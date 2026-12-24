@@ -8,6 +8,9 @@ pub const RunOptions = @import("run.zig").Options;
 pub const Position = @import("platform").Window.Position;
 pub const WindowState = @import("platform").Window.State;
 pub const OnlyInstance = @import("OnlyInstance.zig");
+pub const Menu = App.Menus.Menu;
+pub const Tray = App.Menus.Tray;
+pub const Notification = App.Menus.Notification;
 pub const wake = @import("run.zig").wake;
 
 test {
@@ -19,6 +22,8 @@ test {
     _ = @import("popup_windows.zig");
     _ = @import("placing.zig");
     _ = OnlyInstance;
+    _ = App.Menus;
+    _ = @import("outside.zig");
     _ = @import("Images.zig");
     _ = @import("Tasks.zig");
     _ = @import("Job.zig");

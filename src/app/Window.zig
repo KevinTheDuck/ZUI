@@ -106,6 +106,7 @@ pub const PendingPlatform = struct {
     /// Logical pixels.
     size: ?[2]u32 = null,
     raise: bool = false,
+    hide: bool = false,
     text_input: ?bool = null,
     text_input_area: ?TextInputArea = null,
 };
@@ -200,14 +201,8 @@ pub fn setFullScreen(self: *Window, on: bool) void {
 
 /// Handles one event; the result's cursor is for the platform to show.
 pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.Input.Effects {
-    self.app.busy += 1;
-    defer self.app.rest();
-    const prev_window = self.app.active_window;
-    self.app.active_window = self;
-    defer self.app.active_window = prev_window;
-    self.now_ms = now_ms;
-    // Handlers schedule timers from now, not from the last tick, which may be long past.
-    self.app.advanceClock(now_ms);
+    const turn: Turn = .begin(self, now_ms);
+    defer turn.end();
     switch (e) {
         .key_down, .mouse_down, .mouse_wheel => self.used_ms = now_ms,
         .focus_lost, .minimized, .occluded => self.used_ms = null,
@@ -239,7 +234,6 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
         },
         else => {},
     }
-    self.input.clipboard = self.app.clipboard;
     const fx = try self.input.handle(&self.frame, e, now_ms);
     self.drags.set(self.app, self.input.dragging.version);
     try self.app.graph.flush();
@@ -278,14 +272,46 @@ pub fn access(self: *const Window, tree: *a11y.Tree, title: []const u8) error{Ou
 /// Does to node `id` of the last tree what assistive technology asked; false when it is gone or
 /// does not take it.
 pub fn act(self: *Window, id: u64, what: input_mod.Act, now_ms: i64) Error!bool {
-    const before = self.app.active_window;
-    self.app.active_window = self;
-    defer self.app.active_window = before;
-    self.now_ms = now_ms;
+    const turn: Turn = .begin(self, now_ms);
+    defer turn.end();
     if (!try self.input.act(&self.frame, id, what, now_ms)) return false;
+    try self.app.graph.flush();
     self.dirty = true;
     return true;
 }
+
+/// Runs `action` from where focus is, as a key bound to it does; whether something took it.
+pub fn dispatch(self: *Window, action: element.Action, now_ms: i64) Error!bool {
+    const turn: Turn = .begin(self, now_ms);
+    defer turn.end();
+    if (!self.input.dispatch(&self.frame, action)) return false;
+    try self.app.graph.flush();
+    self.dirty = true;
+    return true;
+}
+
+/// While handlers run in the window: what they release outlives them, and timers they set count
+/// from now.
+const Turn = struct {
+    app: *App,
+    before: ?*Window,
+
+    fn begin(w: *Window, now_ms: i64) Turn {
+        const app = w.app;
+        app.busy += 1;
+        const t: Turn = .{ .app = app, .before = app.active_window };
+        app.active_window = w;
+        w.now_ms = now_ms;
+        app.advanceClock(now_ms);
+        w.input.clipboard = app.clipboard;
+        return t;
+    }
+
+    fn end(t: Turn) void {
+        t.app.active_window = t.before;
+        t.app.rest();
+    }
+};
 
 /// Builds the frame into `self.scene`, rasterizing glyphs into `atlas`.
 pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects {

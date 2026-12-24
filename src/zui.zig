@@ -90,6 +90,10 @@ pub const kit = @import("kit");
 pub const View = app.App.View;
 pub const RenderCx = app.App.RenderCx;
 pub const EventCx = app.App.EventCx;
+/// A menu of the app's, for `App.setMenus`.
+pub const Menu = app.Menu;
+pub const Tray = app.Tray;
+pub const Notification = app.Notification;
 /// Keeps one copy of the app running, which later copies hand what they were started with.
 pub const OnlyInstance = app.OnlyInstance;
 pub const Opened = app.OnlyInstance.Opened;

@@ -6,6 +6,7 @@ const Event = event.Event;
 
 const Window = @import("Window.zig");
 const DragSource = @import("DragSource.zig");
+const Desktop = @import("Desktop.zig");
 const Platform = @This();
 
 cursors: [@typeInfo(event.Cursor).@"enum".field_names.len]?*c.SDL_Cursor = @splat(null),
@@ -17,6 +18,8 @@ drop_arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator),
 drop_paths: std.ArrayList([]const u8) = .empty,
 drop_text: std.ArrayList(u8) = .empty,
 drag_source: DragSource = .{},
+/// The tray icon, menu bar and notifications.
+desktop: Desktop = .{},
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -34,6 +37,7 @@ pub fn init() Error!Platform {
 }
 
 pub fn deinit(self: *Platform) void {
+    self.desktop.deinit();
     self.drag_source.deinit();
     self.drop_arena.deinit();
     for (self.cursors) |cur| if (cur) |h| c.SDL_DestroyCursor(h);
@@ -445,7 +449,14 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             const p = logical(id, e.drop.x, e.drop.y);
             break :blk .{ .dropped = .{ .window = id, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()), .paths = self.drop_paths.items, .text = self.drop_text.items } };
         },
-        c.SDL_EVENT_USER => if (self.drag_source.done()) |d| .{ .drag_out_done = d } else .wake,
+        c.SDL_EVENT_USER => switch (e.user.code) {
+            Desktop.picked => .{ .menu_picked = @intCast(@intFromPtr(e.user.data1)) },
+            Desktop.clicked => .{ .notification_clicked = @intCast(@intFromPtr(e.user.data1)) },
+            else => blk: {
+                self.desktop.serve();
+                break :blk if (self.drag_source.done()) |d| .{ .drag_out_done = d } else .wake;
+            },
+        },
         c.SDL_EVENT_SYSTEM_THEME_CHANGED => .{ .system_theme = systemTheme() },
         else => null,
     };
