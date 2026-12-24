@@ -29,13 +29,35 @@ toolbar_separator: Style,
 sheet_backdrop: Sides,
 sheet: Style,
 sheet_side: Sides,
+/// A dock's pane, and the box under its tabs.
+dock_pane: Style,
+dock_view: Style,
+/// The row of a pane's tabs, and a tab in it.
+dock_tabs: Style,
+dock_tab: Style,
+/// Where a dragged tab goes: the part of the pane it would take, or beside another tab.
+dock_drop: Style,
+dock_before: Style,
+dock_after: Style,
 
 pub const Side = enum { left, right, top, bottom };
 pub const Sides = struct { left: Style, right: Style, top: Style, bottom: Style };
 
 pub fn make(comptime p: Look.Palette) Structure {
     const r = p.radius;
+    const beside: Style = .{ .position = .absolute, .width = .px(2), .inset = .{ .top = .px(4), .bottom = .px(4) }, .radius = .all(.px(1)), .background = &.{.color(p.accent)}, .pointer_events = false };
+    var before = beside;
+    before.inset.left = .px(-1);
+    var after = beside;
+    after.inset.right = .px(-1);
     return .{
+        .dock_pane = .{ .name = "kit-dock-pane", .display = .flex, .flex_direction = .column, .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) },
+        .dock_view = .{ .position = .relative, .display = .flex, .flex_direction = .column, .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) },
+        .dock_tabs = .{ .min_height = .px(33) },
+        .dock_tab = .{ .position = .relative, .height = .px(32), .font_size = .px(13), .padding = .{ .left = .px(10), .right = .px(10) }, .dragging = &.{ .opacity = 0.5 } },
+        .dock_drop = .{ .position = .absolute, .inset = .all(.px(0)), .z = 1, .pointer_events = false, .background = &.{.color(ColorRef.mixed(p.accent, 22, .transparent))}, .border = .all(1, ColorRef.mixed(p.accent, 70, .transparent)), .radius = .all(.px(4)) },
+        .dock_before = before,
+        .dock_after = after,
         .accordion = .{
             .name = "kit-accordion",
             .display = .flex,

@@ -1,7 +1,8 @@
 //! A split pane: two panes side by side (or stacked) with a divider between that the pointer
 //! drags and the keyboard moves, as the APG's window splitter: arrows move it, Home and End
 //! go to the least and the most the first pane can be. The size is the first pane's, in
-//! pixels; the second takes the rest.
+//! pixels; the second takes the rest. With `.share` it is a share of the space, from 0 to 1,
+//! and both grow with the window.
 //!
 //!   kit.splitPane(cx, .{ .bind = &self.sidebar, .min = 160, .max = 480, .label = "Sidebar" }, sidebar, editor)
 
@@ -26,7 +27,10 @@ pub const Options = struct {
     signal: ?*reactive.Signal(f32) = null,
     /// Called as it changes, dragging included.
     on_change: ?element.Handler(state.Change(f32)) = null,
-    initial: f32 = 240,
+    /// 240 when null, or half with `share`.
+    initial: ?f32 = null,
+    /// The size is the first pane's share of the space; the least and most stay pixels.
+    share: bool = false,
     /// The first pane's least and most size.
     min: f32 = 80,
     max: f32 = std.math.inf(f32),
@@ -67,6 +71,7 @@ const Handlers = struct {
     min_end: f32,
     step: f32,
     axis: u1,
+    share: bool,
 
     fn set(self: *Handlers, cx: *EventCx, v: f32, extent: ?f32) void {
         var hi = self.max;
@@ -74,9 +79,10 @@ const Handlers = struct {
         if (known) |e| hi = @min(hi, e - self.min_end - 1);
         // An infinite most and no size yet: stay where it is.
         if (!std.math.isFinite(v) and !std.math.isFinite(hi)) return;
-        const x = @round(std.math.clamp(v, self.min, @max(self.min, hi)));
-        if (x == self.now) return;
-        self.now = x;
+        const px = @round(std.math.clamp(v, self.min, @max(self.min, hi)));
+        if (px == self.now) return;
+        const x = if (self.share) px / @max(1, (known orelse return) - 1) else px;
+        self.now = px;
         if (self.state.bind == null and self.state.signal == null and self.state.value == null) {
             self.split.size = x;
             cx.notify();
@@ -124,18 +130,24 @@ pub fn splitPane(cx: *RenderCx, opts: Options, first: anytype, second: anytype) 
         cx.build.failed = true;
         return @constCast(ui.none);
     };
-    const size = std.math.clamp(st.get(cx) orelse p.size orelse opts.initial, opts.min, @max(opts.min, opts.max));
-    h.* = .{ .split = p, .state = st, .now = size, .min = opts.min, .max = opts.max, .min_end = opts.min_end, .step = opts.step, .axis = @intFromBool(opts.vertical) };
+    const initial: f32 = opts.initial orelse if (opts.share) 0.5 else 240;
+    const given = st.get(cx) orelse p.size orelse initial;
+    const axis: u1 = @intFromBool(opts.vertical);
+    const room = if (p.extent) |e| @max(0, e[axis] - 1) else 0;
+    const share = std.math.clamp(given, 0, 1);
+    const size = if (opts.share) @round(share * room) else std.math.clamp(given, opts.min, @max(opts.min, opts.max));
+    h.* = .{ .split = p, .state = st, .now = size, .min = opts.min, .max = opts.max, .min_end = opts.min_end, .step = opts.step, .axis = axis, .share = opts.share };
 
     // The first pane gives way to the second's least size before going under its own.
-    const first_style: style.Style = if (opts.vertical)
-        .{ .flex_basis = .px(size), .flex_shrink = 1, .min_height = .px(opts.min) }
-    else
-        .{ .flex_basis = .px(size), .flex_shrink = 1, .min_width = .px(opts.min) };
-    const second_style: style.Style = if (opts.vertical)
-        .{ .flex_grow = 1, .flex_basis = .px(0), .min_height = .px(opts.min_end) }
-    else
-        .{ .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(opts.min_end) };
+    var first_style: style.Style = if (opts.share) .{ .flex_grow = share, .flex_basis = .px(0) } else .{ .flex_basis = .px(size), .flex_shrink = 1 };
+    var second_style: style.Style = .{ .flex_grow = if (opts.share) 1 - share else 1, .flex_basis = .px(0) };
+    if (opts.vertical) {
+        first_style.min_height = .px(opts.min);
+        second_style.min_height = .px(opts.min_end);
+    } else {
+        first_style.min_width = .px(opts.min);
+        second_style.min_width = .px(opts.min_end);
+    }
     const one = ui.div(cx, .{ .class = &.{&l.split_pane}, .style = first_style });
     const two = ui.div(cx, .{ .class = &.{&l.split_pane}, .style = second_style });
     _ = one.children(first);

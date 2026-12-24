@@ -29,6 +29,8 @@ pub fn Tab(comptime T: type) type {
         text: []const u8,
         icon: ?*const scene.Icon = null,
         disabled: bool = false,
+        /// It closes, when the tabs do.
+        closes: bool = true,
     };
 }
 
@@ -102,13 +104,20 @@ fn Closer(comptime T: type) type {
 
 /// The row of tabs alone, for an app that shows the panel itself.
 pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
+    return build(cx, T, opts, {});
+}
+
+/// With `more.dress(cx, value, *ui.Options) ?*Element`, which gives a tab's box more, and what
+/// goes over it, and `more.focusKey(value)`: a dock's tabs are dragged from row to row. `void`
+/// for none.
+pub fn build(cx: *RenderCx, comptime T: type, opts: Options(T), more: anytype) *Element {
     const l = kit.look(cx);
     const s = state.State(T).of(opts);
     const picked = s.get(cx);
     const mem = cx.state(Row, opts.key);
     if (mem.refocus) if (cx.app.active_window) |w| {
         mem.refocus = false;
-        if (picked) |v| w.input.focus(mem.tabKey(v));
+        if (picked) |v| w.input.focus(focusKey(mem, more, v));
     };
     const row = ui.div(cx, .{
         .key = opts.key,
@@ -119,6 +128,7 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     for (tabsOf(T, opts.tabs)) |t| {
         const on = if (picked) |p| state.same(p, t.value) else false;
         const closer: ?*const Closer(T) = if (opts.on_close) |h| blk: {
+            if (!t.closes) break :blk null;
             const c = cx.build.arena.create(Closer(T)) catch {
                 cx.build.failed = true;
                 return row;
@@ -126,8 +136,8 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
             c.* = .{ .on_close = h, .value = t.value, .row = mem };
             break :blk c;
         } else null;
-        row.add(ui.div(cx, .{
-            .focus = mem.tabKey(t.value),
+        var box: ui.Options = .{
+            .focus = focusKey(mem, more, t.value),
             .class = &.{&l.tab},
             .selected = on,
             .group = true,
@@ -136,7 +146,9 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
             .on_click = if (on) null else s.setTo(cx, t.value),
             .on_mouse_down_capture = if (closer) |c| .on(cx, c, Closer(T).pressed, .{}) else null,
             .on_key_down = if (closer) |c| .on(cx, c, Closer(T).keys, .{}) else null,
-        }).children(.{
+        };
+        const over: ?*Element = if (@TypeOf(more) != void) more.dress(cx, t.value, &box) else null;
+        row.add(ui.div(cx, box).children(.{
             if (t.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,
             t.text,
             if (closer) |c| ui.div(cx, .{
@@ -147,9 +159,14 @@ pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
                 .on_click = .on(cx, c, Closer(T).clicked, .{}),
                 .on_mouse_down_capture = .on(cx, c, Closer(T).keepFocus, .{}),
             }).child(ui.icon(cx, .{}, l.close_icon, 14)) else null,
+            over,
         }));
     }
     return row;
+}
+
+fn focusKey(row: *const Row, more: anytype, value: anytype) Element.Key {
+    return if (@TypeOf(more) != void) more.focusKey(value) else row.tabKey(value);
 }
 
 /// The row of tabs over `content`, the picked tab's panel: one item or a tuple of them.
