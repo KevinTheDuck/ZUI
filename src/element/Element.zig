@@ -8,6 +8,7 @@ const scene = @import("scene");
 const text_mod = @import("text");
 const events = @import("events.zig");
 const dragging = @import("dragging.zig");
+const DragOut = @import("core").event.DragOut;
 const Scroll = @import("Scroll.zig");
 const ui = @import("ui.zig");
 const Overlay = @import("Overlay.zig");
@@ -63,6 +64,8 @@ pub const Handlers = struct {
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
     /// What it carries when dragged: see `dragging.zig`.
     drag: ?dragging.Item = null,
+    /// What dragging it out of the window gives other apps.
+    drag_out: ?DragOut = null,
     /// What may be dropped on it, by type.
     drops: []const dragging.DropHandler = &.{},
     /// Something is dragged over the element or one inside it, whether or not it takes it.

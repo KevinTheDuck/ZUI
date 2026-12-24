@@ -35,6 +35,8 @@ pub const Event = union(enum) {
     /// It left the window, or was dropped with nothing in it to take.
     drop_left: WindowId,
     dropped: Dropped,
+    /// What was dragged out of the window was dropped on another app, or on none.
+    drag_out_done: DragOutDone,
     /// Woken from another thread via `wake()`.
     wake,
     /// The window lost keyboard focus: held keys and buttons are let go.
@@ -76,6 +78,19 @@ pub const Dropped = struct {
     mods: Mods = .{},
     paths: []const []const u8 = &.{},
     text: []const u8 = "",
+};
+
+/// What dragging a box out of the window gives other apps, which copy it: files, by paths from
+/// the root, or text. With both, apps that take no files get the text.
+pub const DragOut = struct {
+    files: []const []const u8 = &.{},
+    text: []const u8 = "",
+};
+
+pub const DragOutDone = struct {
+    window: WindowId,
+    /// An app took it.
+    dropped: bool,
 };
 
 /// Positions are logical pixels from the window's top-left.

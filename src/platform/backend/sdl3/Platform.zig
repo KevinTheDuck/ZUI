@@ -4,6 +4,7 @@ const event = @import("core").event;
 const Event = event.Event;
 
 const Window = @import("Window.zig");
+const DragSource = @import("DragSource.zig");
 const Platform = @This();
 
 cursors: [@typeInfo(event.Cursor).@"enum".field_names.len]?*c.SDL_Cursor = @splat(null),
@@ -14,6 +15,7 @@ event_buf: [32 << 10]u8 = undefined,
 drop_arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator),
 drop_paths: std.ArrayList([]const u8) = .empty,
 drop_text: std.ArrayList(u8) = .empty,
+drag_source: DragSource = .{},
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -27,10 +29,11 @@ pub fn init() Error!Platform {
     // The last window's close is its own to refuse: SDL would quit the app besides.
     _ = c.SDL_SetHint(c.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.PlatformInit;
-    return .{};
+    return .{ .drag_source = .init() };
 }
 
 pub fn deinit(self: *Platform) void {
+    self.drag_source.deinit();
     self.drop_arena.deinit();
     for (self.cursors) |cur| if (cur) |h| c.SDL_DestroyCursor(h);
     c.SDL_Quit();
@@ -240,6 +243,17 @@ const PendingDialog = struct {
     }
 };
 
+/// Hands the press under way in `window` to the system as a drag of `out` to other apps, until a
+/// `drag_out_done`; false when the system cannot.
+pub fn startDragOut(self: *Platform, window: Window, out: event.DragOut) bool {
+    return self.drag_source.start(window.handle, out);
+}
+
+/// Calls off the drag out of `window`, if one is.
+pub fn endDragOut(self: *Platform, window: event.WindowId) void {
+    if (self.drag_source.window == window) self.drag_source.end();
+}
+
 /// Wakes a sleeping `waitEvent` / `waitEventTimeout` from any thread.
 pub fn wake() void {
     var e = std.mem.zeroes(c.SDL_Event);
@@ -388,24 +402,30 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             break :blk .{ .drop_moved = .{ .window = e.drop.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
         },
         c.SDL_EVENT_DROP_FILE, c.SDL_EVENT_DROP_TEXT => blk: {
-            self.noteDrop(e.type == c.SDL_EVENT_DROP_FILE, e.drop.data) catch std.log.err("no memory for all that was dropped", .{});
+            const data: [*:0]const u8 = e.drop.data orelse break :blk null;
+            self.noteDrop(e.type == c.SDL_EVENT_DROP_FILE, std.mem.span(data)) catch std.log.err("no memory for all that was dropped", .{});
             break :blk null;
         },
         // It also comes when the pointer leaves with what it drags.
         c.SDL_EVENT_DROP_COMPLETE => blk: {
             const id = e.drop.windowID;
+            if (self.drop_paths.items.len == 0 and self.drop_text.items.len == 0) if (self.drag_source.droppedHere()) |out| self.noteOwnDrop(out);
             if (self.drop_paths.items.len == 0 and self.drop_text.items.len == 0) break :blk .{ .drop_left = id };
             const p = logical(id, e.drop.x, e.drop.y);
             break :blk .{ .dropped = .{ .window = id, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()), .paths = self.drop_paths.items, .text = self.drop_text.items } };
         },
-        c.SDL_EVENT_USER => .wake,
+        c.SDL_EVENT_USER => if (self.drag_source.done()) |d| .{ .drag_out_done = d } else .wake,
         c.SDL_EVENT_SYSTEM_THEME_CHANGED => .{ .system_theme = systemTheme() },
         else => null,
     };
 }
 
-fn noteDrop(self: *Platform, file: bool, raw: [*c]const u8) error{OutOfMemory}!void {
-    const data = std.mem.span(@as([*:0]const u8, raw orelse return));
+fn noteOwnDrop(self: *Platform, out: event.DragOut) void {
+    for (out.files) |f| self.noteDrop(true, f) catch return;
+    if (out.files.len == 0) self.noteDrop(false, out.text) catch return;
+}
+
+fn noteDrop(self: *Platform, file: bool, data: []const u8) error{OutOfMemory}!void {
     const gpa = self.drop_arena.allocator();
     if (file) return self.drop_paths.append(gpa, try gpa.dupe(u8, data));
     // SDL gives text line by line.

@@ -10,6 +10,9 @@
 //! `.drag_ghost = false` and render an overlay at the pointer while `cx.dragged(CardRef)` gives
 //! the value. Files and text dragged in from other apps drop as `Files` and `DroppedText`.
 //!
+//! A box with `.drag_out` gives other apps files or text once it is dragged out of the window:
+//! `.drag_out = .{ .files = &.{path} }`.
+//!
 //! While a drag is on, the box it came from has the `dragging` state, boxes that take the value
 //! have `can_drop`, and the one it would drop on has `drag_over`. Escape cancels it.
 
@@ -160,7 +163,7 @@ pub const DragEvent = struct {
 
 /// A drag of the element ended.
 pub const DragEndEvent = struct {
-    /// Whether something took it; false when it was let go elsewhere or canceled.
+    /// Whether something took it, another app included; false when it was let go elsewhere or canceled.
     dropped: bool,
 };
 

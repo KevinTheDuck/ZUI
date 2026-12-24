@@ -141,6 +141,8 @@ pub const Effects = struct {
     window: ?WindowAction = null,
     /// The pointer's shape over what it is on, or over what it pressed.
     cursor: ev.Cursor = .default,
+    /// The drag left the window: what the system should offer other apps, valid until it ends.
+    drag_out: ?ev.DragOut = null,
 };
 
 pub const WindowAction = enum { minimize, toggle_maximize, close };
@@ -188,9 +190,11 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
     switch (e) {
         .mouse_moved => |p| {
             self.point(p.x, p.y);
+            if (self.dragging.isOut()) return .{ .cursor = .grabbing };
             if (self.dragging.active and !self.dragging.external or try self.beginDrag(frame, p)) {
                 try self.dragTo(frame, p, now_ms);
-                return .{ .redraw = true, .cursor = self.cursor(frame) };
+                const out = if (self.dragging.leaves(frame)) self.dragging.out else null;
+                return .{ .redraw = true, .cursor = self.cursor(frame), .drag_out = out };
             }
             const panned = self.gestures.panning();
             if (self.gestures.moved(.{ p.x, p.y }, now_ms)) |pan| fx.redraw = tellPan(frame, panned, pan, p.mods);
@@ -277,6 +281,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .mouse_up => |b| {
             self.point(b.x, b.y);
+            // The system lifts the button as it takes the drag.
+            if (self.dragging.isOut()) return .{ .cursor = .grabbing };
             if (self.dragging.active and !self.dragging.external) {
                 if (b.button != .left) return .{ .cursor = self.cursor(frame) };
                 try self.dragTo(frame, .{ .window = b.window, .x = b.x, .y = b.y, .mods = b.mods }, now_ms);
@@ -406,12 +412,29 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .drop_moved => |p| {
             self.dragging.enter();
+            if (self.dragging.isOut()) self.dragging.trip = .visiting;
             try self.dragTo(frame, p, now_ms);
             fx.redraw = true;
         },
-        .drop_left => fx.redraw = try self.endDrag(frame, false),
+        .drop_left => if (self.dragging.isOut()) {
+            self.dragging.gone(frame);
+            self.states_version +%= 1;
+            fx.redraw = true;
+        } else {
+            fx.redraw = try self.endDrag(frame, false);
+        },
         .dropped => |d| {
-            try self.dropExternal(frame, d, now_ms);
+            if (self.dragging.isOut() and self.dragging.carried() != null) {
+                try self.dragTo(frame, .{ .window = d.window, .x = d.x, .y = d.y, .mods = d.mods }, now_ms);
+                _ = try self.endDrag(frame, true);
+            } else try self.dropExternal(frame, d, now_ms);
+            fx.redraw = true;
+        },
+        .drag_out_done => |d| if (self.dragging.isOut()) {
+            _ = self.dragging.finishWith(frame, false, d.dropped);
+            self.pressed = null;
+            self.states_version +%= 1;
+            _ = try self.rehover(frame);
             fx.redraw = true;
         },
         .focus_lost => {
@@ -426,7 +449,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.release(frame);
             fx.redraw = self.endPan(frame) or fx.redraw;
             self.clearPending();
-            if (!self.dragging.external) fx.redraw = try self.endDrag(frame, false) or fx.redraw;
+            if (!self.dragging.external and !self.dragging.isOut()) fx.redraw = try self.endDrag(frame, false) or fx.redraw;
             self.dragging.press = null;
             if (dismissPopups(frame)) fx.redraw = true;
         },

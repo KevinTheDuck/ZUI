@@ -150,6 +150,18 @@ pub fn dropText(self: *Headless, x: f32, y: f32, s: []const u8) Error!void {
     try self.settle();
 }
 
+/// What a box dragged out of the window (`hold`, then `move` past its edge) offers other apps;
+/// null when none is out.
+pub fn draggedOut(self: *const Headless) ?core.event.DragOut {
+    return if (self.window.input.dragging.isOut()) self.window.input.dragging.out else null;
+}
+
+/// Lets go of what is dragged out over another app, which takes it or does not.
+pub fn dropOutside(self: *Headless, taken: bool) Error!void {
+    _ = try self.window.handle(.{ .drag_out_done = .{ .window = 0, .dropped = taken } }, self.now_ms);
+    try self.settle();
+}
+
 /// Waits for the images asked for to load, and draws with them.
 pub fn loadImages(self: *Headless) Error!void {
     _ = self.window.app.landImages(true);

@@ -123,7 +123,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         while (hosts.pop()) |h| h.close();
     }
     try hosts.ensureUnusedCapacity(app.gpa, 1);
-    hosts.appendAssumeCapacity(try Host.open(app, device, root.id, opts, opts.title, false));
+    hosts.appendAssumeCapacity(try Host.open(app, &p, device, root.id, opts, opts.title, false));
 
     while (hosts.items.len > 0) {
         while (app.opening.items.len > 0) {
@@ -131,7 +131,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             defer app.gpa.free(o.title);
             if (app.views.get(o.root) == null) continue;
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            const h = Host.open(app, device, o.root, o.opts, o.title, true) catch |err| {
+            const h = Host.open(app, &p, device, o.root, o.opts, o.title, true) catch |err| {
                 // The windows there are go on without it.
                 std.log.err("a window could not open ({s})", .{@errorName(err)});
                 finishClose(app, o.root, o.opts, true);
@@ -276,6 +276,7 @@ fn platformClipboard(p: *platform.Platform) App.Clipboard {
 /// app's window.
 const Host = struct {
     app: *App,
+    p: *platform.Platform,
     pw: platform.Window,
     device: *render.Device,
     renderer: render.Renderer,
@@ -292,7 +293,7 @@ const Host = struct {
     /// Its size and place when neither maximized nor full screen, to remember.
     place: placing.Place,
 
-    fn open(app: *App, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
+    fn open(app: *App, p: *platform.Platform, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
         const h = try app.gpa.create(Host);
         errdefer app.gpa.destroy(h);
         var place: placing.Place = .{ .size = opts.size, .state = opts.state };
@@ -321,6 +322,7 @@ const Host = struct {
         if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
         h.* = .{
             .app = app,
+            .p = p,
             .pw = pw,
             .device = device,
             .renderer = try render.Renderer.initShared(device, pw),
@@ -357,6 +359,7 @@ const Host = struct {
             if (!kept) std.log.warn("the window's place was not kept", .{});
         };
         h.pw.setHitTest(null);
+        h.p.endDragOut(h.pw.id());
         h.popups.deinit(app.gpa);
         h.window.deinit();
         h.renderer.deinit();
@@ -429,6 +432,10 @@ const Host = struct {
             return true;
         };
         p.setCursor(fx.cursor);
+        const dragging = &w.input.dragging;
+        if (fx.drag_out) |out| {
+            if (!p.startDragOut(h.pw, out)) dragging.trip = .refused;
+        } else if (!dragging.isOut()) p.endDragOut(h.pw.id());
         if (fx.window) |action| switch (action) {
             .minimize => h.pw.minimize(),
             .toggle_maximize => h.pw.toggleMaximize(),

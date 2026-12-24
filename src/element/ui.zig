@@ -94,6 +94,9 @@ pub const Options = struct {
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
     /// What it carries when dragged, copied: `.drag = .of(cx, CardRef{ .id = id })`.
     drag: ?dragging.Item = null,
+    /// What other apps get when it is dragged out of the window, with `.drag` or without:
+    /// `.drag_out = .{ .files = &.{path} }`. Not on Windows and macOS yet.
+    drag_out: ?core.event.DragOut = null,
     /// While it is dragged, a translucent copy of it follows the pointer.
     drag_ghost: bool = true,
     /// What may be dropped on it, by type: `.drops = &.{.on(cx, self, Board.place, .{column})}`.
@@ -243,6 +246,10 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         inline for (@typeInfo(Element.Handlers).@"struct".field_names) |name| @field(h, name) = @field(opts, name);
         h.actions = actions;
         h.drops = drops;
+        if (opts.drag_out) |out| h.drag_out = .{ .text = out.text, .files = b.arena.dupe([]const u8, out.files) catch {
+            b.failed = true;
+            return @constCast(none);
+        } };
         break :blk h;
     } else null;
     e.* = .{

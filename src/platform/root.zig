@@ -15,4 +15,5 @@ pub const Cursor = event.Cursor;
 test {
     _ = Platform;
     _ = Window;
+    _ = @import("backend/sdl3/DragSource.zig");
 }

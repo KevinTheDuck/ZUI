@@ -37,10 +37,24 @@ scratch: std.ArrayList(u64) = .empty,
 stale: bool = false,
 /// When it last scrolled a box it is held at the edge of, 0 when it is not.
 scrolled_ms: i64 = 0,
+/// What it gives other apps, in memory of its own.
+out: ?ev.DragOut = null,
+trip: Trip = .home,
 /// The item's copy, kept until the next drag, as views still show it.
 memory: ?struct { bytes: []u8, alignment: std.mem.Alignment } = null,
 /// Counts the drags that began and ended.
 version: u64 = 0,
+
+const Trip = enum {
+    /// In the window, or out of it with nothing for other apps.
+    home,
+    /// Out of the window, and the system's.
+    away,
+    /// The system's still, over the window: dropped there, it is what it was.
+    visiting,
+    /// The system does not take it out.
+    refused,
+};
 
 const Press = struct {
     at: [2]f32,
@@ -48,6 +62,10 @@ const Press = struct {
     from: [2]f32,
     around: scene.Transform,
 };
+
+/// What a box with only something for other apps carries.
+const Nothing = struct {};
+const nothing: Nothing = .{};
 
 /// How far the pointer moves before a press is a drag.
 const slop = 4;
@@ -65,6 +83,26 @@ pub fn deinit(self: *Dragging, gpa: std.mem.Allocator) void {
 fn free(self: *Dragging, gpa: std.mem.Allocator) void {
     if (self.memory) |m| gpa.rawFree(m.bytes, m.alignment, @returnAddress());
     self.memory = null;
+    if (self.out) |o| {
+        for (o.files) |f| gpa.free(f);
+        gpa.free(o.files);
+        gpa.free(o.text);
+    }
+    self.out = null;
+}
+
+fn keepOut(self: *Dragging, gpa: std.mem.Allocator, out: ev.DragOut) error{OutOfMemory}!void {
+    const files = try gpa.alloc([]const u8, out.files.len);
+    var n: usize = 0;
+    errdefer {
+        for (files[0..n]) |f| gpa.free(f);
+        gpa.free(files);
+    }
+    for (out.files) |f| {
+        files[n] = try gpa.dupe(u8, f);
+        n += 1;
+    }
+    self.out = .{ .files = files, .text = try gpa.dupe(u8, out.text) };
 }
 
 /// Notes a press that may become a drag; whether it was on a box that can be dragged.
@@ -73,7 +111,7 @@ pub fn pressed(self: *Dragging, frame: *const Frame, hit: u32, x: f32, y: f32) b
     var i = hit;
     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const h = frame.hits.items[i];
-        if (h.el.disabled or h.el.eventsOf().drag == null) continue;
+        if (h.el.disabled or (h.el.eventsOf().drag == null and h.el.eventsOf().drag_out == null)) continue;
         const own = (if (h.el.computed.transform.isIdentity()) scene.Transform.identity else Frame.localTransformOf(h.el)).invert() orelse return false;
         const to_window = h.inverse.invert() orelse return false;
         self.source = h.el.gid;
@@ -88,12 +126,14 @@ pub fn begins(self: *Dragging, gpa: std.mem.Allocator, frame: *const Frame, x: f
     const p = self.press orelse return false;
     if (self.active or std.math.hypot(x - p.at[0], y - p.at[1]) < slop) return false;
     const el = if (hitOf(frame, self.source)) |i| frame.hits.items[i].el else null;
-    const item = if (el) |e| (if (e.disabled) null else e.eventsOf().drag) else null;
-    const from = item orelse {
+    const given = if (el) |e| (if (e.disabled) null else e.eventsOf()) else null;
+    if (given == null or given.?.drag == null and given.?.drag_out == null) {
         self.press = null;
         return false;
-    };
+    }
+    const from: Item = given.?.drag orelse .at(&nothing);
     self.free(gpa);
+    if (given.?.drag_out) |o| try self.keepOut(gpa, o);
     var copy = from;
     if (from.size > 0) {
         const bytes = gpa.rawAlloc(from.size, from.alignment, @returnAddress()) orelse return error.OutOfMemory;
@@ -117,6 +157,7 @@ fn start(self: *Dragging, item: ?Item, external: bool) void {
     self.item = item;
     self.external = external;
     self.active = true;
+    self.trip = .home;
     self.target = 0;
     self.refused = false;
     self.scrolled_ms = 0;
@@ -124,14 +165,44 @@ fn start(self: *Dragging, item: ?Item, external: bool) void {
     self.version +%= 1;
 }
 
+/// Whether it is to go out to other apps now: it left the window, and has something for them.
+pub fn leaves(self: *Dragging, frame: *const Frame) bool {
+    const size = frame.viewport_size;
+    const in = self.at[0] >= 0 and self.at[1] >= 0 and self.at[0] < size[0] and self.at[1] < size[1];
+    if (in or self.trip != .home or self.out == null or frame.hitTest(self.at[0], self.at[1]) != null) return false;
+    self.gone(frame);
+    return true;
+}
+
+/// Whether the system has it: the mouse says nothing of it then.
+pub fn isOut(self: *const Dragging) bool {
+    return self.trip == .away or self.trip == .visiting;
+}
+
+/// It is out of the window, or left it again.
+pub fn gone(self: *Dragging, frame: *const Frame) void {
+    self.trip = .away;
+    for (self.path.items) |gid| _ = self.tellLeft(frame, gid);
+    self.path.clearRetainingCapacity();
+    self.target = 0;
+    self.refused = false;
+    self.scrolled_ms = 0;
+}
+
 /// Whether box `el` takes what is dragged.
 pub fn takes(self: *const Dragging, el: *const Element) bool {
     return self.active and !el.disabled and !el.leaving and (self.external or el.gid != self.source) and self.handlerOf(el) != null;
 }
 
+/// What the window's own boxes may take; null for what only other apps do, or give.
+pub fn carried(self: *const Dragging) ?Item {
+    const i = self.item orelse return null;
+    return if (i.id == Item.Id.of(Nothing)) null else i;
+}
+
 fn handlerOf(self: *const Dragging, el: *const Element) ?dragging.DropHandler {
     for (el.eventsOf().drops) |d| {
-        if (if (self.item) |i| d.id == i.id else d.id == Item.Id.of(dragging.Files) or d.id == Item.Id.of(dragging.DroppedText)) return d;
+        if (if (self.carried()) |i| d.id == i.id else d.id == Item.Id.of(dragging.Files) or d.id == Item.Id.of(dragging.DroppedText)) return d;
     }
     return null;
 }
@@ -172,7 +243,7 @@ pub fn over(self: *Dragging, gpa: std.mem.Allocator, frame: *const Frame) error{
 
 /// After a paint: whether what is under a still pointer is no longer what heard of it.
 pub fn moved(self: *const Dragging, frame: *const Frame) bool {
-    if (!self.active) return false;
+    if (!self.active or self.trip == .away) return false;
     if (self.stale) return true;
     const now = if (frame.hitTest(self.at[0], self.at[1])) |i| frame.hits.items[i].el.gid else 0;
     return now != if (self.path.items.len > 0) self.path.items[0] else 0;
@@ -180,8 +251,13 @@ pub fn moved(self: *const Dragging, frame: *const Frame) bool {
 
 /// Drops it where it is, or cancels it, and ends the drag; whether something took it.
 pub fn finish(self: *Dragging, frame: *const Frame, drop: bool) bool {
+    return self.finishWith(frame, drop, false);
+}
+
+/// As `finish`, of one another app may have taken.
+pub fn finishWith(self: *Dragging, frame: *const Frame, drop: bool, taken: bool) bool {
     if (!self.active) return false;
-    var dropped = false;
+    var dropped = taken;
     if (drop and self.target != 0) if (hitOf(frame, self.target)) |i| if (self.item) |item| {
         const h = frame.hits.items[i];
         if (self.handlerOf(h.el)) |f| {
@@ -197,6 +273,7 @@ pub fn finish(self: *Dragging, frame: *const Frame, drop: bool) bool {
         f.call(&e);
     };
     self.active = false;
+    self.trip = .home;
     self.item = null;
     self.press = null;
     self.source = 0;
@@ -235,7 +312,7 @@ fn hitOf(frame: *const Frame, gid: u64) ?u32 {
 
 /// The copy of the box that goes with the pointer.
 pub fn ghost(self: *const Dragging, scale: f32) ?Frame.Ghost {
-    if (!self.active or self.external) return null;
+    if (!self.active or self.external or self.trip == .away) return null;
     const p = self.press orelse return null;
     // In whole device pixels, as text is sharp at.
     const dx = @round((self.at[0] - p.at[0]) * scale) / scale;

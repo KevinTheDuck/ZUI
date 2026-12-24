@@ -322,3 +322,87 @@ test "files dropped from another app come together, and an input takes text" {
     try h.dropText(10, 60, "dropped");
     try testing.expectEqualStrings("dropped", inbox.note.text());
 }
+
+test "a box dragged out of the window goes to other apps, and drops as itself when it comes back" {
+    const Shelf = struct {
+        taken: ?u32 = null,
+        files: u32 = 0,
+        ended: ?bool = null,
+
+        fn take(self: *@This(), cx: *App.EventCx, d: *const Drop(Card)) void {
+            self.taken = d.item.id;
+            cx.notify();
+        }
+        fn add(self: *@This(), cx: *App.EventCx, d: *const Drop(Files)) void {
+            self.files += @intCast(d.item.paths.len);
+            cx.notify();
+        }
+        fn end(self: *@This(), e: *element.dragging.DragEndEvent) void {
+            self.ended = e.dropped;
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            const box: style.Style = comptime .{ .height = .px(40) };
+            // Of the frame: the drag has its own copy.
+            const path = std.fmt.allocPrint(cx.build.arena, "/tmp/{s}", .{"a.txt"}) catch "";
+            return ui.div(cx, .{}).children(.{
+                ui.div(cx, .{ .key = .of("card"), .cls = &box, .drag = .of(cx, Card{ .id = 7 }), .drag_out = .{ .files = &.{path} }, .on_drag_end = .on(cx, self, end, .{}) }).child("card"),
+                ui.div(cx, .{ .key = .of("file"), .cls = &box, .drag_out = .{ .text = "note" }, .on_drag_end = .on(cx, self, end, .{}) }).child("file"),
+                ui.div(cx, .{ .key = .of("shelf"), .cls = &box, .drops = &.{ .on(cx, self, take, .{}), .on(cx, self, add, .{}) } }).child("shelf"),
+            });
+        }
+    };
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Shelf, .{});
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    const s = v.get(app).?;
+
+    try h.hold(10, 10);
+    try h.move(60, 100);
+    try testing.expectEqual(null, h.draggedOut());
+    try h.move(-5, 100);
+    try testing.expectEqualStrings("/tmp/a.txt", h.draggedOut().?.files[0]);
+    // The system lifts the button itself, and the window may lose focus.
+    _ = try h.window.handle(.{ .mouse_up = .{ .window = 0, .x = -5, .y = 100, .button = .left, .clicks = 1, .mods = .{} } }, h.now_ms);
+    _ = try h.window.handle(.{ .focus_lost = 0 }, h.now_ms);
+    try h.settle();
+    try testing.expect(h.draggedOut() != null and s.ended == null);
+    try h.dropOutside(true);
+    try testing.expectEqual(true, s.ended);
+    try testing.expectEqual(null, h.draggedOut());
+
+    // Out, back over the window, out again, and dropped on the shelf: the card, not its file.
+    try h.hold(10, 10);
+    try h.move(-5, 100);
+    const over: @import("core").event.Event = .{ .drop_moved = .{ .window = 0, .x = 20, .y = 100, .mods = .{} } };
+    _ = try h.window.handle(over, h.now_ms);
+    try h.settle();
+    try testing.expect(h.window.input.dragging.target != 0);
+    _ = try h.window.handle(.{ .drop_left = 0 }, h.now_ms);
+    try h.settle();
+    try testing.expect(h.window.input.dragging.target == 0 and h.draggedOut() != null);
+    try h.dropFiles(20, 100, &.{"/tmp/a.txt"});
+    try testing.expectEqual(@as(?u32, 7), s.taken);
+    try testing.expectEqual(@as(u32, 0), s.files);
+    // The system says so after; it is over by then.
+    s.ended = null;
+    try h.dropOutside(true);
+    try testing.expectEqual(null, s.ended);
+
+    // One with nothing for this window comes back as other apps would see it.
+    try h.hold(10, 50);
+    try h.move(400, 50);
+    try testing.expectEqualStrings("note", h.draggedOut().?.text);
+    try h.dropFiles(20, 100, &.{ "/tmp/b", "/tmp/c" });
+    try testing.expectEqual(@as(u32, 2), s.files);
+
+    // Let go over nothing.
+    try h.hold(10, 50);
+    try h.move(400, 50);
+    try h.dropOutside(false);
+    try testing.expectEqual(false, s.ended);
+    try h.click(10, 10);
+    try testing.expect(!h.window.input.dragging.active);
+}
