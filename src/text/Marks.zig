@@ -28,10 +28,21 @@ pub const Underline = struct {
     color: ?Tint = null,
 };
 
-/// A color, or a theme's by its token: `.tok(tokens.keyword)`, `.hex("#c678dd")`.
+/// A color, the look's by its name, or a theme's by its token: `.hex("#c678dd")`, `.danger`,
+/// `.tok(tokens.keyword)`.
 pub const Tint = union(enum) {
     color: Color,
+    named: Color.Name,
     token: u16,
+
+    pub const text: Tint = .{ .named = .text };
+    pub const muted: Tint = .{ .named = .muted };
+    pub const surface: Tint = .{ .named = .surface };
+    pub const border: Tint = .{ .named = .border };
+    pub const accent: Tint = .{ .named = .accent };
+    pub const danger: Tint = .{ .named = .danger };
+    pub const success: Tint = .{ .named = .success };
+    pub const warning: Tint = .{ .named = .warning };
 
     pub fn hex(comptime s: []const u8) Tint {
         return .{ .color = .hex(s) };

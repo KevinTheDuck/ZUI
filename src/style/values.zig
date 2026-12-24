@@ -163,24 +163,8 @@ pub const Length = struct {
     }
 };
 
-/// The colors every look has, which styles take by name; what they are in light and in dark is
-/// the app's to say, or `kit.use`'s.
-pub const ColorName = enum {
-    /// A window's.
-    background,
-    text,
-    /// Quieter text.
-    muted,
-    /// A box that stands on the background, as a card or a control.
-    surface,
-    border,
-    accent,
-    /// Text on the accent.
-    on_accent,
-    danger,
-    success,
-    warning,
-};
+/// The colors every look has, which styles take by name.
+pub const ColorName = Color.Name;
 
 /// One color for each name.
 pub const Colors = std.enums.EnumFieldStruct(ColorName, ColorRef, null);

@@ -21,6 +21,25 @@ pub const purple: Color = parse("purple") catch unreachable;
 pub const pink: Color = parse("pink") catch unreachable;
 pub const gray: Color = parse("gray") catch unreachable;
 
+/// The colors every look has, which styles take by name; what they are in light and in dark is
+/// the app's to say, or `kit.use`'s.
+pub const Name = enum {
+    /// A window's.
+    background,
+    text,
+    /// Quieter text.
+    muted,
+    /// A box that stands on the background, as a card or a control.
+    surface,
+    border,
+    accent,
+    /// Text on the accent.
+    on_accent,
+    danger,
+    success,
+    warning,
+};
+
 pub const ParseError = error{InvalidColor} || std.fmt.ParseFloatError;
 
 pub fn rgba8(r: u8, g: u8, b: u8, a: f32) Color {

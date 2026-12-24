@@ -268,6 +268,11 @@ test "marks color glyphs, highlight and underline, and move with edits" {
         try f.setMarks(gpa, "problems", &.{.{ .start = 4, .end = 22, .underline = .{ .shape = shape } }});
         try o.again();
     }
+    // By the look's name for it.
+    const plain: style.Theme = .{};
+    try f.setMarks(gpa, "syntax", &.{.{ .start = 0, .end = 3, .color = .danger }});
+    try o.again();
+    try testing.expectEqual(@as(usize, 3), try glyphs(&o.h, .from(plain.named.get(.danger))));
     try f.set(gpa, "let");
     try o.again();
     try testing.expectEqual(@as(usize, 0), try glyphs(&o.h, red));

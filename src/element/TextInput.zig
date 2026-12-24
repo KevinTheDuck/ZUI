@@ -371,6 +371,7 @@ const Tinting = struct {
 fn tinted(t: text.Marks.Tint, theme: *const style.Theme) core.Color {
     return switch (t) {
         .color => |c| c,
+        .named => |n| theme.named.get(n),
         .token => |n| theme.color(@fromBackingInt(n)),
     };
 }
