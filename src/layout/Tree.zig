@@ -971,9 +971,10 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         for (items, 0..) |it, i| {
             const outer = marginsAlong(it.margin, ma) + if (row) try t.rowContribution(it, s, inner, basis, inner_avail) else it.hypo;
             sum += outer + if (i > 0) gap_main else 0;
-            // A line of its own holds an item by its width, whatever its base size.
-            const own = if (!row or s.flex_wrap == .nowrap) 0 else styled(t.nodes.items(.style)[it.id], 0, null, basis[0]) orelse 0;
-            widest = @max(widest, outer, own + marginsAlong(it.margin, ma));
+            // A line of its own holds an item by its width or its content's least, whatever its base size.
+            const own = if (!row or s.flex_wrap == .nowrap) 0 else clamp(styled(t.nodes.items(.style)[it.id], 0, null, basis[0]) orelse
+                (try t.layout(it.id, .{ null, null }, basis, .{ .min_content, .max_content }, .size))[0], it.main_mm);
+            widest = @max(widest, own + marginsAlong(it.margin, ma));
         }
         const want = if (s.flex_wrap == .nowrap) sum else if (inner_avail[ma] == .min_content) widest else @max(sum, if (items.len > 0) widest else 0);
         const fitted = if (row) @min(want, inner_avail[ma].value() orelse inf) else want;
@@ -2197,7 +2198,8 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
         // Its aspect ratio gives its height before its insets do.
         if (known[i] == null and selfPart(s, a) == null and !(a == 1 and s.aspect_ratio > 0 and known[0] != null)) {
             if (insets[startSide(a)]) |st| if (insets[endSide(a)]) |en| {
-                known[i] = clamp(@max(0, size[i] - st - en) - marginsAlong(m, a), minMax(s, a, size[i], pb));
+                const filled = clamp(@max(0, size[i] - st - en) - marginsAlong(m, a), minMax(s, a, size[i], pb));
+                known[i] = if (a == 0 and s.aspect_ratio > 0) acrossLimits(s, filled, .{ cb.w, cb.h }, pb) else filled;
             };
         }
     }
@@ -2232,7 +2234,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
             const part = if (me == null) null else selfPart(s, a);
             const at = st + (part orelse 0) * free;
             // Aligned and too large for the room between its insets, it stays in the box if it fits.
-            break :at start + ms.? + if (part != null and free < 0) @max(0, @min(at, size[i] - outer)) else at;
+            break :at start + ms.? + if (part != null and free < 0) @max(@min(0, st), @min(at, @max(size[i], size[i] - en) - outer)) else at;
         } else if (insets[endSide(a)]) |en|
             start + size[i] - en - got[i] - (me orelse 0)
         else
@@ -2883,6 +2885,18 @@ test "dirty subtree invalidation skips clean sibling subtrees on re-compute" {
     try t.compute(root, .{ 300, 100 }, null);
     try testing.expectEqual(calls_after_first, clean_c.calls);
     try expectRect(&t, dirty_leaf, 0, 0, 120, 100);
+}
+
+test "an absolute box's height limits set its width by its aspect ratio" {
+    var t: Tree = .init(testing.allocator);
+    defer t.deinit();
+    const root_s: Computed = .{ .position = .relative, .width = .{ .px = 100 }, .height = .{ .px = 100 } };
+    const box_s: Computed = .{ .position = .absolute, .aspect_ratio = 1.5, .min_height = .{ .px = 60 }, .inset = .{ .top = .auto_, .right = .{ .px = 34 }, .bottom = .auto_, .left = .{ .px = 54 } } };
+    const root = try t.add(&root_s, null);
+    const box = try t.add(&box_s, null);
+    try t.setChildren(root, &.{box});
+    try t.compute(root, .{ 100, 100 }, null);
+    try expectRect(&t, box, 54, 0, 90, 60);
 }
 
 test "nested absolute inside absolute still lays out with has_abs pruning" {
