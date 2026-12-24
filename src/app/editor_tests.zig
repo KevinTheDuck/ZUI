@@ -177,7 +177,7 @@ test "a selection dragged past the edge of a text area goes on scrolling while h
 test "a gutter numbers lines, tells the pointer which it is on, and selects them" {
     var o = try open(.{ .white_space = .pre_wrap });
     defer o.deinit();
-    try o.set("one\ntwo words that wrap to another row of the box because there are many\nthree\n");
+    try o.set("one\ntwo words that wrap to another row of this same box\nthree\n");
     const v = &o.e.code.view;
     try testing.expect(v.gutter > 20);
     try testing.expectEqual(@as(f32, 6) + v.gutter, v.origin[0]);

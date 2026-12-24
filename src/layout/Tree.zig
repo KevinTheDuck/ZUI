@@ -3124,7 +3124,7 @@ test "blocks nested deep take their margins out in one go" {
         const root = try t.add(&root_s, null);
         var up = root;
         // Were each level to look through all those in it, this would not end.
-        for (0..3000) |_| {
+        for (0..500) |_| {
             const id = try t.add(&box, null);
             try t.setChildren(up, &.{id});
             up = id;

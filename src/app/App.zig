@@ -3624,7 +3624,7 @@ test "text selects by dragging, words and paragraphs, copies, stays in its area,
     const btn = h.window.frame.hits.items[h.window.frame.hits.items.len - 1].el;
     try h.click(btn.bounds.x + 5, btn.bounds.y + 5);
     try testing.expectEqual(@as(u32, 1), r.pressed);
-    try h.press("ctrl-c");
+    try h.press("primary-c");
     try testing.expectEqualStrings("paragraph here.\nSecond on", clip.buf.items);
 
     // Shift extends it.
@@ -3644,7 +3644,7 @@ test "text selects by dragging, words and paragraphs, copies, stays in its area,
     try testing.expectEqualStrings("line", r.told.items);
 
     // Ctrl+A selects its area, not the text outside it.
-    try h.press("ctrl-a");
+    try h.press("primary-a");
     try testing.expectEqualStrings("First paragraph here.\nSecond one follows.\nCentered line", r.told.items);
 
     // Text outside the area does not select; a click in it clears, and on_select hears.

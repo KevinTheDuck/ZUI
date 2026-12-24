@@ -171,7 +171,7 @@ test "a number is typed, stepped, kept in its range, and put back when it is non
     try b.h.press("up up shift-up down");
     try testing.expectEqual(@as(u8, 16), p.seats);
     try testing.expectEqualStrings("16", b.textIn("Seats"));
-    try b.h.press("ctrl-a");
+    try b.h.press("primary-a");
     // 1 on the way to 12 is under the least, and does not count.
     try b.h.textInput("1");
     try testing.expectEqual(@as(u8, 16), p.seats);
@@ -183,7 +183,7 @@ test "a number is typed, stepped, kept in its range, and put back when it is non
     try testing.expectEqual(@as(u8, 40), p.seats);
     try testing.expectEqualStrings("40", b.textIn("Seats"));
     try b.click("Seats");
-    try b.h.press("ctrl-a");
+    try b.h.press("primary-a");
     try b.h.textInput("lots");
     try b.h.press("tab");
     try testing.expectEqual(@as(u8, 40), p.seats);
@@ -207,7 +207,7 @@ test "a combo box narrows as it is typed in, picks, puts back, and offers to add
     try testing.expectEqualStrings("Banana", b.textIn("Fruit"));
     try b.click("Fruit");
     try testing.expect(try b.has("[option \"Cherry\" off]") and try b.has("[option \"Banana\" on active]"));
-    try b.h.press("ctrl-a");
+    try b.h.press("primary-a");
     try b.h.textInput("ap");
     try testing.expect(!try b.has("Cherry") and try b.has("Apricot"));
     try b.h.press("down enter");
@@ -215,7 +215,7 @@ test "a combo box narrows as it is typed in, picks, puts back, and offers to add
     try testing.expectEqualStrings("Apricot", b.textIn("Fruit"));
     try testing.expect(!try b.has("list_box"));
     // Escape and leaving it put the picked one back.
-    try b.h.press("ctrl-a");
+    try b.h.press("primary-a");
     try b.h.textInput("che");
     try b.h.press("escape");
     try testing.expectEqualStrings("Apricot", b.textIn("Fruit"));
@@ -230,7 +230,7 @@ test "a combo box narrows as it is typed in, picks, puts back, and offers to add
     try b.click("Cherry");
     try testing.expectEqual(Fruit.cherry, p.fruit);
     try testing.expectEqualStrings("Fruit", b.focused());
-    try b.h.press("ctrl-a");
+    try b.h.press("primary-a");
     try b.h.textInput("quince ");
     try b.h.press("enter");
     try testing.expectEqualStrings("quince", p.added[0..p.added_len]);
@@ -267,7 +267,7 @@ test "a date is typed, or picked from a calendar by keys and by pointer" {
     try b.h.press("tab");
     try testing.expectEqualStrings("2026-01-02", b.textIn("Due"));
     try b.click("Due");
-    try b.h.press("ctrl-a");
+    try b.h.press("primary-a");
     try b.h.textInput("2026-01-03");
     try b.h.press("tab");
     try testing.expect(try b.has("Not a date"));
@@ -297,7 +297,7 @@ test "a date is typed, or picked from a calendar by keys and by pointer" {
     try testing.expect(!try b.has("[grid"));
     try testing.expectEqualStrings("Due", b.focused());
     // Emptied, there is none.
-    try b.h.press("ctrl-a backspace");
+    try b.h.press("primary-a backspace");
     try testing.expectEqual(null, p.due);
 }
 
@@ -312,7 +312,7 @@ test "a time is typed, stepped, or picked from its list" {
     try b.click("Open times");
     try b.h.press("down enter");
     try testing.expectEqual(core.Time{ .hour = 15, .minute = 30 }, p.at.?);
-    try b.h.press("ctrl-a backspace");
+    try b.h.press("primary-a backspace");
     try testing.expectEqual(null, p.at);
     try b.click("At");
     try b.h.textInput("9:10");

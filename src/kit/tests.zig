@@ -1390,10 +1390,11 @@ test "svg view: fits its width, zooms by its buttons and by Ctrl and the wheel a
     try testing.expectApproxEqAbs(@as(f32, 100), pan.client[1], 0.01);
     try testing.expectApproxEqAbs(@as(f32, 25), pan.offset[0], 0.01);
 
-    // Ctrl and the wheel zoom in around the pointer: what is under it stays there.
+    // Ctrl (Cmd on macOS) and the wheel zoom in around the pointer: what is under it stays there.
     const at = [2]f32{ 150, 80 };
+    const primary: @import("core").event.Mods = if (@import("builtin").os.tag == .macos) .{ .super = true } else .{ .ctrl = true };
     const before = (pan.offset[0] + at[0]) / S.canvas(&h).w;
-    _ = try h.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = at[0], .y = at[1], .dx = 0, .dy = -240, .mods = .{ .ctrl = true } } }, h.now_ms);
+    _ = try h.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = at[0], .y = at[1], .dx = 0, .dy = -240, .mods = primary } }, h.now_ms);
     try h.settle();
     try testing.expect(S.canvas(&h).w > 250);
     try testing.expectApproxEqAbs(before, (pan.offset[0] + at[0]) / S.canvas(&h).w, 1e-3);
@@ -1629,7 +1630,7 @@ test "a color picker: drag, keys, hue, typed hex, and a grey keeps its hue; a we
         try h.click(b.x + 5, b.y + b.h / 2);
         break;
     };
-    try h.press("ctrl-a");
+    try h.press("primary-a");
     try h.textInput("fefa3");
     try testing.expectEqualStrings("#004080", p.fill.hexText(&buf));
     try h.textInput("d");

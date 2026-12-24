@@ -155,9 +155,9 @@ test "a table's titles are dragged into another order, and its rows moved throug
     try h.click(200, 43);
     try h.press("down shift-down shift-down");
     try testing.expectEqualSlices(u64, &.{ 101, 102, 103 }, self.picked.items());
-    try h.press("ctrl-down space");
+    try h.press("primary-down space");
     try testing.expectEqual(@as(usize, 4), self.picked.count());
-    try h.press("ctrl-a");
+    try h.press("primary-a");
     try testing.expectEqual(@as(usize, 50), self.picked.count());
     try h.press("end enter");
     try testing.expectEqual(@as(?usize, 49), self.opened);
