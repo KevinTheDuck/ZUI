@@ -137,6 +137,9 @@ scroll_bars_none: Style,
 list: Style,
 list_row: Style,
 list_row_picks: Style,
+/// A line of rows side by side, and a group's header, which sticks to the start while it shows.
+list_line: Style,
+list_header: Style,
 slider: Style,
 slider_track: Style,
 slider_fill: Style,
@@ -933,6 +936,8 @@ pub fn make(comptime p: Palette) Look {
             .hover = item_on,
             .selected = &.{ .background = &.{.color(ColorRef.mixed(p.accent, 22, p.surface))}, .color = p.text },
         },
+        .list_line = .{ .display = .flex, .flex_shrink = 0 },
+        .list_header = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0), .left = .px(0) }, .background = &.{.color(p.surface)}, .color = p.muted },
         .slider = .{
             .name = "kit-slider",
             .position = .relative,

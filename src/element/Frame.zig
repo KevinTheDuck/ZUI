@@ -440,24 +440,52 @@ pub const Pass = enum {
 /// Measures the rows a list built, from where each next one starts, and keeps the row at the
 /// top of the box where it was if rows above it turned out taller or shorter than taken.
 fn measureRows(self: *Frame, el: *const Element, v: *Virtual, s: *Scroll) void {
-    // A spacer, the rows, a spacer: anything else is a tree the view has not built for these.
-    var n: u32 = 0;
-    var raw = el.first;
-    while (raw) |c| : (raw = c.next) n += 1;
-    if (n != v.end - v.first + 2) return;
-    var i: u32 = 0;
-    var prev_y: f32 = 0;
-    raw = el.first;
-    while (raw) |c| : (raw = c.next) {
-        const kid = if (c.kind == .view) c.data.view.resolved orelse return else c;
-        const y = self.tree.rect(kid.node).y;
-        // Each row is as tall as from its top to the next one's, margins and all.
-        if (i == 0) v.lead = y - el.computed.border.top else if (i >= 2) _ = v.measure(v.first + i - 2, @max(0, y - prev_y));
-        prev_y = y;
-        i += 1;
+    const a = v.axis;
+    // A spacer, the rows or the groups they are in, a spacer: anything else is a tree the view
+    // has not built for these.
+    const grouped = v.sections.items.len > 0;
+    const lead = el.first orelse return;
+    if (kidsOf(el) != if (grouped) v.sections.items.len + 2 else v.end - v.first + 2) return;
+    const box = self.tree.rect(lead.node);
+    v.room = if (a == 1) box.w else box.h;
+    v.lead = if (a == 1) box.y - el.computed.border.top else box.x - el.computed.border.left;
+    if (grouped) {
+        var kid = lead.next;
+        for (v.sections.items) |g| {
+            const sec = kid.?;
+            kid = sec.next;
+            if (sec.kind == .view or kidsOf(sec) != g.end - g.first + 3) return;
+            self.measureRun(sec.first.?, g.header, g.header + 1, v);
+            self.measureRun(sec.first.?.next.?.next.?, g.first, g.end, v);
+        }
+    } else self.measureRun(lead.next.?, v.first, v.end, v);
+    const moved = v.reanchor(s.offset[a] - v.lead);
+    if (moved != 0) s.shift(a, moved);
+}
+
+/// Measures rows `first` to `end`, `kid` being the first: each is as tall as from its top to
+/// what comes next, margins and all.
+fn measureRun(self: *const Frame, kid: *const Element, first: u32, end: u32, v: *Virtual) void {
+    var at = kid;
+    for (first..end) |i| {
+        const next = at.next orelse return;
+        const y = [2]f32{ self.startOf(at, v.axis) orelse return, self.startOf(next, v.axis) orelse return };
+        _ = v.measure(@intCast(i), @max(0, y[1] - y[0]));
+        at = next;
     }
-    const moved = v.reanchor(s.offset[1] - v.lead);
-    if (moved != 0) s.shift(moved);
+}
+
+fn startOf(self: *const Frame, el: *const Element, axis: u1) ?f32 {
+    const kid = if (el.kind == .view) el.data.view.resolved orelse return null else el;
+    const r = self.tree.rect(kid.node);
+    return if (axis == 1) r.y else r.x;
+}
+
+fn kidsOf(el: *const Element) usize {
+    var n: usize = 0;
+    var kid = el.first;
+    while (kid) |c| : (kid = c.next) n += 1;
+    return n;
 }
 
 fn timeBars(self: *Frame, s: *Scroll, now_ms: i64) void {
@@ -607,7 +635,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         s.clamp();
         if (el.kind == .input and el.data.input.multiline) try TextInput.arrange(self, el, env, s, self.tree.contentBox(el.node));
         if (c.scrollbar.auto_hide) self.timeBars(s, env.now_ms);
-        if (s.virtual) |v| if (!v.covers(s.offset[1] - v.lead, s.client[1]) or v.rewraps(s.client[0])) {
+        if (s.virtual) |v| if (!v.covers(s.offset[v.axis] - v.lead, s.client[v.axis]) or v.rewraps()) {
             if (env.views) |vs| if (vs.invalidate) |f| {
                 f(vs.ctx, v.view);
                 self.again = true;

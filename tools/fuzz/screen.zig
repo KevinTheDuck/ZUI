@@ -7,7 +7,7 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 const Fruit = enum { apple, pear, plum };
-const Page = enum { fields, list, text, cards, code, map };
+const Page = enum { fields, list, grid, text, cards, code, map };
 /// A card dragged about, by where it is.
 const Card = struct { at: usize };
 
@@ -23,6 +23,8 @@ const Screen = struct {
     name: zui.TextField = .{},
     bio: zui.TextField = .{},
     list: kit.List = .{},
+    grid: kit.List = .{},
+    groups: [5]usize = .{ 3, 0, 200, 7, 41 },
     source: []const u8,
     code: zui.TextField = .{},
     code_scroll: zui.Scroll = .{},
@@ -35,6 +37,7 @@ const Screen = struct {
         self.bio.deinit(app.gpa);
         self.code.deinit(app.gpa);
         self.list.deinit(app);
+        self.grid.deinit(app);
     }
 
     pub fn render(self: *Screen, cx: *zui.RenderCx) *zui.Element {
@@ -54,6 +57,18 @@ const Screen = struct {
                 kit.button(cx, .{ .text = "None", .on_click = .on(cx, self, more, .{@as(usize, 0)}) }),
                 kit.list(cx, .{ .count = self.rows, .row_height = if (self.wrap) 24 else null, .list = &self.list, .on_activate = .on(cx, self, opened, .{}), .style = .{ .height = .px(160) } }, self, row),
             }),
+            .grid => kit.list(cx, .{
+                .groups = if (self.fruit == .plum) null else &self.groups,
+                .count = 100,
+                .columns = if (self.wrap) .{ .at_least = self.volume } else .{ .exactly = 3 },
+                .direction = if (self.open) .across else .down,
+                .gap = 5,
+                .row_height = if (self.fruit == .pear) 20 else null,
+                .row_width = if (self.fruit == .pear) 30 else null,
+                .list = &self.grid,
+                .on_activate = .on0(cx, self, regroup),
+                .style = .{ .height = .px(160) },
+            }, self, cell),
             .text => kit.markdown(cx, .{ .source = self.source }),
             .cards => self.cards(cx),
             .code => self.editor(cx),
@@ -164,6 +179,21 @@ const Screen = struct {
 
     fn row(self: *Screen, cx: *zui.RenderCx, r: kit.Row) *zui.Element {
         return ui.div(cx, .{ .style = .{ .height = .px(if (self.wrap) 24 else 16 + @as(f32, @floatFromInt(r.index % 5))) } }).child(ui.fmt(cx, "row {d}", .{r.index}));
+    }
+
+    fn cell(_: *Screen, cx: *zui.RenderCx, r: kit.Row) *zui.Element {
+        return ui.div(cx, .{ .style = .{ .height = .px(@floatFromInt(10 + r.index % 9)) } }).child(ui.fmt(cx, "{s}{d}", .{ if (r.header) "head " else "", r.nth }));
+    }
+
+    /// The row opened goes, or its group fills up.
+    fn regroup(self: *Screen, cx: *zui.EventCx, e: *kit.ListEvent) void {
+        if (self.fruit != .plum) {
+            const n = if (e.nth % 2 == 0) e.nth + 1 else 0;
+            self.grid.splice(e.index - e.nth, n, 0) catch {};
+            self.groups[e.group] -= n;
+            if (n == 0) self.groups[e.group] += 30;
+        }
+        cx.notify();
     }
 
     fn more(self: *Screen, cx: *zui.EventCx, n: usize) void {

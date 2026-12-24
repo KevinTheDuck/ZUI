@@ -206,7 +206,7 @@ pub fn arrange(frame: *Frame, el: *Element, env: *const Env, s: *Scroll, box: [2
                 if (c.overflow_y.scrolls()) @max(0, size[1] - s.client[1]) else 0,
             };
         }
-        if (got.y != s.offset[1]) s.shift(got.y - s.offset[1]);
+        if (got.y != s.offset[1]) s.shift(1, got.y - s.offset[1]);
         s.clamp();
         if (!v.reveal or (tries > 0 and before[0] == s.offset[0] and before[1] == s.offset[1])) break;
     }

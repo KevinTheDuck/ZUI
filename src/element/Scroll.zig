@@ -110,17 +110,17 @@ pub fn to(self: *Scroll, x: f32, y: f32) void {
 
 /// Moves the content and any scroll under way by `dy`, as content above what shows grew or
 /// shrank, so what shows stays still.
-pub fn shift(self: *Scroll, dy: f32) void {
-    self.offset[1] += dy;
-    self.seen[1] += dy;
-    if (self.told) |*t| t[1] += dy;
+pub fn shift(self: *Scroll, axis: u1, d: f32) void {
+    self.offset[axis] += d;
+    self.seen[axis] += d;
+    if (self.told) |*t| t[axis] += d;
     if (self.motion) |*m| {
-        m.from[1] += dy;
-        m.to[1] += dy;
+        m.from[axis] += d;
+        m.to[axis] += d;
     }
-    if (self.glide) |*g| if (g.axis == 1) {
-        g.from += dy;
-        g.to += dy;
+    if (self.glide) |*g| if (g.axis == axis) {
+        g.from += d;
+        g.to += d;
     };
 }
 

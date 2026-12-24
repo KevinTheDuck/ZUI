@@ -93,6 +93,8 @@ pub const ListOptions = list_mod.Options;
 pub const Row = list_mod.Row;
 pub const ListEvent = list_mod.Event;
 pub const ListAlign = list_mod.Align;
+pub const ListColumns = list_mod.Columns;
+pub const ListDirection = list_mod.Direction;
 pub const list = list_mod.list;
 pub const ImageOptions = image_mod.Options;
 pub const image = image_mod.image;
@@ -138,6 +140,7 @@ test {
     _ = split_mod;
     _ = scroll_mod;
     _ = list_mod;
+    _ = @import("Lines.zig");
     _ = image_mod;
     _ = code_mod;
     _ = markdown_mod;
@@ -150,4 +153,5 @@ test {
     _ = theme_mod;
     _ = @import("tests.zig");
     _ = @import("popup_tests.zig");
+    _ = @import("list_tests.zig");
 }

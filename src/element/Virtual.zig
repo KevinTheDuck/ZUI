@@ -31,12 +31,34 @@ end: u32 = 0,
 view: u64 = 0,
 /// The row at the top of the box at the last layout, and its offset then.
 anchor: ?Anchor = null,
-/// The width the rows were measured at; 0 before the first layout.
+/// Which way it scrolls: 1 down, 0 across. Heights are widths across.
+axis: u1 = 1,
+/// The width of the content now, and the one the rows were built and measured at; 0 before the
+/// first layout.
+room: f32 = 0,
 width: f32 = 0,
+/// How many rows go side by side, when that is as many as fit.
+fit: ?Fit = null,
+/// With groups, the parts of the ones the rows built are in; empty without.
+sections: std.ArrayList(Section) = .empty,
 /// How far the rows start into the scrolled content, past the box's padding.
 lead: f32 = 0,
 
 pub const Anchor = struct { index: u32, top: f64 };
+
+/// A group's box: row `header`, a spacer, rows `first` to `end`, and a spacer.
+pub const Section = struct { header: u32, first: u32, end: u32 };
+
+pub const Fit = struct {
+    least: f32,
+    gap: f32,
+    built: u32 = 1,
+
+    pub fn in(f: Fit, width: f32) u32 {
+        const n = @floor((width + f.gap) / @max(1, f.least + f.gap));
+        return @intFromFloat(std.math.clamp(n, 1, 10_000));
+    }
+};
 
 pub fn init(gpa: std.mem.Allocator) Virtual {
     return .{ .gpa = gpa };
@@ -45,6 +67,7 @@ pub fn init(gpa: std.mem.Allocator) Virtual {
 pub fn deinit(self: *Virtual) void {
     self.measured.deinit(self.gpa);
     self.sums.deinit(self.gpa);
+    self.sections.deinit(self.gpa);
 }
 
 /// Sets how many rows there are, as rows added or taken away at the end.
@@ -86,8 +109,8 @@ pub fn forget(self: *Virtual) void {
     self.rebuild();
 }
 
-/// `splice` made room for every row.
-fn rebuild(self: *Virtual) void {
+/// Sums the heights again, after `measured` was written to.
+pub fn rebuild(self: *Virtual) void {
     self.sums.items.len = self.count;
     for (self.sums.items, self.measured.items) |*s, m| s.* = m orelse self.estimate;
     // Each node adds itself to its parent: O(n).
@@ -168,9 +191,12 @@ pub fn rangeFor(self: *const Virtual, offset: f32, client: f32) [2]u32 {
     return .{ a, b + 1 };
 }
 
-/// Whether the rows were measured at another width than `w`, which they may wrap otherwise at.
-pub fn rewraps(self: *const Virtual, w: f32) bool {
-    return !self.uniform and self.width > 0 and w > 0 and @abs(w - self.width) > 0.5;
+/// Whether the rows were built for another width than there is now, which they may wrap
+/// otherwise at, or fit more or fewer in.
+pub fn rewraps(self: *const Virtual) bool {
+    if (self.room <= 0) return false;
+    if (self.fit) |f| if (f.in(self.room) != f.built) return true;
+    return !self.uniform and self.width > 0 and @abs(self.room - self.width) > 0.5;
 }
 
 /// Whether the rows built cover the box at `offset`.

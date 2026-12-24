@@ -11,6 +11,9 @@
 //!       return ui.div(cx, .{ .class = &.{&cls.file} }).children(.{self.files[r.index].name});
 //!   }
 //!
+//! `.columns` puts several rows side by side, as a grid of pictures; `.groups` puts them under
+//! headers that stay in view while their rows scroll by; `.direction` lays them out across.
+//!
 //! Rows render in the list's own view, so a scroll that needs others renders only the list;
 //! their handlers act for the view that shows the list, which renders it again in turn.
 
@@ -19,6 +22,7 @@ const style = @import("style");
 const element = @import("element");
 const App = @import("app").App;
 const kit = @import("root.zig");
+const Lines = @import("Lines.zig");
 const state = @import("state.zig");
 const KeyCode = @import("core").event.KeyCode;
 
@@ -33,13 +37,19 @@ pub const Scroll = element.Scroll;
 
 /// What a row function gets.
 pub const Row = struct {
+    /// Among all rows; headers do not count.
     index: usize,
+    /// With `groups`: the row's, and which of its rows it is.
+    group: usize = 0,
+    nth: usize = 0,
+    /// Build the header of `group` instead of a row.
+    header: bool = false,
     /// The row arrows and Enter act on.
     active: bool = false,
 };
 
 /// A row picked or activated.
-pub const Event = struct { index: usize };
+pub const Event = struct { index: usize, group: usize = 0, nth: usize = 0 };
 
 pub const Align = enum {
     /// As little as brings it fully into view; not at all when it is.
@@ -49,11 +59,21 @@ pub const Align = enum {
     end,
 };
 
+pub const Direction = enum { down, across };
+
+pub const Columns = union(enum) {
+    exactly: u32,
+    /// As many as fit, each at least this wide.
+    at_least: f32,
+};
+
 /// Where a list is scrolled to, its rows' heights and its active row: kept by the view
 /// (`opts.list`, released with `deinit`) to scroll from code, or by the list itself.
 pub const List = struct {
     scroll: Scroll = .{},
+    /// The lines rows are in: their heights, and which are built.
     rows: ?Virtual = null,
+    lines: Lines = .{},
     /// The row arrows and Enter act on; the app may set it, as to the open file's row.
     active: ?usize = null,
     /// What the last render asked for, which keys and clicks act on.
@@ -62,39 +82,53 @@ pub const List = struct {
     on_activate: ?Handler(Event) = null,
     /// A scroll asked for before the rows were laid out.
     pending: ?Pending = null,
+    /// The row to keep in place as rows change around it, when a splice moved it.
+    hold: ?Top = null,
+    /// How tall a header last was: what others are taken to be.
+    header: f32 = 0,
+    gap: f32 = 0,
 
     const Pending = struct { index: usize, how: Align };
+    /// What is at the start of the box: a row's line, or the header over it.
+    const Top = struct { row: u32, header: bool };
 
-    pub fn deinit(self: *List, _: *App) void {
+    pub fn deinit(self: *List, app: *App) void {
         if (self.rows) |*v| v.deinit();
         self.rows = null;
+        self.lines.deinit(app.gpa);
+        self.lines = .{};
     }
 
     /// Scrolls row `index` into view: from a handler, then `cx.notify()`.
     pub fn scrollTo(self: *List, index: usize, how: Align) void {
         const v = if (self.rows) |*v| v else null;
-        if (v == null or v.?.count == 0 or self.scroll.client[1] <= 0) {
+        if (v == null or v.?.count == 0 or self.lines.rows() == 0 or self.scroll.client[v.?.axis] <= 0) {
             self.pending = .{ .index = index, .how = how };
             return;
         }
-        const rows = v.?;
-        const i: u32 = @intCast(@min(index, rows.count - 1));
-        const t: f32 = @as(f32, @floatCast(rows.top(i))) + rows.lead;
-        const h = rows.height(i);
-        const c = self.scroll.client[1];
-        const at = self.scroll.target()[1];
+        const heights = v.?;
+        seeHeaders(self, heights);
+        const a = heights.axis;
+        const row: u32 = @intCast(@min(index, self.lines.rows() - 1));
+        const i = self.lines.lineOf(row);
+        const h = heights.height(i) - if (i + 1 < heights.count) self.gap else 0;
+        const t: f32 = @as(f32, @floatCast(heights.top(i))) + heights.lead;
+        // The header covers what is at the start.
+        const over = if (self.lines.headers) heights.height(self.lines.startOf(self.lines.groupOf(row))) else 0;
+        const c = self.scroll.client[a];
+        const at = self.scroll.target()[a];
         const y = switch (how) {
-            .start => t,
+            .start => t - over,
             .end => t + h - c,
             .center => t + h / 2 - c / 2,
-            .nearest => if (t < at) t else if (t + h > at + c) t + h - c else return,
+            .nearest => if (t - over < at) t - over else if (t + h > at + c) t + h - c else return,
         };
         // Layout clamps it, once it knows how far the rows reach; and holds the row where it
         // puts it while rows above it, not measured yet, turn out other than taken.
         self.scroll.motion = null;
         self.scroll.glide = null;
-        self.scroll.offset[1] = @max(0, y);
-        rows.anchor = .{ .index = i, .top = rows.top(i) };
+        self.scroll.offset[a] = @max(0, y);
+        heights.anchor = .{ .index = i, .top = heights.top(i) };
         self.pending = null;
     }
 
@@ -104,19 +138,43 @@ pub const List = struct {
     pub fn splice(self: *List, at: usize, removed: usize, added: usize) error{OutOfMemory}!void {
         // Before its first render it holds no rows yet: there is nothing to keep in place.
         if (at > self.count or removed > self.count - at) return;
-        if (self.rows) |*v| try v.splice(@intCast(at), @intCast(removed), @intCast(added));
+        if (self.lines.plain()) {
+            if (self.rows) |*v| try v.splice(@intCast(at), @intCast(removed), @intCast(added));
+        } else if (self.hold orelse self.topNow()) |t| {
+            // Groups and lines are another matter: the next render puts it back.
+            const row = if (t.row < at) t.row else if (t.row - at >= removed) t.row - removed + added else at;
+            self.hold = .{ .row = @intCast(row), .header = t.header };
+        }
         if (self.active) |a| {
             if (a >= at and a - at >= removed) self.active = a - removed + added else if (a >= at) self.active = null;
         }
         self.count = self.count - removed + added;
     }
+
+    fn topNow(self: *const List) ?Top {
+        const v = if (self.rows) |*v| v else return null;
+        if (v.count == 0 or v.count != self.lines.count()) return null;
+        const line = self.lines.lineAt(topLine(self, v));
+        return .{ .row = line.first, .header = line.header };
+    }
 };
 
 pub const Options = struct {
-    count: usize,
+    /// How many rows; with `groups` they say.
+    count: usize = 0,
+    /// How many rows are in each group, under a header that stays in view while they scroll by:
+    /// the row function builds it when `row.header` is set.
+    groups: ?[]const usize = null,
+    /// Several rows side by side, sharing the width; in a list across, above each other.
+    columns: Columns = .{ .exactly = 1 },
+    /// Between rows, and between columns.
+    gap: f32 = 0,
+    direction: Direction = .down,
     /// Every row is this tall, and none is measured. Without it rows take their own heights.
     row_height: ?f32 = null,
-    /// How tall a row is taken to be until it comes into view, for rows of their own heights.
+    /// As `row_height`, for a list across: how wide every row is.
+    row_width: ?f32 = null,
+    /// How tall, or wide in a list across, a row is taken to be until it comes into view.
     estimate: f32 = 32,
     list: ?*List = null,
     /// Once scrolled to the end, it stays there as rows come in. It starts there.
@@ -149,6 +207,7 @@ pub fn list(cx: *RenderCx, opts: Options, ctx: anytype, comptime row: fn (@TypeO
     var kept = opts;
     const arena = cx.build.arena;
     kept.label = if (opts.label) |l| arena.dupe(u8, l) catch null else null;
+    kept.groups = if (opts.groups) |g| arena.dupe(usize, g) catch &.{} else null;
     kept.class = arena.dupe(*const style.Style, opts.class) catch &.{};
     kept.style = if (opts.style) |st| style.deep_copy.copy(arena, st) catch null else null;
     return cx.mountHosted(key, ListView, .{
@@ -185,28 +244,30 @@ const ListView = struct {
             cx.build.failed = true;
             return @constCast(ui.none);
         };
+        const n: usize = ls.lines.rows();
         v.view = @backingInt(cx.view);
-        ls.count = o.count;
+        ls.count = n;
         ls.on_select = o.on_select;
         ls.on_activate = o.on_activate;
         ls.scroll.stick_end = o.stick_to_end;
         ls.scroll.virtual = v;
-        if (ls.active) |a| if (a >= o.count) {
-            ls.active = if (o.count > 0) o.count - 1 else null;
+        if (ls.active) |a| if (a >= n) {
+            ls.active = if (n > 0) n - 1 else null;
         };
         if (ls.pending) |pd| ls.scrollTo(pd.index, pd.how);
-        const client = if (ls.scroll.client[1] > 0) ls.scroll.client[1] else cx.windowSize()[1];
-        const range = v.rangeFor(ls.scroll.offset[1] - v.lead, client);
+        const down = o.direction == .down;
+        const client = if (ls.scroll.client[v.axis] > 0) ls.scroll.client[v.axis] else cx.windowSize()[v.axis];
+        const range = v.rangeFor(ls.scroll.offset[v.axis] - v.lead, client);
         v.first = range[0];
         v.end = range[1];
-        const picks = o.on_select != null or o.on_activate != null;
+        const b: Builder = .{ .cx = cx, .p = p, .v = v, .l = l, .picks = o.on_select != null or o.on_activate != null };
         const root = ui.div(cx, .{
             .key = p.key,
-            .focus = if (picks) p.key else .none,
+            .focus = if (b.picks) p.key else .none,
             .scroll = &ls.scroll,
             .class = state.classes(cx, &.{
                 &l.scroll_view,
-                &l.scroll_vertical,
+                if (down) &l.scroll_vertical else &l.scroll_horizontal,
                 switch (o.bars) {
                     .auto => &l.scroll_bars_auto,
                     .always => &l.scroll_bars_always,
@@ -215,59 +276,196 @@ const ListView = struct {
                 &l.list,
             }, o.class),
             .style = o.style,
-            .a11y = .{ .role = if (picks) .list_box else .list, .label = o.label },
-            .on_key_down = if (picks) .on(cx, ls, keys, .{}) else null,
+            .a11y = .{ .role = if (b.picks) .list_box else .list, .label = o.label },
+            .on_key_down = if (b.picks) .on(cx, ls, keys, .{}) else null,
         });
-        _ = root.child(spacer(cx, v.top(v.first)));
         const scope_was = cx.scope;
-        defer {
-            cx.scope = scope_was;
+        defer cx.scope = scope_was;
+        v.sections.clearRetainingCapacity();
+        if (!ls.lines.headers or v.first == v.end) {
+            root.add(b.spacer(0, v.first));
+            for (v.first..v.end) |i| root.add(b.line(@intCast(i)));
+            root.add(b.spacer(v.end, v.count));
+            return root;
         }
-        for (v.first..v.end) |i| {
-            const active = ls.active == i;
-            cx.scope = std.hash.Wyhash.hash(@intFromPtr(ls), std.mem.asBytes(&i)) | 1;
-            const content = p.row(p.ctx, cx, .{ .index = i, .active = active });
-            const wrap = ui.div(cx, .{
-                .key = .of(i),
-                .selected = active,
-                .style = if (o.row_height) |h| .{ .height = .px(h) } else .{},
-                .class = if (picks) &.{ &l.list_row, &l.list_row_picks } else &.{&l.list_row},
-                .a11y = if (picks) .{ .role = .option, .focusable = false, .toggled = if (active) .on else .off } else .{ .role = .list_item },
-                .on_click = if (picks) .on(cx, ls, clicked, .{i}) else null,
-            });
-            _ = wrap.child(content);
-            _ = root.child(wrap);
-        }
-        _ = root.child(spacer(cx, v.total() - v.top(v.end)));
+        const groups = [2]u32{ ls.lines.lineAt(v.first).group, ls.lines.lineAt(v.end - 1).group + 1 };
+        v.sections.ensureTotalCapacity(cx.app.gpa, groups[1] - groups[0]) catch {
+            cx.build.failed = true;
+            return root;
+        };
+        root.add(b.spacer(0, ls.lines.startOf(groups[0])));
+        for (groups[0]..groups[1]) |g| root.add(b.section(@intCast(g)));
+        root.add(b.spacer(ls.lines.startOf(groups[1]), v.count));
         return root;
     }
 };
 
-/// The list's rows, set up for this render.
+const Builder = struct {
+    cx: *RenderCx,
+    p: *const ListView.Props,
+    v: *Virtual,
+    l: *const kit.Look,
+    picks: bool,
+
+    /// In place of lines `from` to `to`. The gap after the last line is no part of the list.
+    fn spacer(b: Builder, from: u32, to: u32) *Element {
+        const gap = if (to == b.v.count and to > from) b.p.opts.gap else 0;
+        const n: f32 = @floatCast(@max(0, b.v.top(to) - b.v.top(from) - gap));
+        return ui.div(b.cx, .{ .style = if (b.v.axis == 1) .{ .height = .px(n), .flex_shrink = 0 } else .{ .width = .px(n), .flex_shrink = 0 } });
+    }
+
+    /// Group `g`: its header, and those of its lines that are built.
+    fn section(b: Builder, g: u32) *Element {
+        const lines = &b.p.list.lines;
+        const header = lines.startOf(g);
+        const end = lines.startOf(g + 1);
+        const first = std.math.clamp(b.v.first, header + 1, end);
+        const last = std.math.clamp(b.v.end, first, end);
+        b.v.sections.appendAssumeCapacity(.{ .header = header, .first = first, .end = last });
+        const box = ui.div(b.cx, .{
+            .key = .of(.{ "group", g }),
+            .style = .{ .display = .flex, .flex_direction = if (b.v.axis == 1) .column else .row, .flex_shrink = 0 },
+            .a11y = .{ .role = .group },
+        });
+        box.add(b.line(header));
+        box.add(b.spacer(header + 1, first));
+        for (first..last) |i| box.add(b.line(@intCast(i)));
+        box.add(b.spacer(last, end));
+        return box;
+    }
+
+    fn line(b: Builder, i: u32) *Element {
+        const cx = b.cx;
+        const o = &b.p.opts;
+        const lines = &b.p.list.lines;
+        const at = lines.lineAt(i);
+        const down = b.v.axis == 1;
+        const size: ?f32 = if (at.header) null else if (down) o.row_height else o.row_width;
+        var st: style.Style = if (size) |h| (if (down) .{ .height = .px(h) } else .{ .width = .px(h) }) else .{};
+        if (o.gap > 0 and i + 1 < b.v.count) st.margin = if (down) .{ .bottom = .px(o.gap) } else .{ .right = .px(o.gap) };
+        if (at.header) {
+            cx.scope = b.scope(.{ "header", at.group });
+            return ui.div(cx, .{ .key = .of(.{ "header", at.group }), .style = st, .class = &.{&b.l.list_header} })
+                .child(b.p.row(b.p.ctx, cx, .{ .index = at.first, .group = at.group, .header = true }));
+        }
+        if (lines.across == 1) return b.row(at.first, at.group, st);
+        if (o.gap > 0) st.gap = .px(o.gap);
+        if (!down) st.flex_direction = .column;
+        const box = ui.div(cx, .{ .key = .of(.{ "line", i }), .style = st, .class = &.{&b.l.list_line} });
+        const cell: style.Style = .{ .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) };
+        for (at.first..at.first + at.len) |r| box.add(b.row(@intCast(r), at.group, cell));
+        // The last line's rows are as wide as the others'.
+        for (at.len..lines.across) |_| box.add(ui.div(cx, .{ .style = cell }));
+        return box;
+    }
+
+    fn row(b: Builder, i: u32, group: u32, st: style.Style) *Element {
+        const cx = b.cx;
+        const ls = b.p.list;
+        const active = ls.active == i;
+        cx.scope = b.scope(@as(usize, i));
+        const content = b.p.row(b.p.ctx, cx, .{ .index = i, .group = group, .nth = i - ls.lines.firstOf(group), .active = active });
+        return ui.div(cx, .{
+            .key = .of(@as(usize, i)),
+            .selected = active,
+            .style = st,
+            .class = if (b.picks) &.{ &b.l.list_row, &b.l.list_row_picks } else &.{&b.l.list_row},
+            .a11y = if (b.picks) .{ .role = .option, .focusable = false, .toggled = if (active) .on else .off } else .{ .role = .list_item },
+            .on_click = if (b.picks) .on(cx, ls, clicked, .{@as(usize, i)}) else null,
+        }).child(content);
+    }
+
+    /// Keeps the state of what is in one row apart from another's.
+    fn scope(b: Builder, name: anytype) u64 {
+        return std.hash.Wyhash.hash(@intFromPtr(b.p.list), std.mem.asBytes(&@backingInt(Element.Key.of(name)))) | 1;
+    }
+};
+
+fn topLine(ls: *const List, v: *const Virtual) u32 {
+    return v.indexAt(@max(0, ls.scroll.offset[v.axis] - v.lead));
+}
+
+/// The list's lines and their heights, set up for this render.
 fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options) ?*Virtual {
-    const uniform = o.row_height != null;
+    const gpa = cx.app.gpa;
+    const size = if (o.direction == .down) o.row_height else o.row_width;
+    const uniform = size != null and o.groups == null;
+    const gap = @max(0, o.gap);
     // Rows guessed to have no height would all show at once.
-    const est = o.row_height orelse if (o.estimate >= 1) o.estimate else 1;
-    if (ls.rows) |*v| if (v.uniform != uniform or (uniform and v.estimate != est)) {
+    const est = (size orelse if (o.estimate >= 1) o.estimate else 1) + gap;
+    const axis: u1 = if (o.direction == .down) 1 else 0;
+    if (ls.rows) |*v| if (v.uniform != uniform or v.axis != axis or (uniform and v.estimate != est)) {
         v.deinit();
         ls.rows = null;
     };
-    if (ls.rows == null) ls.rows = .{ .gpa = cx.app.gpa, .uniform = uniform, .estimate = est };
+    const fresh = ls.rows == null;
+    if (fresh) ls.rows = .{ .gpa = gpa, .uniform = uniform, .estimate = est, .axis = axis };
     const v = &ls.rows.?;
     if (!uniform and v.estimate != est) {
         v.estimate = est;
         v.forget();
     }
+    v.fit = switch (o.columns) {
+        .exactly => null,
+        .at_least => |w| .{ .least = w, .gap = gap },
+    };
+    const across = if (v.fit) |*f| blk: {
+        f.built = f.in(if (v.room > 0) v.room else cx.windowSize()[1 - axis]);
+        break :blk f.built;
+    } else @max(1, o.columns.exactly);
+
     // Rows wrap otherwise at another width: measure them again as they show.
-    const w = ls.scroll.client[0];
-    if (v.rewraps(w)) v.forget();
-    if (w > 0) v.width = w;
-    v.setCount(@intCast(o.count)) catch return null;
+    const resized = !uniform and v.width > 0 and v.rewraps();
+    if (v.room > 0) v.width = v.room;
+
+    const was_plain = ls.lines.plain();
+    const top = ls.hold orelse ls.topNow();
+    const was = v.top(topLine(ls, v));
+    ls.hold = null;
+    ls.gap = gap;
+    const moved = ls.lines.set(gpa, o.count, o.groups, across) catch return null;
+    v.setCount(ls.lines.count()) catch return null;
+    if (ls.lines.plain() and was_plain) {
+        if (resized) v.forget();
+        return v;
+    }
+    if (!moved and !resized and !fresh) {
+        seeHeaders(ls, v);
+        return v;
+    }
+    if (!uniform) {
+        // Known sizes need no measuring; the rest is guessed, headers after the last one seen.
+        @memset(v.measured.items, if (size) |h| h + gap else null);
+        if (ls.lines.headers) for (0..ls.lines.groups()) |g| {
+            v.measured.items[ls.lines.startOf(@intCast(g))] = if (ls.header > 0) ls.header else null;
+        };
+        v.rebuild();
+    }
+    // The row that was at the top stays there, wherever its line went.
+    if (top) |t| if (ls.lines.rows() > 0) {
+        const row = @min(t.row, ls.lines.rows() - 1);
+        const line = if (t.header and ls.lines.headers) ls.lines.startOf(ls.lines.groupOf(row)) else ls.lines.lineOf(row);
+        v.anchor = .{ .index = line, .top = v.top(line) };
+        if (ls.scroll.offset[axis] > 0) ls.scroll.shift(axis, @floatCast(v.top(line) - was));
+    };
     return v;
 }
 
-fn spacer(cx: *RenderCx, h: f64) *Element {
-    return ui.div(cx, .{ .style = .{ .height = .px(@floatCast(@max(0, h))), .flex_shrink = 0 } });
+/// Takes headers not seen yet to be as tall as one that was.
+fn seeHeaders(ls: *List, v: *Virtual) void {
+    if (!ls.lines.headers or v.sections.items.len == 0) return;
+    const h = v.height(v.sections.items[0].header);
+    if (@abs(h - ls.header) < 0.01) return;
+    ls.header = h;
+    for (0..ls.lines.groups()) |g| {
+        const line = ls.lines.startOf(@intCast(g));
+        if (v.measured.items[line] == null) _ = v.measure(line, h);
+    }
+}
+
+fn eventOf(ls: *const List, i: usize) Event {
+    const g = ls.lines.groupOf(@intCast(i));
+    return .{ .index = i, .group = g, .nth = i - ls.lines.firstOf(g) };
 }
 
 fn pick(ls: *List, cx: *EventCx, i: usize) void {
@@ -276,14 +474,14 @@ fn pick(ls: *List, cx: *EventCx, i: usize) void {
     ls.scrollTo(i, .nearest);
     cx.notify();
     if (ls.on_select) |h| {
-        var e: Event = .{ .index = i };
+        var e = eventOf(ls, i);
         h.call(&e);
     }
 }
 
 fn activate(ls: *List, i: usize) void {
     if (ls.on_activate) |h| {
-        var e: Event = .{ .index = i };
+        var e = eventOf(ls, i);
         h.call(&e);
     }
 }
@@ -295,23 +493,37 @@ fn clicked(ls: *List, cx: *EventCx, e: *element.MouseEvent, i: usize) void {
 
 fn keys(ls: *List, cx: *EventCx, e: *element.KeyEvent) void {
     if (ls.count == 0 or @as(u8, @bitCast(e.mods)) != 0) return;
+    const v = if (ls.rows) |*v| v else return;
     const last = ls.count - 1;
-    const page: usize = blk: {
-        const v = if (ls.rows) |*v| v else break :blk 10;
-        const h = v.height(@intCast(@min(ls.active orelse 0, last)));
-        break :blk @max(1, @as(usize, @intFromFloat(@floor(ls.scroll.client[1] / @max(1, h)))) -| 1);
+    const a: ?u32 = if (ls.active) |at| @intCast(@min(at, last)) else null;
+    // Along the way it scrolls by lines, across them by rows.
+    const Step = enum { prev_line, next_line, prev, next };
+    const down = v.axis == 1;
+    const step: ?Step = switch (e.code) {
+        .up => if (down) .prev_line else .prev,
+        .down => if (down) .next_line else .next,
+        .left => if (down) .prev else .prev_line,
+        .right => if (down) .next else .next_line,
+        else => null,
     };
-    const at = ls.active;
-    const to: usize = switch (e.code) {
-        .down => if (at) |a| @min(a + 1, last) else 0,
-        .up => if (at) |a| a -| 1 else last,
-        .page_down => if (at) |a| @min(a + page, last) else 0,
-        .page_up => if (at) |a| a -| page else 0,
+    if (ls.lines.across == 1) if (step) |st| if (st == .prev or st == .next) return;
+    const to: usize = if (step) |st| switch (st) {
+        .prev_line => if (a) |at| ls.lines.beside(at, -1) else last,
+        .next_line => if (a) |at| ls.lines.beside(at, 1) else 0,
+        .prev => if (a) |at| at -| 1 else last,
+        .next => if (a) |at| @min(at + 1, last) else 0,
+    } else switch (e.code) {
+        .page_down, .page_up => blk: {
+            const at = a orelse break :blk 0;
+            const h = @max(1, v.height(ls.lines.lineOf(at)));
+            const page: i64 = @max(1, @as(i64, @intFromFloat(@min(1e6, @floor(ls.scroll.client[v.axis] / h)))) - 1);
+            break :blk ls.lines.beside(at, if (e.code == .page_down) page else -page);
+        },
         .home => 0,
         .end => last,
         .enter => {
             e.stop();
-            if (at) |a| activate(ls, a);
+            if (a) |at| activate(ls, at);
             return;
         },
         else => return,
