@@ -107,9 +107,29 @@ pub fn textEditing(self: *Headless, s: []const u8, start: i32, length: i32) Erro
     try self.settle();
 }
 
-/// Drops a file path onto `(x, y)` in logical window coordinates.
-pub fn dropFile(self: *Headless, x: f32, y: f32, path: []const u8) Error!void {
-    _ = try self.window.handle(.{ .drop_file = .{ .window = 0, .x = x, .y = y, .path = path } }, self.now_ms);
+/// Presses the primary button at a point and holds it: `move` then drags, until `release`.
+pub fn hold(self: *Headless, x: f32, y: f32) Error!void {
+    _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
+    _ = try self.window.handle(.{ .mouse_down = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = 1, .mods = .{} } }, self.now_ms);
+    try self.settle();
+}
+
+pub fn release(self: *Headless, x: f32, y: f32) Error!void {
+    _ = try self.window.handle(.{ .mouse_up = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = 1, .mods = .{} } }, self.now_ms);
+    try self.settle();
+}
+
+/// Drags files from another app to a point and drops them.
+pub fn dropFiles(self: *Headless, x: f32, y: f32, paths: []const []const u8) Error!void {
+    _ = try self.window.handle(.{ .drop_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
+    try self.settle();
+    _ = try self.window.handle(.{ .dropped = .{ .window = 0, .x = x, .y = y, .paths = paths } }, self.now_ms);
+    try self.settle();
+}
+
+/// Drops text from another app at a point.
+pub fn dropText(self: *Headless, x: f32, y: f32, s: []const u8) Error!void {
+    _ = try self.window.handle(.{ .dropped = .{ .window = 0, .x = x, .y = y, .text = s } }, self.now_ms);
     try self.settle();
 }
 

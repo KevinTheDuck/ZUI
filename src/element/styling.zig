@@ -56,6 +56,9 @@ pub fn statesOf(self: *const Frame, el: *const Element, env: *const Env) style.S
         s.focus_visible = got.focus_visible;
         s.focus_within = got.focus_within;
         s.group_hover = self.in_group;
+        s.can_drop = got.can_drop;
+        s.drag_over = got.drag_over;
+        s.dragging = got.dragging;
     }
     return s;
 }

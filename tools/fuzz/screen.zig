@@ -7,7 +7,9 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 const Fruit = enum { apple, pear, plum };
-const Page = enum { fields, list, text };
+const Page = enum { fields, list, text, cards };
+/// A card dragged about, by where it is.
+const Card = struct { at: usize };
 
 const Screen = struct {
     page: Page = .fields,
@@ -17,6 +19,7 @@ const Screen = struct {
     side: f32 = 120,
     open: bool = false,
     rows: usize = 40,
+    order: [12]u8 = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 },
     name: zui.TextField = .{},
     bio: zui.TextField = .{},
     list: kit.List = .{},
@@ -46,6 +49,7 @@ const Screen = struct {
                 kit.list(cx, .{ .count = self.rows, .row_height = if (self.wrap) 24 else null, .list = &self.list, .on_activate = .on(cx, self, opened, .{}), .style = .{ .height = .px(160) } }, self, row),
             }),
             .text => kit.markdown(cx, .{ .source = self.source }),
+            .cards => self.cards(cx),
         };
         return ui.col(cx, .{ .style = .{ .width = .pct(100), .height = .pct(100) } }).children(.{
             kit.segmented(cx, Page, .{ .bind = &self.page, .label = "Page" }),
@@ -53,6 +57,36 @@ const Screen = struct {
             kit.splitPane(cx, .{ .bind = &self.side, .min = 40, .max = 300, .label = "Side", .style = .{ .flex_grow = 1 } }, ui.div(cx, .{}).child("side"), kit.scrollView(cx, .{}, body)),
             if (self.open) kit.modal(cx, .{ .title = "Sure?", .on_close = .on(cx, self, ask, .{false}) }, .{kit.button(cx, .{ .text = "OK", .on_click = .on(cx, self, ask, .{false}) })}) else null,
         });
+    }
+
+    fn cards(self: *Screen, cx: *zui.RenderCx) *zui.Element {
+        const all = ui.div(cx, .{ .style = .{ .height = .px(120), .overflow_y = .auto }, .drops = &.{.on(cx, self, dropped, .{})} });
+        for (self.order, 0..) |c, i| _ = all.child(ui.div(cx, .{
+            .key = .of(c),
+            .style = .{ .height = .px(24), .dragging = &.{ .opacity = 0.4 }, .drag_over = &.{ .height = .px(40) } },
+            .drag = .of(cx, Card{ .at = i }),
+            .drag_ghost = !self.wrap,
+            .drops = &.{ .on(cx, self, swap, .{i}), .on(cx, self, dropped, .{}) },
+            .on_drag_over = .on(cx, self, over, .{i}),
+        }).child(ui.fmt(cx, "card {d}", .{c})));
+        if (cx.dragged(Card)) |c| if (self.wrap) {
+            _ = all.child(ui.div(cx, .{ .overlay = .{ .anchor = .pointer } }).child(ui.fmt(cx, "{d}", .{c.at})));
+        };
+        return all;
+    }
+
+    fn swap(self: *Screen, cx: *zui.EventCx, drop: *const zui.Drop(Card), to: usize) void {
+        std.mem.swap(u8, &self.order[drop.item.at], &self.order[to]);
+        cx.notify();
+    }
+
+    fn over(_: *Screen, e: *zui.DragEvent, at: usize) void {
+        if (at % 3 == 0) e.refuse();
+    }
+
+    fn dropped(self: *Screen, cx: *zui.EventCx, drop: *const zui.Drop(zui.Files)) void {
+        self.rows = drop.item.paths.len;
+        cx.notify();
     }
 
     fn row(self: *Screen, cx: *zui.RenderCx, r: kit.Row) *zui.Element {
@@ -91,7 +125,7 @@ pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
     for (0..steps) |_| {
         const x = r.float(f32) * size[0];
         const y = r.float(f32) * size[1];
-        switch (r.uintLessThan(u8, 16)) {
+        switch (r.uintLessThan(u8, 20)) {
             0...3 => try h.click(x, y),
             4 => try h.rightClick(x, y),
             5 => try h.move(x, y),
@@ -99,6 +133,11 @@ pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
             7 => try h.wheel(x, y, r.float(f32) * 20 - 10),
             8...10 => try h.press(presses[r.uintLessThan(usize, presses.len)]),
             11, 12 => try h.textInput(damage.typed[r.uintLessThan(usize, damage.typed.len)]),
+            // Held, moved and let go apart, so that anything may come in the middle of a drag.
+            16 => try h.hold(x, y),
+            17 => try h.release(x, y),
+            18 => try h.dropFiles(x, y, &.{ "/a", "/b" }),
+            19 => try h.dropText(x, y, damage.typed[r.uintLessThan(usize, damage.typed.len)]),
             13 => try h.textEditing(damage.typed[r.uintLessThan(usize, damage.typed.len)], r.intRangeAtMost(i32, -1, 4), 0),
             14 => {
                 size = .{ r.float(f32) * 800, r.float(f32) * 600 };

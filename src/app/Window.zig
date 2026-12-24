@@ -43,6 +43,8 @@ size: [2]f32,
 /// Per-window logical size and maximized signals.
 size_signal: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
 maximized: reactive.Signal(bool) = .init(false),
+/// The input's count of drags begun and ended, for the views that show one.
+drags: reactive.Signal(u64) = .init(0),
 /// Hotkey that toggles the layout inspector overlay (`null` disables the shortcut).
 inspector_hotkey: ?input_mod.Keystroke = .{ .code = core.event.KeyCode.function(12) },
 /// Device pixels per logical pixel.
@@ -123,6 +125,7 @@ pub fn deinit(self: *Window) void {
     self.app.releaseWindowViews(self.id);
     self.size_signal.deinit(&self.app.graph);
     self.maximized.deinit(&self.app.graph);
+    self.drags.deinit(&self.app.graph);
     self.inspector.deinit();
     self.scene.deinit(self.app.gpa);
     self.input.deinit();
@@ -222,6 +225,7 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
     }
     self.input.clipboard = self.app.clipboard;
     const fx = try self.input.handle(&self.frame, e, now_ms);
+    self.drags.set(self.app, self.input.dragging.version);
     try self.app.graph.flush();
     if (fx.redraw) self.dirty = true;
     return fx;
@@ -324,6 +328,8 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             .views_version = app.views_version,
             .root_view = @backingInt(shown.view),
             .caret = self.input.caretAt(self.now_ms),
+            .pointer = self.input.pointer,
+            .ghost = self.input.dragging.ghost(self.scale),
         };
         const zl = trace.zone(@src(), "layout");
         defer zl.end();

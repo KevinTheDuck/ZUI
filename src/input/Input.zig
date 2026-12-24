@@ -10,6 +10,7 @@ const style = @import("style");
 const element = @import("element");
 const Keymap = @import("Keymap.zig");
 const editing = @import("editing.zig");
+const Dragging = @import("Dragging.zig");
 const ev = core.event;
 const Frame = element.Frame;
 const Element = element.Element;
@@ -44,6 +45,8 @@ pending_len: u8 = 0,
 pending_action: ?element.Action = null,
 pending_deadline: i64 = 0,
 scratch: std.ArrayList(u64) = .empty,
+/// A box with `.drag`, or something from another app, being dragged.
+dragging: Dragging = .{},
 /// A scrollbar thumb being dragged.
 drag: ?Drag = null,
 /// Focus moved from code: the next frame scrolls the focused box into view.
@@ -132,6 +135,7 @@ pub fn deinit(self: *Input) void {
     self.focus_path.deinit(self.gpa);
     self.scratch.deinit(self.gpa);
     self.text_items.deinit(self.gpa);
+    self.dragging.deinit(self.gpa);
 }
 
 /// What the frame's style pass asks for each element's states.
@@ -148,6 +152,9 @@ fn statesOf(ctx: *anyopaque, el: *const Element) style.Style.States {
         .focus_within = has(self.focus_path.items, el.gid),
         // Inputs show focus however it came, as `:focus-visible` matches them.
         .focus_visible = fk != .none and fk == self.focused and (self.focus_visible or el.kind == .input),
+        .can_drop = self.dragging.takes(el),
+        .drag_over = self.dragging.active and el.gid == self.dragging.target,
+        .dragging = self.dragging.active and !self.dragging.external and el.gid == self.dragging.source,
     };
 }
 
@@ -161,6 +168,11 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
     switch (e) {
         .mouse_moved => |p| {
             self.point(p.x, p.y);
+            if (self.dragging.active and !self.dragging.external or try self.beginDrag(frame, p)) {
+                try self.dragTo(frame, p, now_ms);
+                return .{ .redraw = true, .cursor = self.cursor(frame) };
+            }
+            if (frame.follows_pointer) fx.redraw = true;
             if (self.selecting) |s| if (self.pressed == .left) {
                 self.dragSelect(frame, s, p.x, p.y);
                 fx.redraw = true;
@@ -179,7 +191,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 fx.cursor = .default;
                 return fx;
             }
-            fx.redraw = try self.rehover(frame);
+            fx.redraw = try self.rehover(frame) or fx.redraw;
             if (wakeBars(frame, p.x, p.y, now_ms)) fx.redraw = true;
             const target = if (self.pressed != null) self.find(frame, self.active.items) else frame.hitTest(p.x, p.y);
             var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods, .held = self.pressed };
@@ -194,6 +206,9 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .mouse_down => |b| {
             self.point(b.x, b.y);
+            // Another button pressed in a drag is not a press on what is under it.
+            if (self.dragging.active) return .{ .cursor = self.cursor(frame) };
+            self.dragging.press = null;
             const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
             if (dismissed) fx.redraw = true;
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
@@ -224,11 +239,21 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 if (b.button == .left) if (inputOf(frame, t) != null) {
                     self.pressInput(frame.hits.items[t], b);
                     try self.clearText(frame);
-                } else if (!me.keeps_selection) try self.pressText(frame, t, b);
+                } else if (!me.keeps_selection) {
+                    // What can be dragged is not selected by dragging over it.
+                    if (!self.dragging.pressed(frame, t, b.x, b.y)) try self.pressText(frame, t, b);
+                };
             } else if (b.button == .left) try self.clearText(frame);
         },
         .mouse_up => |b| {
             self.point(b.x, b.y);
+            if (self.dragging.active and !self.dragging.external) {
+                if (b.button != .left) return .{ .cursor = self.cursor(frame) };
+                try self.dragTo(frame, .{ .window = b.window, .x = b.x, .y = b.y, .mods = b.mods }, now_ms);
+                _ = try self.endDrag(frame, true);
+                return .{ .redraw = true, .cursor = self.cursor(frame) };
+            }
+            self.dragging.press = null;
             if (self.drag != null or self.held != null) {
                 self.release(frame);
                 _ = try self.rehover(frame);
@@ -291,6 +316,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 self.scrollBy(&frame.viewport, d, .wheel, now_ms)) or fx.redraw;
         },
         .key_down => |k| {
+            if (self.dragging.active and !self.dragging.external and k.code == .escape) {
+                _ = try self.endDrag(frame, false);
+                return .{ .redraw = true, .cursor = self.cursor(frame) };
+            }
             if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
         },
         .key_up => |k| {
@@ -324,11 +353,15 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 };
             }
         },
-        .drop_file => |d| {
-            if (frame.hitTest(d.x, d.y)) |target| {
-                var de: element.DropFileEvent = .{ .x = d.x, .y = d.y, .path = d.path };
-                fx.redraw = bubble(frame, target, "on_drop_file", &de);
-            }
+        .drop_moved => |p| {
+            self.dragging.enter();
+            try self.dragTo(frame, p, now_ms);
+            fx.redraw = true;
+        },
+        .drop_left => fx.redraw = try self.endDrag(frame, false),
+        .dropped => |d| {
+            try self.dropExternal(frame, d, now_ms);
+            fx.redraw = true;
         },
         .focus_lost => {
             self.text_scrolled_ms = 0;
@@ -341,6 +374,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.text_pressed = false;
             self.release(frame);
             self.clearPending();
+            if (!self.dragging.external) fx.redraw = try self.endDrag(frame, false) or fx.redraw;
+            self.dragging.press = null;
         },
         else => {},
     }
@@ -354,11 +389,66 @@ fn point(self: *Input, x: f32, y: f32) void {
     self.last_pointer = .{ x, y };
 }
 
+fn beginDrag(self: *Input, frame: *const Frame, p: ev.Pointer) Error!bool {
+    if (self.pressed != .left or !try self.dragging.begins(self.gpa, frame, p.x, p.y)) return false;
+    // The press is the drag's now, and the pointer is no longer over anything.
+    self.active.clearRetainingCapacity();
+    _ = try self.rehover(frame);
+    return true;
+}
+
+fn dragTo(self: *Input, frame: *Frame, p: ev.Pointer, now_ms: i64) Error!void {
+    self.dragging.at = .{ p.x, p.y };
+    self.dragging.mods = p.mods;
+    _ = try self.dragging.over(self.gpa, frame);
+    self.states_version +%= 1;
+    // Its clock runs on while it scrolls: moves do not make it faster.
+    if (self.dragging.scrolled_ms == 0) _ = self.dragging.scroll(frame, now_ms);
+}
+
+/// Ends the drag under way; whether there was one.
+fn endDrag(self: *Input, frame: *const Frame, drop: bool) Error!bool {
+    if (!self.dragging.active) return false;
+    _ = self.dragging.finish(frame, drop);
+    self.pressed = null;
+    self.states_version +%= 1;
+    _ = try self.rehover(frame);
+    return true;
+}
+
+/// Files or text dropped from another app; an input takes text no handler does.
+fn dropExternal(self: *Input, frame: *Frame, d: ev.Dropped, now_ms: i64) Error!void {
+    self.dragging.enter();
+    const files: element.dragging.Files = .{ .paths = d.paths };
+    const dropped_text: element.dragging.DroppedText = .{ .text = d.text };
+    self.dragging.item = if (d.paths.len > 0) .at(&files) else .at(&dropped_text);
+    errdefer _ = self.dragging.finish(frame, false);
+    try self.dragTo(frame, .{ .window = d.window, .x = d.x, .y = d.y, .mods = d.mods }, now_ms);
+    const took = self.dragging.finish(frame, true);
+    self.pressed = null;
+    self.states_version +%= 1;
+    if (took or d.paths.len > 0 or d.text.len == 0) return;
+    const hit = frame.hitTest(d.x, d.y) orelse return;
+    const el = inputOf(frame, hit) orelse return;
+    self.focusAt(frame, hit);
+    self.pressInput(frame.hits.items[hit], .{ .window = d.window, .x = d.x, .y = d.y, .button = .left, .clicks = 1, .mods = .{} });
+    self.selecting = null;
+    const f = el.data.input.field;
+    const v = f.version;
+    try editing.insertText(f, self.gpa, d.text, .insert, el.data.input.multiline);
+    self.edited(el, .{ .handled = true, .changed = f.version != v });
+}
+
 /// After a new frame is painted: what is under a still pointer may have changed.
 pub fn afterPaint(self: *Input, frame: *const Frame) Error!Effects {
     const hover = try self.rehover(frame);
     const told = self.tellFocus(frame);
-    return .{ .redraw = hover or told, .cursor = self.cursor(frame) };
+    var dragged = false;
+    if (self.dragging.moved(frame)) {
+        dragged = try self.dragging.over(self.gpa, frame);
+        if (dragged) self.states_version +%= 1;
+    }
+    return .{ .redraw = hover or told or dragged, .cursor = self.cursor(frame) };
 }
 
 /// When a partial key sequence times out, runs what its keys do alone; and blinks the caret.
@@ -370,6 +460,8 @@ pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
         _ = self.glideHeld(frame, now_ms);
         return .{ .redraw = true, .cursor = self.cursor(frame) };
     };
+    if (self.dragging.deadline()) |at| if (now_ms >= at and self.dragging.scroll(frame, now_ms))
+        return .{ .redraw = true, .cursor = self.cursor(frame) };
     if (self.text_scrolled_ms != 0) if (self.pointer) |p| {
         const scrolled = self.scrollText(frame, p, now_ms) catch false;
         if (scrolled) return .{ .redraw = true, .cursor = self.cursor(frame) };
@@ -386,6 +478,7 @@ pub fn deadline(self: *const Input) ?i64 {
     var at: ?i64 = if (self.held) |h| (if (h.started) null else h.since_ms + autoscroll_delay_ms) else null;
     if (self.pending_len > 0) at = earliest(at, self.pending_deadline);
     if (self.text_scrolled_ms != 0) at = earliest(at, self.text_scrolled_ms + text_scroll_step_ms);
+    if (self.dragging.deadline()) |t| at = earliest(at, t);
     if (self.caret_gid != 0) {
         const t = self.now_ms - self.caret_since;
         if (t < blink_for_ms) at = earliest(at, self.caret_since + (@divFloor(t, blink_ms) + 1) * blink_ms);
@@ -537,7 +630,7 @@ fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytyp
 /// innermost first; then boxes that joined it hear `on_mouse_enter`, outermost first.
 fn rehover(self: *Input, frame: *const Frame) Error!bool {
     self.scratch.clearRetainingCapacity();
-    if (self.pointer) |p| if (frame.hitTest(p[0], p[1])) |hit| {
+    if (!self.dragging.active) if (self.pointer) |p| if (frame.hitTest(p[0], p[1])) |hit| {
         var i = hit;
         while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
             try self.scratch.append(self.gpa, frame.hits.items[i].el.gid);
@@ -750,6 +843,7 @@ fn find(_: *const Input, frame: *const Frame, path: []const u64) ?u32 {
 }
 
 fn cursor(self: *const Input, frame: *const Frame) ev.Cursor {
+    if (self.dragging.active) return if (self.dragging.refused) .not_allowed else .grabbing;
     const at = if (self.pressed != null) self.find(frame, self.active.items) else if (self.pointer) |p| frame.hitTest(p[0], p[1]) else null;
     const i = at orelse return .default;
     const el = frame.hits.items[i].el;
@@ -2283,7 +2377,7 @@ test "wheel, key and track scrolls ease over the frames that follow" {
     try testing.expect(h.state().motion == null);
 }
 
-test "key_up, text_input, text_editing and drop_file dispatch and bubble with stop" {
+test "key_up, text_input, text_editing and dropped files dispatch and bubble with stop" {
     const gpa = testing.allocator;
     var keymap = Keymap.init(gpa);
     defer keymap.deinit();
@@ -2319,10 +2413,10 @@ test "key_up, text_input, text_editing and drop_file dispatch and bubble with st
             s.edit_start = e.start;
             e.stop();
         }
-        fn onDrop(s: *@This(), e: *element.DropFileEvent) void {
+        fn onDrop(s: *@This(), e: *const element.dragging.Drop(element.dragging.Files)) void {
             s.drop_calls += 1;
             s.drop_local = e.local;
-            s.last_path_len = e.path.len;
+            s.last_path_len = e.item.paths[0].len;
         }
     };
 
@@ -2344,7 +2438,7 @@ test "key_up, text_input, text_editing and drop_file dispatch and bubble with st
         .on_key_up = .of(&st, State.onChildKeyUp),
         .on_text_input = .of(&st, State.onText),
         .on_text_editing = .of(&st, State.onEdit),
-        .on_drop_file = .of(&st, State.onDrop),
+        .drops = &.{.of(element.dragging.Files, &st, State.onDrop)},
     });
     const root = ui.div(&b, .{
         .style = .{ .padding = .all(.px(20)) },
@@ -2401,8 +2495,8 @@ test "key_up, text_input, text_editing and drop_file dispatch and bubble with st
     try testing.expectEqual(@as(u32, 1), st.edit_calls);
     try testing.expectEqual(@as(i32, 2), st.edit_start);
 
-    // drop_file hit-tests coordinates and sets local coordinates relative to element.
-    const drop_fx = try input.handle(&frame, .{ .drop_file = .{ .window = 0, .x = 35, .y = 30, .path = "/tmp/doc.txt" } }, 6);
+    // Dropped files hit-test coordinates and sets local coordinates relative to element.
+    const drop_fx = try input.handle(&frame, .{ .dropped = .{ .window = 0, .x = 35, .y = 30, .paths = &.{"/tmp/doc.txt"} } }, 6);
     try testing.expect(drop_fx.redraw);
     try testing.expectEqual(@as(u32, 1), st.drop_calls);
     try testing.expectEqual(@as(usize, 12), st.last_path_len);

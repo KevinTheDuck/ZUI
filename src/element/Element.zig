@@ -7,6 +7,7 @@ const layout = @import("layout");
 const scene = @import("scene");
 const text_mod = @import("text");
 const events = @import("events.zig");
+const dragging = @import("dragging.zig");
 const Scroll = @import("Scroll.zig");
 const ui = @import("ui.zig");
 const Overlay = @import("Overlay.zig");
@@ -53,8 +54,16 @@ pub const Handlers = struct {
     /// Committed UTF-8 text and active IME composition while the element or a descendant has focus.
     on_text_input: ?events.Handler(events.TextInputEvent) = null,
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
-    /// File path dropped onto this element or a descendant.
-    on_drop_file: ?events.Handler(events.DropFileEvent) = null,
+    /// What it carries when dragged: see `dragging.zig`.
+    drag: ?dragging.Item = null,
+    /// What may be dropped on it, by type.
+    drops: []const dragging.DropHandler = &.{},
+    /// Something is dragged over the element or one inside it, whether or not it takes it.
+    on_drag_over: ?events.Handler(dragging.DragEvent) = null,
+    /// What was dragged over it left, dropped or was canceled.
+    on_drag_leave: ?events.Handler(dragging.DragEvent) = null,
+    /// A drag of this element ended.
+    on_drag_end: ?events.Handler(dragging.DragEndEvent) = null,
     /// For an overlay: a press outside it and its anchor, or Escape.
     on_dismiss: ?events.Handler(events.DismissEvent) = null,
     /// For an input: its text changed by typing, pasting, cutting, undo or the IME.
@@ -91,6 +100,8 @@ leaving: bool = false,
 data: Data = .{ .none = {} },
 /// Makes the element focusable, under this name: `.focus = .of("search")`.
 focus: Key = .none,
+/// While it is dragged, a translucent copy of it follows the pointer.
+drag_ghost: bool = true,
 /// For a scroll container: a position the view keeps, to scroll from code. Without one the
 /// frame keeps it.
 scroll: ?*Scroll = null,

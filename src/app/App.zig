@@ -983,13 +983,24 @@ fn Binding(comptime f: anytype, comptime P: type, comptime Args: type) type {
 
 /// The action type a handler takes: its `*const T` parameter.
 fn ActionOf(comptime f: anytype) type {
+    return Given(f) orelse @compileError("action handler " ++ @typeName(@TypeOf(f)) ++ " takes no `*const Action` after (ptr, [*EventCx])");
+}
+
+fn DropOf(comptime f: anytype) type {
+    const D = Given(f) orelse void;
+    if (D == void or @typeInfo(D) != .@"struct" or !@hasDecl(D, "Item")) @compileError("drop handler " ++ @typeName(@TypeOf(f)) ++ " takes no `*const Drop(T)` after (ptr, [*EventCx])");
+    return D;
+}
+
+/// What the `*const` parameter of `f` after (ptr, [*EventCx]) points to.
+fn Given(comptime f: anytype) ?type {
     const pt = @typeInfo(@TypeOf(f)).@"fn".param_types;
     const at: usize = if (pt.len > 1 and pt[1] == *EventCx) 2 else 1;
     if (pt.len > at) switch (@typeInfo(pt[at].?)) {
         .pointer => |p| if (p.size == .one and p.attrs.@"const") return p.child,
         else => {},
     };
-    @compileError("action handler " ++ @typeName(@TypeOf(f)) ++ " takes no `*const Action` after (ptr, [*EventCx])");
+    return null;
 }
 
 /// What `render` gets: the app, its graph (so signals read here are recorded) and the view's
@@ -1042,6 +1053,25 @@ pub const RenderCx = struct {
         };
         b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.owner, .args = args };
         return .{ .id = .of(T), .ctx = b, .f = S.call };
+    }
+
+    /// What `DropHandler.on` calls: a handler for the drops `f` takes.
+    pub fn bindDrop(cx: *RenderCx, ptr: anytype, comptime f: anytype, args: anytype) element.dragging.DropHandler {
+        const D = DropOf(f);
+        const Bound = Binding(f, *const D, @TypeOf(args)).Bound(@TypeOf(ptr));
+        const S = struct {
+            fn call(ctx: *anyopaque, d: *const element.dragging.Dropping) void {
+                const typed = d.as(D.Item);
+                Bound.call(@ptrCast(@alignCast(ctx)), &typed);
+            }
+            fn ignore(_: *anyopaque, _: *const element.dragging.Dropping) void {}
+        };
+        const b = cx.build.arena.create(Bound) catch {
+            cx.build.failed = true;
+            return .{ .id = .of(D.Item), .ctx = undefined, .f = S.ignore };
+        };
+        b.* = .{ .ptr = ptr, .app = cx.app, .view = cx.owner, .args = args };
+        return .{ .id = .of(D.Item), .ctx = b, .f = S.call };
     }
 
     /// As `mount`, for a child whose handlers act for this view (see `ViewNode.host`).
@@ -1167,6 +1197,16 @@ pub const RenderCx = struct {
     /// beyond what `@media` rules do.
     pub fn windowSize(cx: *RenderCx) [2]f32 {
         return if (cx.app.active_window) |w| w.size_signal.get(cx) else .{ 0, 0 };
+    }
+
+    /// What is dragged in the window rendering, if it is a `T`; null otherwise and once the drag
+    /// ends. For a preview at the pointer, with the box's own copy off (`.drag_ghost = false`):
+    ///
+    ///   if (cx.dragged(CardRef)) |c| ui.div(cx, .{ .overlay = .{ .anchor = .pointer, .gap = 8 } }).child(...)
+    pub fn dragged(cx: *RenderCx, comptime T: type) ?*const T {
+        const w = cx.app.active_window orelse return null;
+        _ = w.drags.get(cx);
+        return if (w.input.dragging.item) |i| i.as(T) else null;
     }
 
     /// Whether the window rendering is maximized, for a title bar that draws its own
@@ -4045,7 +4085,7 @@ test "releasing a zero-sized view does not overflow or cancel another zero-sized
     app.release(v2);
 }
 
-test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint focus queues IME" {
+test "cx.on0 binds key_up, text_input, text_editing, dropped files and post-paint focus queues IME" {
     const Field = struct {
         focused: bool = false,
         key_ups: u32 = 0,
@@ -4084,10 +4124,11 @@ test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint fo
             self.edit_start = e.start;
             self.edit_length = e.length;
         }
-        fn onDropFile(self: *@This(), e: *element.DropFileEvent) void {
+        fn onDrop(self: *@This(), d: *const element.dragging.Drop(element.dragging.Files)) void {
+            const path = d.item.paths[0];
             self.drop_calls += 1;
-            const n = @min(e.path.len, self.drop_path.len);
-            @memcpy(self.drop_path[0..n], e.path[0..n]);
+            const n = @min(path.len, self.drop_path.len);
+            @memcpy(self.drop_path[0..n], path[0..n]);
             self.drop_path_len = n;
         }
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
@@ -4099,7 +4140,7 @@ test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint fo
                 .on_key_up = .on0(cx, self, onKeyUp),
                 .on_text_input = .on0(cx, self, onTextInput),
                 .on_text_editing = .on0(cx, self, onTextEditing),
-                .on_drop_file = .on0(cx, self, onDropFile),
+                .drops = &.{.on0(cx, self, onDrop)},
             });
         }
     };
@@ -4133,7 +4174,7 @@ test "cx.on0 binds key_up, text_input, text_editing, drop_file and post-paint fo
     try testing.expectEqual(@as(u32, 1), st.key_ups);
     try testing.expectEqual(@as(?core.event.KeyCode, core.event.KeyCode.char('a')), st.last_key);
 
-    try h.dropFile(20, 20, "/tmp/demo.txt");
+    try h.dropFiles(20, 20, &.{"/tmp/demo.txt"});
     try testing.expectEqual(@as(u32, 1), st.drop_calls);
     try testing.expectEqualStrings("/tmp/demo.txt", st.drop_path[0..st.drop_path_len]);
 

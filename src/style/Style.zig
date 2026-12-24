@@ -141,6 +141,11 @@ focus_within: ?*const Style = null,
 focus_visible: ?*const Style = null,
 selected: ?*const Style = null,
 active: ?*const Style = null,
+/// While a drag it can take is on, wherever the pointer is; and while it would drop on it.
+can_drop: ?*const Style = null,
+drag_over: ?*const Style = null,
+/// While it is dragged; the copy at the pointer keeps its own style.
+dragging: ?*const Style = null,
 disabled: ?*const Style = null,
 
 pub fn bg(comptime c: v.ColorRef) []const v.Paint {
@@ -178,18 +183,21 @@ pub const Animation = struct {
 };
 
 /// The states an element can be in; variants apply in this order, so `disabled` wins.
-pub const States = packed struct(u8) {
+pub const States = packed struct(u16) {
     hover: bool = false,
     group_hover: bool = false,
     focus_within: bool = false,
     focus_visible: bool = false,
     selected: bool = false,
     active: bool = false,
+    can_drop: bool = false,
+    drag_over: bool = false,
+    dragging: bool = false,
     disabled: bool = false,
-    _: u1 = 0,
+    _: u6 = 0,
 };
 
-const variants = [_][]const u8{ "hover", "group_hover", "focus_within", "focus_visible", "selected", "active", "disabled" };
+const variants = [_][]const u8{ "hover", "group_hover", "focus_within", "focus_visible", "selected", "active", "can_drop", "drag_over", "dragging", "disabled" };
 
 /// A viewport condition, as `@media (max-width: 1280px) and (min-width: 900px)` gives it.
 pub const Media = struct {

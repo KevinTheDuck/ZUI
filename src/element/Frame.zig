@@ -65,6 +65,7 @@ pub const paint = paint_tree.paint;
 pub const windowRegion = paint_tree.windowRegion;
 pub const hitTest = paint_tree.hitTest;
 pub const pointerParent = paint_tree.pointerParent;
+pub const localTransformOf = paint_tree.localTransformOf;
 const roundedContains = paint_tree.roundedContains;
 
 const Frame = @This();
@@ -163,6 +164,11 @@ style_allocs: usize = 0,
 /// Layout nodes after the last full styling pass: views styled again since leave their old
 /// nodes behind, and past twice this many the next pass starts over.
 full_nodes: usize = 0,
+pointer: ?[2]f32 = null,
+/// An overlay goes with the pointer: its moves need new frames.
+follows_pointer: bool = false,
+/// While the copy of a dragged box paints, which is not there to the pointer.
+ghosting: bool = false,
 /// Counts the style arena's resets, after which a style's memory may hold another style.
 style_resets: u32 = 0,
 /// SVG images with their text made into outlines, by image.
@@ -282,12 +288,24 @@ pub const Env = struct {
     /// The view the root comes from, whose memory leaving boxes may hold.
     root_view: u64 = 0,
     caret: Caret = .{},
+    /// Where the pointer is, for overlays that go with it.
+    pointer: ?[2]f32 = null,
+    /// The box being dragged, to show a copy of.
+    ghost: ?Ghost = null,
     /// The window's text selection, painted behind the text it covers.
     selection: ?*const @import("selecting.zig").Highlight = null,
 };
 
 /// The input that has focus, by global id (0 for none), and whether its caret shows now.
 pub const Caret = struct { gid: u64 = 0, on: bool = true };
+
+pub const Ghost = struct {
+    gid: u64,
+    /// Where the box was when it was picked up, in the coordinates of what it is in.
+    from: [2]f32,
+    /// From there to the window, where the pointer has taken it.
+    transform: scene.Transform,
+};
 
 /// Resolves view elements to their views' roots, rendering the views that changed; null for
 /// a view that no longer exists.
@@ -444,12 +462,14 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.animating = false;
     self.wake_ms = null;
     self.again = false;
+    self.follows_pointer = false;
     std.mem.swap(std.ArrayList(*const Element), &self.moving, &self.was_moving);
     std.mem.swap(std.ArrayList(MotionSite), &self.moving_sites, &self.was_moving_sites);
     self.moving.clearRetainingCapacity();
     self.moving_sites.clearRetainingCapacity();
     self.moving_layout = false;
     self.scale = env.scale;
+    self.pointer = env.pointer;
     self.visit_gen +%= 1;
     const was_valid = self.tree_valid;
     self.tree_valid = false;
@@ -709,10 +729,18 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Aroun
         const anchor: ?scene.Bounds = switch (o.anchor) {
             .parent => parent,
             .point => |p| .{ .x = p[0], .y = p[1], .w = 0, .h = 0 },
+            .pointer => blk: {
+                self.follows_pointer = true;
+                const p = self.pointer orelse .{ -1e4, -1e4 };
+                break :blk .{ .x = p[0], .y = p[1], .w = 0, .h = 0 };
+            },
             .window => null,
         };
         if (anchor) |a| {
-            const put = o.position(a, .{ r.w, r.h }, self.viewport_size);
+            var fitted = o.*;
+            // Out of the window, it is out of sight.
+            if (o.anchor == .pointer and self.pointer == null) fitted.fit = false;
+            const put = fitted.position(a, .{ r.w, r.h }, self.viewport_size);
             el.bounds.x = put[0];
             el.bounds.y = put[1];
         }

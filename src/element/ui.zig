@@ -19,6 +19,7 @@ const style = @import("style");
 const scene = @import("scene");
 const Element = @import("Element.zig");
 const events = @import("events.zig");
+const dragging = @import("dragging.zig");
 const Scroll = @import("Scroll.zig");
 const Overlay = @import("Overlay.zig");
 const TextInput = @import("TextInput.zig");
@@ -86,7 +87,15 @@ pub const Options = struct {
     on_key_up: ?events.Handler(events.KeyEvent) = null,
     on_text_input: ?events.Handler(events.TextInputEvent) = null,
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
-    on_drop_file: ?events.Handler(events.DropFileEvent) = null,
+    /// What it carries when dragged, copied: `.drag = .of(cx, CardRef{ .id = id })`.
+    drag: ?dragging.Item = null,
+    /// While it is dragged, a translucent copy of it follows the pointer.
+    drag_ghost: bool = true,
+    /// What may be dropped on it, by type: `.drops = &.{.on(cx, self, Board.place, .{column})}`.
+    drops: []const dragging.DropHandler = &.{},
+    on_drag_over: ?events.Handler(dragging.DragEvent) = null,
+    on_drag_leave: ?events.Handler(dragging.DragEvent) = null,
+    on_drag_end: ?events.Handler(dragging.DragEndEvent) = null,
     on_dismiss: ?events.Handler(events.DismissEvent) = null,
     on_change: ?events.Handler(events.ChangeEvent) = null,
     on_submit: ?events.Handler(events.SubmitEvent) = null,
@@ -113,14 +122,18 @@ const none_element: Element = .{ .kind = .none };
 pub const none: *const Element = &none_element;
 
 /// The `Build` of a context: a `*Build`, or anything with a `build: *Build` field.
-fn buildOf(cx: anytype) *Build {
+pub fn buildOf(cx: anytype) *Build {
     return if (@TypeOf(cx) == *Build) cx else cx.build;
 }
 
 fn hasHandlers(opts: Options) bool {
     inline for (@typeInfo(Element.Handlers).@"struct".field_names) |name| {
         const v = @field(opts, name);
-        if (if (@TypeOf(v) == []const events.ActionHandler) v.len > 0 else v != null) return true;
+        const set = switch (@TypeOf(v)) {
+            []const events.ActionHandler, []const dragging.DropHandler => v.len > 0,
+            else => v != null,
+        };
+        if (set) return true;
     }
     return false;
 }
@@ -136,7 +149,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         b.failed = true;
         return @constCast(none);
     };
-    const overlay_class: ?*const style.Style = if (opts.overlay != null) &Overlay.base else null;
+    const overlay_class: ?*const style.Style = if (opts.overlay) |o| (if (o.anchor == .pointer) &Overlay.at_pointer else &Overlay.base) else null;
     const extra_count: usize = @as(usize, @intFromBool(overlay_class != null)) + @as(usize, @intFromBool(base_class != null)) + @as(usize, @intFromBool(opts.cls != null));
     const class: []const *const style.Style = if (extra_count == 0 and opts.class.len == 0)
         &.{}
@@ -205,12 +218,17 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
             b.failed = true;
             return @constCast(none);
         } else &.{};
+        const drops: []const dragging.DropHandler = if (opts.drops.len > 0) b.arena.dupe(dragging.DropHandler, opts.drops) catch {
+            b.failed = true;
+            return @constCast(none);
+        } else &.{};
         const h = b.arena.create(Element.Handlers) catch {
             b.failed = true;
             return @constCast(none);
         };
         inline for (@typeInfo(Element.Handlers).@"struct".field_names) |name| @field(h, name) = @field(opts, name);
         h.actions = actions;
+        h.drops = drops;
         break :blk h;
     } else null;
     e.* = .{
@@ -222,6 +240,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         .group = opts.group,
         .disabled = opts.disabled,
         .focus = opts.focus,
+        .drag_ghost = opts.drag_ghost,
         .scroll = opts.scroll,
         .window_region = opts.window_region,
         .leave = opts.leave,

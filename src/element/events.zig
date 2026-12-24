@@ -85,8 +85,9 @@ pub const MouseEvent = struct {
         self.propagate = false;
     }
 
-    /// Keeps a press from starting or clearing a text selection, as `preventDefault` on
-    /// `mousedown` does in a browser: for a press that starts a drag of its own.
+    /// Keeps a press from starting or clearing a text selection, or the drag of a box with
+    /// `.drag`, as `preventDefault` on `mousedown` does in a browser: for a press that starts a
+    /// drag of its own.
     pub fn keepSelection(self: *MouseEvent) void {
         self.keeps_selection = true;
     }
@@ -218,19 +219,6 @@ pub const TextEditingEvent = struct {
     propagate: bool = true,
 
     pub fn stop(self: *TextEditingEvent) void {
-        self.propagate = false;
-    }
-};
-
-/// A file path dropped onto an element; `path` is only valid during the callback.
-pub const DropFileEvent = struct {
-    x: f32,
-    y: f32,
-    local: [2]f32 = .{ 0, 0 },
-    path: []const u8,
-    propagate: bool = true,
-
-    pub fn stop(self: *DropFileEvent) void {
         self.propagate = false;
     }
 };

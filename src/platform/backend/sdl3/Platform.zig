@@ -10,6 +10,10 @@ cursors: [@typeInfo(event.Cursor).@"enum".field_names.len]?*c.SDL_Cursor = @spla
 cursor: event.Cursor = .default,
 /// The text an event carries: as long as Windows lets a dropped file's path be.
 event_buf: [32 << 10]u8 = undefined,
+/// The files and text of a drop, which SDL gives one by one, until the next drop.
+drop_arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator),
+drop_paths: std.ArrayList([]const u8) = .empty,
+drop_text: std.ArrayList(u8) = .empty,
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -27,6 +31,7 @@ pub fn init() Error!Platform {
 }
 
 pub fn deinit(self: *Platform) void {
+    self.drop_arena.deinit();
     for (self.cursors) |cur| if (cur) |h| c.SDL_DestroyCursor(h);
     c.SDL_Quit();
 }
@@ -307,19 +312,40 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
             .start = e.edit.start,
             .length = e.edit.length,
         } },
-        c.SDL_EVENT_DROP_FILE => blk: {
+        c.SDL_EVENT_DROP_BEGIN => blk: {
+            self.drop_paths = .empty;
+            self.drop_text = .empty;
+            _ = self.drop_arena.reset(.free_all);
+            break :blk null;
+        },
+        c.SDL_EVENT_DROP_POSITION => blk: {
             const p = logical(e.drop.windowID, e.drop.x, e.drop.y);
-            break :blk .{ .drop_file = .{
-                .window = e.drop.windowID,
-                .x = p[0],
-                .y = p[1],
-                .path = self.copyEventText(e.drop.data),
-            } };
+            break :blk .{ .drop_moved = .{ .window = e.drop.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
+        },
+        c.SDL_EVENT_DROP_FILE, c.SDL_EVENT_DROP_TEXT => blk: {
+            self.noteDrop(e.type == c.SDL_EVENT_DROP_FILE, e.drop.data) catch std.log.err("no memory for all that was dropped", .{});
+            break :blk null;
+        },
+        // It also comes when the pointer leaves with what it drags.
+        c.SDL_EVENT_DROP_COMPLETE => blk: {
+            const id = e.drop.windowID;
+            if (self.drop_paths.items.len == 0 and self.drop_text.items.len == 0) break :blk .{ .drop_left = id };
+            const p = logical(id, e.drop.x, e.drop.y);
+            break :blk .{ .dropped = .{ .window = id, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()), .paths = self.drop_paths.items, .text = self.drop_text.items } };
         },
         c.SDL_EVENT_USER => .wake,
         c.SDL_EVENT_SYSTEM_THEME_CHANGED => .{ .system_theme = systemTheme() },
         else => null,
     };
+}
+
+fn noteDrop(self: *Platform, file: bool, raw: [*c]const u8) error{OutOfMemory}!void {
+    const data = std.mem.span(@as([*:0]const u8, raw orelse return));
+    const gpa = self.drop_arena.allocator();
+    if (file) return self.drop_paths.append(gpa, try gpa.dupe(u8, data));
+    // SDL gives text line by line.
+    if (self.drop_text.items.len > 0) try self.drop_text.append(gpa, '\n');
+    try self.drop_text.appendSlice(gpa, data);
 }
 
 /// SDL reports the pointer in window points; layout works in logical pixels.
@@ -344,6 +370,35 @@ fn mods(m: c.SDL_Keymod) event.Mods {
         .alt = m & c.SDL_KMOD_ALT != 0,
         .super = m & c.SDL_KMOD_GUI != 0,
     };
+}
+
+test "a drop's files come as one event, and one that leaves drops nothing" {
+    var p: Platform = .{};
+    defer p.drop_arena.deinit();
+    const give = struct {
+        fn give(to: *Platform, kind: c_uint, data: ?[*:0]const u8) ?Event {
+            var e: c.SDL_Event = undefined;
+            e.drop = .{ .type = kind, .windowID = 7, .x = 30, .y = 40, .data = data };
+            return to.translate(&e);
+        }
+    }.give;
+    for (0..2) |_| {
+        try std.testing.expectEqual(null, give(&p, c.SDL_EVENT_DROP_BEGIN, null));
+        const over = give(&p, c.SDL_EVENT_DROP_POSITION, null).?.drop_moved;
+        try std.testing.expectEqual([2]f32{ 30, 40 }, [2]f32{ over.x, over.y });
+        _ = give(&p, c.SDL_EVENT_DROP_FILE, "/a b");
+        _ = give(&p, c.SDL_EVENT_DROP_FILE, "/c");
+        const d = give(&p, c.SDL_EVENT_DROP_COMPLETE, null).?.dropped;
+        try std.testing.expectEqual(@as(usize, 2), d.paths.len);
+        try std.testing.expectEqualStrings("/c", d.paths[1]);
+        try std.testing.expectEqual([2]f32{ 30, 40 }, [2]f32{ d.x, d.y });
+    }
+    _ = give(&p, c.SDL_EVENT_DROP_BEGIN, null);
+    _ = give(&p, c.SDL_EVENT_DROP_TEXT, "one");
+    _ = give(&p, c.SDL_EVENT_DROP_TEXT, "two");
+    try std.testing.expectEqualStrings("one\ntwo", give(&p, c.SDL_EVENT_DROP_COMPLETE, null).?.dropped.text);
+    _ = give(&p, c.SDL_EVENT_DROP_BEGIN, null);
+    try std.testing.expectEqual(@as(event.WindowId, 7), give(&p, c.SDL_EVENT_DROP_COMPLETE, null).?.drop_left);
 }
 
 test "remainingMs tracks deadline and clamps to i32" {

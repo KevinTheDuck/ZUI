@@ -26,8 +26,11 @@ pub const Event = union(enum) {
     text_input: TextInput,
     /// Active IME composition string; `text` is valid until the next poll/wait.
     text_editing: TextEditing,
-    /// A file path dropped onto the window; `path` is valid until the next poll/wait.
-    drop_file: DropFile,
+    /// Something dragged from another app is over the window, which tells what only on the drop.
+    drop_moved: Pointer,
+    /// It left the window, or was dropped with nothing in it to take.
+    drop_left: WindowId,
+    dropped: Dropped,
     /// Woken from another thread via `wake()`.
     wake,
     /// The window lost keyboard focus: held keys and buttons are let go.
@@ -61,12 +64,14 @@ pub const TextEditing = struct {
     length: i32,
 };
 
-/// `path` points into the platform event scratch buffer and is valid until the next poll/wait.
-pub const DropFile = struct {
+/// Files or text dropped from another app, valid until the next poll/wait.
+pub const Dropped = struct {
     window: WindowId,
     x: f32,
     y: f32,
-    path: []const u8,
+    mods: Mods = .{},
+    paths: []const []const u8 = &.{},
+    text: []const u8 = "",
 };
 
 /// Positions are logical pixels from the window's top-left.

@@ -39,7 +39,13 @@ pub const MouseEvent = element.MouseEvent;
 pub const KeyEvent = element.KeyEvent;
 pub const TextInputEvent = element.TextInputEvent;
 pub const TextEditingEvent = element.TextEditingEvent;
-pub const DropFileEvent = element.DropFileEvent;
+/// What a `.drops` handler receives: `fn place(self: *Board, cx: *EventCx, drop: *const zui.Drop(Card)) void`.
+pub const Drop = element.dragging.Drop;
+pub const DragEvent = element.dragging.DragEvent;
+pub const DragEndEvent = element.dragging.DragEndEvent;
+/// Files and text dropped from other apps.
+pub const Files = element.dragging.Files;
+pub const DroppedText = element.dragging.DroppedText;
 pub const WheelEvent = element.WheelEvent;
 pub const FocusEvent = element.FocusEvent;
 pub const ScrollEvent = element.ScrollEvent;

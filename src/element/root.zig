@@ -11,11 +11,11 @@ pub const ui = @import("ui.zig");
 pub const paint = @import("paint.zig");
 pub const events = @import("events.zig");
 pub const Handler = events.Handler;
+pub const dragging = @import("dragging.zig");
 pub const MouseEvent = events.MouseEvent;
 pub const KeyEvent = events.KeyEvent;
 pub const TextInputEvent = events.TextInputEvent;
 pub const TextEditingEvent = events.TextEditingEvent;
-pub const DropFileEvent = events.DropFileEvent;
 pub const WheelEvent = events.WheelEvent;
 pub const FocusEvent = events.FocusEvent;
 pub const ScrollEvent = events.ScrollEvent;
@@ -57,4 +57,5 @@ test {
     _ = ui;
     _ = paint;
     _ = events;
+    _ = dragging;
 }

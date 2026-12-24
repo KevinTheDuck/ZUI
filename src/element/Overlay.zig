@@ -32,6 +32,9 @@ pub const Anchor = union(enum) {
     parent,
     /// A point in window coordinates: where a context menu opened.
     point: [2]f32,
+    /// The pointer, which it follows and does not get in the way of: what `side` and `gap` put
+    /// beside it, as a preview of what is dragged.
+    pointer,
     /// The window, by the box's own insets, as `position: fixed` places it.
     window,
 };
@@ -41,6 +44,7 @@ pub const Align = enum { start, center, end };
 
 /// Overlays are laid out against the window, as a fixed box is.
 pub const base: style.Style = .{ .name = "overlay", .position = .fixed };
+pub const at_pointer: style.Style = .{ .name = "overlay", .position = .fixed, .pointer_events = false };
 
 /// Where a box of `size` goes against `anchor`, in a window of `viewport`.
 pub fn position(self: Overlay, anchor: scene.Bounds, size: [2]f32, viewport: [2]f32) [2]f32 {

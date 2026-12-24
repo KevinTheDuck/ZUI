@@ -16,4 +16,5 @@ test {
     _ = @import("Tasks.zig");
     _ = @import("Job.zig");
     _ = @import("hostile_tests.zig");
+    _ = @import("dragging_tests.zig");
 }

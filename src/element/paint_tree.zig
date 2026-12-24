@@ -12,6 +12,7 @@ const Frame = @import("Frame.zig");
 const Scene = scene.Scene;
 const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
+const styling = @import("styling.zig");
 const svg_outlines = @import("svg_outlines.zig");
 const text_boxes = @import("text_boxes.zig");
 const rich_text = @import("rich_text.zig");
@@ -67,8 +68,44 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
         self.hits.items[a[0]].parent = if (p < self.hits.items.len and p != a[0]) p else Frame.no_parent;
     }
     try paintBars(&self.viewport, self.viewport_scrollbar, sc, atlas, env.gpa, viewportBounds(self), .{}, env.scale, env.now_ms);
+    if (env.ghost) |g| try paintGhost(self, root, g, env, sc, atlas);
     // Motion out of sight waits: time moves it all the same once it shows again.
     if (!self.animating and motionShows(self, env.viewport, env.now_ms)) self.animating = true;
+}
+
+const ghost_opacity = 0.75;
+
+/// Paints a copy of the dragged box where the pointer has taken it, as it looks when it is not
+/// dragged. It is not there to the pointer.
+fn paintGhost(self: *Frame, root: *Element, g: Frame.Ghost, env: *const Env, sc: *Scene, atlas: scene.Atlas) Error!void {
+    const el, const parent = boxOf(root, null, g.gid) orelse return;
+    if (!el.drag_ghost) return;
+    const dragged = el.computed;
+    defer el.computed = dragged;
+    if (self.cached_styles.get(el)) |slot| {
+        var states = slot.states;
+        states.dragging = false;
+        el.computed = try styling.computeShared(self, el, parent, states, env, if (parent == null) 16 else self.root_font_size, slot.parent_inh_hash, 0);
+    }
+    const overlays = self.overlays.items.len;
+    self.ghosting = true;
+    defer self.ghosting = false;
+    defer self.overlays.shrinkRetainingCapacity(overlays);
+    const t = g.transform.mul(.translate(g.from[0] - el.bounds.x, g.from[1] - el.bounds.y));
+    try sc.pushTransform(env.gpa, t);
+    defer sc.popTransform();
+    try sc.pushLayer(env.gpa, subtreeBounds(el, env.scale), ghost_opacity);
+    const width = if (parent) |p| p.bounds.w else env.viewport[0];
+    try paintElement(self, el, env, sc, atlas, .{ .transform = t, .cb_width = width, .abs_cb_width = width, .fixed_cb_width = width }, true);
+    try sc.popLayer(env.gpa);
+}
+
+fn boxOf(el: *Element, parent: ?*const Element, gid: u64) ?struct { *Element, ?*const Element } {
+    if (el.computed.display == .none) return null;
+    if (el.gid == gid) return .{ el, parent };
+    var it = el.iterator();
+    while (it.next()) |child| if (boxOf(child, el, gid)) |found| return found;
+    return null;
 }
 
 /// Where a flex box's text goes in its content box, and how wide it is: as in CSS, the text is
@@ -290,7 +327,7 @@ pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
         const el = self.hits.items[i].el;
         if (el.window_region != .none) return el.window_region;
         const h = el.eventsOf();
-        const interactive = h.on_click != null or h.on_mouse_down != null or h.on_mouse_up != null or el.focusKey() != .none;
+        const interactive = h.on_click != null or h.on_mouse_down != null or h.on_mouse_up != null or h.drag != null or el.focusKey() != .none;
         if (interactive) return .none;
     }
     return .none;
@@ -383,7 +420,7 @@ pub fn subtreeBounds(el: *const Element, scale: f32) scene.Bounds {
 pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atlas: scene.Atlas, at: Place, context: bool) Error!void {
     const c = el.computed;
     // Unpainted until it is: a box skipped keeps no entry of an earlier frame.
-    el.hit = Frame.no_parent;
+    if (!self.ghosting) el.hit = Frame.no_parent;
     if (c.display == .none) return;
     const gpa = env.gpa;
     const transformed = !c.transform.isIdentity();
@@ -407,7 +444,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     defer if (shaped) sc.popClip();
     // Hidden, it is not there to the pointer or focus, and its children hang from its parent.
     const shown = c.visibility == .visible;
-    if (shown) {
+    if (shown and !self.ghosting) {
         const index: u32 = @intCast(self.hits.items.len);
         try self.hits.append(self.gpa, .{
             .el = el,
@@ -580,7 +617,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
 fn keepOverlays(self: *Frame, el: *const Element) Error!void {
     var it = el.iterator();
     while (it.next()) |child| {
-        child.hit = Frame.no_parent;
+        if (!self.ghosting) child.hit = Frame.no_parent;
         if (child.computed.display == .none) continue;
         if (child.overlay != null) try self.overlays.append(self.gpa, .{ child, el }) else try keepOverlays(self, child);
     }
