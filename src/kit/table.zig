@@ -5,8 +5,8 @@
 //!   files: kit.Table = .{},   // released with `deinit`
 //!
 //!   kit.table(cx, .{ .table = &self.files, .count = self.rows.len, .columns = &.{
-//!       .{ .title = "Name", .width = 240, .grow = 1 },
-//!       .{ .title = "Size", .width = 90, .@"align" = .end },
+//!       .{ .text = "Name", .width = 240, .grow = 1 },
+//!       .{ .text = "Size", .width = 90, .@"align" = .end },
 //!   }, .selection = &self.picked, .on_sort = .on(cx, self, sort, .{}) }, self, .{ .cell = fileCell })
 //!
 //!   fn fileCell(self: *Self, cx: *RenderCx, c: kit.Cell) *Element { ... c.row, c.column ... }
@@ -33,7 +33,7 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Column = struct {
-    title: []const u8,
+    text: []const u8,
     /// Until the user sets another.
     width: f32 = 120,
     min: f32 = 40,
@@ -208,7 +208,7 @@ const Bound = struct {
                 .style = b.lie(i),
                 .a11y = .{
                     .role = .column_header,
-                    .label = c.title,
+                    .label = c.text,
                     .sorted = if (sorted) |d| (if (d) .down else .up) else null,
                 },
                 .on_click = if (sorts) .on(cx, b, sort, .{i}) else null,
@@ -218,7 +218,7 @@ const Bound = struct {
                 .on_drag_over = .on(cx, b, draggedOver, .{i}),
                 .on_drag_leave = .on(cx, b, draggedOff, .{}),
             }).children(.{
-                ui.text(cx, .{ .style = .{ .overflow_x = .hidden, .text_overflow = .ellipsis, .min_width = .px(0) } }, c.title),
+                ui.text(cx, .{ .style = .{ .overflow_x = .hidden, .text_overflow = .ellipsis, .min_width = .px(0) } }, c.text),
                 if (sorted) |d| ui.icon(cx, .{ .class = &.{&l.title_arrow} }, if (d) all.down_icon else all.up_icon, 12) else null,
                 if (c.resizes) ui.div(cx, .{
                     .class = &.{&l.grip},
@@ -365,7 +365,7 @@ fn build(
     const t = opts.table orelse cx.state(Table, opts.key);
     try t.fit(cx.app.gpa, opts.columns.len);
     const columns = try arena.dupe(Column, opts.columns);
-    for (columns) |*c| c.title = try arena.dupe(u8, c.title);
+    for (columns) |*c| c.text = try arena.dupe(u8, c.text);
     const b = try arena.create(Bound);
     b.* = .{ .t = t, .columns = columns, .striped = opts.striped, .on_sort = opts.on_sort, .ctx = ctx, .cell = cell, .box = box, .height = opts.row_height };
     var room: f32 = 0;

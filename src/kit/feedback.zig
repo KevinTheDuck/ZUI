@@ -4,7 +4,7 @@
 //!   kit.progress(cx, .{ .value = self.done / self.total, .label = "Copying" })
 //!   if (self.loading) kit.spinner(cx, .{}) else null
 //!   kit.badge(cx, .{ .text = "Beta", .kind = .info })
-//!   kit.banner(cx, .{ .kind = .warning, .title = "No connection", .text = "Changes are kept here.", .on_close = .on0(cx, self, hide) })
+//!   kit.banner(cx, .{ .kind = .warning, .text = "No connection", .description = "Changes are kept here.", .on_close = .on0(cx, self, hide) })
 
 const std = @import("std");
 const style = @import("style");
@@ -113,8 +113,9 @@ pub fn badge(cx: *RenderCx, opts: BadgeOptions) *Element {
 
 pub const BannerOptions = struct {
     kind: Kind = .info,
-    title: []const u8 = "",
-    text: []const u8 = "",
+    text: []const u8,
+    /// A second, quieter line.
+    description: []const u8 = "",
     /// Its kind's when null.
     icon: ?*const scene.Icon = null,
     /// Buttons, at its end.
@@ -149,8 +150,8 @@ pub fn banner(cx: *RenderCx, opts: BannerOptions) *Element {
     }).children(.{
         ui.icon(cx, .{ .class = &.{icon_class} }, icon, 18),
         ui.div(cx, .{ .class = &.{&l.banner_text} }).children(.{
-            if (opts.title.len > 0) ui.div(cx, .{ .class = &.{&l.banner_title} }).child(opts.title) else null,
-            if (opts.text.len > 0) ui.div(cx, .{}).child(opts.text) else null,
+            ui.div(cx, .{ .class = if (opts.description.len > 0) &.{&l.banner_title} else &.{} }).child(opts.text),
+            if (opts.description.len > 0) ui.div(cx, .{}).child(opts.description) else null,
         }),
         opts.action,
         if (opts.on_close) |h| kit.button(cx, .{ .icon = all.close_icon, .label = "Close", .variant = .ghost, .size = .sm, .on_click = h }) else null,

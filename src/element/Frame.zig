@@ -147,6 +147,8 @@ scale: f32 = 1,
 viewport: Scroll = .{},
 viewport_scrollbar: style.Computed.Scrollbar = default_viewport_scrollbar,
 root_font_size: f32 = 16,
+/// What the root inherits.
+base: style.Computed = .{},
 /// The window's size at the last layout, the viewport's bounds.
 viewport_size: [2]f32 = .{ 0, 0 },
 /// Hit entries painted out of tree order, whose parent entry is known once the frame is done.
@@ -510,6 +512,7 @@ fn timeBars(self: *Frame, s: *Scroll, now_ms: i64) void {
 pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.env = env;
     defer self.env = null;
+    self.base.color = env.theme.named.get(.text);
 
     self.hits.clearRetainingCapacity();
     self.shapes.clearRetainingCapacity();
@@ -930,8 +933,8 @@ test "a tree is styled, laid out and painted" {
     };
     const ui = @import("ui.zig");
     var b: ui.Build = .{ .arena = arena.allocator() };
-    const row: style.Style = .{ .display = .flex, .gap = .px(8), .padding = .all(.px(10)), .align_items = .center };
-    const chip: style.Style = .{ .padding = .xy(.px(10), .px(4)), .background = &.{.color(.hex("#1b1b1b"))}, .radius = .all(.px(999)), .border = .all(1, .hex("#333333")) };
+    const row: style.Style = .{ .display = .flex, .gap = .px(8), .padding = .px(10), .align_items = .center };
+    const chip: style.Style = .{ .padding = .xy(.px(10), .px(4)), .background = .hex("#1b1b1b"), .radius = .px(999), .border = .all(1, .hex("#333333")) };
     const root = ui.div(&b, .{ .style = .{ .font = .{ .stack = &.{"Outfit"} }, .font_size = .px(14), .color = .hex("#f2f2f2") } })
         .child(ui.div(&b, .{ .style = row })
         .child(ui.text(&b, .{ .class = &.{&chip} }, "Intro"))
@@ -1163,11 +1166,11 @@ test "leaf opacity folds inline and group opacity uses tight subtree bounds" {
     const ui = @import("ui.zig");
     var b: ui.Build = .{ .arena = arena.allocator() };
 
-    const leaf_box = ui.div(&b, .{ .style = .{ .width = .px(40), .height = .px(20), .background = &.{.color(.of(.white))}, .opacity = 0.5 } });
-    const zero_box = ui.div(&b, .{ .style = .{ .width = .px(30), .height = .px(20), .background = &.{.color(.of(.white))}, .opacity = 0 } });
+    const leaf_box = ui.div(&b, .{ .style = .{ .width = .px(40), .height = .px(20), .background = .of(.white), .opacity = 0.5 } });
+    const zero_box = ui.div(&b, .{ .style = .{ .width = .px(30), .height = .px(20), .background = .of(.white), .opacity = 0 } });
     const group = ui.div(&b, .{ .style = .{ .width = .px(50), .height = .px(30), .opacity = 0.5 } })
-        .child(ui.div(&b, .{ .style = .{ .width = .px(50), .height = .px(30), .background = &.{.color(.of(.white))} } }))
-        .child(ui.div(&b, .{ .style = .{ .width = .px(80), .height = .px(40), .background = &.{.color(.of(.black))} } }));
+        .child(ui.div(&b, .{ .style = .{ .width = .px(50), .height = .px(30), .background = .of(.white) } }))
+        .child(ui.div(&b, .{ .style = .{ .width = .px(80), .height = .px(40), .background = .of(.black) } }));
     const root = ui.div(&b, .{ .style = .{ .display = .flex, .flex_direction = .column } })
         .child(leaf_box)
         .child(zero_box)
@@ -1225,8 +1228,8 @@ test "visual-only hover state update skips layout while scrollbars draw single-s
     const btn_style: style.Style = .{
         .width = .px(100),
         .height = .px(40),
-        .background = &.{.color(.of(.black))},
-        .hover = &.{ .background = &.{.color(.of(.white))} },
+        .background = .of(.black),
+        .hover = &.{ .background = .of(.white) },
     };
     const root = ui.div(&b, .{})
         .child(ui.div(&b, .{ .style = btn_style }))
@@ -1497,14 +1500,14 @@ test "boxes styled alike share one computed style; scroll containers keep their 
     };
     const ui = @import("ui.zig");
     var b: ui.Build = .{ .arena = arena.allocator() };
-    const chip: style.Style = .{ .padding = .all(.px(4)) };
+    const chip: style.Style = .{ .padding = .px(4) };
     // Own styles made separately, with the same values behind different pointers.
     var stops_a = [_]style.Paint{.color(.hex("#102030"))};
     var stops_b = [_]style.Paint{.color(.hex("#102030"))};
     var stops_c = [_]style.Paint{.color(.hex("#102031"))};
-    const a = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = &stops_a, .height = .px(10) } });
-    const same = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = &stops_b, .height = .px(10) } });
-    const other = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = &stops_c, .height = .px(10) } });
+    const a = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = .{ .layers = &stops_a }, .height = .px(10) } });
+    const same = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = .{ .layers = &stops_b }, .height = .px(10) } });
+    const other = ui.div(&b, .{ .class = &.{&chip}, .style = .{ .background = .{ .layers = &stops_c }, .height = .px(10) } });
     const s1 = ui.div(&b, .{ .style = .{ .overflow = .auto, .height = .px(20) } });
     const s2 = ui.div(&b, .{ .style = .{ .overflow = .auto, .height = .px(20) } });
     const root = ui.div(&b, .{}).child(a).child(same).child(other).child(s1).child(s2);
@@ -1518,7 +1521,7 @@ test "boxes styled alike share one computed style; scroll containers keep their 
     // Restyled on a new render, alike boxes take the styles already made.
     const allocs = frame.style_allocs;
     var b2: ui.Build = .{ .arena = arena.allocator() };
-    const again = ui.div(&b2, .{ .class = &.{&chip}, .style = .{ .background = &stops_b, .height = .px(10) } });
+    const again = ui.div(&b2, .{ .class = &.{&chip}, .style = .{ .background = .{ .layers = &stops_b }, .height = .px(10) } });
     const root2 = ui.div(&b2, .{}).child(again);
     try frame.layoutTree(root2, &env);
     try testing.expectEqual(a.computed, again.computed);
@@ -1605,7 +1608,7 @@ test "clip paths and rounded overflow take the pointer by their shape" {
     const root = ui.div(&b, .{ .style = .{ .display = .flex } });
     root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .clip_path = .{ .polygon = star } } }).child(ui.div(&b, .{ .class = &.{&fill} })));
     root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .clip_path = .{ .circle = .{} } } }).child(ui.div(&b, .{ .class = &.{&fill} })));
-    root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .overflow = .hidden, .radius = .all(.px(50)) } }).child(ui.div(&b, .{ .class = &.{&fill} })));
+    root.add(ui.div(&b, .{ .class = &.{&box}, .style = .{ .overflow = .hidden, .radius = .px(50) } }).child(ui.div(&b, .{ .class = &.{&fill} })));
     try testing.expect(!b.failed);
     var frame: Frame = .init(gpa);
     defer frame.deinit();

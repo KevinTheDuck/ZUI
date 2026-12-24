@@ -339,7 +339,7 @@ pub fn windowRegion(self: *const Frame, x: f32, y: f32) Element.WindowRegion {
         const el = self.hits.items[i].el;
         if (el.window_region != .none) return el.window_region;
         const h = el.eventsOf();
-        const interactive = h.on_click != null or h.on_mouse_down != null or h.on_mouse_up != null or h.drag != null or h.on_pan != null or h.on_long_press != null or el.focusKey() != .none;
+        const interactive = h.on_click != null or h.on_double_click != null or h.on_mouse_down != null or h.on_mouse_up != null or h.drag != null or h.on_pan != null or h.on_long_press != null or el.focusKey() != .none;
         if (interactive) return .none;
     }
     return .none;

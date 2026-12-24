@@ -94,9 +94,9 @@ test "a style built on the stack survives the stack: everything it points to is 
     var hover: Style = .{ .opacity = 0.5 };
     var frames = [_]Style.Keyframe{ .{ .at = 0, .style = .{ .opacity = 0 } }, .{ .at = 1, .style = .{ .opacity = 1 } } };
     var anims = [_]Style.Animation{.{ .keyframes = &frames, .ms = 100 }};
-    const s: Style = .{ .background = &paints, .hover = &hover, .animation = &anims, .name = "card" };
+    const s: Style = .{ .background = .{ .layers = &paints }, .hover = &hover, .animation = &anims, .name = "card" };
     const c = try copy(arena.allocator(), s);
-    try std.testing.expect(c.background.?.ptr != s.background.?.ptr);
+    try std.testing.expect(c.background.?.layers.ptr != s.background.?.layers.ptr);
     try std.testing.expect(c.hover.? != s.hover.?);
     try std.testing.expect(c.animation.?[0].keyframes.ptr != frames[0..].ptr);
     try std.testing.expectEqual(@import("deep_hash.zig").of(s), @import("deep_hash.zig").of(c));

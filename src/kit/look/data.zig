@@ -37,15 +37,15 @@ indent: Style,
 
 pub fn make(comptime p: Look.Palette) Data {
     const r = p.radius;
-    const drop: Style = .{ .position = .absolute, .width = .px(2), .inset = .{ .top = .px(2), .bottom = .px(2) }, .radius = .all(.px(1)), .background = &.{.color(p.accent)}, .pointer_events = false };
+    const drop: Style = .{ .position = .absolute, .width = .px(2), .inset = .{ .top = .px(2), .bottom = .px(2) }, .radius = .px(1), .background = .color(p.accent), .pointer_events = false };
     var before = drop;
     before.inset.left = .px(-1);
     var after = drop;
     after.inset.right = .px(-1);
     return .{
-        .table = .{ .name = "kit-table", .border = .all(1, p.border), .radius = .all(.px(r + 2)), .background = &.{.color(p.surface)}, .color = p.text, .font_size = .px(13) },
+        .table = .{ .name = "kit-table", .border = .all(1, p.border), .radius = .px(r + 2), .background = .color(p.surface), .color = p.text, .font_size = .px(13) },
         .row = .{ .display = .flex, .flex_grow = 1, .align_items = .stretch, .min_width = .px(0) },
-        .striped = .{ .background = &.{.color(ColorRef.mixed(p.text, 3, .transparent))} },
+        .striped = .{ .background = .color(ColorRef.mixed(p.text, 3, .transparent)) },
         .cell = .{
             .display = .flex,
             .align_items = .center,
@@ -77,10 +77,10 @@ pub fn make(comptime p: Look.Palette) Data {
             .focus_visible = &.{ .outline = .{ .width = 2, .color = p.focus, .offset = -2 } },
             .dragging = &.{ .opacity = 0.5 },
         },
-        .title_sorts = .{ .cursor = .pointer, .hover = &.{ .color = p.text, .background = &.{.color(ColorRef.mixed(p.text, 5, .transparent))} } },
+        .title_sorts = .{ .cursor = .pointer, .hover = &.{ .color = p.text, .background = .color(ColorRef.mixed(p.text, 5, .transparent)) } },
         .title_arrow = .{ .flex_shrink = 0, .color = p.text },
         .grip = .{ .touch_action = .none, .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .right = .px(-4) }, .width = .px(8), .z = 1, .display = .flex, .justify_content = .center, .align_items = .center, .cursor = .col_resize, .group_hover = &.{}, .hover = &.{ .color = p.accent }, .color = p.border },
-        .grip_line = .{ .width = .px(1), .height = .px(16), .background = &.{.color(.current)} },
+        .grip_line = .{ .width = .px(1), .height = .px(16), .background = .color(.current) },
         .drop_before = before,
         .drop_after = after,
         .tree = .{ .name = "kit-tree", .color = p.text, .font_size = .px(13) },

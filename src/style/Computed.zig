@@ -343,7 +343,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;
     if (s.scrollbar) |sb| c.scrollbar = resolveScrollbar(sb, c.color, cx.theme);
 
-    if (s.background) |layers| c.background = try fillList(layers, c.color, em, cx);
+    if (s.background) |*b| c.background = try fillList(b.paints(), c.color, em, cx);
     if (s.background_size) |l| c.background_size = try lengthPairs(l, em, cx);
     if (s.background_position) |l| c.background_position = try lengthPairs(l, em, cx);
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
@@ -469,6 +469,7 @@ pub fn resolveColor(ref: v.ColorRef, current: Color, theme: *const Theme) Color 
     return switch (ref) {
         .color => |c| c,
         .token => |t| theme.color(t),
+        .named => |n| theme.named.get(n),
         .current => current,
         .mix => |m| mix(m, current, theme),
     };
@@ -862,11 +863,11 @@ test "color-mix mixes premultiplied, and percentages under 100% scale alpha" {
     const cx: Context = .{ .theme = &test_theme, .arena = arena.allocator(), .viewport = .{ 0, 0 } };
     const c = try compute(&.{
         .color = .{ .token = Tok.panel },
-        .background = &.{
+        .background = .{ .layers = &.{
             .color(.mixed(.{ .token = Tok.accent }, 30, .transparent)),
             .color(.{ .mix = &.{ .a = .{ .token = Tok.panel }, .a_pct = 88, .b = .{ .token = Tok.accent }, .b_pct = 5 } }),
             .color(.current),
-        },
+        } },
         .shadow = .{ .list = &.{.{ .y = 14, .blur = 34, .color = .current }} },
     }, null, cx);
     // White at 30% over transparent keeps white, at 30% alpha.

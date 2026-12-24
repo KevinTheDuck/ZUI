@@ -31,7 +31,7 @@ pub const Options = struct {
     step: ?f32 = null,
     /// What the track is painted with, in place of the look's track and its fill up to the
     /// thumb: a hue's gradient. Copied.
-    track: ?[]const style.Paint = null,
+    track: ?style.Background = null,
     /// Its accessible name. Copied.
     label: ?[]const u8 = null,
     disabled: bool = false,

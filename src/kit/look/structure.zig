@@ -45,7 +45,7 @@ pub const Sides = struct { left: Style, right: Style, top: Style, bottom: Style 
 
 pub fn make(comptime p: Look.Palette) Structure {
     const r = p.radius;
-    const beside: Style = .{ .position = .absolute, .width = .px(2), .inset = .{ .top = .px(4), .bottom = .px(4) }, .radius = .all(.px(1)), .background = &.{.color(p.accent)}, .pointer_events = false };
+    const beside: Style = .{ .position = .absolute, .width = .px(2), .inset = .{ .top = .px(4), .bottom = .px(4) }, .radius = .px(1), .background = .color(p.accent), .pointer_events = false };
     var before = beside;
     before.inset.left = .px(-1);
     var after = beside;
@@ -55,7 +55,7 @@ pub fn make(comptime p: Look.Palette) Structure {
         .dock_view = .{ .position = .relative, .display = .flex, .flex_direction = .column, .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) },
         .dock_tabs = .{ .min_height = .px(33) },
         .dock_tab = .{ .position = .relative, .height = .px(32), .font_size = .px(13), .padding = .{ .left = .px(10), .right = .px(10) }, .dragging = &.{ .opacity = 0.5 } },
-        .dock_drop = .{ .position = .absolute, .inset = .all(.px(0)), .z = 1, .pointer_events = false, .background = &.{.color(ColorRef.mixed(p.accent, 22, .transparent))}, .border = .all(1, ColorRef.mixed(p.accent, 70, .transparent)), .radius = .all(.px(4)) },
+        .dock_drop = .{ .position = .absolute, .inset = .px(0), .z = 1, .pointer_events = false, .background = .color(ColorRef.mixed(p.accent, 22, .transparent)), .border = .all(1, ColorRef.mixed(p.accent, 70, .transparent)), .radius = .px(4) },
         .dock_before = before,
         .dock_after = after,
         .accordion = .{
@@ -64,7 +64,7 @@ pub fn make(comptime p: Look.Palette) Structure {
             .flex_direction = .column,
             .flex_shrink = 0,
             .border = .all(1, p.border),
-            .radius = .all(.px(r + 2)),
+            .radius = .px(r + 2),
             .overflow_x = .hidden,
             .overflow_y = .hidden,
         },
@@ -81,7 +81,7 @@ pub fn make(comptime p: Look.Palette) Structure {
             .weight = 500,
             .user_select = false,
             .cursor = .pointer,
-            .hover = &.{ .background = &.{.color(ColorRef.mixed(p.text, 5, .transparent))} },
+            .hover = &.{ .background = .color(ColorRef.mixed(p.text, 5, .transparent)) },
             .focus_visible = &.{ .outline = .{ .width = 2, .color = p.focus, .offset = -2 } },
             .disabled = Look.disabled,
         },
@@ -108,23 +108,23 @@ pub fn make(comptime p: Look.Palette) Structure {
             .white_space = .nowrap,
             .user_select = false,
             .cursor = .pointer,
-            .hover = &.{ .color = p.text, .background = &.{.color(ColorRef.mixed(p.text, 8, .transparent))} },
+            .hover = &.{ .color = p.text, .background = .color(ColorRef.mixed(p.text, 8, .transparent)) },
             .focus_visible = Look.focusRing(p),
-            .disabled = &.{ .cursor = .default, .background = &.{.color(.transparent)} },
+            .disabled = &.{ .cursor = .default, .background = .color(.transparent) },
             .can_drop = &.{ .color = p.text },
-            .drag_over = &.{ .background = &.{.color(ColorRef.mixed(p.accent, 28, .transparent))} },
+            .drag_over = &.{ .background = .color(ColorRef.mixed(p.accent, 28, .transparent)) },
         },
-        .crumb_current = .{ .color = p.text, .weight = 500, .cursor = .default, .hover = &.{ .background = &.{.color(.transparent)} } },
+        .crumb_current = .{ .color = p.text, .weight = 500, .cursor = .default, .hover = &.{ .background = .color(.transparent) } },
         .crumb_separator = .{ .flex_shrink = 0, .opacity = 0.6 },
         .toolbar = .{ .name = "kit-toolbar", .display = .flex, .align_items = .center, .gap = .px(4), .flex_shrink = 0, .min_width = .px(0) },
-        .toolbar_separator = .{ .width = .px(1), .height = .px(18), .flex_shrink = 0, .margin = .xy(.px(4), .px(0)), .background = &.{.color(p.border)} },
+        .toolbar_separator = .{ .width = .px(1), .height = .px(18), .flex_shrink = 0, .margin = .xy(.px(4), .px(0)), .background = .color(p.border) },
         .sheet_backdrop = .{
-            .left = .{ .justify_content = .start, .align_items = .stretch, .padding = .all(.px(0)) },
-            .right = .{ .justify_content = .end, .align_items = .stretch, .padding = .all(.px(0)) },
-            .top = .{ .justify_content = .start, .align_items = .stretch, .flex_direction = .column, .padding = .all(.px(0)) },
-            .bottom = .{ .justify_content = .end, .align_items = .stretch, .flex_direction = .column, .padding = .all(.px(0)) },
+            .left = .{ .justify_content = .start, .align_items = .stretch, .padding = .px(0) },
+            .right = .{ .justify_content = .end, .align_items = .stretch, .padding = .px(0) },
+            .top = .{ .justify_content = .start, .align_items = .stretch, .flex_direction = .column, .padding = .px(0) },
+            .bottom = .{ .justify_content = .end, .align_items = .stretch, .flex_direction = .column, .padding = .px(0) },
         },
-        .sheet = .{ .name = "kit-sheet", .radius = .all(.px(0)), .border = .{ .width = .all(0) } },
+        .sheet = .{ .name = "kit-sheet", .radius = .px(0), .border = .{ .width = .all(0) } },
         .sheet_side = .{
             .left = from(.{ .width = .px(360), .border = .{ .width = .{ .right = 1 }, .color = .all(p.border) } }, .translate(.pct(-100), .zero)),
             .right = from(.{ .width = .px(360), .border = .{ .width = .{ .left = 1 }, .color = .all(p.border) } }, .translate(.pct(100), .zero)),

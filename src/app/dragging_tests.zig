@@ -25,8 +25,8 @@ const Board = struct {
     dropped_at: [2]f32 = .{ 0, 0 },
     preview: bool = false,
 
-    const column: style.Style = .{ .width = .px(100), .height = .px(200), .background = style.Style.bg(.hex("#111111")), .can_drop = &.{ .background = style.Style.bg(.hex("#222222")) }, .drag_over = &.{ .background = style.Style.bg(.hex("#333333")) } };
-    const card: style.Style = .{ .height = .px(40), .background = style.Style.bg(.hex("#ff0000")), .dragging = &.{ .background = style.Style.bg(.hex("#00ff00")) } };
+    const column: style.Style = .{ .width = .px(100), .height = .px(200), .background = .hex("#111111"), .can_drop = &.{ .background = .hex("#222222") }, .drag_over = &.{ .background = .hex("#333333") } };
+    const card: style.Style = .{ .height = .px(40), .background = .hex("#ff0000"), .dragging = &.{ .background = .hex("#00ff00") } };
 
     fn place(self: *Board, cx: *App.EventCx, drop: *const Drop(Card), to: u8) void {
         self.column_of[drop.item.id] = to;
@@ -345,9 +345,9 @@ test "a box dragged out of the window goes to other apps, and drops as itself wh
             // Of the frame: the drag has its own copy.
             const path = std.fmt.allocPrint(cx.build.arena, "/tmp/{s}", .{"a.txt"}) catch "";
             return ui.div(cx, .{}).children(.{
-                ui.div(cx, .{ .key = .of("card"), .cls = &box, .drag = .of(cx, Card{ .id = 7 }), .drag_out = .{ .files = &.{path} }, .on_drag_end = .on(cx, self, end, .{}) }).child("card"),
-                ui.div(cx, .{ .key = .of("file"), .cls = &box, .drag_out = .{ .text = "note" }, .on_drag_end = .on(cx, self, end, .{}) }).child("file"),
-                ui.div(cx, .{ .key = .of("shelf"), .cls = &box, .drops = &.{ .on(cx, self, take, .{}), .on(cx, self, add, .{}) } }).child("shelf"),
+                ui.div(cx, .{ .key = .of("card"), .class = &.{&box}, .drag = .of(cx, Card{ .id = 7 }), .drag_out = .{ .files = &.{path} }, .on_drag_end = .on(cx, self, end, .{}) }).child("card"),
+                ui.div(cx, .{ .key = .of("file"), .class = &.{&box}, .drag_out = .{ .text = "note" }, .on_drag_end = .on(cx, self, end, .{}) }).child("file"),
+                ui.div(cx, .{ .key = .of("shelf"), .class = &.{&box}, .drops = &.{ .on(cx, self, take, .{}), .on(cx, self, add, .{}) } }).child("shelf"),
             });
         }
     };

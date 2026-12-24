@@ -119,19 +119,15 @@ pub fn svgView(cx: *RenderCx, opts: Options) *Element {
     v.min = @max(opts.min_zoom, 0.01);
     v.max = @max(opts.max_zoom, v.min);
     const doc = opts.doc;
-    const fills = cx.build.arena.dupe(style.Paint, &.{.{ .svg = doc }}) catch {
-        cx.build.failed = true;
-        return @constCast(ui.none);
-    };
     const canvas: style.Style = if (v.zoom) |z| .{
         .width = .px(doc.size[0] * z),
         .height = .px(doc.size[1] * z),
-        .background = fills,
+        .background = .svg(doc),
     } else .{
         .width = .pct(100),
         .max_width = .px(doc.size[0]),
         .aspect_ratio = if (doc.size[1] > 0) doc.size[0] / doc.size[1] else 1,
-        .background = fills,
+        .background = .svg(doc),
     };
     const pan = ui.div(cx, .{
         .scroll = &v.scroll,

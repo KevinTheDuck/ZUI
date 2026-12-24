@@ -112,7 +112,7 @@ test "kit controls: bind, signal and on_change; Space toggles; arrows pick in a 
     // Another look, for every component.
     use(app, &Look.light);
     try h.settle();
-    try testing.expect((try app.global(@import("theme.zig").Installed)).look.peek() == &Look.light);
+    try testing.expect((try app.global(@import("theme.zig").Installed)).light.peek() == &Look.light);
 }
 
 test "menus and selects: open by keys, move, pick, submenus, Escape and focus back" {
@@ -515,7 +515,7 @@ test "text fields and sliders: label focus, clear, error, focus within; press, d
             self.last_len = e.text.len;
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
-            return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column, .gap = .px(10), .padding = .all(.px(10)) } }).children(.{
+            return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column, .gap = .px(10), .padding = .px(10) } }).children(.{
                 textField(cx, .{
                     .label = "Name",
                     .clearable = true,
@@ -559,7 +559,7 @@ test "text fields and sliders: label focus, clear, error, focus within; press, d
     try h.click(20, 16);
     try testing.expectEqual(element.Element.Key.of("name"), h.window.input.focused);
     try h.advance(300);
-    try testing.expectEqual(core.Color.hex("#7aa7ff"), boxOf(&h).computed.border_color.top);
+    try testing.expectEqual(core.Color.hex("#2f63d1"), boxOf(&h).computed.border_color.top);
     try testing.expect(!std.meta.eql(idle, boxOf(&h).computed.border_color.top));
 
     // Typing shows the clear button; too much text marks an error under the box.
@@ -1585,7 +1585,7 @@ test "a color picker: drag, keys, hue, typed hex, and a grey keeps its hue; a we
             self.changes += 1;
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
-            return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(20), .padding = .all(.px(10)) } }).children(.{
+            return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(20), .padding = .px(10) } }).children(.{
                 kit.colorPicker(cx, .{ .key = .of("fill"), .bind = &self.fill, .on_change = .on0(cx, self, changed) }),
                 kit.colorWell(cx, .{ .key = .of("line"), .bind = &self.line, .alpha = true, .label = "Line" }, null),
             });

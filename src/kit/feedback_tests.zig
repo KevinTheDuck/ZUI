@@ -48,7 +48,7 @@ const Page = struct {
             kit.skeleton(cx, .{ .width = .px(80) }),
             kit.badge(cx, .{ .text = "9", .kind = .danger }),
             kit.badge(cx, .{ .label = "Unread", .kind = .info }),
-            if (self.shown) kit.banner(cx, .{ .kind = .danger, .title = "Not saved", .text = "The disk is full.", .on_close = .on0(cx, self, hide) }) else null,
+            if (self.shown) kit.banner(cx, .{ .kind = .danger, .text = "Not saved", .description = "The disk is full.", .on_close = .on0(cx, self, hide) }) else null,
             kit.disclosure(cx, .{ .title = "Advanced", .bind = &self.advanced }, .{ "Ports", "Proxy" }),
             kit.disclosure(cx, .{ .title = "About" }, "Version 3"),
             kit.accordion(cx, .{ .one = true }, &.{
@@ -164,4 +164,32 @@ test "a sheet lies along its edge, and Escape or a press beside it closes it" {
     try testing.expect(w[0] == 250 and w[1] < 100);
     try b.h.click(250, 600);
     try testing.expectEqual(null, b.page().sheet);
+}
+
+test "the kit is light or dark as the app is, or as `use` has it" {
+    const Themed = struct {
+        look: ?*const kit.Look = null,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            self.look = kit.look(cx);
+            return ui.div(cx, .{});
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Themed, .{});
+    var h: Headless = .init(app, v, .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    app.setSystemTheme(.light);
+    try h.settle();
+    try testing.expectEqual(&kit.Look.light, v.get(app).?.look.?);
+    app.setScheme(.dark);
+    try h.settle();
+    try testing.expectEqual(&kit.Look.dark, v.get(app).?.look.?);
+    // One look, whatever the system asks for; the window's background is its own too.
+    kit.use(app, &kit.Look.light);
+    try h.settle();
+    try testing.expectEqual(&kit.Look.light, v.get(app).?.look.?);
+    try testing.expect(app.shown.named.get(.background).eql8(.hex("#f7f7f8")));
 }

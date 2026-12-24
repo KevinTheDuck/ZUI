@@ -163,14 +163,60 @@ pub const Length = struct {
     }
 };
 
+/// The colors every look has, which styles take by name; what they are in light and in dark is
+/// the app's to say, or `kit.use`'s.
+pub const ColorName = enum {
+    /// A window's.
+    background,
+    text,
+    /// Quieter text.
+    muted,
+    /// A box that stands on the background, as a card or a control.
+    surface,
+    border,
+    accent,
+    /// Text on the accent.
+    on_accent,
+    danger,
+    success,
+    warning,
+};
+
+/// One color for each name.
+pub const Colors = std.enums.EnumFieldStruct(ColorName, ColorRef, null);
+
 pub const ColorRef = union(enum) {
     color: Color,
     token: ColorToken,
+    named: ColorName,
     mix: *const Mix,
     /// `currentColor`.
     current,
 
+    // The look's, light or dark as the app is: `.color = .muted`.
+    pub const background: ColorRef = .{ .named = .background };
+    pub const text: ColorRef = .{ .named = .text };
+    pub const muted: ColorRef = .{ .named = .muted };
+    pub const surface: ColorRef = .{ .named = .surface };
+    pub const border: ColorRef = .{ .named = .border };
+    pub const accent: ColorRef = .{ .named = .accent };
+    pub const on_accent: ColorRef = .{ .named = .on_accent };
+    pub const danger: ColorRef = .{ .named = .danger };
+    pub const success: ColorRef = .{ .named = .success };
+    pub const warning: ColorRef = .{ .named = .warning };
+
     pub const transparent: ColorRef = .{ .color = .transparent };
+    pub const white: ColorRef = .of(.white);
+    pub const black: ColorRef = .of(.black);
+    pub const red: ColorRef = .of(.red);
+    pub const orange: ColorRef = .of(.orange);
+    pub const yellow: ColorRef = .of(.yellow);
+    pub const green: ColorRef = .of(.green);
+    pub const teal: ColorRef = .of(.teal);
+    pub const blue: ColorRef = .of(.blue);
+    pub const purple: ColorRef = .of(.purple);
+    pub const pink: ColorRef = .of(.pink);
+    pub const gray: ColorRef = .of(.gray);
 
     pub fn hex(comptime s: []const u8) ColorRef {
         return .{ .color = .hex(s) };
@@ -180,7 +226,7 @@ pub const ColorRef = union(enum) {
         return .{ .color = c };
     }
 
-    /// The theme's color `t`: `.background = &.{.color(.tok(tokens.panel))}`.
+    /// The theme's color `t`: `.background = .tok(tokens.panel)`.
     pub fn tok(t: ColorToken) ColorRef {
         return .{ .token = t };
     }
@@ -249,6 +295,72 @@ pub const Paint = union(enum) {
 
     pub fn of(c: Color) Paint {
         return .{ .solid = .of(c) };
+    }
+};
+
+/// What is painted behind a box: a color, `.background = .hex("#151515")`, one gradient or
+/// picture, or several, the first on top: `.background = .{ .layers = &.{ ... } }`.
+pub const Background = union(enum) {
+    one: Paint,
+    layers: []const Paint,
+
+    pub const background: Background = .color(.background);
+    pub const text: Background = .color(.text);
+    pub const muted: Background = .color(.muted);
+    pub const surface: Background = .color(.surface);
+    pub const border: Background = .color(.border);
+    pub const accent: Background = .color(.accent);
+    pub const on_accent: Background = .color(.on_accent);
+    pub const danger: Background = .color(.danger);
+    pub const success: Background = .color(.success);
+    pub const warning: Background = .color(.warning);
+    pub const transparent: Background = .of(.transparent);
+    pub const white: Background = .of(.white);
+    pub const black: Background = .of(.black);
+    pub const red: Background = .of(.red);
+    pub const orange: Background = .of(.orange);
+    pub const yellow: Background = .of(.yellow);
+    pub const green: Background = .of(.green);
+    pub const teal: Background = .of(.teal);
+    pub const blue: Background = .of(.blue);
+    pub const purple: Background = .of(.purple);
+    pub const pink: Background = .of(.pink);
+    pub const gray: Background = .of(.gray);
+
+    pub fn hex(comptime s: []const u8) Background {
+        return .{ .one = .hex(s) };
+    }
+
+    pub fn of(c: Color) Background {
+        return .{ .one = .of(c) };
+    }
+
+    /// The theme's color `t`.
+    pub fn tok(t: ColorToken) Background {
+        return .{ .one = .tok(t) };
+    }
+
+    pub fn color(c: ColorRef) Background {
+        return .{ .one = .color(c) };
+    }
+
+    pub fn linear(g: Paint.Linear) Background {
+        return .{ .one = .{ .linear = g } };
+    }
+
+    pub fn radial(g: Paint.Radial) Background {
+        return .{ .one = .{ .radial = g } };
+    }
+
+    pub fn svg(picture: *const scene.Svg) Background {
+        return .{ .one = .{ .svg = picture } };
+    }
+
+    pub fn paints(b: *const Background) []const Paint {
+        return switch (b.*) {
+            .one => |*p| p[0..1],
+            .layers => |l| l,
+        };
     }
 };
 
@@ -367,6 +479,10 @@ pub fn Edges(comptime T: type) type {
         pub fn all(v: T) Self {
             return .{ .top = v, .right = v, .bottom = v, .left = v };
         }
+        /// The same on all sides, in pixels: `.padding = .px(8)`.
+        pub fn px(v: f32) Self {
+            return .all(.px(v));
+        }
         pub fn xy(x: T, y: T) Self {
             return .{ .top = y, .right = x, .bottom = y, .left = x };
         }
@@ -386,6 +502,10 @@ pub fn Corners(comptime T: type) type {
 
         pub fn all(v: T) Self {
             return .{ .top_left = v, .top_right = v, .bottom_right = v, .bottom_left = v };
+        }
+        /// The same at all corners, in pixels: `.radius = .px(6)`.
+        pub fn px(v: f32) Self {
+            return .all(.px(v));
         }
     };
 }

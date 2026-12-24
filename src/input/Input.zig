@@ -328,6 +328,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                             }
                             var click = mouseEvent(b);
                             _ = bubble(frame, i, "on_click", &click);
+                            if (b.clicks == 2) {
+                                var twice = mouseEvent(b);
+                                _ = bubble(frame, i, "on_double_click", &twice);
+                            }
                             fx.window = windowButton(frame, i);
                             break;
                         }
@@ -2159,10 +2163,10 @@ const Harness = struct {
     const pill: style.Style = .{
         .width = .px(100),
         .height = .px(40),
-        .radius = .all(.px(20)),
+        .radius = .px(20),
         .cursor = .pointer,
-        .background = &.{.color(.hex("#222222"))},
-        .hover = &.{ .background = &.{.color(.hex("#333333"))} },
+        .background = .hex("#222222"),
+        .hover = &.{ .background = .hex("#333333") },
     };
 
     fn render(h: *Harness, input: *Input) !void {
@@ -2170,7 +2174,7 @@ const Harness = struct {
         var b: ui.Build = .{ .arena = h.arena.allocator() };
         const a = ui.div(&b, .{ .class = &.{&pill}, .focus = .of("a"), .on_click = .of(&h.probe, Probe.click) });
         const root = ui.div(&b, .{
-            .style = .{ .display = .flex, .padding = .all(.px(10)), .gap = .px(10) },
+            .style = .{ .display = .flex, .padding = .px(10), .gap = .px(10) },
             .key_context = "App",
             .actions = &.{ .of(Save, &h.probe, Probe.saveApp), .of(Hint, &h.probe, Probe.hint), .of(Top, &h.probe, Probe.top) },
         })
@@ -2788,7 +2792,7 @@ test "key_up, text_input, text_editing and dropped files dispatch and bubble wit
         .drops = &.{.of(element.dragging.Files, &st, State.onDrop)},
     });
     const root = ui.div(&b, .{
-        .style = .{ .padding = .all(.px(20)) },
+        .style = .{ .padding = .px(20) },
         .on_key_up = .of(&st, State.onParentKeyUp),
         .on_text_input = .of(&st, State.onText),
     }).child(box);

@@ -53,9 +53,40 @@ theme: *const style.Theme,
 theme_version: u64 = 0,
 /// Transitions jump and animations play once instantly; see `setReducedMotion`.
 reduced_motion: bool = false,
-/// Whether the system asks for light or dark apps, for one that follows it: `get` it in a view,
-/// or `app.watch` it. `run` keeps it current.
+/// Whether the system asks for light or dark apps, unknown until a window runs, which keeps it
+/// current. What the app shows is `appearance`.
 system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
+/// Whether the app follows the system's light or dark, or has its own: see `setScheme`.
+scheme: reactive.Signal(Scheme) = .init(.system),
+/// The colors styles take by name, in light and in dark: see `setColors`.
+colors: struct { light: style.Colors, dark: style.Colors } = .{
+    .light = .{
+        .background = .hex("#f7f7f8"),
+        .text = .hex("#1b1b1f"),
+        .muted = .hex("#6b6b75"),
+        .surface = .hex("#ffffff"),
+        .border = .hex("#d4d4da"),
+        .accent = .hex("#2f63d1"),
+        .on_accent = .hex("#ffffff"),
+        .danger = .hex("#c93636"),
+        .success = .hex("#3fae6a"),
+        .warning = .hex("#d99a2b"),
+    },
+    .dark = .{
+        .background = .hex("#121215"),
+        .text = .hex("#e8e8ea"),
+        .muted = .hex("#9a9aa3"),
+        .surface = .hex("#1d1d22"),
+        .border = .hex("#34343c"),
+        .accent = .hex("#4f7fe0"),
+        .on_accent = .hex("#ffffff"),
+        .danger = .hex("#d84a4a"),
+        .success = .hex("#3fae6a"),
+        .warning = .hex("#d99a2b"),
+    },
+},
+/// `theme` with those colors, as they are now.
+shown: style.Theme = .{},
 /// How dates, times and numbers are written: `run` takes the system's order, clock and first
 /// day of the week, unless told not to. The names are English until set.
 locale: core.Locale = .{},
@@ -194,6 +225,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .id = opts.id,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
+    app.recolor();
     app.clipboard = app.own_clipboard.clipboard();
     errdefer app.keymap.deinit();
     input.editing.bindDefaults(&app.keymap) catch return error.OutOfMemory;
@@ -239,10 +271,63 @@ fn releaseAll(app: *App) void {
     while (app.released.items.len > 0) app.released.orderedRemove(0).free(app);
 }
 
-pub fn setTheme(app: *App, theme: *const style.Theme) void {
-    app.theme = theme;
+pub const Scheme = enum { system, light, dark };
+pub const Appearance = enum { light, dark };
+
+/// Follows the system's light or dark, as an app does from the start, or stays with one.
+pub fn setScheme(app: *App, to: Scheme) void {
+    app.scheme.set(app, to);
+    app.recolor();
+}
+
+/// What the system asks for: `run` calls it.
+pub fn setSystemTheme(app: *App, to: core.event.SystemTheme) void {
+    app.system_theme.set(app, to);
+    app.recolor();
+}
+
+/// Sets the colors styles take by name, as `.color = .muted`, in light and in dark.
+pub fn setColors(app: *App, light: style.Colors, dark: style.Colors) void {
+    app.colors = .{ .light = light, .dark = dark };
+    app.recolor();
+}
+
+/// Whether the app is light or dark now; a view that asks renders again when it changes. An
+/// app that follows a system that does not say is light.
+pub fn appearance(app: *App, cx: anytype) Appearance {
+    const scheme = app.scheme.get(cx);
+    return appearanceOf(scheme, if (scheme == .system) app.system_theme.get(cx) else .unknown);
+}
+
+fn appearanceOf(scheme: Scheme, system: core.event.SystemTheme) Appearance {
+    return switch (scheme) {
+        .light => .light,
+        .dark => .dark,
+        .system => if (system == .dark) .dark else .light,
+    };
+}
+
+fn recolor(app: *App) void {
+    app.shown = app.theme.*;
+    const colors = switch (appearanceOf(app.scheme.peek(), app.system_theme.peek())) {
+        .light => app.colors.light,
+        .dark => app.colors.dark,
+    };
+    inline for (comptime std.meta.tags(style.ColorName)) |name| {
+        app.shown.named.set(name, style.Computed.resolveColor(@field(colors, @tagName(name)), .black, app.theme));
+    }
     app.theme_version +%= 1;
     app.wantFrame();
+}
+
+/// Opens a window showing `root`, and runs the app until its last window closes.
+pub fn run(app: *App, root: anytype, opts: @import("run.zig").Options) !void {
+    return @import("run.zig").run(app, root, opts);
+}
+
+pub fn setTheme(app: *App, theme: *const style.Theme) void {
+    app.theme = theme;
+    app.recolor();
 }
 
 const Timer = struct {
@@ -918,6 +1003,11 @@ pub const EventCx = struct {
     /// Starts a circular viewport reveal transition over the current frame.
     pub fn reveal(self: *const EventCx, r: Reveal) void {
         self.app.reveal(r);
+    }
+
+    /// As `App.setScheme`: `cx.setScheme(.dark)`.
+    pub fn setScheme(self: *const EventCx, to: Scheme) void {
+        self.app.setScheme(to);
     }
 
     pub fn setTheme(self: *const EventCx, theme: *const style.Theme) void {
@@ -1767,7 +1857,7 @@ const Counter = struct {
         self.renders += 1;
         const n: f32 = @floatFromInt(self.count.get(cx));
         return ui.div(cx, .{
-            .style = .{ .display = .flex, .gap = .px(10), .padding = .all(.px(10)), .align_items = .start },
+            .style = .{ .display = .flex, .gap = .px(10), .padding = .px(10), .align_items = .start },
             .key_context = "Counter",
             .actions = &.{.of(Reset, self, Counter.reset)},
         })
@@ -1933,9 +2023,9 @@ const Grow = struct {
     const box: style.Style = .{
         .width = .px(100),
         .height = .px(20),
-        .background = &.{.color(.hex("#000000"))},
+        .background = .hex("#000000"),
         .transition = &.{.{ .props = .{ .width = true, .background = true }, .ms = 100, .ease = .{ .easing = .linear } }},
-        .hover = &.{ .width = .px(200), .background = &.{.color(.hex("#ffffff"))} },
+        .hover = &.{ .width = .px(200), .background = .hex("#ffffff") },
     };
 
     pub fn render(_: *Grow, cx: *RenderCx) *Element {
@@ -2026,11 +2116,11 @@ const Rows = struct {
     }
 };
 
-const Page = struct {
+const Paged = struct {
     n: reactive.Signal(u32) = .init(1),
     renders: u32 = 0,
 
-    pub fn render(self: *Page, cx: *RenderCx) *Element {
+    pub fn render(self: *Paged, cx: *RenderCx) *Element {
         self.renders += 1;
         return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column } })
             .child(ui.div(cx, .{ .style = .{ .height = .px(10) }, .focus = .of("before") }))
@@ -2042,19 +2132,19 @@ const Page = struct {
 test "a child view that renders again is styled in place, and the rest keeps its styles" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();
-    const v = try app.view(Page, .{});
+    const v = try app.view(Paged, .{});
     var h: Headless = .init(app, v, .{ 200, 200 });
     defer h.deinit();
     try h.settle();
-    const page = v.get(app).?;
+    const paged = v.get(app).?;
     const frame = &h.window.frame;
     const full = frame.full_nodes;
     try testing.expectEqual(@as(usize, 1), frame.scrollers.items.len);
 
-    page.n.set(app, 3);
+    paged.n.set(app, 3);
     try h.settle();
     // Only the rows rendered again; no full pass ran.
-    try testing.expectEqual(@as(u32, 1), page.renders);
+    try testing.expectEqual(@as(u32, 1), paged.renders);
     try testing.expectEqual(full, frame.full_nodes);
     try testing.expect(frame.tree.nodeCount() > full);
     // One scroll container, the new one, with the new rows' height to scroll.
@@ -2071,14 +2161,14 @@ test "a child view that renders again is styled in place, and the rest keeps its
     try testing.expectEqual(Element.Key.of("after"), h.window.input.focused);
 
     // Again: the rows' arena hands back the same memory, and they are still styled in place.
-    page.n.set(app, 2);
+    paged.n.set(app, 2);
     try h.settle();
     try testing.expectEqual(full, frame.full_nodes);
     try testing.expectEqual(@as(f32, 60), frame.tree.rect(frame.scrollers.items[0].el.first.?.node).h * 2);
 
     // Many renders later, old nodes are let go by a full pass.
     for (0..40) |k| {
-        page.n.set(app, @intCast(1 + k % 5));
+        paged.n.set(app, @intCast(1 + k % 5));
         try h.settle();
     }
     try testing.expect(frame.tree.nodeCount() <= 2 * frame.full_nodes + 256 + 32);
@@ -3093,7 +3183,7 @@ const Cell = struct {
         .flex_wrap = .wrap,
         .width = .px(90),
         .height = .px(60),
-        .padding = .all(.px(2)),
+        .padding = .px(2),
         .hover = &.{ .color = .hex("#ff0000"), .font_size = .px(14) },
         .transition = &.{.{ .props = .{ .color = true }, .ms = 120, .ease = .{ .easing = .linear } }},
     };
@@ -3102,7 +3192,7 @@ const Cell = struct {
     const big: style.Style = .{ .font_size = .px(20) };
     const gone: style.Style = .{ .display = .none };
     const line: style.Style = .{
-        .hover = &.{ .padding = .all(.px(4)), .font_size = .px(18) },
+        .hover = &.{ .padding = .px(4), .font_size = .px(18) },
         .transition = &.{.{ .props = .{ .padding = true }, .ms = 80 }},
     };
 
@@ -3453,7 +3543,7 @@ const Reading = struct {
 
     pub fn render(self: *Reading, cx: *RenderCx) *Element {
         return ui.div(cx, .{ .style = .{ .user_select = false } }).children(.{
-            ui.div(cx, .{ .key = .of("reader"), .style = .{ .user_select = true, .padding = .all(.px(10)) }, .on_select = .on(cx, self, selected, .{}) }).children(.{
+            ui.div(cx, .{ .key = .of("reader"), .style = .{ .user_select = true, .padding = .px(10) }, .on_select = .on(cx, self, selected, .{}) }).children(.{
                 ui.text(cx, .{ .class = &.{&para} }, "First paragraph here."),
                 ui.rich(cx, .{ .class = &.{&para} }, &.{ .{ .text = "Second " }, .{ .text = "one", .weight = 700 }, .{ .text = " follows." } }),
                 ui.text(cx, .{ .class = &.{&centered} }, "Centered line"),
@@ -3571,7 +3661,7 @@ const LongRead = struct {
     pub fn render(_: *LongRead, cx: *RenderCx) *Element {
         const box = ui.div(cx, .{ .style = .{ .height = .px(100), .width = .px(300), .overflow_y = .auto } });
         for (0..20) |i| _ = box.child(ui.text(cx, .{ .style = .{ .font_size = .px(16) } }, if (i % 2 == 0) "An even line" else "An odd line"));
-        return ui.div(cx, .{ .style = .{ .padding = .all(.px(20)) } }).child(box);
+        return ui.div(cx, .{ .style = .{ .padding = .px(20) } }).child(box);
     }
 };
 

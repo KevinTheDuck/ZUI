@@ -18,6 +18,19 @@ easings: []const anim.Easing = &.{},
 fonts: []const []const []const u8 = &.{},
 shadows: []const []const values.Shadow = &.{},
 paints: []const []const values.Paint = &.{},
+/// What `.color = .muted` and the like are now.
+named: std.EnumArray(values.ColorName, core.Color) = .init(.{
+    .background = .hex("#f7f7f8"),
+    .text = .hex("#1b1b1f"),
+    .muted = .hex("#6b6b75"),
+    .surface = .hex("#ffffff"),
+    .border = .hex("#d4d4da"),
+    .accent = .hex("#2f63d1"),
+    .on_accent = .hex("#ffffff"),
+    .danger = .hex("#c93636"),
+    .success = .hex("#3fae6a"),
+    .warning = .hex("#d99a2b"),
+}),
 /// `--d`: the factor `Len.d` lengths scale by.
 density: f32 = 1,
 /// Optional viewport scrollbar styling overriding the built-in default.

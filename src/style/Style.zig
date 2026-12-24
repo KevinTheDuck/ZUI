@@ -59,7 +59,7 @@ overflow_y: ?v.Overflow = null,
 /// Inherited: every scroll container inside draws its bars so.
 scrollbar: ?v.Scrollbar = null,
 
-background: ?[]const v.Paint = null,
+background: ?v.Background = null,
 /// `background-size` and `background-position`, per layer (repeating, as CSS lists do): each
 /// image is laid out in a tile this size at this position, and repeats. Auto is the padding box.
 background_size: ?[]const [2]v.Len = null,
@@ -153,10 +153,6 @@ drag_over: ?*const Style = null,
 /// While it is dragged; the copy at the pointer keeps its own style.
 dragging: ?*const Style = null,
 disabled: ?*const Style = null,
-
-pub fn bg(comptime c: v.ColorRef) []const v.Paint {
-    return &.{.{ .solid = c }};
-}
 
 /// One frame of a CSS `@keyframes`: the properties it sets, `at` 0 to 1. A property that no
 /// frame sets at 0 or 1 starts or ends at the box's own value there, as in CSS.

@@ -10,6 +10,16 @@ a: f32 = 1,
 pub const transparent: Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
 pub const white: Color = .{ .r = 1, .g = 1, .b = 1 };
 pub const black: Color = .{ .r = 0, .g = 0, .b = 0 };
+// As CSS names them.
+pub const red: Color = parse("red") catch unreachable;
+pub const orange: Color = parse("orange") catch unreachable;
+pub const yellow: Color = parse("yellow") catch unreachable;
+pub const green: Color = parse("green") catch unreachable;
+pub const teal: Color = parse("teal") catch unreachable;
+pub const blue: Color = parse("blue") catch unreachable;
+pub const purple: Color = parse("purple") catch unreachable;
+pub const pink: Color = parse("pink") catch unreachable;
+pub const gray: Color = parse("gray") catch unreachable;
 
 pub const ParseError = error{InvalidColor} || std.fmt.ParseFloatError;
 
@@ -245,13 +255,13 @@ const names = [_]struct { []const u8, u24 }{
 test "named colors and hsl()" {
     try std.testing.expectEqual(rgba8(211, 211, 211, 1), try parse("lightgrey"));
     try std.testing.expectEqual(rgba8(102, 51, 153, 1), try parse("RebeccaPurple"));
-    const red = try parse("hsl(0, 100%, 50%)");
-    try std.testing.expectApproxEqAbs(@as(f32, 1), red.r, 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 0), red.g, 1e-5);
-    const teal = try parse("hsla(180deg 100% 25% / 50%)");
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), teal.g, 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), teal.b, 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), teal.a, 1e-5);
+    const first = try parse("hsl(0, 100%, 50%)");
+    try std.testing.expectApproxEqAbs(@as(f32, 1), first.r, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), first.g, 1e-5);
+    const second = try parse("hsla(180deg 100% 25% / 50%)");
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), second.g, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), second.b, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), second.a, 1e-5);
     try std.testing.expectError(error.InvalidColor, parse("notacolor"));
 }
 

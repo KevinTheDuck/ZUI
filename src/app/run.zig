@@ -19,8 +19,8 @@ pub const Options = struct {
     title: [:0]const u8 = "zui",
     /// Logical pixels.
     size: [2]u32 = .{ 960, 640 },
-    /// Shown where the root view paints nothing.
-    background: core.Color = .black,
+    /// Shown where the root view paints nothing: the look's when null.
+    background: ?core.Color = null,
     /// False draws no system title bar or borders: the app's own title bar moves the window
     /// through its `drag` regions, and the edges resize it.
     decorated: bool = true,
@@ -126,7 +126,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     var front: core.event.WindowId = 0;
     app.dialogs = .{ .ctx = &hosts, .show = showDialog };
     app.open_url = platform.Platform.openUrl;
-    app.system_theme.set(app, platform.Platform.systemTheme());
+    app.setSystemTheme(platform.Platform.systemTheme());
     defer app.open_url = null;
     app.wall_clock = platform.Platform.dateTime;
     defer app.wall_clock = null;
@@ -189,7 +189,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 continue;
             }
             if (e == .system_theme) {
-                app.system_theme.set(app, e.system_theme);
+                app.setSystemTheme(e.system_theme);
                 continue;
             }
             if (e == .menu_picked or e == .notification_clicked) {
@@ -424,6 +424,10 @@ const Host = struct {
         h.place.at = h.pw.position();
     }
 
+    fn background(h: *const Host) core.Color {
+        return h.opts.background orelse h.window.app.shown.named.get(.background);
+    }
+
     /// An event of popup `s` as the window's own, or null when it is not one for it.
     fn fromPopup(h: *Host, s: anytype, e: core.event.Event) ?core.event.Event {
         var out = e;
@@ -542,7 +546,7 @@ const Host = struct {
         const hz = h.pw.refreshHz();
         if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return true;
         platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
-        if (w.wantsFreeze()) h.renderer.freeze(&w.scene, h.pw.sizePx(), h.opts.background) catch |err| {
+        if (w.wantsFreeze()) h.renderer.freeze(&w.scene, h.pw.sizePx(), h.background()) catch |err| {
             try h.failures.note("a freeze", err);
             return true;
         };
@@ -555,7 +559,7 @@ const Host = struct {
         {
             const z = trace.zone(@src(), "render");
             defer z.end();
-            h.renderer.draw(&w.scene, h.opts.background) catch |err| {
+            h.renderer.draw(&w.scene, h.background()) catch |err| {
                 w.dirty = true;
                 try h.failures.note("rendering", err);
                 return true;

@@ -372,7 +372,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         env = .{
             .gpa = app.gpa,
             .arena = self.arena.allocator(),
-            .theme = app.theme,
+            .theme = &app.shown,
             .theme_version = app.theme_version,
             .reduced_motion = app.reduced_motion,
             .fonts = &app.fonts,
@@ -469,7 +469,7 @@ const Headless = @import("Headless.zig");
 const ui = element.ui;
 
 const Page = struct {
-    const card: @import("style").Style = .{ .name = "card", .width = .px(80), .height = .px(40), .margin = .all(.px(5)), .padding = .all(.px(4)) };
+    const card: @import("style").Style = .{ .name = "card", .width = .px(80), .height = .px(40), .margin = .px(5), .padding = .px(4) };
 
     pub fn render(_: *Page, cx: *App.RenderCx) *element.Element {
         return ui.div(cx, .{}).child(ui.div(cx, .{ .class = &.{&card} }));
@@ -630,7 +630,7 @@ test "a timer scheduled by a handler after a long idle counts from the event, no
 }
 
 const Labelled = struct {
-    const card: @import("style").Style = .{ .width = .px(80), .padding = .all(.px(4)), .transition = &.{.{ .props = .{ .opacity = true }, .ms = 100 }} };
+    const card: @import("style").Style = .{ .width = .px(80), .padding = .px(4), .transition = &.{.{ .props = .{ .opacity = true }, .ms = 100 }} };
 
     pub fn render(_: *Labelled, cx: *App.RenderCx) *element.Element {
         return ui.div(cx, .{}).child(ui.div(cx, .{ .class = &.{&card} }).child(ui.text(cx, .{}, "Hello, frames")));

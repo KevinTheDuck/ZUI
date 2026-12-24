@@ -683,10 +683,13 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
         }));
     }
     if (is(name, "background") or is(name, "background-image") or is(name, "background-color")) {
-        if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "none")) return set(cx, out, "background", "&.{}");
+        if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "none")) return set(cx, out, "background", ".transparent");
         var layers: std.ArrayList([]const u8) = .empty;
         for (v) |layer| try layers.append(cx.arena, try values.paint(cx, layer));
-        return set(cx, out, "background", try cx.print("&.{{ {s} }}", .{try std.mem.join(cx.arena, ", ", layers.items)}));
+        const layer0 = layers.items[0];
+        return set(cx, out, "background", if (layers.items.len > 1)
+            try cx.print(".{{ .layers = &.{{ {s} }} }}", .{try std.mem.join(cx.arena, ", ", layers.items)})
+        else if (std.mem.startsWith(u8, layer0, ".color(")) layer0 else try cx.print(".{{ .one = {s} }}", .{layer0}));
     }
     if (is(name, "background-size") or is(name, "background-position")) {
         const size = is(name, "background-size");

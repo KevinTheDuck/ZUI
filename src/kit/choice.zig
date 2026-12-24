@@ -89,7 +89,7 @@ pub fn radioGroup(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
 
 const radio_group: style.Style = .{ .display = .flex, .flex_direction = .column, .row_gap = .px(8) };
 const radio_row: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .column_gap = .px(16), .row_gap = .px(8) };
-const round: style.Style = .{ .radius = .all(.px(8)) };
+const round: style.Style = .{ .radius = .px(8) };
 
 /// `given`, or for an enum with none given, its fields.
 pub fn optionsOf(comptime T: type, given: ?[]const Option(T)) []const Option(T) {

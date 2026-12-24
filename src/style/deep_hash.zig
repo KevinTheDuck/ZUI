@@ -110,11 +110,11 @@ pub fn of128(v: anytype) u128 {
 
 test "values that look alike hash alike wherever they live; any difference shows" {
     const Style = @import("Style.zig");
-    const a: Style = .{ .opacity = 0.5, .hover = &.{ .opacity = 1 }, .background = &.{.color(.hex("#123456"))} };
+    const a: Style = .{ .opacity = 0.5, .hover = &.{ .opacity = 1 }, .background = .{ .layers = &.{.hex("#123456")} } };
     // The same values, built at run time elsewhere.
     var hover: Style = .{ .opacity = 1 };
     var paints = [_]@import("values.zig").Paint{.color(.hex("#123456"))};
-    const b: Style = .{ .opacity = 0.5, .hover = &hover, .background = &paints };
+    const b: Style = .{ .opacity = 0.5, .hover = &hover, .background = .{ .layers = &paints } };
     try std.testing.expectEqual(of(a), of(b));
     // A difference behind a pointer shows.
     hover.opacity = 0.9;

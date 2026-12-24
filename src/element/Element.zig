@@ -27,6 +27,8 @@ pub const Handlers = struct {
     key_context: ?[]const u8 = null,
     /// A press and release of the primary button within the element.
     on_click: ?events.Handler(events.MouseEvent) = null,
+    /// The second click of two in a row, after its `on_click`.
+    on_double_click: ?events.Handler(events.MouseEvent) = null,
     /// A secondary-button press: where a context menu opens.
     on_context_menu: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,

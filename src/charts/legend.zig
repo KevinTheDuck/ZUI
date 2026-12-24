@@ -42,5 +42,5 @@ pub fn item(cx: *App.RenderCx, view: anytype, i: usize, name: []const u8, color:
         .class = if (off) &.{ &l.legend_item, &l.legend_off } else &.{&l.legend_item},
         .a11y = .{ .role = .checkbox, .label = name, .toggled = if (off) .off else .on },
         .on_click = .on(cx, view, @TypeOf(view.*).toggled, .{i}),
-    }).children(.{ ui.div(cx, .{ .class = &.{&l.swatch}, .style = .{ .background = if (off) &.{} else &.{.color(color)}, .border = .all(1, color) } }), name, more });
+    }).children(.{ ui.div(cx, .{ .class = &.{&l.swatch}, .style = .{ .background = if (off) .transparent else .color(color), .border = .all(1, color) } }), name, more });
 }

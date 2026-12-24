@@ -56,6 +56,12 @@ pub fn click(self: *Headless, x: f32, y: f32) Error!void {
     try self.settle();
 }
 
+/// Two clicks in a row at a point.
+pub fn doubleClick(self: *Headless, x: f32, y: f32) Error!void {
+    try self.click(x, y);
+    try self.pointer(x, y, 2, .{}, .{ x, y });
+}
+
 /// Clicks the secondary button at a point, as a context menu opens.
 pub fn rightClick(self: *Headless, x: f32, y: f32) Error!void {
     try self.clickWith(.right, x, y);
@@ -305,8 +311,8 @@ pub fn clickNotification(self: *Headless, title: []const u8) (Error || error{Not
 pub const Picture = struct {
     /// Pixels for each logical one.
     scale: f32 = 1,
-    /// Behind what the view paints.
-    background: Color = .hex("#ffffff"),
+    /// Behind what the view paints: the look's when null.
+    background: ?Color = null,
 };
 
 /// Draws the window as it is now and writes it to `path` as a PNG: `try h.savePicture(io,
@@ -323,7 +329,7 @@ pub fn savePicture(self: *Headless, io: std.Io, path: []const u8, opts: Picture)
     self.window.dirty = true;
     _ = try self.window.draw(renderer.atlas());
     const px: [2]u32 = .{ @intFromFloat(@round(size[0] * opts.scale)), @intFromFloat(@round(size[1] * opts.scale)) };
-    const pixels = try renderer.snapshot(gpa, &self.window.scene, px, opts.background);
+    const pixels = try renderer.snapshot(gpa, &self.window.scene, px, opts.background orelse self.window.app.shown.named.get(.background));
     defer gpa.free(pixels);
     const file = try std.Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);

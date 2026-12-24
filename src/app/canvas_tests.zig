@@ -43,7 +43,7 @@ const Bars = struct {
     }
     pub fn render(self: *Bars, cx: *App.RenderCx) *element.Element {
         return ui.div(cx, .{}).child(ui.canvas(cx, .{
-            .style = .{ .width = .px(320), .height = .px(120), .padding = .all(.px(10)) },
+            .style = .{ .width = .px(320), .height = .px(120), .padding = .px(10) },
             .on_mouse_move = .on(cx, self, move, .{}),
         }, .on(cx, self, draw, .{@as(f32, 100)})));
     }

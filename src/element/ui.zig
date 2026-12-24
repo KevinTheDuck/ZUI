@@ -42,8 +42,6 @@ pub const Build = struct {
 
 pub const Options = struct {
     key: Element.Key = .none,
-    /// Single shared class shorthand (applied before `.class`); must outlive the frame.
-    cls: ?*const style.Style = null,
     /// Shared styles, applied in order; each pointed Style must outlive the frame (usually consts).
     class: []const *const style.Style = &.{},
     /// This element's own style, copied into the view's arena with everything it points to
@@ -70,6 +68,7 @@ pub const Options = struct {
     // Handlers, as `Element.Handlers` describes them.
     key_context: ?[]const u8 = null,
     on_click: ?events.Handler(events.MouseEvent) = null,
+    on_double_click: ?events.Handler(events.MouseEvent) = null,
     on_context_menu: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
     on_mouse_up: ?events.Handler(events.MouseEvent) = null,
@@ -158,7 +157,6 @@ fn hasHandlers(opts: Options) bool {
 fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style, opts: Options) *Element {
     const b = buildOf(cx);
     if (builtin.mode == .debug and b.stack_top != 0) {
-        if (opts.cls) |cl| if (onRenderStack(b, cl)) stackPanic("a `.cls` style");
         for (opts.class) |cl| if (onRenderStack(b, cl)) stackPanic("a class");
         if (opts.leave) |l| if (onRenderStack(b, l)) stackPanic("a `.leave` style");
     }
@@ -167,7 +165,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         return @constCast(none);
     };
     const overlay_class: ?*const style.Style = if (opts.overlay) |o| (if (o.anchor == .pointer) &Overlay.at_pointer else &Overlay.base) else null;
-    const extra_count: usize = @as(usize, @intFromBool(overlay_class != null)) + @as(usize, @intFromBool(base_class != null)) + @as(usize, @intFromBool(opts.cls != null));
+    const extra_count: usize = @as(usize, @intFromBool(overlay_class != null)) + @as(usize, @intFromBool(base_class != null));
     const class: []const *const style.Style = if (extra_count == 0 and opts.class.len == 0)
         &.{}
     else if (extra_count == 0)
@@ -187,10 +185,6 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
         }
         if (base_class) |base| {
             buf[idx] = base;
-            idx += 1;
-        }
-        if (opts.cls) |single| {
-            buf[idx] = single;
             idx += 1;
         }
         if (opts.class.len > 0) @memcpy(buf[idx..], opts.class);
@@ -622,7 +616,7 @@ test "optional child, add, children and semantic builders compose cleanly and su
     const custom: style.Style = .{ .gap = .px(16) };
     const root = row(&b, .{ .class = &.{&custom} })
         .child(if (show_mid) div(&b, .{}) else null)
-        .child(col(&b, .{ .style = .{ .padding = .all(.px(8)) } }).child(text(&b, .{ .style = .{ .font_style = .italic } }, "Title")))
+        .child(col(&b, .{ .style = .{ .padding = .px(8) } }).child(text(&b, .{ .style = .{ .font_style = .italic } }, "Title")))
         .children(.{
         spacer(&b),
         button(&b, .{}).child(textf(&b, .{}, "#{d}", .{7})),
@@ -657,11 +651,11 @@ test "an element's own style is copied with what it points to, so it may be buil
     var b: Build = .{ .arena = arena.allocator() };
     var paints = [_]style.Paint{.color(.hex("#123456"))};
     var hover: style.Style = .{ .opacity = 0.5 };
-    const el = div(&b, .{ .style = .{ .background = &paints, .hover = &hover } });
+    const el = div(&b, .{ .style = .{ .background = .{ .layers = &paints }, .hover = &hover } });
     // What the stack held changes once `render` returns.
     paints[0] = .color(.hex("#000000"));
     hover.opacity = 1;
-    try std.testing.expect(el.style.?.background.?[0].solid.color.eql8(.hex("#123456")));
+    try std.testing.expect(el.style.?.background.?.layers[0].solid.color.eql8(.hex("#123456")));
     try std.testing.expectEqual(@as(?f32, 0.5), el.style.?.hover.?.opacity);
 }
 
@@ -718,22 +712,14 @@ test "debug builds tell classes on render's stack from ones that outlive it" {
     try std.testing.expect(!onRenderStack(&b, heap));
 }
 
-test "ui.Options.cls provides a single-class shorthand compatible with semantic builders and .class" {
+test "a builder's own class comes before the ones given" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var b: Build = .{ .arena = arena.allocator() };
-    const card: style.Style = .{ .name = "card" };
     const extra: style.Style = .{ .name = "extra" };
-
-    const a = div(&b, .{ .cls = &card });
-    try std.testing.expectEqual(@as(usize, 1), a.class.len);
-    try std.testing.expectEqual(&card, a.class[0]);
-
-    const r = row(&b, .{ .cls = &card, .class = &.{&extra} });
-    try std.testing.expectEqual(@as(usize, 3), r.class.len);
+    const r = row(&b, .{ .class = &.{&extra} });
     try std.testing.expectEqualStrings("row", r.class[0].name.?);
-    try std.testing.expectEqual(&card, r.class[1]);
-    try std.testing.expectEqual(&extra, r.class[2]);
+    try std.testing.expectEqual(&extra, r.class[1]);
 }
 
 test "classes from a slice, a kept style, and content that is one item or many" {

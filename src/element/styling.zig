@@ -274,7 +274,7 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     };
     const cascaded = style.Style.cascade(class_slice, el.style, states, env.viewport);
     const comp = try style_alloc.create(style.Computed);
-    comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else null, .{
+    comp.* = try style.Computed.compute(&cascaded, if (parent) |p| p.computed else &self.base, .{
         .theme = env.theme,
         .arena = style_alloc,
         .viewport = env.viewport,
@@ -283,7 +283,7 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     self.style_allocs += 1;
     if (style.Style.cascadeStarting(class_slice, el.style, states, env.viewport)) |st| {
         const start = try style_alloc.create(style.Computed);
-        start.* = try style.Computed.compute(&st, if (parent) |p| p.computed else null, .{
+        start.* = try style.Computed.compute(&st, if (parent) |p| p.computed else &self.base, .{
             .theme = env.theme,
             .arena = style_alloc,
             .viewport = env.viewport,

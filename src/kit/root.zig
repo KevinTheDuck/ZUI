@@ -196,6 +196,7 @@ pub const pageNumbers = pager_mod.pageNumbers;
 
 const theme_mod = @import("theme.zig");
 pub const use = theme_mod.use;
+pub const usePair = @import("theme.zig").usePair;
 pub const look = theme_mod.look;
 
 test {

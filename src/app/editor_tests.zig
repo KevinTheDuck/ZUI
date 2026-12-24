@@ -22,7 +22,7 @@ const Editor = struct {
     completing: bool = false,
     list: element.Element.Key = .of("list"),
 
-    const box: style.Style = .{ .width = .px(300), .height = .px(120), .padding = .all(.px(6)), .font_size = .px(14), .line_height = .{ .len = .px(20) }, .color = .hex("#eeeeee") };
+    const box: style.Style = .{ .width = .px(300), .height = .px(120), .padding = .px(6), .font_size = .px(14), .line_height = .{ .len = .px(20) }, .color = .hex("#eeeeee") };
 
     pub fn deinit(self: *Editor, app: *App) void {
         self.code.deinit(app.gpa);

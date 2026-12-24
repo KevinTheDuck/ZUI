@@ -39,9 +39,9 @@ const Files = struct {
     opened: ?usize = null,
 
     const columns = [_]kit.Column{
-        .{ .title = "Name", .width = 120, .grow = 1 },
-        .{ .title = "Size", .width = 80, .@"align" = .end },
-        .{ .title = "Kind", .width = 60, .sorts = false },
+        .{ .text = "Name", .width = 120, .grow = 1 },
+        .{ .text = "Size", .width = 80, .@"align" = .end },
+        .{ .text = "Kind", .width = 60, .sorts = false },
     };
 
     fn init() Files {

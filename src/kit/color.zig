@@ -169,11 +169,11 @@ pub fn colorPicker(cx: *RenderCx, opts: Options) *Element {
     }).children(.{
         ui.div(cx, .{
             .class = &.{&l.color_area},
-            .style = .{ .background = &.{
+            .style = .{ .background = .{ .layers = &.{
                 .{ .linear = .{ .deg = 0, .stops = &.{ .{ .color = .of(.black) }, .{ .color = .of(Color.black.withAlpha(0)) } } } },
                 .{ .linear = .{ .deg = 90, .stops = &.{ .{ .color = .of(.white) }, .{ .color = .of(Color.white.withAlpha(0)) } } } },
                 .color(.of(pure)),
-            } },
+            } } },
             .disabled = opts.disabled,
             .on_mouse_down = .on(cx, b, Bound.pressed, .{}),
             .on_mouse_move = .on(cx, b, Bound.moved, .{}),
@@ -182,7 +182,7 @@ pub fn colorPicker(cx: *RenderCx, opts: Options) *Element {
             .class = &.{&l.color_ring},
             .style = .{
                 .inset = .{ .left = .pct(p.at.s * 100), .top = .pct((1 - p.at.v) * 100) },
-                .background = &.{.color(.of(opaque_color))},
+                .background = .of(opaque_color),
             },
             .disabled = opts.disabled,
             .a11y = .{ .role = .slider, .label = "Saturation and brightness", .range = .{ .value = @round(p.at.s * 100), .min = 0, .max = 100 } },
@@ -195,7 +195,7 @@ pub fn colorPicker(cx: *RenderCx, opts: Options) *Element {
             .max = 359.99,
             .bind = &p.at.h,
             .on_change = .on0(cx, b, Bound.changed),
-            .track = &hues,
+            .track = hues,
             .style = .{ .width = .pct(100) },
             .disabled = opts.disabled,
         }),
@@ -205,7 +205,7 @@ pub fn colorPicker(cx: *RenderCx, opts: Options) *Element {
             .max = 1,
             .bind = &p.alpha,
             .on_change = .on0(cx, b, Bound.changed),
-            .track = &.{ .{ .linear = .{ .deg = 90, .stops = &.{ .{ .color = .of(see_through) }, .{ .color = .of(opaque_color) } } } }, .{ .svg = &checks } },
+            .track = .{ .layers = &.{ .{ .linear = .{ .deg = 90, .stops = &.{ .{ .color = .of(see_through) }, .{ .color = .of(opaque_color) } } } }, .{ .svg = &checks } } },
             .style = .{ .width = .pct(100) },
             .disabled = opts.disabled,
         }) else null,
@@ -228,11 +228,11 @@ pub fn colorPicker(cx: *RenderCx, opts: Options) *Element {
 /// The color, over squares where they show through it.
 fn swatch(cx: *RenderCx, c: Color) *Element {
     const class: []const *const style.Style = &.{&kit.look(cx).color_swatch};
-    if (c.a >= 1) return ui.div(cx, .{ .class = class, .style = .{ .background = &.{.color(.of(c))} } });
-    return ui.div(cx, .{ .class = class, .style = .{ .background = &.{
+    if (c.a >= 1) return ui.div(cx, .{ .class = class, .style = .{ .background = .of(c) } });
+    return ui.div(cx, .{ .class = class, .style = .{ .background = .{ .layers = &.{
         .{ .linear = .{ .stops = &.{ .{ .color = .of(c) }, .{ .color = .of(c) } } } },
         .{ .svg = &checks },
-    } } });
+    } } } });
 }
 
 /// `content` as a button that opens a picker under it, or a swatch of the color when it is
@@ -275,10 +275,10 @@ fn keyOf(p: *const Picker) Element.Key {
     return @fromBackingInt(std.hash.Wyhash.hash(0x6b69742d636c72, std.mem.asBytes(&@intFromPtr(p))) & ~@as(u64, 1) | 2);
 }
 
-const hues = [_]style.Paint{.{ .linear = .{ .deg = 90, .stops = &.{
+const hues: style.Background = .linear(.{ .deg = 90, .stops = &.{
     .{ .color = .hex("#ff0000") }, .{ .color = .hex("#ffff00") }, .{ .color = .hex("#00ff00") }, .{ .color = .hex("#00ffff") },
     .{ .color = .hex("#0000ff") }, .{ .color = .hex("#ff00ff") }, .{ .color = .hex("#ff0000") },
-} } }};
+} });
 
 /// Grey and white squares, 5 px each.
 const checks: scene.Svg = .{ .size = .{ 10, 10 }, .view = .{ 0, 0, 10, 10 }, .parts = &.{

@@ -1,7 +1,7 @@
 //! How the kit's components look: a style for each part, made from a palette at comptime.
 //! A palette can name the app's theme tokens (`.accent = .{ .token = .from(C.accent) }`), so
 //! components follow the app's theme and its transitions. Install one with `kit.use`; until
-//! then components look as `Look.dark`.
+//! then they are `Look.light` or `Look.dark`, as the system asks.
 
 const style = @import("style");
 const scene = @import("scene");
@@ -18,6 +18,8 @@ pub const Forms = @import("look/forms.zig");
 pub const Data = @import("look/data.zig");
 pub const Charts = @import("look/charts.zig");
 
+/// What styles take by name, as `.color = .muted`.
+colors: style.Colors,
 button: Style,
 variant: Variants,
 size: Sizes,
@@ -308,6 +310,8 @@ pub const Code = struct {
 };
 
 pub const Palette = struct {
+    /// The window's; the surface's when null.
+    background: ?ColorRef = null,
     text: ColorRef,
     muted: ColorRef,
     /// A control's fill and its border.
@@ -341,6 +345,7 @@ pub const Palette = struct {
 };
 
 pub const dark: Look = .make(.{
+    .background = .hex("#121215"),
     .text = .hex("#e8e8ea"),
     .muted = .hex("#9a9aa3"),
     .surface = .hex("#1d1d22"),
@@ -357,6 +362,7 @@ pub const dark: Look = .make(.{
 });
 
 pub const light: Look = .make(.{
+    .background = .hex("#f7f7f8"),
     .text = .hex("#1b1b1f"),
     .muted = .hex("#6b6b75"),
     .surface = .hex("#ffffff"),
@@ -385,7 +391,7 @@ fn proseLook(comptime p: Palette) Prose {
     var callouts: [5]Style = undefined;
     var heads: [5]Style = undefined;
     for (tints, 0..) |t, i| {
-        callouts[i] = .{ .border = .{ .color = .{ .left = t } }, .background = &.{.color(ColorRef.mixed(t, 8, panel))} };
+        callouts[i] = .{ .border = .{ .color = .{ .left = t } }, .background = .color(ColorRef.mixed(t, 8, panel)) };
         heads[i] = .{ .color = t };
     }
     return .{
@@ -417,7 +423,7 @@ fn proseLook(comptime p: Palette) Prose {
             .padding = .xy(.px(14), .px(10)),
             .border = .{ .width = .{ .left = 3 }, .color = .all(p.border) },
             .radius = .{ .top_right = .px(r), .bottom_right = .px(r) },
-            .background = &.{.color(panel)},
+            .background = .color(panel),
             .color = p.muted,
         },
         .callout = .{
@@ -426,7 +432,7 @@ fn proseLook(comptime p: Palette) Prose {
             .gap = .px(6),
             .padding = .xy(.px(15), .px(11)),
             .border = .{ .width = .{ .top = 1, .right = 1, .bottom = 1, .left = 3 }, .color = .all(p.border) },
-            .radius = .all(.px(r + 2)),
+            .radius = .px(r + 2),
         },
         .callouts = callouts,
         .callout_head = .{ .font_size = .em(0.78), .weight = 600, .letter_spacing = .em(0.06), .text_transform = .uppercase },
@@ -443,33 +449,33 @@ fn proseLook(comptime p: Palette) Prose {
             .width = .px(15),
             .height = .px(15),
             .margin = .{ .top = .em(0.3) },
-            .radius = .all(.px(4)),
+            .radius = .px(4),
             .border = .all(1, p.border),
-            .background = &.{.color(p.surface)},
+            .background = .color(p.surface),
             .color = p.on_accent,
         },
-        .task_done = .{ .background = &.{.color(p.accent)}, .border = .all(1, p.accent) },
+        .task_done = .{ .background = .color(p.accent), .border = .all(1, p.accent) },
         .item_body = .{ .display = .flex, .flex_direction = .column, .gap = .px(8), .flex_grow = 1, .min_width = .px(0) },
         .table_wrap = .{
             .display = .flex,
             .overflow_x = .auto,
             .overflow_y = .hidden,
             .border = .all(1, p.border),
-            .radius = .all(.px(r + 2)),
-            .background = &.{.color(p.surface)},
+            .radius = .px(r + 2),
+            .background = .color(p.surface),
             .scrollbar = bars(p, true),
         },
         .table = .{ .display = .grid, .flex_grow = 1, .font_size = .em(0.92) },
-        .head_cell = .{ .background = &.{.color(panel)}, .color = p.text, .weight = 600 },
+        .head_cell = .{ .background = .color(panel), .color = p.text, .weight = 600 },
         .cell = .{
             .padding = .xy(.px(12), .px(8)),
             .border = .{ .width = .{ .right = 1, .bottom = 1 }, .color = .all(p.border) },
         },
-        .cell_even = .{ .background = &.{.color(ColorRef.mixed(panel, 65, .transparent))} },
+        .cell_even = .{ .background = .color(ColorRef.mixed(panel, 65, .transparent)) },
         .cell_last_column = .{ .border = .{ .width = .{ .right = 0 } } },
         .cell_last_row = .{ .border = .{ .width = .{ .bottom = 0 } } },
-        .rule = .{ .height = .px(1), .background = &.{.color(p.border)}, .margin = .xy(.px(0), .px(6)) },
-        .image = .{ .max_width = .pct(100), .radius = .all(.px(r + 2)), .align_self = .start },
+        .rule = .{ .height = .px(1), .background = .color(p.border), .margin = .xy(.px(0), .px(6)) },
+        .image = .{ .max_width = .pct(100), .radius = .px(r + 2), .align_self = .start },
         .strong = .{ .weight = 600, .color = p.text },
         .code = .{ .font = p.code_font, .size = 0.88, .background = panel, .color = p.text },
         .link = .{ .color = p.accent, .decoration = .underline },
@@ -491,9 +497,9 @@ fn codeLook(comptime p: Palette) Code {
             .display = .flex,
             .flex_direction = .column,
             .min_width = .px(0),
-            .radius = .all(.px(r + 2)),
+            .radius = .px(r + 2),
             .border = .all(1, p.border),
-            .background = &.{.color(p.code_background orelse p.track)},
+            .background = .color(p.code_background orelse p.track),
             .overflow_x = .hidden,
             .overflow_y = .hidden,
         },
@@ -536,6 +542,7 @@ pub fn bars(comptime p: Palette, comptime auto_hide: bool) style.Scrollbar {
 }
 
 pub fn make(comptime p: Palette) Look {
+    @setEvalBranchQuota(20_000);
     const r = p.radius;
     const quick: []const style.Transition = &.{.{ .props = .{ .background = true, .border = true, .color = true, .shadow = true }, .ms = 120 }};
     const sliding: []const style.Transition = &.{.{ .props = .{ .background = true, .border = true, .transform = true }, .ms = 160, .ease = .{ .easing = .ease_out } }};
@@ -543,13 +550,25 @@ pub fn make(comptime p: Palette) Look {
     const strong_border = ColorRef.mixed(p.border, 70, p.muted);
     const item_on = itemOn(p);
     return .{
+        .colors = .{
+            .background = p.background orelse p.surface,
+            .text = p.text,
+            .muted = p.muted,
+            .surface = p.surface,
+            .border = p.border,
+            .accent = p.accent,
+            .on_accent = p.on_accent,
+            .danger = p.danger,
+            .success = p.success,
+            .warning = p.warning,
+        },
         .button = .{
             .name = "kit-button",
             .display = .inline_flex,
             .align_items = .center,
             .justify_content = .center,
             .flex_shrink = 0,
-            .radius = .all(.px(r)),
+            .radius = .px(r),
             .border = .all(1, .transparent),
             .weight = 500,
             .white_space = .nowrap,
@@ -559,15 +578,15 @@ pub fn make(comptime p: Palette) Look {
             .focus_visible = focus_ring,
             .disabled = disabled,
             // A pressed toggle button, whatever its variant.
-            .selected = &.{ .background = &.{.color(ColorRef.mixed(p.accent, 22, p.surface))}, .border = .all(1, ColorRef.mixed(p.accent, 55, p.border)), .color = p.text },
+            .selected = &.{ .background = .color(ColorRef.mixed(p.accent, 22, p.surface)), .border = .all(1, ColorRef.mixed(p.accent, 55, p.border)), .color = p.text },
         },
         .variant = .{
             .primary = fill(p.accent, p.on_accent, p.accent),
             .secondary = fill(p.surface, p.text, p.border),
             .ghost = .{
                 .color = p.text,
-                .hover = &.{ .background = &.{.color(ColorRef.mixed(p.text, 8, .transparent))} },
-                .active = &.{ .background = &.{.color(ColorRef.mixed(p.text, 14, .transparent))} },
+                .hover = &.{ .background = .color(ColorRef.mixed(p.text, 8, .transparent)) },
+                .active = &.{ .background = .color(ColorRef.mixed(p.text, 14, .transparent)) },
             },
             .danger = fill(p.danger, p.on_danger, p.danger),
         },
@@ -586,7 +605,7 @@ pub fn make(comptime p: Palette) Look {
             .display = .inline_flex,
             .align_items = .center,
             .gap = .px(8),
-            .radius = .all(.px(4)),
+            .radius = .px(4),
             .color = p.text,
             .user_select = false,
             .cursor = .pointer,
@@ -600,18 +619,18 @@ pub fn make(comptime p: Palette) Look {
             .flex_shrink = 0,
             .width = .px(16),
             .height = .px(16),
-            .radius = .all(.px(4)),
+            .radius = .px(4),
             .border = .all(1, strong_border),
-            .background = &.{.color(p.surface)},
+            .background = .color(p.surface),
             .color = p.on_accent,
             .transition = quick,
-            .selected = &.{ .background = &.{.color(p.accent)}, .border = .all(1, p.accent) },
+            .selected = &.{ .background = .color(p.accent), .border = .all(1, p.accent) },
         },
         .radio_dot = .{
             .width = .px(6),
             .height = .px(6),
-            .radius = .all(.px(3)),
-            .background = &.{.color(p.on_accent)},
+            .radius = .px(3),
+            .background = .color(p.on_accent),
             .transform = .scale(0),
             .transition = sliding,
             .selected = &.{ .transform = .scale(1) },
@@ -622,30 +641,30 @@ pub fn make(comptime p: Palette) Look {
             .flex_shrink = 0,
             .width = .px(32),
             .height = .px(18),
-            .padding = .all(.px(2)),
-            .radius = .all(.px(9)),
-            .background = &.{.color(p.track)},
+            .padding = .px(2),
+            .radius = .px(9),
+            .background = .color(p.track),
             .border = .all(1, strong_border),
             .transition = sliding,
-            .selected = &.{ .background = &.{.color(p.accent)}, .border = .all(1, p.accent) },
+            .selected = &.{ .background = .color(p.accent), .border = .all(1, p.accent) },
         },
         .switch_thumb = .{
             .width = .px(12),
             .height = .px(12),
-            .radius = .all(.px(6)),
-            .background = &.{.color(ColorRef.mixed(p.on_accent, 85, p.muted))},
+            .radius = .px(6),
+            .background = .color(ColorRef.mixed(p.on_accent, 85, p.muted)),
             .shadow = .{ .list = &.{.{ .y = 1, .blur = 2, .color = p.shadow }} },
             .transition = sliding,
-            .selected = &.{ .transform = .translate(.px(14), .zero), .background = &.{.color(p.on_accent)} },
+            .selected = &.{ .transform = .translate(.px(14), .zero), .background = .color(p.on_accent) },
         },
         .segmented = .{
             .name = "kit-segmented",
             .display = .inline_flex,
             .flex_shrink = 0,
-            .padding = .all(.px(2)),
+            .padding = .px(2),
             .gap = .px(2),
-            .radius = .all(.px(r)),
-            .background = &.{.color(p.track)},
+            .radius = .px(r),
+            .background = .color(p.track),
             .border = .all(1, p.border),
         },
         .segment = .{
@@ -663,7 +682,7 @@ pub fn make(comptime p: Palette) Look {
             .cursor = .pointer,
             .transition = quick,
             .hover = &.{ .color = p.text },
-            .selected = &.{ .color = p.text, .background = &.{.color(p.raised)}, .shadow = .{ .list = &.{.{ .y = 1, .blur = 3, .color = p.shadow }} } },
+            .selected = &.{ .color = p.text, .background = .color(p.raised), .shadow = .{ .list = &.{.{ .y = 1, .blur = 3, .color = p.shadow }} } },
             .focus_visible = focus_ring,
             .disabled = disabled,
         },
@@ -674,9 +693,9 @@ pub fn make(comptime p: Palette) Look {
             .min_width = .px(160),
             .max_height = .px(360),
             .overflow_y = .auto,
-            .padding = .all(.px(4)),
-            .radius = .all(.px(r + 2)),
-            .background = &.{.color(p.popover)},
+            .padding = .px(4),
+            .radius = .px(r + 2),
+            .background = .color(p.popover),
             .border = .all(1, p.border),
             .color = p.text,
             .font_size = .px(14),
@@ -696,13 +715,13 @@ pub fn make(comptime p: Palette) Look {
             // The item focus is on is lit as the hovered one: in a menu, focus is the
             // pointer's stand-in.
             .focus_visible = item_on,
-            .disabled = &.{ .opacity = 0.45, .cursor = .default, .background = &.{.color(.transparent)} },
+            .disabled = &.{ .opacity = 0.45, .cursor = .default, .background = .color(.transparent) },
         },
         .menu_item_danger = .{ .color = p.danger },
         .menu_item_open = item_on.*,
         .menu_lead = .{ .display = .flex, .align_items = .center, .justify_content = .center, .flex_shrink = 0, .width = .px(16), .height = .px(16) },
         .menu_end = .{ .display = .flex, .align_items = .center, .margin = .{ .left = .px(16) }, .color = p.muted, .font_size = .px(12) },
-        .menu_separator = .{ .height = .px(1), .margin = .{ .top = .px(4), .bottom = .px(4), .left = .px(-4), .right = .px(-4) }, .background = &.{.color(p.border)} },
+        .menu_separator = .{ .height = .px(1), .margin = .{ .top = .px(4), .bottom = .px(4), .left = .px(-4), .right = .px(-4) }, .background = .color(p.border) },
         .menu_heading = .{ .padding = .{ .left = .px(8), .right = .px(8), .top = .px(6), .bottom = .px(4) }, .color = p.muted, .font_size = .px(12), .weight = 500 },
         .menu_bar = .{ .name = "kit-menu-bar", .display = .flex, .align_items = .center, .gap = .px(2), .color = p.text, .font_size = .px(13) },
         .menu_title = .{
@@ -727,7 +746,7 @@ pub fn make(comptime p: Palette) Look {
             .max_width = .px(280),
             .padding = .{ .left = .px(8), .right = .px(8), .top = .px(4), .bottom = .px(5) },
             .radius = .all(.px(@max(0, r - 2))),
-            .background = &.{.color(p.text)},
+            .background = .color(p.text),
             .color = p.popover,
             .font_size = .px(12),
             .weight = 500,
@@ -737,12 +756,12 @@ pub fn make(comptime p: Palette) Look {
         .tooltip_end = .{ .margin = .{ .left = .px(8) }, .opacity = 0.65 },
         .backdrop = .{
             .name = "kit-backdrop",
-            .inset = .all(.px(0)),
+            .inset = .px(0),
             .display = .flex,
             .align_items = .center,
             .justify_content = .center,
-            .padding = .all(.px(24)),
-            .background = &.{.color(.of(.rgba8(0, 0, 0, 0.5)))},
+            .padding = .px(24),
+            .background = .of(.rgba8(0, 0, 0, 0.5)),
             .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0 } }, .{ .at = 1, .style = .{ .opacity = 1 } } }, .ms = 150 }},
         },
         .dialog = .{
@@ -754,9 +773,9 @@ pub fn make(comptime p: Palette) Look {
             .max_width = .pct(100),
             .max_height = .pct(100),
             .overflow_y = .auto,
-            .padding = .all(.px(20)),
-            .radius = .all(.px(r + 6)),
-            .background = &.{.color(p.popover)},
+            .padding = .px(20),
+            .radius = .px(r + 6),
+            .background = .color(p.popover),
             .border = .all(1, p.border),
             .color = p.text,
             .font_size = .px(14),
@@ -782,8 +801,8 @@ pub fn make(comptime p: Palette) Look {
             .align_items = .start,
             .gap = .px(10),
             .padding = .{ .left = .px(12), .right = .px(8), .top = .px(10), .bottom = .px(10) },
-            .radius = .all(.px(r + 2)),
-            .background = &.{.color(p.popover)},
+            .radius = .px(r + 2),
+            .background = .color(p.popover),
             .border = .all(1, p.border),
             .color = p.text,
             .font_size = .px(14),
@@ -809,9 +828,9 @@ pub fn make(comptime p: Palette) Look {
             .align_items = .center,
             .gap = .px(8),
             .padding = .{ .left = .px(10), .right = .px(10) },
-            .radius = .all(.px(r)),
+            .radius = .px(r),
             .border = .all(1, p.border),
-            .background = &.{.color(p.surface)},
+            .background = .color(p.surface),
             .color = p.muted,
             .font_size = .px(14),
             .cursor = .text,
@@ -830,7 +849,7 @@ pub fn make(comptime p: Palette) Look {
         .field_input = .{ .flex_grow = 1, .min_width = .px(0), .color = p.text, .placeholder_color = p.muted, .caret_color = p.accent },
         .field_description = .{ .font_size = .px(12), .color = p.muted },
         .field_error = .{ .font_size = .px(12), .color = p.danger },
-        .field_clear = .{ .margin = .{ .right = .px(-4) }, .width = .px(22), .height = .px(22), .padding = .all(.px(0)) },
+        .field_clear = .{ .margin = .{ .right = .px(-4) }, .width = .px(22), .height = .px(22), .padding = .px(0) },
         .tabs = .{ .display = .flex, .flex_direction = .column, .min_width = .px(0), .min_height = .px(0) },
         .tab_list = .{
             .name = "kit-tab-list",
@@ -868,12 +887,12 @@ pub fn make(comptime p: Palette) Look {
             .width = .px(18),
             .height = .px(18),
             .margin = .{ .right = .px(-6) },
-            .radius = .all(.px(4)),
+            .radius = .px(4),
             .color = p.muted,
             .opacity = 0,
             .transition = quick,
             .group_hover = &.{ .opacity = 1 },
-            .hover = &.{ .color = p.text, .background = &.{.color(ColorRef.mixed(p.text, 12, .transparent))} },
+            .hover = &.{ .color = p.text, .background = .color(ColorRef.mixed(p.text, 12, .transparent)) },
         },
         .tab_close_shown = .{ .opacity = 1 },
         .tab_panel = .{ .display = .flex, .flex_direction = .column, .flex_grow = 1, .min_height = .px(0) },
@@ -884,18 +903,18 @@ pub fn make(comptime p: Palette) Look {
             .position = .relative,
             .flex_shrink = 0,
             .width = .px(1),
-            .background = &.{.color(p.border)},
+            .background = .color(p.border),
             .transition = &.{.{ .props = .{ .background = true }, .ms = 120, .delay_ms = 80 }},
-            .hover = &.{ .background = &.{.color(p.accent)} },
-            .active = &.{ .background = &.{.color(p.accent)} },
-            .focus_visible = &.{ .background = &.{.color(p.focus)} },
+            .hover = &.{ .background = .color(p.accent) },
+            .active = &.{ .background = .color(p.accent) },
+            .focus_visible = &.{ .background = .color(p.focus) },
         },
         .split_divider_vertical = .{ .width = .auto, .height = .px(1) },
         .split_handle = .{ .touch_action = .none, .position = .absolute, .inset = .{ .top = .px(0), .bottom = .px(0), .left = .px(-4), .right = .px(-4) }, .cursor = .col_resize },
         .split_handle_vertical = .{ .inset = .{ .left = .px(0), .right = .px(0), .top = .px(-4), .bottom = .px(-4) }, .cursor = .row_resize },
         .image = .{ .name = "kit-image", .flex_shrink = 0, .min_width = .px(0) },
-        .image_loading = .{ .background = &.{.color(p.border)} },
-        .image_failed = .{ .background = &.{.color(p.border)} },
+        .image_loading = .{ .background = .color(p.border) },
+        .image_failed = .{ .background = .color(p.border) },
         .image_ready = .{},
         .image_landed = .{ .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0 } }, .{ .at = 1, .style = .{ .opacity = 1 } } }, .ms = 220, .ease = .{ .easing = .ease_out } }} },
         .avatar = .{
@@ -903,10 +922,10 @@ pub fn make(comptime p: Palette) Look {
             .position = .relative,
             .display = .inline_flex,
             .flex_shrink = 0,
-            .radius = .all(.px(9999)),
+            .radius = .px(9999),
             .overflow_x = .hidden,
             .overflow_y = .hidden,
-            .background = &.{.color(p.track)},
+            .background = .color(p.track),
             .user_select = false,
         },
         .avatar_sizes = .{
@@ -915,10 +934,10 @@ pub fn make(comptime p: Palette) Look {
             .lg = .{ .width = .px(40), .height = .px(40), .font_size = .px(15) },
             .xl = .{ .width = .px(56), .height = .px(56), .font_size = .px(20) },
         },
-        .avatar_image = .{ .position = .absolute, .inset = .all(.px(0)), .width = .pct(100), .height = .pct(100), .radius = .all(.px(9999)) },
+        .avatar_image = .{ .position = .absolute, .inset = .px(0), .width = .pct(100), .height = .pct(100), .radius = .px(9999) },
         .avatar_initials = .{
             .position = .absolute,
-            .inset = .all(.px(0)),
+            .inset = .px(0),
             .display = .flex,
             .align_items = .center,
             .justify_content = .center,
@@ -927,12 +946,12 @@ pub fn make(comptime p: Palette) Look {
             .letter_spacing = .px(0.2),
         },
         .avatar_tints = .{
-            .{ .background = &.{.hex("#3b6fd8")} },
-            .{ .background = &.{.hex("#2a9d8f")} },
-            .{ .background = &.{.hex("#4f9d4a")} },
-            .{ .background = &.{.hex("#c98a1e")} },
-            .{ .background = &.{.hex("#c2546f")} },
-            .{ .background = &.{.hex("#5c6b7a")} },
+            .{ .background = .hex("#3b6fd8") },
+            .{ .background = .hex("#2a9d8f") },
+            .{ .background = .hex("#4f9d4a") },
+            .{ .background = .hex("#c98a1e") },
+            .{ .background = .hex("#c2546f") },
+            .{ .background = .hex("#5c6b7a") },
         },
         .prose = proseLook(p),
         .code = codeLook(p),
@@ -954,9 +973,9 @@ pub fn make(comptime p: Palette) Look {
                 .display = .flex,
                 .align_items = .center,
                 .gap = .px(2),
-                .padding = .all(.px(2)),
-                .radius = .all(.px(p.radius + 2)),
-                .background = &.{.color(ColorRef.mixed(p.popover, 92, .transparent))},
+                .padding = .px(2),
+                .radius = .px(p.radius + 2),
+                .background = .color(ColorRef.mixed(p.popover, 92, .transparent)),
                 .border = .all(1, p.border),
                 .shadow = .{ .list = &.{.{ .y = 2, .blur = 8, .color = p.shadow }} },
             },
@@ -976,12 +995,12 @@ pub fn make(comptime p: Palette) Look {
             .user_select = false,
             .radius = .all(.px(@max(0, r - 2))),
             .hover = item_on,
-            .selected = &.{ .background = &.{.color(ColorRef.mixed(p.accent, 22, p.surface))}, .color = p.text },
+            .selected = &.{ .background = .color(ColorRef.mixed(p.accent, 22, p.surface)), .color = p.text },
         },
         .list_line = .{ .display = .flex, .flex_shrink = 0 },
-        .list_header = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0), .left = .px(0) }, .background = &.{.color(p.surface)}, .color = p.muted },
+        .list_header = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0), .left = .px(0) }, .background = .color(p.surface), .color = p.muted },
         .list_row_active = .{ .outline = .{ .width = 1, .color = ColorRef.mixed(p.focus, 60, .transparent), .offset = -1 } },
-        .list_head = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0) }, .z = 1, .background = &.{.color(p.surface)}, .color = p.muted },
+        .list_head = .{ .display = .flex, .flex_direction = .column, .flex_shrink = 0, .position = .sticky, .inset = .{ .top = .px(0) }, .z = 1, .background = .color(p.surface), .color = p.muted },
         .slider = .{
             .name = "kit-slider",
             .position = .relative,
@@ -997,19 +1016,19 @@ pub fn make(comptime p: Palette) Look {
             .position = .absolute,
             .inset = .{ .left = .px(0), .right = .px(0), .top = .px(8) },
             .height = .px(4),
-            .radius = .all(.px(2)),
+            .radius = .px(2),
             .overflow_x = .hidden,
             .overflow_y = .hidden,
-            .background = &.{.color(p.border)},
+            .background = .color(p.border),
         },
-        .slider_fill = .{ .position = .absolute, .inset = .{ .left = .px(0), .top = .px(0), .bottom = .px(0) }, .background = &.{.color(p.accent)} },
+        .slider_fill = .{ .position = .absolute, .inset = .{ .left = .px(0), .top = .px(0), .bottom = .px(0) }, .background = .color(p.accent) },
         .color_picker = .{ .name = "kit-color-picker", .display = .flex, .flex_direction = .column, .gap = .px(10), .width = .px(220) },
         .color_area = .{
             .name = "kit-color-area",
             .position = .relative,
             .touch_action = .none,
             .height = .px(140),
-            .radius = .all(.px(6)),
+            .radius = .px(6),
             .cursor = .crosshair,
             .user_select = false,
         },
@@ -1019,7 +1038,7 @@ pub fn make(comptime p: Palette) Look {
             .width = .px(14),
             .height = .px(14),
             .margin = .{ .left = .px(-7), .top = .px(-7) },
-            .radius = .all(.px(7)),
+            .radius = .px(7),
             .border = .{ .width = .all(2), .color = .all(.hex("#ffffff")) },
             .shadow = .{ .list = &.{.{ .spread = 1, .color = .rgba8(0, 0, 0, 0.35) }} },
             .focus_visible = &.{ .outline = .{ .width = 2, .color = p.accent, .offset = 2 } },
@@ -1030,14 +1049,14 @@ pub fn make(comptime p: Palette) Look {
             .width = .px(28),
             .height = .px(28),
             .flex_shrink = 0,
-            .radius = .all(.px(6)),
+            .radius = .px(6),
             .border = .{ .width = .all(1), .color = .all(p.border) },
         },
         .color_popup = .{
             .name = "kit-color-popup",
-            .padding = .all(.px(12)),
-            .radius = .all(.px(r + 2)),
-            .background = &.{.color(p.popover)},
+            .padding = .px(12),
+            .radius = .px(r + 2),
+            .background = .color(p.popover),
             .border = .all(1, p.border),
             .color = p.text,
             .font_size = .px(14),
@@ -1048,8 +1067,8 @@ pub fn make(comptime p: Palette) Look {
             .inset = .{ .top = .px(2) },
             .width = .px(16),
             .height = .px(16),
-            .radius = .all(.px(8)),
-            .background = &.{.color(p.on_accent)},
+            .radius = .px(8),
+            .background = .color(p.on_accent),
             .border = .all(1, ColorRef.mixed(p.accent, 60, p.border)),
             .shadow = .{ .list = &.{.{ .y = 1, .blur = 3, .color = p.shadow }} },
             .transition = &.{.{ .props = .{ .transform = true }, .ms = 100 }},
@@ -1067,8 +1086,8 @@ pub fn make(comptime p: Palette) Look {
             .max_height = .pct(100),
             .overflow_x = .hidden,
             .overflow_y = .hidden,
-            .radius = .all(.px(r + 4)),
-            .background = &.{.color(p.popover)},
+            .radius = .px(r + 4),
+            .background = .color(p.popover),
             .border = .all(1, p.border),
             .color = p.text,
             .font_size = .px(14),
@@ -1100,7 +1119,7 @@ pub fn make(comptime p: Palette) Look {
             .min_height = .px(0),
             .max_height = .px(352),
             .overflow_y = .auto,
-            .padding = .all(.px(6)),
+            .padding = .px(6),
         },
         .palette_item = .{
             .display = .flex,
@@ -1109,7 +1128,7 @@ pub fn make(comptime p: Palette) Look {
             .flex_shrink = 0,
             .min_height = .px(36),
             .padding = .{ .left = .px(10), .right = .px(10) },
-            .radius = .all(.px(r)),
+            .radius = .px(r),
             .white_space = .pre,
             .user_select = false,
             .cursor = .pointer,
@@ -1119,16 +1138,16 @@ pub fn make(comptime p: Palette) Look {
         .palette_group = .{ .color = p.muted },
         .palette_match = .{ .color = p.accent, .weight = 600 },
         .palette_shortcut = .{ .display = .flex, .gap = .px(4), .margin = .{ .left = .auto }, .padding = .{ .left = .px(16) } },
-        .palette_empty = .{ .padding = .all(.px(20)), .color = p.muted, .text_align = .center },
+        .palette_empty = .{ .padding = .px(20), .color = p.muted, .text_align = .center },
         .kbd = .{
             .display = .flex,
             .align_items = .center,
             .min_width = .px(20),
             .height = .px(20),
             .padding = .{ .left = .px(5), .right = .px(5) },
-            .radius = .all(.px(4)),
+            .radius = .px(4),
             .border = .all(1, p.border),
-            .background = &.{.color(p.raised)},
+            .background = .color(p.raised),
             .color = p.muted,
             .font_size = .px(12),
             .justify_content = .center,
@@ -1144,17 +1163,17 @@ pub fn focusRing(comptime p: Palette) *const Style {
 
 /// A menu item under the pointer or focus.
 pub fn itemOn(comptime p: Palette) *const Style {
-    return &.{ .background = &.{.color(ColorRef.mixed(p.text, 9, .transparent))} };
+    return &.{ .background = .color(ColorRef.mixed(p.text, 9, .transparent)) };
 }
 
 /// A filled variant whose hover and press darken or lighten it toward its text.
 fn fill(comptime bg: ColorRef, comptime fg: ColorRef, comptime border: ColorRef) Style {
     return .{
-        .background = &.{.color(bg)},
+        .background = .color(bg),
         .color = fg,
         .border = .all(1, border),
-        .hover = &.{ .background = &.{.color(ColorRef.mixed(bg, 90, fg))} },
-        .active = &.{ .background = &.{.color(ColorRef.mixed(bg, 82, fg))} },
+        .hover = &.{ .background = .color(ColorRef.mixed(bg, 90, fg)) },
+        .active = &.{ .background = .color(ColorRef.mixed(bg, 82, fg)) },
     };
 }
 
