@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Transform = @import("Transform.zig").Transform;
+const Bounds = @import("primitives.zig").Bounds;
 
 const Path = @This();
 
@@ -35,6 +36,35 @@ pub fn cubicTo(self: *Path, gpa: std.mem.Allocator, c1x: f32, c1y: f32, c2x: f32
 
 pub fn close(self: *Path, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     try self.push(gpa, .close, &.{});
+}
+
+pub fn rect(self: *Path, gpa: std.mem.Allocator, b: Bounds) error{OutOfMemory}!void {
+    try self.moveTo(gpa, b.x, b.y);
+    try self.lineTo(gpa, b.x + b.w, b.y);
+    try self.lineTo(gpa, b.x + b.w, b.y + b.h);
+    try self.lineTo(gpa, b.x, b.y + b.h);
+    try self.close(gpa);
+}
+
+/// An arc about (cx, cy) from angle `from` to `to`, in radians clockwise from the right, joined
+/// by a line to where the path is, as a canvas's `arc`; backward when `to` is less.
+pub fn arc(self: *Path, gpa: std.mem.Allocator, cx: f32, cy: f32, r: f32, from: f32, to: f32) error{OutOfMemory}!void {
+    const sweep = std.math.clamp(to - from, -std.math.tau, std.math.tau);
+    const n = @max(1, @ceil(@abs(sweep) / (std.math.pi / 2.0) - 1e-4));
+    const step = sweep / n;
+    const k = 4.0 / 3.0 * @tan(step / 4) * r;
+    var a = from;
+    const x0 = cx + r * @cos(a);
+    const y0 = cy + r * @sin(a);
+    const joined = self.verbs.items.len > 0 and self.verbs.items[self.verbs.items.len - 1] != .close;
+    if (joined) try self.lineTo(gpa, x0, y0) else try self.moveTo(gpa, x0, y0);
+    for (0..@intFromFloat(n)) |_| {
+        const b = a + step;
+        const p0: [2]f32 = .{ cx + r * @cos(a), cy + r * @sin(a) };
+        const p1: [2]f32 = .{ cx + r * @cos(b), cy + r * @sin(b) };
+        try self.cubicTo(gpa, p0[0] - k * @sin(a), p0[1] + k * @cos(a), p1[0] + k * @sin(b), p1[1] - k * @cos(b), p1[0], p1[1]);
+        a = b;
+    }
 }
 
 /// A circle as four cubic arcs.
@@ -83,6 +113,29 @@ pub const Polylines = struct {
         const n = self.points.items.len - start;
         if (n == 0) return;
         try self.contours.append(gpa, .{ .start = @intCast(start), .len = @intCast(n), .closed = closed });
+    }
+
+    /// Whether the point is in what filling the contours covers.
+    pub fn contains(self: *const Polylines, x: f32, y: f32, rule: FillRule) bool {
+        return self.containsIn(self.contours.items, x, y, rule);
+    }
+
+    /// As `contains`, for some of the contours.
+    pub fn containsIn(self: *const Polylines, contours: []const Contour, x: f32, y: f32, rule: FillRule) bool {
+        var winding: i32 = 0;
+        for (contours) |ct| {
+            const pts = self.contour(ct);
+            for (pts, 0..) |a, i| {
+                const b = pts[(i + 1) % pts.len];
+                if ((a[1] <= y) == (b[1] <= y)) continue;
+                if (a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) <= x) continue;
+                winding += if (b[1] > a[1]) 1 else -1;
+            }
+        }
+        return switch (rule) {
+            .nonzero => winding != 0,
+            .evenodd => @mod(winding, 2) != 0,
+        };
     }
 
     pub fn bounds(self: *const Polylines) ?[4]f32 {
@@ -186,4 +239,25 @@ test "a circle flattens within tolerance" {
     try std.testing.expectEqual(@as(usize, 1), lines.contours.items.len);
     try std.testing.expect(lines.contours.items[0].closed);
     for (lines.points.items) |q| try std.testing.expectApproxEqAbs(@as(f32, 100), len(q), 0.3);
+}
+
+test "an arc meets its ends, and a pie slice holds what is between them" {
+    const gpa = std.testing.allocator;
+    var slice: Path = .{};
+    defer slice.deinit(gpa);
+    try slice.moveTo(gpa, 50, 50);
+    try slice.arc(gpa, 50, 50, 40, 0, 1.5 * std.math.pi);
+    try slice.close(gpa);
+    const end = slice.points.items[slice.points.items.len - 1];
+    try std.testing.expectApproxEqAbs(@as(f32, 50), end[0], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 10), end[1], 1e-3);
+    var lines: Polylines = .{};
+    defer lines.deinit(gpa);
+    try slice.flatten(gpa, .identity, 0.1, &lines);
+    for (lines.points.items[1..]) |q| try std.testing.expectApproxEqAbs(@as(f32, 40), len(.{ q[0] - 50, q[1] - 50 }), 0.15);
+    try std.testing.expect(lines.contains(70, 60, .nonzero));
+    try std.testing.expect(lines.contains(30, 30, .nonzero));
+    // The quarter left out, and past the arc.
+    try std.testing.expect(!lines.contains(70, 40, .nonzero));
+    try std.testing.expect(!lines.contains(85, 85, .nonzero));
 }

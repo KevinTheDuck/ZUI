@@ -560,6 +560,15 @@ pub fn dispatchFrom(self: *Input, frame: *const Frame, at: u32, action: element.
     return false;
 }
 
+/// Tells `e` where it is on the box at hit `i`.
+fn aim(frame: *const Frame, i: u32, e: *element.MouseEvent) void {
+    const h = frame.hits.items[i];
+    const p = h.local(e.x, e.y);
+    e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+    e.size = .{ h.bounds.w, h.bounds.h };
+    e.region = frame.regionAt(i, e.x, e.y);
+}
+
 fn mouseEvent(b: ev.Button) element.MouseEvent {
     return .{ .x = b.x, .y = b.y, .button = b.button, .clicks = b.clicks, .mods = b.mods };
 }
@@ -583,9 +592,7 @@ fn capture(frame: *const Frame, target: u32, comptime field: []const u8, e: anyt
         if (h.el.disabled) continue;
         const handler = @field(h.el.eventsOf(), field) orelse continue;
         if (@TypeOf(e) == *element.MouseEvent) {
-            const p = h.local(e.x, e.y);
-            e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
-            e.size = .{ h.bounds.w, h.bounds.h };
+            aim(frame, path[n], e);
         }
         handler.call(e);
         ran = true;
@@ -616,11 +623,11 @@ fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytyp
         const h = frame.hits.items[i];
         if (h.el.disabled) continue;
         if (@field(h.el.eventsOf(), field)) |handler| {
-            if (@hasField(@TypeOf(e.*), "local")) {
+            if (@TypeOf(e) == *element.MouseEvent) aim(frame, i, e) else if (@hasField(@TypeOf(e.*), "local")) {
                 const p = h.local(e.x, e.y);
                 e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+                if (@hasField(@TypeOf(e.*), "size")) e.size = .{ h.bounds.w, h.bounds.h };
             }
-            if (@hasField(@TypeOf(e.*), "size")) e.size = .{ h.bounds.w, h.bounds.h };
             handler.call(e);
             ran = true;
             if (!e.propagate) break;
@@ -660,8 +667,8 @@ fn tellHover(self: *const Input, frame: *const Frame, gid: u64, comptime field: 
     if (h.el.disabled) return;
     const handler = @field(h.el.eventsOf(), field) orelse return;
     const at = self.pointer orelse self.last_pointer;
-    const p = h.local(at[0], at[1]);
-    var e: element.MouseEvent = .{ .x = at[0], .y = at[1], .local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y }, .size = .{ h.bounds.w, h.bounds.h } };
+    var e: element.MouseEvent = .{ .x = at[0], .y = at[1] };
+    aim(frame, i, &e);
     handler.call(&e);
 }
 

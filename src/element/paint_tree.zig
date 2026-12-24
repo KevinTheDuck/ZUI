@@ -19,6 +19,7 @@ const text_boxes = @import("text_boxes.zig");
 const rich_text = @import("rich_text.zig");
 const TextInput = @import("TextInput.zig");
 const image_boxes = @import("image_boxes.zig");
+const Canvas = @import("Canvas.zig");
 
 const isScroller = scrolling.isScroller;
 const motionShows = in_motion.motionShows;
@@ -50,6 +51,9 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     self.overlays.clearRetainingCapacity();
     self.overlay_hits.clearRetainingCapacity();
     self.popups.len = 0;
+    self.regions.clearRetainingCapacity();
+    self.region_lines.points.clearRetainingCapacity();
+    self.region_lines.contours.clearRetainingCapacity();
     svg_outlines.trimSvgText(self);
     const top: Place = .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] };
     try paintElement(self, root, env, sc, atlas, top, true);
@@ -392,7 +396,7 @@ pub fn canFoldOpacity(el: *const Element) bool {
         .icon, .image => c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
         .text => !c.text_decoration.through and c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
         // Span backgrounds and decorations overlap its glyphs.
-        .none, .view, .input, .rich => false,
+        .none, .view, .input, .rich, .canvas => false,
     };
 }
 
@@ -556,7 +560,9 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
 
     if (shown and el.kind == .input) try TextInput.paint(el, env, sc, gpa, atlas, at.cb_width);
 
-    if (shown and el.kind == .image) try image_boxes.paint(el, b, at.cb_width, env.scale, env.now_ms, !env.reduced_motion, &self.wake_ms, sc, atlas, gpa);
+    if (shown and el.kind == .image) try image_boxes.paint(el, b, at.cb_width, env, &self.wake_ms, sc, atlas);
+
+    if (shown and el.kind == .canvas) try Canvas.paint(self, el, b, at.cb_width, env, sc, atlas);
 
     if (shown and el.kind == .icon) {
         const ic = el.data.icon.what;

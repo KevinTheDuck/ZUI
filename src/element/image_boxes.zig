@@ -7,6 +7,7 @@ const style = @import("style");
 const layout = @import("layout");
 const Element = @import("Element.zig");
 const paint_box = @import("paint.zig");
+const Frame = @import("Frame.zig");
 
 pub fn measureOf(el: *Element) layout.Measure {
     return .{ .ctx = el, .f = measure };
@@ -48,11 +49,12 @@ pub fn placed(n: [2]f32, box: scene.Bounds, fit: style.ObjectFit, pos: [2]style.
 /// Paints `el`'s image in its content box, cut to the box's corners where it reaches them.
 /// An animation shows the frame for `now_ms`, or its first under reduced motion, and asks
 /// `wake` for a frame when the next is due.
-pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, now_ms: i64, motion: bool, wake: *?i64, sc: *scene.Scene, atlas: scene.Atlas, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, env: *const Frame.Env, wake: *?i64, sc: *scene.Scene, atlas: scene.Atlas) error{OutOfMemory}!void {
     const entry = el.data.image.entry;
-    entry.touch(now_ms);
-    if (entry.state != .ready) return;
-    const im = entry.image orelse return;
+    entry.touch(env.now_ms);
+    const n = entry.size() orelse return;
+    const gpa = env.gpa;
+    const scale = env.scale;
     const c = el.computed;
     const border = paint_box.borderWidths(c, scale);
     const pl = c.padding.left.of(cb_width) + border.left;
@@ -61,26 +63,9 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, now
     const pb = c.padding.bottom.of(cb_width) + border.bottom;
     const content: scene.Bounds = .{ .x = b.x + pl, .y = b.y + pt, .w = b.w - pl - pr, .h = b.h - pt - pb };
     if (content.w <= 0 or content.h <= 0) return;
-    const at = placed(.{ @floatFromInt(im.width), @floatFromInt(im.height) }, content, c.object_fit, c.object_position);
+    const at = placed(n, content, c.object_fit, c.object_position);
     if (at.w <= 0 or at.h <= 0) return;
-
-    var level = im.levelFor(at.w * scale, at.h * scale);
-    var l = im.levels[level];
-    if (im.frames.len > 1 and motion) {
-        const f = im.frameAt(now_ms - (entry.started_ms orelse now_ms));
-        level = 0x10000 + f.index;
-        l = .{ .width = im.width, .height = im.height, .pixels = im.frames[f.index].pixels };
-        if (f.left_ms) |left| {
-            const next = now_ms +| left;
-            wake.* = if (wake.*) |w| @min(w, next) else next;
-        }
-    }
-    const key: scene.Atlas.Key = .{ .kind = .poly, .id = im.tileId(level) };
-    // An image the atlas cannot take is left out, as text glyphs are.
-    const tile = atlas.get(key) orelse atlas.insert(key, .{ .width = l.width, .height = l.height, .pixels = l.pixels }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return,
-    };
+    const tile = try tileOf(entry, .{ at.w, at.h }, env, wake, atlas) orelse return;
     // The content box's corners: the box's own, less its border and padding.
     const outer = paint_box.radii(c, b.w, b.h);
     const inset: scene.Corners = .{
@@ -98,6 +83,30 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, scale: f32, now
     try sc.pushClip(gpa, content, inset);
     defer sc.popClip();
     try sc.addPolySprite(gpa, at, tile, .{});
+}
+
+/// The copy of a loaded image nearest `size`, at its frame for now; null when the image is not
+/// there or the atlas cannot take it.
+pub fn tileOf(entry: *const @import("image").Entry, size: [2]f32, env: *const Frame.Env, wake: *?i64, atlas: scene.Atlas) error{OutOfMemory}!?scene.Atlas.Tile {
+    if (entry.state != .ready) return null;
+    const im = entry.image orelse return null;
+    var level = im.levelFor(size[0] * env.scale, size[1] * env.scale);
+    var l = im.levels[level];
+    if (im.frames.len > 1 and !env.reduced_motion) {
+        const f = im.frameAt(env.now_ms - (entry.started_ms orelse env.now_ms));
+        level = 0x10000 + f.index;
+        l = .{ .width = im.width, .height = im.height, .pixels = im.frames[f.index].pixels };
+        if (f.left_ms) |left| {
+            const next = env.now_ms +| left;
+            wake.* = if (wake.*) |w| @min(w, next) else next;
+        }
+    }
+    const key: scene.Atlas.Key = .{ .kind = .poly, .id = im.tileId(level) };
+    // An image the atlas cannot take is left out, as text glyphs are.
+    return atlas.get(key) orelse atlas.insert(key, .{ .width = l.width, .height = l.height, .pixels = l.pixels }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
 }
 
 test "object-fit places an image as CSS does" {

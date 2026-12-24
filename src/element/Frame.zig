@@ -21,6 +21,7 @@ const Virtual = @import("Virtual.zig");
 const Transitions = @import("Transitions.zig");
 const Animations = @import("Animations.zig");
 const Popups = @import("Popups.zig");
+const Canvas = @import("Canvas.zig");
 const Presence = @import("Presence.zig");
 const Scene = scene.Scene;
 const styling = @import("styling.zig");
@@ -66,6 +67,7 @@ pub const paint = paint_tree.paint;
 pub const windowRegion = paint_tree.windowRegion;
 pub const hitTest = paint_tree.hitTest;
 pub const pointerParent = paint_tree.pointerParent;
+pub const regionAt = Canvas.regionAt;
 pub const localTransformOf = paint_tree.localTransformOf;
 const roundedContains = paint_tree.roundedContains;
 
@@ -78,6 +80,9 @@ hits: std.ArrayList(Hit) = .empty,
 /// The clips with a shape that `hits` are in, and their polygons' points.
 shapes: std.ArrayList(HitShape) = .empty,
 shape_points: std.ArrayList([2]f32) = .empty,
+/// The parts of canvases their drawings numbered, in paint order, and their outlines.
+regions: std.ArrayList(Canvas.Region) = .empty,
+region_lines: scene.Path.Polylines = .{},
 next_order: u32 = 0,
 /// Scroll positions of the containers without a handle of their own, by global id; dropped
 /// when a layout no longer has the container.
@@ -364,6 +369,8 @@ fn markParents(self: *Frame, el: *const Element) void {
 pub fn deinit(self: *Frame) void {
     self.hits.deinit(self.gpa);
     self.shapes.deinit(self.gpa);
+    self.regions.deinit(self.gpa);
+    self.region_lines.deinit(self.gpa);
     self.shape_points.deinit(self.gpa);
     self.scrolls.deinit(self.gpa);
     self.scrollers.deinit(self.gpa);

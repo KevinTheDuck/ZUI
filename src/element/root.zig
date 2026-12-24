@@ -5,6 +5,7 @@ pub const Virtual = @import("Virtual.zig");
 pub const Presence = @import("Presence.zig");
 pub const Popups = @import("Popups.zig");
 pub const Overlay = @import("Overlay.zig");
+pub const Canvas = @import("Canvas.zig");
 pub const TextInput = @import("TextInput.zig");
 pub const A11y = @import("A11y.zig");
 pub const WindowRegion = Element.WindowRegion;
@@ -54,6 +55,7 @@ test {
     _ = Scroll;
     _ = Overlay;
     _ = Popups;
+    _ = Canvas;
     _ = TextInput;
     _ = A11y;
     _ = ui;

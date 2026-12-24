@@ -67,6 +67,8 @@ pub const MouseEvent = struct {
     local: [2]f32 = .{ 0, 0 },
     /// The size of the element the handler is on: `local[0] / size[0]` is how far across.
     size: [2]f32 = .{ 0, 0 },
+    /// The part of a canvas the pointer is on, as its drawing numbered it: see `Canvas.region`.
+    region: ?usize = null,
     /// On a move, the button held down, as `buttons`: while it is, moves go to the box it
     /// pressed, wherever the pointer is, which is how a slider's thumb is dragged.
     held: ?ev.MouseButton = null,

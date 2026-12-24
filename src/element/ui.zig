@@ -28,6 +28,7 @@ const rich_text = @import("rich_text.zig");
 pub const Span = rich_text.Span;
 const text_mod = @import("text");
 const image_mod = @import("image");
+const Canvas = @import("Canvas.zig");
 
 /// What builders allocate from: the frame arena, and whether an allocation failed.
 pub const Build = struct {
@@ -432,6 +433,23 @@ pub fn image(cx: anytype, opts: Options, entry: *const image_mod.Entry) *Element
     const labeled = if (opts.a11y) |a| a.label != null else false;
     const e = make(cx, .image, if (labeled) withRole(opts, .image) else opts);
     if (e.kind != .none) e.data = .{ .image = .{ .entry = entry } };
+    return e;
+}
+
+/// A box the app draws in itself: `ui.canvas(cx, .{ .style = chart }, .on(cx, self,
+/// Chart.draw, .{}))`, where `fn draw(self: *const Chart, c: *zui.Canvas) void`. It is a `div`
+/// otherwise: sized by its style, with children over the drawing. `draw` runs each time the
+/// window paints, so signals it shows are read in `render` and given as args.
+pub fn canvas(cx: anytype, opts: Options, draw: events.Handler(Canvas)) *Element {
+    const e = make(cx, .canvas, opts);
+    if (e.kind == .none) return e;
+    const b = buildOf(cx);
+    const kept = b.arena.create(events.Handler(Canvas)) catch {
+        b.failed = true;
+        return @constCast(none);
+    };
+    kept.* = draw;
+    e.data = .{ .canvas = kept };
     return e;
 }
 

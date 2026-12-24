@@ -53,6 +53,8 @@ pub const ResizeEvent = element.ResizeEvent;
 pub const MotionEvent = element.MotionEvent;
 pub const DismissEvent = element.DismissEvent;
 pub const Overlay = element.Overlay;
+/// What the draw function of `ui.canvas` draws with.
+pub const Canvas = element.Canvas;
 pub const ChangeEvent = element.ChangeEvent;
 pub const SubmitEvent = element.SubmitEvent;
 pub const LinkEvent = element.LinkEvent;

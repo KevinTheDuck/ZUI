@@ -571,27 +571,33 @@ pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
     });
 }
 
-pub const PathFill = struct {
+/// What a path is painted with. A gradient's geometry is in the path's coordinates.
+pub const Ink = union(enum) {
     color: Color,
+    gradient: Gradient,
+};
+
+pub const PathFill = struct {
+    ink: Ink,
     rule: Path.FillRule = .nonzero,
 };
 
 pub const PathStroke = struct {
-    color: Color,
+    ink: Ink,
     style: stroke.Style = .{},
 };
 
 /// `Upload` when the GPU does not take a mask; one the atlas has no room for is left out.
 pub const MaskError = error{ OutOfMemory, Upload };
 
-/// Fills `path`, in local coordinates, with a solid color.
+/// Fills `path`, in local coordinates.
 pub fn fillPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathFill) MaskError!void {
-    try self.addPath(gpa, atlas, path, .{ .fill = opts.rule }, opts.color);
+    try self.addPath(gpa, atlas, path, .{ .fill = opts.rule }, opts.ink);
 }
 
 /// Strokes `path`, in local coordinates; the width scales with the transform.
 pub fn strokePath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, opts: PathStroke) MaskError!void {
-    try self.addPath(gpa, atlas, path, .{ .stroke = opts.style }, opts.color);
+    try self.addPath(gpa, atlas, path, .{ .stroke = opts.style }, opts.ink);
 }
 
 const PathStyle = union(enum) {
@@ -599,13 +605,139 @@ const PathStyle = union(enum) {
     stroke: stroke.Style,
 };
 
-// Paths rasterize to coverage masks in device pixels, cached in the mono atlas by shape, style,
-// transform and position within a sixteenth of a pixel, and draw as mono sprites.
-fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, style: PathStyle, color: Color) MaskError!void {
+/// Device pixels a path is drawn in pieces of when it is larger, so that it always fits the
+/// atlas and only what shows is made.
+const path_piece = 256;
+
+// Paths rasterize to coverage masks in device pixels, cached in the atlas by shape, style, ink,
+// transform and position within a sixteenth of a pixel, and draw as sprites.
+fn addPath(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, path: *const Path, style: PathStyle, ink: Ink) MaskError!void {
     try self.ensureRoots(gpa);
-    if (path.verbs.items.len == 0) return;
+    if (path.points.items.len == 0 or self.opacity <= 0) return;
+    const s = self.scale;
+    const t = Transform.scale(s, s).mul(self.transforms.items[self.currentTransform()]);
+    if (!t.isInvertible()) return;
+    const ix = @floor(t.tx);
+    const iy = @floor(t.ty);
+    var m = t;
+    m.tx = @round((t.tx - ix) * 16) / 16;
+    m.ty = @round((t.ty - iy) * 16) / 16;
+
+    // What of it shows, from the box around its points, in device pixels from (ix, iy).
+    var lo: [2]f32 = @splat(std.math.inf(f32));
+    var hi: [2]f32 = @splat(-std.math.inf(f32));
+    for (path.points.items) |q| {
+        lo = .{ @min(lo[0], q[0]), @min(lo[1], q[1]) };
+        hi = .{ @max(hi[0], q[0]), @max(hi[1], q[1]) };
+    }
+    const reach: f32 = switch (style) {
+        .fill => 0,
+        .stroke => |st| st.width / 2 * @max(if (st.join == .miter) st.miter_limit else 1, std.math.sqrt2),
+    };
+    const box = m.mapBounds((p.Bounds{ .x = lo[0], .y = lo[1], .w = hi[0] - lo[0], .h = hi[1] - lo[1] }).outset(reach)).outset(1);
+    if (!(std.math.isFinite(box.x) and std.math.isFinite(box.y) and std.math.isFinite(box.w) and std.math.isFinite(box.h))) return;
+    const area = self.visibleArea();
+    const shows = box.intersect(.{ .x = area.x * s - ix, .y = area.y * s - iy, .w = area.w * s, .h = area.h * s });
+    if (shows.isEmpty()) return;
+
     const ops = [_]MaskOp{.{ .path = path, .style = style }};
-    try self.addPathMask(gpa, atlas, &ops, .identity, color);
+    const key = maskKey(&ops, m);
+    if (box.w <= 2 * path_piece and box.h <= 2 * path_piece) return self.addPiece(gpa, atlas, &ops, m, .{ ix, iy }, key, null, ink);
+    var y = @floor(shows.y / path_piece) * path_piece;
+    while (y < shows.y + shows.h) : (y += path_piece) {
+        var x = @floor(shows.x / path_piece) * path_piece;
+        while (x < shows.x + shows.w) : (x += path_piece)
+            try self.addPiece(gpa, atlas, &ops, m, .{ ix, iy }, key, .{ x, y, x + path_piece, y + path_piece }, ink);
+    }
+}
+
+fn addPiece(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const MaskOp, m: Transform, at: [2]f32, path_key: u64, window: ?[4]f32, ink: Ink) MaskError!void {
+    var h = std.hash.Wyhash.init(path_key);
+    if (window) |w| h.update(std.mem.asBytes(&w));
+    if (ink == .gradient) hashGradient(&h, ink.gradient);
+    const key: Atlas.Key = .{ .kind = if (ink == .color) .mono else .poly, .id = h.final() };
+    const tile = atlas.get(key) orelse blk: {
+        const mask = try maskOf(gpa, ops, m, window) orelse return;
+        defer gpa.free(mask.pixels);
+        // Nothing in this piece: remembered as one clear pixel.
+        const empty = window != null and std.mem.allEqual(u8, mask.pixels, 0);
+        const size: [2]u32 = if (empty) .{ 1, 1 } else mask.size;
+        const coverage = mask.pixels[0 .. @as(usize, size[0]) * size[1]];
+        const colored: ?[]u8 = if (ink == .gradient) try gradientPixels(gpa, ink.gradient, m, mask.origin, size, coverage) else null;
+        defer if (colored) |c| gpa.free(c);
+        break :blk atlas.insert(key, .{ .width = size[0], .height = size[1], .pixels = colored orelse coverage, .origin = mask.origin }) catch |err| switch (err) {
+            error.AtlasFull => return,
+            else => |e| return e,
+        };
+    };
+    switch (ink) {
+        .color => |c| try self.addMask(gpa, at, tile, c),
+        .gradient => try self.addColorMask(gpa, at, tile, 1),
+    }
+}
+
+fn hashGradient(h: *std.hash.Wyhash, g: Gradient) void {
+    h.update(&.{ @intCast(@backingInt(g.paint)), @intFromBool(g.repeating) });
+    h.update(std.mem.asBytes(&g.geometry));
+    for (g.stops) |st| h.update(std.mem.asBytes(&[_]f32{ st.color.r, st.color.g, st.color.b, st.color.a, st.offset }));
+}
+
+/// `coverage` colored by `g`, as premultiplied RGBA: what `quad.hlsl` does for boxes.
+fn gradientPixels(gpa: std.mem.Allocator, g: Gradient, m: Transform, origin: [2]i32, size: [2]u32, coverage: []const u8) error{OutOfMemory}![]u8 {
+    const out = try gpa.alloc(u8, coverage.len * 4);
+    const inverse = m.invert() orelse Transform.identity;
+    const a = g.geometry;
+    for (0..size[1]) |y| for (0..size[0]) |x| {
+        const i = y * size[0] + x;
+        const px = out[i * 4 ..][0..4];
+        if (coverage[i] == 0) {
+            px.* = @splat(0);
+            continue;
+        }
+        const q = inverse.apply(@as(f32, @floatFromInt(origin[0])) + @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(origin[1])) + @as(f32, @floatFromInt(y)) + 0.5);
+        const t: f32 = switch (g.paint) {
+            .solid => 0,
+            .linear => blk: {
+                const d: [2]f32 = .{ a[2] - a[0], a[3] - a[1] };
+                const along = d[0] * d[0] + d[1] * d[1];
+                break :blk if (along > 0) ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / along else 1;
+            },
+            .radial => blk: {
+                const dx = (q[0] - a[0]) / @max(a[2], 1e-6);
+                const dy = (q[1] - a[1]) / @max(a[3], 1e-6);
+                break :blk @sqrt(dx * dx + dy * dy);
+            },
+        };
+        const c = colorAt(g, t);
+        const k = @as(f32, @floatFromInt(coverage[i]));
+        for (px, c) |*to, v| to.* = @intFromFloat(@round(std.math.clamp(v, 0, 1) * k));
+    };
+    return out;
+}
+
+/// The premultiplied color of `g` at `t` of its line.
+fn colorAt(g: Gradient, t_in: f32) [4]f32 {
+    if (g.stops.len == 0) return @splat(0);
+    var t = t_in;
+    const first = g.stops[0].offset;
+    const span = g.stops[g.stops.len - 1].offset - first;
+    if (g.repeating and span > 0) t = first + @mod(t - first, span);
+    var prev = g.stops[0];
+    if (t <= prev.offset) return premultiplied(prev.color);
+    for (g.stops[1..]) |st| {
+        if (t < st.offset) {
+            const f = (t - prev.offset) / (st.offset - prev.offset);
+            const from: @Vector(4, f32) = premultiplied(prev.color);
+            const to: @Vector(4, f32) = premultiplied(st.color);
+            return from + (to - from) * @as(@Vector(4, f32), @splat(f));
+        }
+        prev = st;
+    }
+    return premultiplied(prev.color);
+}
+
+fn premultiplied(c: Color) [4]f32 {
+    return .{ c.r * c.a, c.g * c.a, c.b * c.a, c.a };
 }
 
 /// An icon: path parts in a `view` × `view` box, in one color with round caps and joins, as
@@ -969,25 +1101,6 @@ const MaskOp = struct {
     cut: bool = false,
 };
 
-fn addPathMask(self: *Scene, gpa: std.mem.Allocator, atlas: Atlas, ops: []const MaskOp, local: Transform, color: Color) MaskError!void {
-    const t = Transform.scale(self.scale, self.scale).mul(self.transforms.items[self.currentTransform()]).mul(local);
-    const ix = @floor(t.tx);
-    const iy = @floor(t.ty);
-    var m = t;
-    m.tx = @round((t.tx - ix) * 16) / 16;
-    m.ty = @round((t.ty - iy) * 16) / 16;
-    const key: Atlas.Key = .{ .kind = .mono, .id = maskKey(ops, m) };
-    const tile = atlas.get(key) orelse try rasterizeMask(gpa, atlas, key, ops, m) orelse return;
-    const s = self.scale;
-    const bounds: p.Bounds = .{
-        .x = (ix + @as(f32, @floatFromInt(tile.origin[0]))) / s,
-        .y = (iy + @as(f32, @floatFromInt(tile.origin[1]))) / s,
-        .w = @as(f32, @floatFromInt(tile.size[0])) / s,
-        .h = @as(f32, @floatFromInt(tile.size[1])) / s,
-    };
-    try self.addMaskAt(gpa, bounds, tile, color);
-}
-
 /// What can still show of what is drawn next, in window coordinates: the current clip within
 /// the current layer. Anything outside it is culled, so callers may skip it before the work.
 pub fn visibleArea(self: *Scene) p.Bounds {
@@ -1115,6 +1228,18 @@ fn rasterizeMask(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []co
 
 /// The mask of `ops` at `m`, only within `window` (left, top, right, bottom) when given.
 fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []const MaskOp, m: Transform, window: ?[4]f32) MaskError!?Atlas.Tile {
+    const mask = try maskOf(gpa, ops, m, window) orelse return null;
+    defer gpa.free(mask.pixels);
+    return atlas.insert(key, .{ .width = mask.size[0], .height = mask.size[1], .pixels = mask.pixels, .origin = mask.origin }) catch |err| switch (err) {
+        error.AtlasFull => null,
+        else => |e| e,
+    };
+}
+
+const Mask = struct { pixels: []u8, size: [2]u32, origin: [2]i32 };
+
+/// The coverage `rasterizeMaskIn` stores, for the caller to free; null when it covers nothing.
+fn maskOf(gpa: std.mem.Allocator, ops: []const MaskOp, m: Transform, window: ?[4]f32) error{OutOfMemory}!?Mask {
     const tolerance = 0.25;
     const outlines = try gpa.alloc(Path.Polylines, ops.len);
     defer gpa.free(outlines);
@@ -1141,7 +1266,7 @@ fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []
     const w: u32 = @intFromFloat(fw);
     const h: u32 = @intFromFloat(fh);
     const mask = try gpa.alloc(u8, w * h);
-    defer gpa.free(mask);
+    errdefer gpa.free(mask);
     @memset(mask, 0);
     for (ops, outlines, rules) |op, *o, r| {
         if (o.points.items.len == 0) continue;
@@ -1152,10 +1277,7 @@ fn rasterizeMaskIn(gpa: std.mem.Allocator, atlas: Atlas, key: Atlas.Key, ops: []
             d.* = if (op.cut) @intCast(a * (255 - @as(u32, c)) / 255) else @intCast(a + c - a * c / 255);
         }
     }
-    return atlas.insert(key, .{ .width = w, .height = h, .pixels = mask, .origin = .{ @intFromFloat(x0), @intFromFloat(y0) } }) catch |err| switch (err) {
-        error.AtlasFull => null,
-        else => |e| e,
-    };
+    return .{ .pixels = mask, .size = .{ w, h }, .origin = .{ @intFromFloat(x0), @intFromFloat(y0) } };
 }
 
 pub const ImageOptions = struct {
@@ -1734,4 +1856,80 @@ test "lists that go together stay one length when memory runs out" {
 test "a star crosses itself, a triangle does not" {
     try std.testing.expect(crosses(&.{ .{ 5, 0 }, .{ 8, 10 }, .{ 0, 4 }, .{ 10, 4 }, .{ 2, 10 } }));
     try std.testing.expect(!crosses(&.{ .{ 5, 0 }, .{ 10, 10 }, .{ 0, 10 } }));
+}
+
+/// Remembers what is put in it, as the GPU atlas does.
+const KeepingAtlas = struct {
+    tiles: std.AutoHashMapUnmanaged(Atlas.Key, Atlas.Tile) = .empty,
+    pixels: std.ArrayList([]u8) = .empty,
+    largest: u32 = 0,
+
+    fn deinit(self: *KeepingAtlas) void {
+        for (self.pixels.items) |px| std.testing.allocator.free(px);
+        self.pixels.deinit(std.testing.allocator);
+        self.tiles.deinit(std.testing.allocator);
+    }
+    fn atlas(self: *KeepingAtlas) Atlas {
+        return .{ .ptr = self, .vtable = &.{ .get = get, .insert = insert } };
+    }
+    fn get(ptr: *anyopaque, k: Atlas.Key) ?Atlas.Tile {
+        const self: *KeepingAtlas = @ptrCast(@alignCast(ptr));
+        return self.tiles.get(k);
+    }
+    fn insert(ptr: *anyopaque, k: Atlas.Key, b: Atlas.Bitmap) Atlas.Error!Atlas.Tile {
+        const self: *KeepingAtlas = @ptrCast(@alignCast(ptr));
+        self.largest = @max(self.largest, @max(b.width, b.height));
+        const tile: Atlas.Tile = .{ .kind = k.kind, .texture = @intCast(self.pixels.items.len), .uv = @splat(0), .size = .{ b.width, b.height }, .origin = b.origin };
+        try self.pixels.append(std.testing.allocator, try std.testing.allocator.dupe(u8, b.pixels));
+        try self.tiles.put(std.testing.allocator, k, tile);
+        return tile;
+    }
+};
+
+test "a large path is drawn in pieces, those that show, and again from the atlas" {
+    const gpa = std.testing.allocator;
+    var kept: KeepingAtlas = .{};
+    defer kept.deinit();
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    var path: Path = .{};
+    defer path.deinit(gpa);
+    try path.rect(gpa, .{ .x = 0, .y = 0, .w = 10000, .h = 700 });
+    sc.clear();
+    try sc.pushClip(gpa, .{ .x = 0, .y = 0, .w = 1000, .h = 1000 }, .{});
+    try sc.fillPath(gpa, kept.atlas(), &path, .{ .ink = .{ .color = .white } });
+    sc.popClip();
+    // 1000 by 700 of it shows: four pieces by three, whole to the pixel.
+    try std.testing.expectEqual(@as(usize, 12), sc.mono_sprites.items.len);
+    try std.testing.expect(kept.largest <= path_piece);
+    var area: f32 = 0;
+    for (sc.mono_sprites.items) |m| area += m.bounds.w * m.bounds.h;
+    try std.testing.expectEqual(@as(f32, 4 * 256 * 700), area);
+    const made = kept.pixels.items.len;
+    try sc.fillPath(gpa, kept.atlas(), &path, .{ .ink = .{ .color = .black } });
+    try std.testing.expect(kept.pixels.items.len > made);
+    const all = kept.pixels.items.len;
+    try sc.fillPath(gpa, kept.atlas(), &path, .{ .ink = .{ .color = .white } });
+    try std.testing.expectEqual(all, kept.pixels.items.len);
+}
+
+test "a path filled with a gradient has its colors where it puts them" {
+    const gpa = std.testing.allocator;
+    var kept: KeepingAtlas = .{};
+    defer kept.deinit();
+    var sc: Scene = .{};
+    defer sc.deinit(gpa);
+    var path: Path = .{};
+    defer path.deinit(gpa);
+    try path.rect(gpa, .{ .x = 0, .y = 0, .w = 100, .h = 1 });
+    const stops = [_]ColorStop{ .{ .color = .hex("#ff0000"), .offset = 0 }, .{ .color = .hex("#0000ff00"), .offset = 1 } };
+    try sc.fillPath(gpa, kept.atlas(), &path, .{ .ink = .{ .gradient = .{ .paint = .linear, .geometry = .{ 0, 0, 100, 0 }, .stops = &stops } } });
+    try std.testing.expectEqual(@as(usize, 1), sc.poly_sprites.items.len);
+    const px = kept.pixels.items[0];
+    try std.testing.expectEqual(@as(usize, 400), px.len);
+    // Premultiplied: red fading out, no blue from the clear end.
+    try std.testing.expectApproxEqAbs(@as(f32, 254), @as(f32, @floatFromInt(px[0])), 1);
+    try std.testing.expectApproxEqAbs(@as(f32, 126), @as(f32, @floatFromInt(px[50 * 4])), 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 126), @as(f32, @floatFromInt(px[50 * 4 + 3])), 2);
+    try std.testing.expectEqual(@as(u8, 0), px[50 * 4 + 2]);
 }

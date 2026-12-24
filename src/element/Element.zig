@@ -15,6 +15,7 @@ const TextInput = @import("TextInput.zig");
 const image = @import("image");
 const A11y = @import("A11y.zig");
 const rich_text = @import("rich_text.zig");
+const Canvas = @import("Canvas.zig");
 
 const Element = @This();
 
@@ -183,6 +184,8 @@ pub const Data = union {
     /// An image element's image, as the app has it, and the width-to-height its box keeps
     /// when set (0 takes the image's own once it loads).
     image: struct { entry: *const image.Entry, ratio: f32 = 0 },
+    /// What draws a canvas.
+    canvas: *const events.Handler(Canvas),
 };
 
 pub const Kind = enum {
@@ -198,6 +201,8 @@ pub const Kind = enum {
     image,
     /// A paragraph of styled spans (see `rich_text`).
     rich,
+    /// What the app draws itself, under the children (see `Canvas`).
+    canvas,
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,

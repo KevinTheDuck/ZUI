@@ -18,4 +18,5 @@ test {
     _ = @import("Job.zig");
     _ = @import("hostile_tests.zig");
     _ = @import("dragging_tests.zig");
+    _ = @import("canvas_tests.zig");
 }
