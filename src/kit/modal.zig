@@ -99,6 +99,48 @@ const Close = struct {
 
 pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
     const l = kit.look(cx);
+    const parts = [_]*const style.Style{
+        &l.dialog,
+        switch (opts.size) {
+            inline else => |z| &@field(l.dialog_size, @tagName(z)),
+        },
+    };
+    return over(cx, opts, &parts, &.{&l.backdrop}, content);
+}
+
+pub const SheetOptions = struct {
+    /// The edge of the window it comes from.
+    side: Look.Structure.Side = .right,
+    title: []const u8 = "",
+    on_close: ?Handler(element.DismissEvent) = null,
+    /// What takes focus as it opens; the sheet itself when none.
+    initial_focus: Element.Key = .none,
+    key: Element.Key = .none,
+    class: []const *const style.Style = &.{},
+    /// Another width, or height at the top and bottom.
+    style: ?style.Style = null,
+};
+
+/// A modal dialog along an edge of the window, for what stays in the way of the page less: its
+/// details, filters, a menu on a narrow window. It opens and closes as `modal` does.
+pub fn sheet(cx: *RenderCx, opts: SheetOptions, content: anytype) *Element {
+    const l = kit.look(cx);
+    const s = &l.structure;
+    const side, const behind = switch (opts.side) {
+        inline else => |x| .{ &@field(s.sheet_side, @tagName(x)), &@field(s.sheet_backdrop, @tagName(x)) },
+    };
+    return over(cx, .{
+        .title = opts.title,
+        .on_close = opts.on_close,
+        .initial_focus = opts.initial_focus,
+        .key = opts.key,
+        .class = opts.class,
+        .style = opts.style,
+    }, &.{ &l.dialog, &s.sheet, side }, &.{ &l.backdrop, behind }, content);
+}
+
+fn over(cx: *RenderCx, opts: Options, parts: []const *const style.Style, backdrop: []const *const style.Style, content: anytype) *Element {
+    const l = kit.look(cx);
     const d = cx.state(Dialog, opts.key);
     const dialog_key = d.key();
     _ = d.enter(cx, if (opts.initial_focus != .none) opts.initial_focus else dialog_key);
@@ -107,15 +149,9 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
         return @constCast(ui.none);
     };
     close.* = .{ .on_close = opts.on_close, .dialog = d };
-    const parts = [_]*const style.Style{
-        &l.dialog,
-        switch (opts.size) {
-            inline else => |z| &@field(l.dialog_size, @tagName(z)),
-        },
-    };
     const dialog = ui.div(cx, .{
         .focus = dialog_key,
-        .class = kit.state.classes(cx, &parts, opts.class),
+        .class = kit.state.classes(cx, parts, opts.class),
         .style = opts.style,
         .a11y = .{ .role = if (opts.alert) .alert_dialog else .dialog, .label = if (opts.title.len > 0) opts.title else null, .modal = true },
         .on_click = .on0(cx, close, stop),
@@ -134,7 +170,7 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
     return ui.div(cx, .{
         .key = opts.key,
         .overlay = .{ .anchor = .window },
-        .class = &.{&l.backdrop},
+        .class = backdrop,
         .style = opts.backdrop,
         .on_click = if (opts.alert) .on0(cx, close, stop) else .on(cx, close, Close.backdrop, .{}),
         .on_mouse_down = .on0(cx, d, Dialog.pressOut),

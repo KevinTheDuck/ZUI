@@ -12,6 +12,8 @@ const ColorRef = style.ColorRef;
 const Len = style.Len;
 
 const Look = @This();
+pub const Feedback = @import("look/feedback.zig");
+pub const Structure = @import("look/structure.zig");
 
 button: Style,
 variant: Variants,
@@ -160,6 +162,8 @@ code: Code,
 syntax: Syntax,
 /// An SVG image to zoom into (`kit.svgView`).
 svg_view: SvgView,
+feedback: Feedback,
+structure: Structure,
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
@@ -498,7 +502,7 @@ fn codeLook(comptime p: Palette) Code {
 }
 
 /// Thin bars over the content: a rounded thumb with room around it, brighter while held.
-fn bars(comptime p: Palette, comptime auto_hide: bool) style.Scrollbar {
+pub fn bars(comptime p: Palette, comptime auto_hide: bool) style.Scrollbar {
     return .{
         .size = 10,
         .thumb = .mixed(p.muted, 55, .transparent),
@@ -514,9 +518,7 @@ pub fn make(comptime p: Palette) Look {
     const r = p.radius;
     const quick: []const style.Transition = &.{.{ .props = .{ .background = true, .border = true, .color = true, .shadow = true }, .ms = 120 }};
     const sliding: []const style.Transition = &.{.{ .props = .{ .background = true, .border = true, .transform = true }, .ms = 160, .ease = .{ .easing = .ease_out } }};
-    const ring: style.Outline = .{ .width = 2, .color = p.focus, .offset = 2 };
-    const focus_ring: *const Style = &.{ .outline = ring };
-    const disabled: *const Style = &.{ .opacity = 0.5, .cursor = .not_allowed };
+    const focus_ring = focusRing(p);
     const strong_border = ColorRef.mixed(p.border, 70, p.muted);
     const item_on = itemOn(p);
     return .{
@@ -900,6 +902,8 @@ pub fn make(comptime p: Palette) Look {
         .prose = proseLook(p),
         .code = codeLook(p),
         .syntax = p.syntax,
+        .feedback = .make(p),
+        .structure = .make(p),
         .svg_view = .{
             .root = .{ .name = "kit-svg-view", .position = .relative, .display = .flex, .flex_direction = .column, .min_width = .px(0) },
             .pan = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .auto, .min_width = .px(0), .scrollbar = bars(p, true) },
@@ -1090,8 +1094,14 @@ pub fn make(comptime p: Palette) Look {
     };
 }
 
+pub const disabled: *const Style = &.{ .opacity = 0.5, .cursor = .not_allowed };
+
+pub fn focusRing(comptime p: Palette) *const Style {
+    return &.{ .outline = .{ .width = 2, .color = p.focus, .offset = 2 } };
+}
+
 /// A menu item under the pointer or focus.
-fn itemOn(comptime p: Palette) *const Style {
+pub fn itemOn(comptime p: Palette) *const Style {
     return &.{ .background = &.{.color(ColorRef.mixed(p.text, 9, .transparent))} };
 }
 

@@ -209,6 +209,7 @@ fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Write
         try w.print(" [{t}", .{a.role});
         if (a.label) |l| try w.print(" \"{s}\"", .{l});
         if (a.toggled) |t| try w.print(" {t}", .{t});
+        if (a.range) |r| try w.print(" {d}", .{round(r.value)});
         try w.writeAll("]");
     }
     const b = el.bounds;

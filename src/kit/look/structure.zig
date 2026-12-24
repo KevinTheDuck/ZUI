@@ -1,0 +1,120 @@
+//! How what holds other parts together looks: disclosures, breadcrumbs, toolbars, sheets.
+
+const style = @import("style");
+const Look = @import("../Look.zig");
+
+const Style = style.Style;
+const ColorRef = style.ColorRef;
+
+const Structure = @This();
+
+/// Around several disclosures.
+accordion: Style,
+/// What a disclosure in one adds after another.
+accordion_next: Style,
+disclosure: Style,
+disclosure_header: Style,
+/// The arrow before its title, and what it adds while open.
+disclosure_arrow: Style,
+disclosure_arrow_open: Style,
+disclosure_content: Style,
+breadcrumbs: Style,
+crumb: Style,
+/// The page shown now, at the end.
+crumb_current: Style,
+crumb_separator: Style,
+toolbar: Style,
+toolbar_separator: Style,
+/// What fills the window behind a sheet, by the side it comes from.
+sheet_backdrop: Sides,
+sheet: Style,
+sheet_side: Sides,
+
+pub const Side = enum { left, right, top, bottom };
+pub const Sides = struct { left: Style, right: Style, top: Style, bottom: Style };
+
+pub fn make(comptime p: Look.Palette) Structure {
+    const r = p.radius;
+    return .{
+        .accordion = .{
+            .name = "kit-accordion",
+            .display = .flex,
+            .flex_direction = .column,
+            .flex_shrink = 0,
+            .border = .all(1, p.border),
+            .radius = .all(.px(r + 2)),
+            .overflow_x = .hidden,
+            .overflow_y = .hidden,
+        },
+        .accordion_next = .{ .border = .{ .width = .{ .top = 1 }, .color = .all(p.border) } },
+        .disclosure = .{ .name = "kit-disclosure", .display = .flex, .flex_direction = .column, .flex_shrink = 0, .min_width = .px(0) },
+        .disclosure_header = .{
+            .display = .flex,
+            .align_items = .center,
+            .gap = .px(8),
+            .min_height = .px(38),
+            .padding = .xy(.px(12), .px(6)),
+            .color = p.text,
+            .font_size = .px(14),
+            .weight = 500,
+            .user_select = false,
+            .cursor = .pointer,
+            .hover = &.{ .background = &.{.color(ColorRef.mixed(p.text, 5, .transparent))} },
+            .focus_visible = &.{ .outline = .{ .width = 2, .color = p.focus, .offset = -2 } },
+            .disabled = Look.disabled,
+        },
+        .disclosure_arrow = .{ .flex_shrink = 0, .color = p.muted, .transition = &.{.{ .props = .{ .transform = true }, .ms = 140, .ease = .{ .easing = .ease_out } }} },
+        .disclosure_arrow_open = .{ .transform = .rotate(90) },
+        .disclosure_content = .{
+            .display = .flex,
+            .flex_direction = .column,
+            .gap = .px(10),
+            .padding = .{ .left = .px(36), .right = .px(14), .top = .px(2), .bottom = .px(14) },
+            .color = p.text,
+            .font_size = .px(14),
+            .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0 } }, .{ .at = 1, .style = .{ .opacity = 1 } } }, .ms = 140 }},
+        },
+        .breadcrumbs = .{ .name = "kit-breadcrumbs", .display = .flex, .align_items = .center, .gap = .px(2), .min_width = .px(0), .font_size = .px(14), .color = p.muted },
+        .crumb = .{
+            .display = .flex,
+            .align_items = .center,
+            .gap = .px(6),
+            .min_width = .px(0),
+            .height = .px(26),
+            .padding = .xy(.px(6), .px(0)),
+            .radius = .all(.px(@max(0, r - 2))),
+            .white_space = .nowrap,
+            .user_select = false,
+            .cursor = .pointer,
+            .hover = &.{ .color = p.text, .background = &.{.color(ColorRef.mixed(p.text, 8, .transparent))} },
+            .focus_visible = Look.focusRing(p),
+            .disabled = &.{ .cursor = .default, .background = &.{.color(.transparent)} },
+            .can_drop = &.{ .color = p.text },
+            .drag_over = &.{ .background = &.{.color(ColorRef.mixed(p.accent, 28, .transparent))} },
+        },
+        .crumb_current = .{ .color = p.text, .weight = 500, .cursor = .default, .hover = &.{ .background = &.{.color(.transparent)} } },
+        .crumb_separator = .{ .flex_shrink = 0, .opacity = 0.6 },
+        .toolbar = .{ .name = "kit-toolbar", .display = .flex, .align_items = .center, .gap = .px(4), .flex_shrink = 0, .min_width = .px(0) },
+        .toolbar_separator = .{ .width = .px(1), .height = .px(18), .flex_shrink = 0, .margin = .xy(.px(4), .px(0)), .background = &.{.color(p.border)} },
+        .sheet_backdrop = .{
+            .left = .{ .justify_content = .start, .align_items = .stretch, .padding = .all(.px(0)) },
+            .right = .{ .justify_content = .end, .align_items = .stretch, .padding = .all(.px(0)) },
+            .top = .{ .justify_content = .start, .align_items = .stretch, .flex_direction = .column, .padding = .all(.px(0)) },
+            .bottom = .{ .justify_content = .end, .align_items = .stretch, .flex_direction = .column, .padding = .all(.px(0)) },
+        },
+        .sheet = .{ .name = "kit-sheet", .radius = .all(.px(0)), .border = .{ .width = .all(0) } },
+        .sheet_side = .{
+            .left = from(.{ .width = .px(360), .border = .{ .width = .{ .right = 1 }, .color = .all(p.border) } }, .translate(.pct(-100), .zero)),
+            .right = from(.{ .width = .px(360), .border = .{ .width = .{ .left = 1 }, .color = .all(p.border) } }, .translate(.pct(100), .zero)),
+            .top = from(.{ .width = .auto, .border = .{ .width = .{ .bottom = 1 }, .color = .all(p.border) } }, .translate(.zero, .pct(-100))),
+            .bottom = from(.{ .width = .auto, .border = .{ .width = .{ .top = 1 }, .color = .all(p.border) } }, .translate(.zero, .pct(100))),
+        },
+    };
+}
+
+/// It slides in from `out`.
+fn from(comptime base: Style, comptime out: style.Transform) Style {
+    var s = base;
+    s.animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .transform = out } }, .{ .at = 1, .style = .{ .transform = .identity } } }, .ms = 220, .ease = .{ .easing = .ease_out } }};
+    return s;
+}

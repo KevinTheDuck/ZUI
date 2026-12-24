@@ -108,6 +108,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "surface", zui, target, optimize);
     addExample(b, "editor", zui, target, optimize);
     addExample(b, "bigtext", zui, target, optimize);
+    addExample(b, "gallery", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
     addFuzz(b, zui, target, optimize);
