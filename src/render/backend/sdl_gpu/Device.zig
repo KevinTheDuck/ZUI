@@ -21,6 +21,8 @@ handle: *c.SDL_GPUDevice,
 software: bool,
 sampler: *c.SDL_GPUSampler,
 mirror_sampler: *c.SDL_GPUSampler,
+/// Takes the nearest pixel: sharp squares when stretched.
+sharp_sampler: *c.SDL_GPUSampler,
 atlas_pages: Atlas,
 /// One set per target format the device has drawn to.
 sets: std.ArrayList(*Pipelines) = .empty,
@@ -79,11 +81,13 @@ const blur_layout: Layout = .{ .program = shaders.blur, .vert_storage = 0, .vert
 pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
     const handle = try createDevice(opts);
     errdefer c.SDL_DestroyGPUDevice(handle);
-    const sampler = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
+    const sampler = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, c.SDL_GPU_FILTER_LINEAR);
     errdefer c.SDL_ReleaseGPUSampler(handle, sampler);
     // Chromium blurs backdrops with mirrored edges.
-    const mirror = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT);
+    const mirror = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT, c.SDL_GPU_FILTER_LINEAR);
     errdefer c.SDL_ReleaseGPUSampler(handle, mirror);
+    const sharp = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, c.SDL_GPU_FILTER_NEAREST);
+    errdefer c.SDL_ReleaseGPUSampler(handle, sharp);
     const self = try gpa.create(Device);
     self.* = .{
         .gpa = gpa,
@@ -91,6 +95,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
         .software = isSoftwareName(deviceNameOf(handle)),
         .sampler = sampler,
         .mirror_sampler = mirror,
+        .sharp_sampler = sharp,
         .atlas_pages = .init(gpa, handle),
     };
     return self;
@@ -107,6 +112,7 @@ pub fn destroy(self: *Device) void {
     self.atlas_pages.deinit();
     c.SDL_ReleaseGPUSampler(self.handle, self.sampler);
     c.SDL_ReleaseGPUSampler(self.handle, self.mirror_sampler);
+    c.SDL_ReleaseGPUSampler(self.handle, self.sharp_sampler);
     c.SDL_DestroyGPUDevice(self.handle);
     self.gpa.destroy(self);
 }
@@ -186,10 +192,10 @@ fn isSoftwareName(name: [*:0]const u8) bool {
     return false;
 }
 
-fn createSampler(device: *c.SDL_GPUDevice, mode: c.SDL_GPUSamplerAddressMode) Error!*c.SDL_GPUSampler {
+fn createSampler(device: *c.SDL_GPUDevice, mode: c.SDL_GPUSamplerAddressMode, filter: c.SDL_GPUFilter) Error!*c.SDL_GPUSampler {
     var info = std.mem.zeroes(c.SDL_GPUSamplerCreateInfo);
-    info.min_filter = c.SDL_GPU_FILTER_LINEAR;
-    info.mag_filter = c.SDL_GPU_FILTER_LINEAR;
+    info.min_filter = filter;
+    info.mag_filter = filter;
     info.mipmap_mode = c.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     info.address_mode_u = mode;
     info.address_mode_v = mode;

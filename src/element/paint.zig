@@ -26,6 +26,34 @@ pub fn borderWidths(c: *const Computed, scale: f32) scene.Edges {
     return .{ .top = f(c.border.top, scale), .right = f(c.border.right, scale), .bottom = f(c.border.bottom, scale), .left = f(c.border.left, scale) };
 }
 
+/// The box's content box when it paints at `b`, in a containing block `cb_width` wide.
+pub fn contentBox(c: *const Computed, b: scene.Bounds, cb_width: f32, scale: f32) scene.Bounds {
+    const border = borderWidths(c, scale);
+    const left = c.padding.left.of(cb_width) + border.left;
+    const top = c.padding.top.of(cb_width) + border.top;
+    return .{
+        .x = b.x + left,
+        .y = b.y + top,
+        .w = b.w - left - c.padding.right.of(cb_width) - border.right,
+        .h = b.h - top - c.padding.bottom.of(cb_width) - border.bottom,
+    };
+}
+
+/// The content box's corners: the box's own, less its border and padding.
+pub fn contentRadii(c: *const Computed, b: scene.Bounds, content: scene.Bounds) scene.Corners {
+    const outer = radii(c, b.w, b.h);
+    const left = content.x - b.x;
+    const top = content.y - b.y;
+    const right = b.w - left - content.w;
+    const bottom = b.h - top - content.h;
+    return .{
+        .top_left = @max(0, outer.top_left - @max(left, top)),
+        .top_right = @max(0, outer.top_right - @max(right, top)),
+        .bottom_right = @max(0, outer.bottom_right - @max(right, bottom)),
+        .bottom_left = @max(0, outer.bottom_left - @max(left, bottom)),
+    };
+}
+
 /// Corner radii; a percentage is of the box's smaller side.
 pub fn radii(c: *const Computed, w: f32, h: f32) scene.Corners {
     const r = struct {

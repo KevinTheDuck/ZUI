@@ -453,6 +453,22 @@ pub fn canvas(cx: anytype, opts: Options, draw: events.Handler(Canvas)) *Element
     return e;
 }
 
+/// A texture the app fills: `ui.surface(cx, opts, .{ .pixels = &self.frame })` for pixels it
+/// writes, as a video's, or `.{ .gpu = .on0(cx, self, draw) }` for what it draws with the GPU,
+/// `fn draw(self: *Scene, gpu: *zui.Gpu) void`. Sized by its style, with children over it.
+pub fn surface(cx: anytype, opts: Options, source: Element.Surface) *Element {
+    const e = make(cx, .surface, opts);
+    if (e.kind == .none) return e;
+    const b = buildOf(cx);
+    const kept = b.arena.create(Element.Surface) catch {
+        b.failed = true;
+        return @constCast(none);
+    };
+    kept.* = source;
+    e.data = .{ .surface = kept };
+    return e;
+}
+
 /// A line of text the user edits, kept in `field`, which must outlive the view (make it a
 /// field of the view): `ui.input(cx, .{ .placeholder = "Name" }, &self.name)`. It takes
 /// focus by itself, and edits with the keys bound in the `TextInput` key context.

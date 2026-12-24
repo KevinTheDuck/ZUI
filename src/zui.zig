@@ -89,6 +89,9 @@ pub const Keyframe = style.Keyframe;
 pub const Animation = style.Animation;
 pub const Icon = scene.Icon;
 pub const Svg = scene.Svg;
+/// What `ui.surface` shows: pixels the app writes, or what it draws with the GPU.
+pub const Pixels = scene.Pixels;
+pub const Gpu = scene.Gpu;
 
 test {
     _ = core;

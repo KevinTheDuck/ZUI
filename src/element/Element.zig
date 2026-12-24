@@ -186,6 +186,20 @@ pub const Data = union {
     image: struct { entry: *const image.Entry, ratio: f32 = 0 },
     /// What draws a canvas.
     canvas: *const events.Handler(Canvas),
+    /// What fills a surface.
+    surface: *const Surface,
+};
+
+/// What fills a surface: one of `pixels` and `gpu`.
+pub const Surface = struct {
+    /// Pixels the app keeps, which must outlive the view, fitted by `object_fit`.
+    pixels: ?*const scene.Pixels = null,
+    /// Draws on a texture as large as the box, each time the window paints.
+    gpu: ?events.Handler(scene.Gpu) = null,
+    /// Paints again and again, for what moves by itself.
+    animate: bool = false,
+    /// Blended between pixels when stretched, or each a sharp square.
+    smooth: bool = true,
 };
 
 pub const Kind = enum {
@@ -203,6 +217,8 @@ pub const Kind = enum {
     rich,
     /// What the app draws itself, under the children (see `Canvas`).
     canvas,
+    /// A texture the app fills, in its content box (see `Surface`).
+    surface,
     /// Where a view's tree goes: the frame resolves it to the view's root, rendering the view
     /// if it changed, and it takes no box of its own.
     view,

@@ -54,35 +54,51 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, env: *const Fra
     entry.touch(env.now_ms);
     const n = entry.size() orelse return;
     const gpa = env.gpa;
-    const scale = env.scale;
     const c = el.computed;
-    const border = paint_box.borderWidths(c, scale);
-    const pl = c.padding.left.of(cb_width) + border.left;
-    const pt = c.padding.top.of(cb_width) + border.top;
-    const pr = c.padding.right.of(cb_width) + border.right;
-    const pb = c.padding.bottom.of(cb_width) + border.bottom;
-    const content: scene.Bounds = .{ .x = b.x + pl, .y = b.y + pt, .w = b.w - pl - pr, .h = b.h - pt - pb };
+    const content = paint_box.contentBox(c, b, cb_width, env.scale);
     if (content.w <= 0 or content.h <= 0) return;
     const at = placed(n, content, c.object_fit, c.object_position);
     if (at.w <= 0 or at.h <= 0) return;
     const tile = try tileOf(entry, .{ at.w, at.h }, env, wake, atlas) orelse return;
-    // The content box's corners: the box's own, less its border and padding.
-    const outer = paint_box.radii(c, b.w, b.h);
-    const inset: scene.Corners = .{
-        .top_left = @max(0, outer.top_left - @max(pl, pt)),
-        .top_right = @max(0, outer.top_right - @max(pr, pt)),
-        .bottom_right = @max(0, outer.bottom_right - @max(pr, pb)),
-        .bottom_left = @max(0, outer.bottom_left - @max(pl, pb)),
-    };
-    const inside = at.x >= content.x - 0.01 and at.y >= content.y - 0.01 and at.x + at.w <= content.x + content.w + 0.01 and at.y + at.h <= content.y + content.h + 0.01;
-    if (inside) {
+    if (fills(content, at)) |whole| {
         // Rounded with the box where it fills it; a letterboxed image keeps square corners.
-        const fills = at.w >= content.w - 0.01 and at.h >= content.h - 0.01;
-        return sc.addPolySprite(gpa, at, tile, .{ .corner_radii = if (fills) inset else .{} });
+        return sc.addPolySprite(gpa, at, tile, .{ .corner_radii = if (whole) paint_box.contentRadii(c, b, content) else .{} });
     }
-    try sc.pushClip(gpa, content, inset);
+    try sc.pushClip(gpa, content, paint_box.contentRadii(c, b, content));
     defer sc.popClip();
     try sc.addPolySprite(gpa, at, tile, .{});
+}
+
+/// Paints surface `el` in its content box.
+pub fn paintSurface(frame: *Frame, el: *const Element, b: scene.Bounds, cb_width: f32, env: *const Frame.Env, sc: *scene.Scene) error{OutOfMemory}!void {
+    const from = el.data.surface;
+    const c = el.computed;
+    const content = paint_box.contentBox(c, b, cb_width, env.scale);
+    if (content.w <= 0 or content.h <= 0) return;
+    var at = content;
+    var s: scene.Surface = .{ .id = el.gid, .size = undefined, .source = undefined, .smooth = from.smooth };
+    if (from.pixels) |px| {
+        if (px.width == 0 or px.height == 0) return;
+        std.debug.assert(px.rgba.len == @as(usize, px.width) * px.height * 4);
+        at = placed(.{ @floatFromInt(px.width), @floatFromInt(px.height) }, content, c.object_fit, c.object_position);
+        s.size = .{ px.width, px.height };
+        s.source = .{ .pixels = px.* };
+    } else if (from.gpu) |draw| {
+        s.size = .{ @intFromFloat(@max(1, @round(content.w * env.scale))), @intFromFloat(@max(1, @round(content.h * env.scale))) };
+        s.source = .{ .draw = .{ .ctx = draw.ctx, .f = draw.f, .now_ms = env.now_ms } };
+    } else return;
+    const radii = paint_box.contentRadii(c, b, content);
+    const whole = fills(content, at);
+    if (whole == null) try sc.pushClip(env.gpa, content, radii);
+    defer if (whole == null) sc.popClip();
+    const shows = try sc.addSurface(env.gpa, at, s, .{ .corner_radii = if (whole orelse false) radii else .{} });
+    if (shows and from.animate) frame.animating = true;
+}
+
+/// Whether something at `at` fills `content`; null when it reaches past it.
+fn fills(content: scene.Bounds, at: scene.Bounds) ?bool {
+    if (at.x < content.x - 0.01 or at.y < content.y - 0.01 or at.x + at.w > content.x + content.w + 0.01 or at.y + at.h > content.y + content.h + 0.01) return null;
+    return at.w >= content.w - 0.01 and at.h >= content.h - 0.01;
 }
 
 /// The copy of a loaded image nearest `size`, at its frame for now; null when the image is not

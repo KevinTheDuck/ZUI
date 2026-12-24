@@ -4,6 +4,7 @@ const p = @import("primitives.zig");
 const Transform = @import("Transform.zig").Transform;
 const BoundsGrid = @import("BoundsGrid.zig");
 const Atlas = @import("Atlas.zig");
+const Surface = @import("surface.zig").Surface;
 const Path = @import("Path.zig");
 const stroke = @import("stroke.zig");
 const raster = @import("raster.zig");
@@ -30,6 +31,8 @@ layers: std.ArrayList(Layer) = .empty,
 view: p.Bounds = .everything,
 layer_stack: std.ArrayList(LayerFrame) = .empty,
 backdrops: std.ArrayList(Backdrop) = .empty,
+/// Textures the app fills, by the index in their id.
+surfaces: std.ArrayList(Surface) = .empty,
 grid: BoundsGrid = .{},
 /// Device pixels per logical pixel. Set before adding primitives.
 scale: f32 = 1,
@@ -73,6 +76,7 @@ pub const Backdrop = struct {
 
 /// Texture ids above the atlas range, read by poly sprites.
 pub const texture_ids = struct {
+    pub const surface: u32 = 0x2000_0000;
     pub const backdrop: u32 = 0x4000_0000;
     pub const layer: u32 = 0x8000_0000;
     pub const frozen: u32 = 0xffff_ffff;
@@ -96,6 +100,7 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.layers.deinit(gpa);
     self.layer_stack.deinit(gpa);
     self.backdrops.deinit(gpa);
+    self.surfaces.deinit(gpa);
     self.grid.deinit(gpa);
 }
 
@@ -115,6 +120,7 @@ pub fn clear(self: *Scene) void {
     self.layers.clearRetainingCapacity();
     self.layer_stack.clearRetainingCapacity();
     self.backdrops.clearRetainingCapacity();
+    self.surfaces.clearRetainingCapacity();
     self.opacity = 1;
     self.grid.clear();
 }
@@ -1302,6 +1308,19 @@ pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
         .order = try self.place(gpa, bounds) orelse return,
         .texture = tile.texture,
     });
+}
+
+/// A texture the app fills, stretched over `bounds`; whether any of it shows.
+pub fn addSurface(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, s: Surface, opts: ImageOptions) error{OutOfMemory}!bool {
+    const largest = @import("surface.zig").max_size;
+    if (s.size[0] == 0 or s.size[1] == 0 or s.size[0] > largest or s.size[1] > largest) return false;
+    const index: u32 = @intCast(self.surfaces.items.len);
+    try self.surfaces.ensureUnusedCapacity(gpa, 1);
+    const before = self.poly_sprites.items.len;
+    try self.addPolySprite(gpa, bounds, .{ .kind = .poly, .texture = texture_ids.surface | index, .uv = .{ 0, 0, 1, 1 }, .size = s.size, .origin = .{ 0, 0 } }, opts);
+    if (self.poly_sprites.items.len == before) return false;
+    self.surfaces.appendAssumeCapacity(s);
+    return true;
 }
 
 const kinds = std.enums.values(Kind);

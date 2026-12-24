@@ -478,22 +478,17 @@ fn layout(c: *Canvas, s: []const u8, opts: Text) Frame.Error!*const text_mod.Lay
 pub fn paint(frame: *Frame, el: *const Element, b: Bounds, cb_width: f32, env: *const Frame.Env, sc: *scene.Scene, atlas: scene.Atlas) Frame.Error!void {
     const cp = el.computed;
     const border = paint_box.borderWidths(cp, env.scale);
-    const pl = border.left + cp.padding.left.of(cb_width);
-    const pt = border.top + cp.padding.top.of(cb_width);
-    const pr = border.right + cp.padding.right.of(cb_width);
-    const pb = border.bottom + cp.padding.bottom.of(cb_width);
-    const w = b.w - pl - pr;
-    const h = b.h - pt - pb;
-    if (w <= 0 or h <= 0) return;
+    const content = paint_box.contentBox(cp, b, cb_width, env.scale);
+    if (content.w <= 0 or content.h <= 0) return;
     const inside: Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = b.w - border.left - border.right, .h = b.h - border.top - border.bottom };
     try sc.pushClip(env.gpa, inside, paint_box.radii(cp, b.w, b.h).fit(b.w, b.h).inner(border));
     defer sc.popClip();
-    const to_box: scene.Transform = .translate(b.x + pl, b.y + pt);
+    const to_box: scene.Transform = .translate(content.x, content.y);
     try sc.pushTransform(env.gpa, to_box);
     defer sc.popTransform();
     var c: Canvas = .{
-        .width = w,
-        .height = h,
+        .width = content.w,
+        .height = content.h,
         .now_ms = env.now_ms,
         .reduced_motion = env.reduced_motion,
         .scale = env.scale,

@@ -396,7 +396,7 @@ pub fn canFoldOpacity(el: *const Element) bool {
         .icon, .image => c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
         .text => !c.text_decoration.through and c.background.len == 0 and c.border.top == 0 and c.border.right == 0 and c.border.bottom == 0 and c.border.left == 0,
         // Span backgrounds and decorations overlap its glyphs.
-        .none, .view, .input, .rich, .canvas => false,
+        .none, .view, .input, .rich, .canvas, .surface => false,
     };
 }
 
@@ -564,17 +564,11 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
 
     if (shown and el.kind == .canvas) try Canvas.paint(self, el, b, at.cb_width, env, sc, atlas);
 
+    if (shown and el.kind == .surface) try image_boxes.paintSurface(self, el, b, at.cb_width, env, sc);
+
     if (shown and el.kind == .icon) {
         const ic = el.data.icon.what;
-        const border = paint_box.borderWidths(c, env.scale);
-        const pl = c.padding.left.of(at.cb_width) + border.left;
-        const pt = c.padding.top.of(at.cb_width) + border.top;
-        const content: scene.Bounds = .{
-            .x = b.x + pl,
-            .y = b.y + pt,
-            .w = b.w - pl - c.padding.right.of(at.cb_width) - border.right,
-            .h = b.h - pt - c.padding.bottom.of(at.cb_width) - border.bottom,
-        };
+        const content = paint_box.contentBox(c, b, at.cb_width, env.scale);
         // An icon the atlas cannot take is left out, as text glyphs are.
         sc.addIconDashed(gpa, atlas, ic, content, c.color, .{ .array = c.stroke_dasharray, .offset = c.stroke_dashoffset }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

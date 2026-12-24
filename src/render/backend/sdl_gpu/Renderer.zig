@@ -7,6 +7,7 @@ const Scene = scene_mod.Scene;
 const Window = @import("platform").Window;
 const shaders = @import("shaders.zig");
 const Atlas = @import("Atlas.zig");
+const Surfaces = @import("Surfaces.zig");
 pub const Device = @import("Device.zig");
 
 const Renderer = @This();
@@ -29,6 +30,7 @@ frozen: Target = .{},
 frozen_last_used: u64 = 0,
 frame_index: u64 = 0,
 pool: TargetPool = .{},
+surfaces: Surfaces = .{},
 layer_slots: std.ArrayList(?usize) = .empty,
 blur_slots: std.ArrayList([2]?usize) = .empty,
 
@@ -159,6 +161,7 @@ pub fn deinit(self: *Renderer) void {
         if (e.texture) |t| c.SDL_ReleaseGPUTexture(gpu, t);
     }
     self.pool.entries.deinit(gpa);
+    self.surfaces.deinit(gpa, gpu);
     self.layer_slots.deinit(gpa);
     self.blur_slots.deinit(gpa);
     self.releaseHeld();
@@ -231,7 +234,7 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
     if (hasRootBackdrop(scene)) {
         try self.frame.ensure(self.device.handle, self.format, width, height);
         self.frame_last_used = self.frame_index + 1;
-        try self.encode(cmd, scene, &self.frame, clear);
+        try self.encode(cmd, scene, &self.frame, clear, true);
         var blit = std.mem.zeroes(c.SDL_GPUBlitInfo);
         blit.source = region(self.frame.texture.?, 0, 0, width, height);
         blit.destination = region(swapchain, 0, 0, width, height);
@@ -240,7 +243,7 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!void {
         c.SDL_BlitGPUTexture(cmd, &blit);
     } else {
         var sw: Target = .{ .texture = swapchain, .w = width, .h = height };
-        try self.encode(cmd, scene, &sw, clear);
+        try self.encode(cmd, scene, &sw, clear, true);
     }
     pending_cmd = null;
     try self.submit(cmd);
@@ -274,7 +277,7 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
     };
     try self.frame.ensure(self.device.handle, self.format, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
-    try self.encode(cmd, scene, &self.frame, clear);
+    try self.encode(cmd, scene, &self.frame, clear, !keep);
     if (!keep) {
         pending_cmd = null;
         try self.submit(cmd);
@@ -312,7 +315,7 @@ pub fn read(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, size: 
     };
     try self.frame.ensure(self.device.handle, self.format, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
-    try self.encode(cmd, scene, &self.frame, clear);
+    try self.encode(cmd, scene, &self.frame, clear, true);
     const copy = c.SDL_BeginGPUCopyPass(cmd) orelse return error.Frame;
     var src = std.mem.zeroes(c.SDL_GPUTextureRegion);
     src.texture = self.frame.texture;
@@ -370,6 +373,7 @@ fn evictUnusedTargets(self: *Renderer) void {
         if (self.pool.entries.items[i].texture) |t| c.SDL_ReleaseGPUTexture(self.device.handle, t);
         self.pool.entries.items[i] = .{};
     }
+    self.surfaces.evict(self.device.handle, self.frame_index);
     if (self.frame.texture != null and self.frame_index -| self.frame_last_used >= target_evict_frames) {
         self.frame.release(self.device.handle);
     }
@@ -378,11 +382,13 @@ fn evictUnusedTargets(self: *Renderer) void {
     }
 }
 
-/// Renders the scene into `root_target`, layers first.
-fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, root_target: *Target, clear: Color) Error!void {
+/// Renders the scene into `root_target`, layers first. Unless `fresh`, its surfaces show what
+/// they last did: what fills them may be gone since the scene was built.
+fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, root_target: *Target, clear: Color, fresh: bool) Error!void {
     const scale = scene.scale;
     try self.uploadScene(cmd, scene);
     self.frame_index += 1;
+    if (fresh) try self.surfaces.fill(self.device.gpa, self.device.handle, cmd, scene.surfaces.items, scale, self.frame_index);
     self.pool.beginFrame();
     const layers = scene.layers.items;
     try self.layer_slots.resize(self.device.gpa, layers.len);
@@ -419,7 +425,7 @@ fn atlasPages(scene: *const Scene) Atlas.Pages {
     for (scene.batches.items) |batch| {
         if (batch.kind != .mono_sprite and batch.kind != .poly_sprite) continue;
         const id = batch.texture;
-        if (id == ids.frozen or id & (ids.layer | ids.backdrop) != 0) continue;
+        if (id == ids.frozen or id & (ids.layer | ids.backdrop | ids.surface) != 0) continue;
         pages |= @as(Atlas.Pages, 1) << @intCast(id);
     }
     return pages;
@@ -451,7 +457,10 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
         if (batch.kind == .poly_sprite and batch.texture == ids.frozen) self.frozen_last_used = self.frame_index + 1;
         const layout = layouts.get(batch.kind);
         var binding: c.SDL_GPUTextureSamplerBinding = .{ .sampler = self.device.sampler };
-        if (layout.samplers > 0) binding.texture = self.resolve(batch.texture) orelse continue;
+        if (layout.samplers > 0) binding.texture = self.resolve(scene, batch.texture) orelse continue;
+        if (layout.samplers > 0) if (surfaceIn(scene, batch.texture)) |s| if (!s.smooth) {
+            binding.sampler = self.device.sharp_sampler;
+        };
         c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.kinds.get(batch.kind));
         const vert = [_]?*c.SDL_GPUBuffer{ self.buffer(layout.primitives), self.buffer(.transforms) };
         c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
@@ -464,7 +473,12 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
     c.SDL_EndGPURenderPass(pass);
 }
 
-fn resolve(self: *const Renderer, id: u32) ?*c.SDL_GPUTexture {
+fn surfaceIn(scene: *const Scene, id: u32) ?*const scene_mod.Surface {
+    if (id & (ids.layer | ids.backdrop) != 0 or id & ids.surface == 0) return null;
+    return &scene.surfaces.items[id & ~ids.surface];
+}
+
+fn resolve(self: *const Renderer, scene: *const Scene, id: u32) ?*c.SDL_GPUTexture {
     if (id == ids.frozen) return self.frozen.texture;
     if (id & ids.layer != 0) {
         const slot = self.layer_slots.items[id & ~ids.layer] orelse return null;
@@ -474,6 +488,7 @@ fn resolve(self: *const Renderer, id: u32) ?*c.SDL_GPUTexture {
         const slot = self.blur_slots.items[id & ~ids.backdrop][0] orelse return null;
         return self.pool.entries.items[slot].texture;
     }
+    if (surfaceIn(scene, id)) |s| return self.surfaces.texture(s.id);
     return self.device.atlas_pages.texture(id);
 }
 
