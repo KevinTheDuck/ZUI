@@ -14,8 +14,9 @@ pub const Language = struct {
     keywords: []const []const u8 = &.{},
     /// Starts a comment to the end of the line.
     line_comment: []const u8 = "//",
-    /// `#` starts a comment, as in Python and shells.
-    hash_comment: bool = false,
+    /// Where `#` starts a comment: anywhere as in Python, or only at the start of a word as in
+    /// shells, where `page.html#part` is one word.
+    hash_comment: enum { none, anywhere, at_word } = .none,
     block_comment: ?[2][]const u8 = .{ "/*", "*/" },
     /// `#include` and other lines starting with `#` are preprocessor lines.
     preprocessor: bool = false,
@@ -67,7 +68,7 @@ pub const python: Language = .{
     .name = "python",
     .keywords = words("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self"),
     .line_comment = "",
-    .hash_comment = true,
+    .hash_comment = .anywhere,
     .block_comment = null,
     .triple_strings = true,
 };
@@ -106,7 +107,7 @@ pub const shell: Language = .{
     .name = "shell",
     .keywords = words("if then else elif fi for while until do done case esac function in return export local readonly"),
     .line_comment = "",
-    .hash_comment = true,
+    .hash_comment = .at_word,
     .block_comment = null,
     .capital_types = false,
 };
@@ -114,7 +115,7 @@ pub const yaml: Language = .{
     .name = "yaml",
     .keywords = words("true false null yes no on off"),
     .line_comment = "",
-    .hash_comment = true,
+    .hash_comment = .at_word,
     .block_comment = null,
     .capital_types = false,
 };
@@ -156,7 +157,7 @@ pub fn tokenize(gpa: std.mem.Allocator, lang: ?*const Language, code: []const u8
         }
         const at_line_start = line_start;
         line_start = false;
-        if ((l.line_comment.len > 0 and std.mem.startsWith(u8, code[i..], l.line_comment)) or (l.hash_comment and ch == '#')) {
+        if ((l.line_comment.len > 0 and std.mem.startsWith(u8, code[i..], l.line_comment)) or (ch == '#' and hashComments(l, code, i))) {
             i = lineEnd(code, i);
             try add(gpa, out, start, i, .comment);
             continue;
@@ -250,6 +251,12 @@ fn bare(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usize,
     const ch = code[start];
     if (std.ascii.isDigit(ch)) {
         var j = start + 1;
+        // `pair.0` and `v0.1.0`: a part of what is before the dot.
+        if (start >= 2 and code[start - 1] == '.' and (isWord(code[start - 2]) or code[start - 2] == ')' or code[start - 2] == ']')) {
+            while (j < code.len and (isWord(code[j]) or (code[j] == '.' and j + 1 < code.len and std.ascii.isDigit(code[j + 1])))) j += 1;
+            i.* = j;
+            return;
+        }
         while (j < code.len) : (j += 1) switch (code[j]) {
             // `0..n` is a range from 0.
             '.' => if (j + 1 < code.len and code[j + 1] == '.') break,
@@ -281,6 +288,10 @@ fn bare(gpa: std.mem.Allocator, l: *const Language, code: []const u8, i: *usize,
     i.* = j;
 }
 
+fn isWord(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or ch == '_';
+}
+
 fn isKeyword(l: *const Language, w: []const u8) bool {
     var lo: usize = 0;
     var hi: usize = l.keywords.len;
@@ -306,6 +317,14 @@ fn kinds(lang: ?*const Language, code: []const u8) ![]const u8 {
         try out.print(testing.allocator, "{s}:{s} ", .{ @tagName(t.kind), code[t.start..t.end] });
     }
     return out.toOwnedSlice(testing.allocator);
+}
+
+fn hashComments(l: *const Language, code: []const u8, at: usize) bool {
+    return switch (l.hash_comment) {
+        .none => false,
+        .anywhere => true,
+        .at_word => at == 0 or std.ascii.isWhitespace(code[at - 1]),
+    };
 }
 
 test "C++: preprocessor, keywords, functions, types, strings, numbers, comments, attributes" {
@@ -342,6 +361,11 @@ test "each language keeps its own rules, and nothing left open runs on" {
         .{ "cpp", "char* s = \"open\n#include <a>", "keyword:char string:\"open preprocessor:#include " },
         .{ "cpp", "a[[&] { return 1; }()];", "keyword:return number:1 " },
         .{ "cpp", "x = 0xe-1;", "number:0xe number:1 " },
+        .{ "sh", "# get\nzig fetch git+https://x.y/z#main # pinned", "comment:# get comment:# pinned " },
+        .{ "sh", "git tag v0.1.0 && sleep 1.5", "number:1.5 " },
+        .{ "rust", "pair.0.g() + f(x).1 + 2.5 + 0..3", "function:g function:f number:2.5 number:0 number:3 " },
+        .{ "yaml", "a: b#c\nd: e\t# f", "comment:# f " },
+        .{ "py", "x = y#z", "comment:#z " },
     };
     for (cases) |c| {
         const got = try kinds(languageFor(c[0]), c[1]);
