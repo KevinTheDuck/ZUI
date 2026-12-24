@@ -28,10 +28,15 @@ jobs:
 
       - name: Check Zig formatting
         if: runner.os == 'Linux'
-        run: zig fmt --check src tools build.zig
+        run: zig fmt --check src tools site build.zig
 
       - name: Run unit tests
         run: zig build test --summary all
+
+      # As an app that depends on ZUI builds.
+      - name: Build and test the guide's app as its own project
+        run: zig build test --summary all
+        working-directory: site/app
 
       # Optimized, with safety checks: what only shows without Debug's own.
       - name: Run unit tests in ReleaseSafe

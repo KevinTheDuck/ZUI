@@ -121,6 +121,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "bidi", zui, target, optimize);
     addExample(b, "tray", zui, target, optimize);
     addExample(b, "scroll", zui, target, optimize);
+    addSite(b, zui, target, optimize, test_step);
     addProgram(b, "banner", "brand/banner.zig", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
@@ -392,6 +393,62 @@ fn addProgram(
     run.addPassthruArgs();
     run.step.dependOn(&install.step);
     b.step("run-" ++ name, "Run " ++ name).dependOn(&run.step);
+}
+
+const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "board", "snippets" };
+
+/// The documentation's examples, each built, run and tested as `zig build run-example-tasks`.
+fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
+    if (!exists(b, "site/examples")) return;
+    const step = b.step("examples", "Build the documentation's examples");
+    for (site_examples) |name| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("site/examples/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        });
+        const tests = b.addTest(.{ .name = b.fmt("example-{s}", .{name}), .root_module = mod });
+        const run_tests = b.addRunArtifact(tests);
+        test_step.dependOn(&run_tests.step);
+        step.dependOn(&run_tests.step);
+        if (std.mem.eql(u8, name, "snippets")) continue;
+        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = mod });
+        step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+        const run = b.addRunArtifact(exe);
+        run.addPassthruArgs();
+        b.step(b.fmt("run-example-{s}", .{name}), b.fmt("Run the documentation's {s} example", .{name})).dependOn(&run.step);
+    }
+    const pictures = b.addExecutable(.{ .name = "pictures", .root_module = b.createModule(.{
+        .root_source_file = b.path("site/examples/pictures.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "counter", .module = b.createModule(.{
+            .root_source_file = b.path("site/app/src/main.zig"),
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }) } },
+    }) });
+    const take = b.addRunArtifact(pictures);
+    take.has_side_effects = true;
+    take.addDirectoryArg(b.path("site/images"));
+    b.step("pictures", "Take the documentation's pictures").dependOn(&take.step);
+
+    const maker = b.createModule(.{
+        .root_source_file = b.path("tools/site/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "markdown", .module = zui.import_table.get("markdown").? },
+            .{ .name = "syntax", .module = zui.import_table.get("syntax").? },
+        },
+    });
+    const make = b.addRunArtifact(b.addExecutable(.{ .name = "site", .root_module = maker }));
+    make.has_side_effects = true;
+    make.addDirectoryArg(b.path("."));
+    const made = make.addOutputDirectoryArg("site");
+    make.addArg(@import("build.zig.zon").version);
+    b.step("site", "Make the documentation's site in zig-out/site").dependOn(&b.addInstallDirectory(.{ .source_dir = made, .install_dir = .prefix, .install_subdir = "site" }).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "site", .root_module = maker })).step);
 }
 
 /// Examples are kept out of the repository, so each is built only where it is on disk.

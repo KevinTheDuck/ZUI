@@ -1,0 +1,55 @@
+<img class="hero" src="banner.jpg" width="2560" height="640" alt="The ZUI mark, a Z of two slanted panels joined by a diamond, on a grainy blue gradient">
+<main>
+<section class="intro">
+<h1>Desktop apps in Zig, drawn on the GPU</h1>
+<p class="lead">ZUI is a declarative UI library for Linux, Windows and macOS. You describe the interface from your state in plain Zig, and it draws again when the state changes.</p>
+<div class="go"><a href="getting-started.html">Get started</a><a href="components.html">Browse components</a></div>
+</section>
+
+<section class="pair">
+{{example app/src/main.zig view}}
+<div>
+<h2>A view is a struct</h2>
+<p>Its fields are the state and <code>render</code> returns the tree. Reading a signal subscribes the view, and setting it renders the view again. <a href="views.html">Views and state</a></p>
+{{picture counter A window that says "Clicked 0 times" above a button}}
+</div>
+</section>
+
+<section class="pair">
+{{example styles.zig card}}
+<div>
+<h2>Styles you already know</h2>
+<p>Flexbox, grid, transitions, gradients and shadows, with the names and rules of CSS, checked by the Zig compiler. <a href="styles.html">Styles and layout</a></p>
+{{picture styles Three cards with gradients, the middle one chosen}}
+</div>
+</section>
+
+<section class="pair">
+{{example forms.zig render}}
+<div>
+<h2>More than forty components</h2>
+<p>From buttons to tables, trees and docks. Each works from the keyboard and comes in light and dark. <a href="components.html">Components</a></p>
+{{picture forms A form with a name, an email address, a plan, a number of seats and a switch}}
+</div>
+</section>
+
+<section class="pair">
+{{example tasks.zig test}}
+<div>
+<h2>Tests without a window</h2>
+<p>Drive the whole app by the roles and names of its controls, with its own clock and no waiting. <a href="testing.html">Testing</a></p>
+{{picture tasks A task list with a field to add tasks and three tasks, one of them done}}
+</div>
+</section>
+
+<section class="facts">
+<div><h3>Still when idle</h3><p>A frame is drawn only when something changed. A window at rest uses no CPU.</p></div>
+<div><h3>Long lists</h3><p>Lists, tables and trees build only the rows in view, for any number of them.</p></div>
+<div><h3>Real text</h3><p>HarfBuzz shaping, system font fallback, color emoji, right-to-left text and IME input.</p></div>
+<div><h3>Part of the desktop</h3><p>Native menus, tray icons, notifications, file dialogs, drag and drop, several windows.</p></div>
+<div><h3>Drawing of your own</h3><p>Canvases, charts, pixels and shaders in any box. ZUI drew the banner above.</p></div>
+<div><h3>One file to ship</h3><p>The first example is an 8 MB program that links only to the C library on Linux.</p></div>
+</section>
+
+<footer>MIT licensed. <a href="https://github.com/KevinTheDuck/ZUI">Source on GitHub</a></footer>
+</main>

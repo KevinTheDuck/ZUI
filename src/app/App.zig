@@ -9,7 +9,7 @@
 //! A view with a `props` field takes them from its parent with `child.withProps(cx, p)`, and
 //! renders again when they differ.
 //!
-//! Stores are app-wide state (Pinia's stores): `app.global(T)` makes the one `T` on first use.
+//! State of the whole app: `app.global(T)` makes the one `T` on first use.
 //! `app.watch(&signal, ctx, f)` calls `f` with the old and new value after each change.
 
 const std = @import("std");
