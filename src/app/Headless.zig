@@ -50,7 +50,16 @@ pub fn click(self: *Headless, x: f32, y: f32) Error!void {
 
 /// Clicks the secondary button at a point, as a context menu opens.
 pub fn rightClick(self: *Headless, x: f32, y: f32) Error!void {
-    const b: core.event.Button = .{ .window = 0, .x = x, .y = y, .button = .right, .clicks = 1, .mods = .{} };
+    try self.clickWith(.right, x, y);
+}
+
+/// Clicks the middle button at a point, which pastes in an input what was last selected.
+pub fn middleClick(self: *Headless, x: f32, y: f32) Error!void {
+    try self.clickWith(.middle, x, y);
+}
+
+fn clickWith(self: *Headless, button: core.event.MouseButton, x: f32, y: f32) Error!void {
+    const b: core.event.Button = .{ .window = 0, .x = x, .y = y, .button = button, .clicks = 1, .mods = .{} };
     _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
     _ = try self.window.handle(.{ .mouse_down = b }, self.now_ms);
     _ = try self.window.handle(.{ .mouse_up = b }, self.now_ms);
@@ -75,6 +84,14 @@ pub fn pointer(self: *Headless, x: f32, y: f32, clicks: u8, mods: core.event.Mod
 /// scroll run.
 pub fn wheel(self: *Headless, x: f32, y: f32, notches: f32) Error!void {
     _ = try self.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = x, .y = y, .dx = 0, .dy = notches * 120, .mods = .{} } }, self.now_ms);
+    try self.settle();
+}
+
+/// Spreads two fingers on a touchpad with the pointer at a point, to `scale` times as far.
+pub fn pinch(self: *Headless, x: f32, y: f32, scale: f32) Error!void {
+    for ([_]core.event.Pinch.Phase{ .start, .move, .end }) |phase| {
+        _ = try self.window.handle(.{ .pinch = .{ .window = 0, .x = x, .y = y, .phase = phase, .scale = if (phase == .move) scale else 1, .mods = .{} } }, self.now_ms);
+    }
     try self.settle();
 }
 

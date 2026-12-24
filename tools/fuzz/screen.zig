@@ -7,7 +7,7 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 const Fruit = enum { apple, pear, plum };
-const Page = enum { fields, list, text, cards };
+const Page = enum { fields, list, text, cards, code, map };
 /// A card dragged about, by where it is.
 const Card = struct { at: usize };
 
@@ -24,10 +24,16 @@ const Screen = struct {
     bio: zui.TextField = .{},
     list: kit.List = .{},
     source: []const u8,
+    code: zui.TextField = .{},
+    code_scroll: zui.Scroll = .{},
+    caret: zui.CaretEvent = undefined,
+    at: [2]f32 = .{ 0, 0 },
+    zoom: f32 = 1,
 
     pub fn deinit(self: *Screen, app: *zui.App) void {
         self.name.deinit(app.gpa);
         self.bio.deinit(app.gpa);
+        self.code.deinit(app.gpa);
         self.list.deinit(app);
     }
 
@@ -50,6 +56,8 @@ const Screen = struct {
             }),
             .text => kit.markdown(cx, .{ .source = self.source }),
             .cards => self.cards(cx),
+            .code => self.editor(cx),
+            .map => self.map(cx),
         };
         return ui.col(cx, .{ .style = .{ .width = .pct(100), .height = .pct(100) } }).children(.{
             kit.segmented(cx, Page, .{ .bind = &self.page, .label = "Page" }),
@@ -73,6 +81,71 @@ const Screen = struct {
             _ = all.child(ui.div(cx, .{ .overlay = .{ .anchor = .pointer } }).child(ui.fmt(cx, "{d}", .{c.at})));
         };
         return all;
+    }
+
+    fn editor(self: *Screen, cx: *zui.RenderCx) *zui.Element {
+        return ui.col(cx, .{}).children(.{
+            kit.checkbox(cx, .{ .text = "Wrap", .bind = &self.wrap }),
+            ui.textArea(cx, .{
+                .scroll = &self.code_scroll,
+                .style = .{ .height = .px(150), .white_space = if (self.wrap) .pre_wrap else .pre, .tab_size = self.volume / 10 },
+                .gutter = .{},
+                .current_line = .hex("#333333"),
+                .max_length = if (self.fruit == .plum) 200 else null,
+                .read_only = self.fruit == .apple,
+                .on_change = .on0(cx, self, coded),
+                .on_caret = .on0(cx, self, moved),
+            }, &self.code),
+            if (self.open) null else ui.div(cx, .{ .key = .of("offer"), .overlay = .{ .anchor = .{ .caret = &self.code } } }).child(ui.fmt(cx, "{d}", .{self.rows})),
+        });
+    }
+
+    /// Marks at random places, which need not be where characters start.
+    fn coded(self: *Screen, cx: *zui.EventCx) void {
+        const n: u32 = @intCast(self.code.text().len);
+        var marks: [6]zui.Mark = undefined;
+        for (&marks, 1..) |*m, i| {
+            const at: u32 = @intCast(n * i / 7);
+            m.* = .{ .start = at, .end = at + 9, .color = .hex("#ff0000"), .background = if (i % 2 == 0) .hex("#004400") else null, .whole_line = i == 4, .underline = .{ .shape = .wavy } };
+        }
+        self.code.setMarks(cx.app.gpa, "some", &marks) catch {};
+        cx.notify();
+    }
+
+    fn moved(self: *Screen, cx: *zui.EventCx, e: *zui.CaretEvent) void {
+        std.debug.assert(e.end <= self.code.text().len and e.line > 0);
+        self.rows = e.line;
+        cx.notify();
+    }
+
+    fn map(self: *Screen, cx: *zui.RenderCx) *zui.Element {
+        const pannable = ui.div(cx, .{
+            .style = .{ .height = .px(150), .overflow = .auto },
+            .on_pan = .on0(cx, self, pan),
+            .on_pinch = .on0(cx, self, pinch),
+            .on_long_press = .on(cx, self, longPress, .{}),
+        });
+        return pannable.children(.{
+            ui.div(cx, .{ .style = .{ .margin = .{ .left = .px(self.at[0]), .top = .px(self.at[1]) }, .font_size = .px(self.zoom * 14) } }).child("somewhere on the map"),
+            ui.div(cx, .{ .on_pan = if (self.wrap) .on0(cx, self, pan) else null, .on_click = .on(cx, self, more, .{@as(usize, 1)}) }).child("a place"),
+        });
+    }
+
+    fn pan(self: *Screen, cx: *zui.EventCx, e: *zui.PanEvent) void {
+        for (&self.at, e.delta) |*a, d| a.* = std.math.clamp(a.* + d, -500, 500);
+        for (e.velocity) |v| std.debug.assert(std.math.isFinite(v));
+        cx.notify();
+    }
+
+    fn pinch(self: *Screen, cx: *zui.EventCx, e: *zui.PinchEvent) void {
+        self.zoom = std.math.clamp(self.zoom * e.scale, 0.2, 5);
+        cx.notify();
+    }
+
+    /// The box goes away under the press.
+    fn longPress(self: *Screen, cx: *zui.EventCx, _: *zui.MouseEvent) void {
+        self.page = .fields;
+        cx.notify();
     }
 
     fn swap(self: *Screen, cx: *zui.EventCx, drop: *const zui.Drop(Card), to: usize) void {
@@ -109,7 +182,7 @@ const Screen = struct {
     }
 };
 
-const presses = [_][]const u8{ "tab", "tab", "shift-tab", "enter", "space", "escape", "up", "down", "left", "right", "shift-left", "shift-down", "home", "end", "pageup", "pagedown", "backspace", "delete", "ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "ctrl-shift-z", "ctrl-left", "ctrl-backspace" };
+const presses = [_][]const u8{ "tab", "tab", "shift-tab", "enter", "space", "escape", "up", "down", "left", "right", "shift-left", "shift-down", "home", "end", "pageup", "pagedown", "backspace", "delete", "ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "ctrl-shift-z", "ctrl-left", "ctrl-backspace", "shift-right", "shift-up", "shift-end", "ctrl-shift-right", "ctrl-shift-left", "ctrl-shift-home" };
 
 pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -128,7 +201,7 @@ pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
         // Some of them past the window's edges, where popups are.
         const x = r.float(f32) * (size[0] + 100);
         const y = r.float(f32) * (size[1] + 100);
-        switch (r.uintLessThan(u8, 20)) {
+        switch (r.uintLessThan(u8, 22)) {
             0...3 => try h.click(x, y),
             4 => try h.rightClick(x, y),
             5 => try h.move(x, y),
@@ -141,6 +214,8 @@ pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
             17 => try h.release(x, y),
             18 => try h.dropFiles(x, y, &.{ "/a", "/b" }),
             19 => try h.dropText(x, y, damage.typed[r.uintLessThan(usize, damage.typed.len)]),
+            20 => try h.middleClick(x, y),
+            21 => try h.pinch(x, y, r.float(f32) * 3),
             13 => try h.textEditing(damage.typed[r.uintLessThan(usize, damage.typed.len)], r.intRangeAtMost(i32, -1, 4), 0),
             14 => {
                 size = .{ r.float(f32) * 800, r.float(f32) * 600 };

@@ -35,6 +35,8 @@ pub const State = struct {
     unit: [2]Pos = .{ .{}, .{} },
     granularity: text.Selection.Granularity = .char,
     dragging: bool = false,
+    /// Where the keyboard moves the focus up and down near, in the window.
+    goal_x: ?f32 = null,
 
     /// Whether any text is selected.
     pub fn active(self: *const State) bool {
@@ -93,6 +95,23 @@ pub const Items = struct {
         while (it.next()) |c| try self.walk(gpa, frame, c);
     }
 
+    /// Moves the state's focus from the keyboard; false when the text it was in is gone.
+    pub fn extend(self: *Items, s: *State, by: text.Field.Unit, forward: bool) bool {
+        if (!self.load(s)) return false;
+        self.sel.extend(by, forward);
+        self.store(s);
+        return true;
+    }
+
+    /// As `extend`, by a line down or up.
+    pub fn extendLine(self: *Items, s: *State, down: bool) bool {
+        if (!self.load(s)) return false;
+        const goal = self.sel.extendLine(down, s.goal_x);
+        self.store(s);
+        s.goal_x = goal;
+        return true;
+    }
+
     fn itemOf(self: *const Items, gid: u64) ?u32 {
         for (self.gids.items, 0..) |g, i| if (g == gid) return @intCast(i);
         return null;
@@ -124,6 +143,7 @@ pub const Items = struct {
         s.unit = .{ self.toPos(self.sel.unit[0]), self.toPos(self.sel.unit[1]) };
         s.granularity = self.sel.granularity;
         s.dragging = self.sel.dragging;
+        s.goal_x = null;
     }
 };
 

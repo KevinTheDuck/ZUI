@@ -10,6 +10,8 @@ const Scene = scene_mod.Scene;
 const Bounds = scene_mod.Bounds;
 const Transform = scene_mod.Transform;
 const Layout = @import("Layout.zig");
+const boundaries = @import("boundaries.zig");
+const Unit = @import("Field.zig").Unit;
 
 const Selection = @This();
 
@@ -117,11 +119,11 @@ fn localBox(it: Item) Bounds {
 }
 
 /// Starts a selection at a point: one click places it, two select a word, three a paragraph;
-/// `extend` (shift) moves the focus and keeps the anchor.
-pub fn press(self: *Selection, point: [2]f32, clicks: u8, extend: bool) void {
+/// `extends` (shift) moves the focus and keeps the anchor.
+pub fn press(self: *Selection, point: [2]f32, clicks: u8, extends: bool) void {
     const p = self.hit(point) orelse return self.clear();
     self.dragging = true;
-    if (extend) {
+    if (extends) {
         // A drag from here goes by characters from the anchor, whatever was pressed before.
         self.byChar();
         self.focus = p;
@@ -178,6 +180,115 @@ pub fn selectAll(self: *Selection) void {
     self.anchor = .{};
     self.byChar();
     self.focus = .{ .item = last, .index = @intCast(self.items.items[last].layout.text.items.len) };
+}
+
+/// Moves the focus from the keyboard, keeping the anchor; past a paragraph's end it goes on in
+/// the next one.
+pub fn extend(self: *Selection, by: Unit, forward: bool) void {
+    if (self.items.items.len == 0) return;
+    self.anchor = self.clamp(self.anchor);
+    self.byChar();
+    self.focus = self.beside(self.clamp(self.focus), by, forward);
+}
+
+fn beside(self: *const Selection, from: Pos, by: Unit, forward: bool) Pos {
+    var p = from;
+    const last: u32 = @intCast(self.items.items.len - 1);
+    switch (by) {
+        .all => return if (forward) self.endOf(last) else .{},
+        .line => {
+            const layout = self.items.items[p.item].layout;
+            if (layout.lines.items.len == 0) return p;
+            const line = layout.lines.items[rowAt(layout, p.index)];
+            return .{ .item = p.item, .index = if (forward) line.text_end else line.text_start };
+        },
+        .char, .word => {
+            if (p.index == if (forward) self.endOf(p.item).index else 0) {
+                if (p.item == if (forward) last else 0) return p;
+                p = if (forward) .{ .item = p.item + 1 } else self.endOf(p.item - 1);
+                if (by == .char) return p;
+            }
+            const t = self.items.items[p.item].layout.text.items;
+            p.index = switch (by) {
+                .char => if (forward) boundaries.nextChar(t, p.index) else boundaries.prevChar(t, p.index),
+                else => if (forward) boundaries.nextWordEnd(t, p.index) else boundaries.prevWordStart(t, p.index),
+            };
+            return p;
+        },
+    }
+}
+
+/// Moves the focus a line down or up, near `goal` across in the window or else where it is;
+/// what to give as the next one's `goal`.
+pub fn extendLine(self: *Selection, down: bool, goal: ?f32) f32 {
+    const from = self.focusBox() orelse return goal orelse 0;
+    const x = goal orelse from.x;
+    self.anchor = self.clamp(self.anchor);
+    self.byChar();
+    const p = self.clamp(self.focus);
+    const rows = self.items.items[p.item].layout.lines.items.len;
+    const row = rowAt(self.items.items[p.item].layout, p.index);
+    if (if (down) row + 1 < rows else row > 0) {
+        self.focus = self.inRow(p.item, if (down) row + 1 else row - 1, .{ x, from.y });
+        return x;
+    }
+    const next = self.nearest(from, x, down) orelse {
+        self.focus = if (down) self.endOf(@intCast(self.items.items.len - 1)) else .{};
+        return x;
+    };
+    self.focus = self.inRow(next, if (down) 0 else self.items.items[next].layout.lines.items.len - 1, .{ x, from.y });
+    return x;
+}
+
+/// The paragraph next below or above `from`: of those side by side, the one nearest to `x`.
+fn nearest(self: *const Selection, from: Bounds, x: f32, down: bool) ?u32 {
+    const level = 4;
+    const mid = from.y + from.h / 2;
+    var best: ?u32 = null;
+    var best_d: [2]f32 = @splat(std.math.inf(f32));
+    for (self.items.items, 0..) |it, i| {
+        if (it.layout.lines.items.len == 0) continue;
+        const b = itemBox(it);
+        const dy = if (down) b.y - mid else mid - (b.y + b.h);
+        if (dy < 0) continue;
+        const d: [2]f32 = .{ dy, @max(b.x - x, 0, x - (b.x + b.w)) };
+        if (d[0] > best_d[0] + level or (d[0] > best_d[0] - level and d[1] >= best_d[1])) continue;
+        best = @intCast(i);
+        best_d = d;
+    }
+    return best;
+}
+
+fn inRow(self: *const Selection, item: u32, row: usize, point: [2]f32) Pos {
+    const it = self.items.items[item];
+    const line = it.layout.lines.items[row];
+    return .{ .item = item, .index = it.layout.indexAtAligned(it.local(point)[0], line.top + line.height / 2, it.width, it.@"align") };
+}
+
+fn rowAt(layout: *const Layout, index: u32) usize {
+    var row: usize = 0;
+    while (row + 1 < layout.lines.items.len and layout.lines.items[row + 1].text_start <= index) row += 1;
+    return row;
+}
+
+fn endOf(self: *const Selection, item: u32) Pos {
+    return .{ .item = item, .index = @intCast(self.items.items[item].layout.text.items.len) };
+}
+
+/// Where the focus is, as a caret: `origin`'s coordinates, before the paragraph's transform.
+pub fn focusCaret(self: *const Selection) ?Bounds {
+    if (self.items.items.len == 0) return null;
+    const p = self.clamp(self.focus);
+    const it = self.items.items[p.item];
+    if (it.layout.lines.items.len == 0) return null;
+    const line = it.layout.lines.items[rowAt(it.layout, p.index)];
+    const at = it.layout.caret(p.index);
+    return .{ .x = it.origin[0] + at[0] + Layout.shift(line, it.width, it.@"align"), .y = it.origin[1] + line.top, .w = 1, .h = line.height };
+}
+
+fn focusBox(self: *const Selection) ?Bounds {
+    const b = self.focusCaret() orelse return null;
+    return self.items.items[self.clamp(self.focus).item].transform.mapBounds(b);
 }
 
 pub fn clear(self: *Selection) void {

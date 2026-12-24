@@ -21,6 +21,7 @@ const text = @import("text");
 const style = @import("style");
 const element = @import("element");
 const input = @import("input");
+const OwnClipboard = @import("OwnClipboard.zig");
 const Window = @import("Window.zig");
 const platform = @import("platform");
 const image_mod = @import("image");
@@ -82,7 +83,9 @@ opening: std.ArrayList(Opening) = .empty,
 views_version: u64 = 0,
 globals: std.AutoArrayHashMapUnmanaged(usize, Owned) = .empty,
 watchers: core.SlotMap(Watcher) = .empty,
+/// The system's while `run` runs the app, else its own.
 clipboard: ?Clipboard = null,
+own_clipboard: OwnClipboard,
 /// Shows the system's file dialogs; null where there are none, as in tests.
 dialogs: ?Dialogs = null,
 /// The app's name to the system, from `Options.id`.
@@ -174,10 +177,12 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .keymap = .init(gpa),
         .images = .init(gpa),
         .tasks = tasks,
+        .own_clipboard = .{ .gpa = gpa },
         .theme = opts.theme,
         .id = opts.id,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
+    app.clipboard = app.own_clipboard.clipboard();
     errdefer app.keymap.deinit();
     input.editing.bindDefaults(&app.keymap) catch return error.OutOfMemory;
     app.fonts.openSystemSoon();
@@ -196,6 +201,7 @@ pub fn destroy(app: *App) void {
     while (app.globals.pop()) |kv| kv.value.destroy(app, kv.value.ptr);
     app.globals.deinit(app.gpa);
     app.releaseAll();
+    app.own_clipboard.deinit();
     app.views.deinit(app.gpa);
     app.released.deinit(app.gpa);
     app.tasks.deinit();

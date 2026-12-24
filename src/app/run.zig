@@ -104,8 +104,9 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer p.deinit();
     const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
     defer device.destroy();
+    const own_clipboard = app.clipboard;
     app.clipboard = platformClipboard(&p);
-    defer app.clipboard = null;
+    defer app.clipboard = own_clipboard;
     app.images.wake.store(wake, .release);
     defer app.images.wake.store(null, .release);
     app.tasks.setWake(wake);
@@ -244,8 +245,31 @@ fn platformClipboard(p: *platform.Platform) App.Clipboard {
                 else => return error.Clipboard,
             };
         }
+        fn getPrimary(ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            const plat: *platform.Platform = @ptrCast(@alignCast(ctx));
+            return plat.primarySelection(gpa) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Clipboard,
+            };
+        }
+        fn setPrimary(ctx: *anyopaque, gpa: std.mem.Allocator, text_val: []const u8) error{ Clipboard, OutOfMemory }!void {
+            const plat: *platform.Platform = @ptrCast(@alignCast(ctx));
+            return plat.setPrimarySelection(gpa, text_val) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Clipboard,
+            };
+        }
     };
-    return .{ .ctx = p, .get = Wrap.get, .set = Wrap.set };
+    // Only X11 and Wayland have a primary selection.
+    const os = @import("builtin").os.tag;
+    const primary = os != .windows and os != .macos;
+    return .{
+        .ctx = p,
+        .get = Wrap.get,
+        .set = Wrap.set,
+        .get_primary = if (primary) Wrap.getPrimary else null,
+        .set_primary = if (primary) Wrap.setPrimary else null,
+    };
 }
 
 /// A window the loop runs: the system's window, its renderer on the shared device and the
@@ -355,7 +379,7 @@ const Host = struct {
     fn fromPopup(h: *Host, s: anytype, e: core.event.Event) ?core.event.Event {
         var out = e;
         switch (out) {
-            inline .mouse_moved, .mouse_down, .mouse_up, .mouse_wheel, .drop_moved, .dropped => |*v| {
+            inline .mouse_moved, .mouse_down, .mouse_up, .mouse_wheel, .pinch, .drop_moved, .dropped => |*v| {
                 v.x += s.bounds.x;
                 v.y += s.bounds.y;
             },

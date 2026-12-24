@@ -159,7 +159,12 @@ pub const Align = enum { start, center, end, nearest, center_if_needed };
 /// box shows as `how` says; smoothly with `kind`, else at once. Whether anything moved. An
 /// overlay does not scroll with what it is in, so neither goes for it.
 pub fn scrollIntoView(self: *Frame, i: u32, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
-    var r = self.hits.items[i].bounds;
+    return scrollToShow(self, i, self.hits.items[i].bounds, how, kind, now_ms);
+}
+
+/// As `scrollIntoView`, for a part of the box, in the coordinates its bounds are in.
+pub fn scrollToShow(self: *Frame, i: u32, part: scene.Bounds, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
+    var r = part;
     var moved = false;
     if (self.hits.items[i].el.overlay != null) return false;
     var j = self.hits.items[i].parent;

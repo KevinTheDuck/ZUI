@@ -52,6 +52,7 @@ pub const onViewportBar = scrolling.onViewportBar;
 pub const viewportBounds = scrolling.viewportBounds;
 pub const Align = scrolling.Align;
 pub const scrollIntoView = scrolling.scrollIntoView;
+pub const scrollToShow = scrolling.scrollToShow;
 pub const scrollOf = scrolling.scrollOf;
 pub const isScroller = scrolling.isScroller;
 const dropUnseenScrollers = scrolling.dropUnseenScrollers;

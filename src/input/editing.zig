@@ -110,6 +110,10 @@ pub fn bindDefaults(km: *Keymap) error{ InvalidKey, OutOfMemory }!void {
     // Selected text outside inputs.
     try km.bind("primary-c", .of(Copy{}), element.selecting.context);
     try km.bind("primary-a", .of(SelectAll{}), element.selecting.context);
+    for (shared ++ own.*) |b| {
+        const selects = if (b[1].as(Move)) |m| m.select else if (b[1].as(MoveVertically)) |m| m.select else false;
+        if (selects) try km.bind(b[0], b[1], element.selecting.context);
+    }
 }
 
 /// Reads and writes the system clipboard.
@@ -117,6 +121,10 @@ pub const Clipboard = struct {
     ctx: *anyopaque,
     get: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8,
     set: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void,
+    /// The text last selected in any app, which a middle click pastes on Linux; null on systems
+    /// without it.
+    get_primary: ?*const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 = null,
+    set_primary: ?*const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void = null,
 };
 
 pub const Outcome = struct {

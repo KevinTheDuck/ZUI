@@ -23,6 +23,7 @@ pub const Event = union(enum) {
     mouse_down: Button,
     mouse_up: Button,
     mouse_wheel: Wheel,
+    pinch: Pinch,
     key_down: Key,
     key_up: Key,
     /// Committed UTF-8 text from the keyboard or IME; `text` is valid until the next poll/wait.
@@ -106,6 +107,19 @@ pub const Wheel = struct {
     dx: f32,
     dy: f32,
     mods: Mods,
+};
+
+/// Two fingers spread or closed on a touchpad, over the pointer.
+pub const Pinch = struct {
+    window: WindowId,
+    x: f32,
+    y: f32,
+    phase: Phase,
+    /// How much larger since the last one.
+    scale: f32 = 1,
+    mods: Mods,
+
+    pub const Phase = enum { start, move, end };
 };
 
 pub const Key = struct {

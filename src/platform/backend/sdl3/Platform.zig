@@ -108,6 +108,13 @@ pub fn setPrimarySelection(_: *Platform, gpa: std.mem.Allocator, text: []const u
     _ = c.SDL_SetPrimarySelectionText(z);
 }
 
+/// The text last selected in any app, owned by the caller; empty where there is none.
+pub fn primarySelection(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
+    const p = c.SDL_GetPrimarySelectionText() orelse return error.Clipboard;
+    defer c.SDL_free(p);
+    return gpa.dupe(u8, std.mem.span(p));
+}
+
 /// The clipboard's text, owned by the caller; empty when it holds none.
 pub fn clipboardText(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
     const p = c.SDL_GetClipboardText() orelse return error.Clipboard;
@@ -328,6 +335,22 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
                 .y = p[1],
                 .dx = w.x * step,
                 .dy = -w.y * step,
+                .mods = mods(c.SDL_GetModState()),
+            } };
+        },
+        c.SDL_EVENT_PINCH_BEGIN, c.SDL_EVENT_PINCH_UPDATE, c.SDL_EVENT_PINCH_END => blk: {
+            var x: f32 = 0;
+            var y: f32 = 0;
+            _ = c.SDL_GetMouseState(&x, &y);
+            const id = if (e.pinch.windowID != 0) e.pinch.windowID else c.SDL_GetWindowID(c.SDL_GetMouseFocus() orelse break :blk null);
+            const p = logical(id, x, y);
+            const update = e.type == c.SDL_EVENT_PINCH_UPDATE;
+            break :blk .{ .pinch = .{
+                .window = id,
+                .x = p[0],
+                .y = p[1],
+                .phase = if (update) .move else if (e.type == c.SDL_EVENT_PINCH_BEGIN) .start else .end,
+                .scale = if (update and e.pinch.scale > 0) e.pinch.scale else 1,
                 .mods = mods(c.SDL_GetModState()),
             } };
         },

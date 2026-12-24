@@ -1,5 +1,5 @@
-//! An SVG image to look into: fitted to its width at first, zoomed with Ctrl and the wheel
-//! around the pointer or with its buttons, and dragged to pan once larger than its box. A
+//! An SVG image to look into: fitted to its width at first, zoomed with two
+//! fingers or Ctrl and the wheel around the pointer, or with its buttons, and dragged to pan once larger than its box. A
 //! diagram's view.
 //!
 //!   kit.svgView(cx, .{ .doc = &lesson.diagram, .label = "Ownership diagram" })
@@ -38,12 +38,10 @@ const View = struct {
     zoom: ?f32 = null,
     height: f32 = 0,
     scroll: element.Scroll = .{},
-    drag: ?Drag = null,
+    dragging: bool = false,
     size: [2]f32 = .{ 0, 0 },
     min: f32 = 0.25,
     max: f32 = 4,
-
-    const Drag = struct { at: [2]f32, from: [2]f32 };
 
     /// The zoom that fits its width, no larger than the image.
     fn fit(v: *const View) f32 {
@@ -74,32 +72,15 @@ const View = struct {
         v.scroll.to(off[0], off[1]);
     }
 
-    fn wheel(v: *View, cx: *EventCx, e: *element.WheelEvent) void {
-        if (!e.mods.primary()) return;
-        e.preventScroll();
+    fn pinch(v: *View, cx: *EventCx, e: *element.PinchEvent) void {
         e.stop();
-        v.zoomTo(v.current() * std.math.pow(f32, 1.0015, -e.dy), e.local);
+        v.zoomTo(v.current() * e.scale, e.local);
         cx.notify();
     }
 
-    fn down(v: *View, _: *EventCx, e: *element.MouseEvent) void {
-        if (e.button != .left or v.zoom == null) return;
-        e.keepSelection();
-        v.drag = .{ .at = .{ e.x, e.y }, .from = v.scroll.offset };
-    }
-
-    fn move(v: *View, cx: *EventCx, e: *element.MouseEvent) void {
-        const d = v.drag orelse return;
-        if (e.held != .left) {
-            v.drag = null;
-            return;
-        }
-        v.scroll.to(d.from[0] - (e.x - d.at[0]), d.from[1] - (e.y - d.at[1]));
-        cx.notify();
-    }
-
-    fn up(v: *View, cx: *EventCx, _: *element.MouseEvent) void {
-        v.drag = null;
+    fn drag(v: *View, cx: *EventCx, e: *element.PanEvent) void {
+        v.dragging = e.phase == .start or e.phase == .move;
+        v.scroll.to(v.scroll.offset[0] - e.delta[0], v.scroll.offset[1] - e.delta[1]);
         cx.notify();
     }
 
@@ -130,7 +111,7 @@ pub fn svgView(cx: *RenderCx, opts: Options) *Element {
     // Another image starts fitted.
     if (v.doc != opts.doc) {
         v.zoom = null;
-        v.drag = null;
+        v.dragging = false;
         v.scroll.to(0, 0);
     }
     v.doc = opts.doc;
@@ -154,12 +135,10 @@ pub fn svgView(cx: *RenderCx, opts: Options) *Element {
     };
     const pan = ui.div(cx, .{
         .scroll = &v.scroll,
-        .class = ui.classes(cx, .{ &l.svg_view.pan, .{ v.zoom != null, &l.svg_view.pan_zoomed }, .{ v.drag != null, &l.svg_view.pan_dragging } }),
+        .class = ui.classes(cx, .{ &l.svg_view.pan, .{ v.zoom != null, &l.svg_view.pan_zoomed }, .{ v.dragging, &l.svg_view.pan_dragging } }),
         .style = if (v.zoom != null) .{ .height = .px(v.height) } else null,
-        .on_wheel = .on(cx, v, View.wheel, .{}),
-        .on_mouse_down = .on(cx, v, View.down, .{}),
-        .on_mouse_move = .on(cx, v, View.move, .{}),
-        .on_mouse_up = .on(cx, v, View.up, .{}),
+        .on_pinch = .on0(cx, v, View.pinch),
+        .on_pan = if (v.zoom != null) .on0(cx, v, View.drag) else null,
     }).child(ui.div(cx, .{ .class = &.{&l.svg_view.canvas}, .style = canvas }));
     const box = ui.div(cx, .{
         .key = opts.key,

@@ -11,6 +11,7 @@ const element = @import("element");
 const Keymap = @import("Keymap.zig");
 const editing = @import("editing.zig");
 const Dragging = @import("Dragging.zig");
+const Gestures = @import("Gestures.zig");
 const ev = core.event;
 const Frame = element.Frame;
 const Element = element.Element;
@@ -47,6 +48,8 @@ pending_deadline: i64 = 0,
 scratch: std.ArrayList(u64) = .empty,
 /// A box with `.drag`, or something from another app, being dragged.
 dragging: Dragging = .{},
+/// A press that may become a long press or a pan.
+gestures: Gestures = .{},
 /// A scrollbar thumb being dragged.
 drag: ?Drag = null,
 /// Focus moved from code: the next frame scrolls the focused box into view.
@@ -63,6 +66,8 @@ scope: Scope = .{},
 held: ?Held = null,
 /// What inputs copy to and paste from; the app sets it.
 clipboard: ?editing.Clipboard = null,
+/// Keys changed what is selected in the focused input since the primary selection had it.
+selected: bool = false,
 /// The latest time events or ticks brought.
 now_ms: i64 = 0,
 /// The focused input by global id (0 when focus is elsewhere), and when its caret last
@@ -102,6 +107,8 @@ const Selecting = struct {
 const text_select = element.selecting;
 
 const blink_ms = 500;
+/// How much a pixel of wheel with Ctrl zooms: a fifth larger or smaller a notch.
+const wheel_zoom = 1.0015;
 const blink_for_ms = 10_000;
 
 const Held = struct {
@@ -185,6 +192,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 try self.dragTo(frame, p, now_ms);
                 return .{ .redraw = true, .cursor = self.cursor(frame) };
             }
+            const panned = self.gestures.panning();
+            if (self.gestures.moved(.{ p.x, p.y }, now_ms)) |pan| fx.redraw = tellPan(frame, panned, pan, p.mods);
             if (frame.follows_pointer) fx.redraw = true;
             if (self.selecting) |s| if (self.pressed == .left) {
                 self.dragSelect(frame, s, p.x, p.y);
@@ -223,6 +232,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             // Another button pressed in a drag is not a press on what is under it.
             if (self.dragging.active) return .{ .cursor = self.cursor(frame) };
             self.dragging.press = null;
+            _ = self.endPan(frame);
             const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
             if (dismissed) fx.redraw = true;
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
@@ -255,10 +265,14 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     const line = frame.regionAt(t, b.x, b.y);
                     if (line == null or me.propagate) self.pressInput(frame.hits.items[t], b, line);
                     try self.clearText(frame);
-                } else if (!me.keeps_selection) {
+                    self.gestures.pressed(frame, t, null, .{ b.x, b.y }, now_ms);
+                } else {
+                    const pan = if (me.keeps_selection) null else Gestures.panned(frame, t);
                     // What can be dragged is not selected by dragging over it.
-                    if (!self.dragging.pressed(frame, t, b.x, b.y)) try self.pressText(frame, t, b);
+                    if (!me.keeps_selection and pan == null and !self.dragging.pressed(frame, t, b.x, b.y)) try self.pressText(frame, t, b);
+                    self.gestures.pressed(frame, t, pan, .{ b.x, b.y }, now_ms);
                 };
+                if (b.button == .middle and me.propagate) try self.pastePrimary(frame, t, b);
             } else if (b.button == .left) try self.clearText(frame);
         },
         .mouse_up => |b| {
@@ -278,12 +292,15 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             }
             _ = try self.rehover(frame);
             fx.redraw = true;
+            const panned = self.gestures.panning();
+            const lifted = if (b.button == .left) self.gestures.released(.{ b.x, b.y }, now_ms) else Gestures.Release{};
+            if (lifted.pan) |pan| _ = tellPan(frame, panned, pan, b.mods);
             if (frame.hitTest(b.x, b.y)) |hit| {
                 var me = mouseEvent(b);
                 _ = bubble(frame, hit, "on_mouse_up", &me);
                 // A click is the primary button's, and goes to the innermost box both the
                 // press and the release were in.
-                if (self.pressed == b.button and b.button == .left) {
+                if (self.pressed == b.button and b.button == .left and !lifted.gesture) {
                     var i = hit;
                     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
@@ -304,7 +321,11 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
-            if (self.selecting != null) self.text_scrolled_ms = 0;
+            if (self.selecting != null) {
+                self.text_scrolled_ms = 0;
+                self.selected = true;
+                self.setPrimary(frame);
+            }
             self.selecting = null;
             if (self.text_pressed and b.button == .left) {
                 self.text_pressed = false;
@@ -322,10 +343,27 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             const hit = frame.hitTest(w.x, w.y);
             var we: element.WheelEvent = .{ .x = w.x, .y = w.y, .dx = d[0], .dy = d[1], .mods = w.mods };
             if (hit) |t| fx.redraw = bubble(frame, t, "on_wheel", &we) or fx.redraw;
+            if (we.scroll and w.mods.primary()) if (hit) |t| {
+                var pe: element.PinchEvent = .{ .phase = .move, .scale = std.math.pow(f32, wheel_zoom, -w.dy), .x = w.x, .y = w.y, .mods = w.mods };
+                if (bubble(frame, t, "on_pinch", &pe)) {
+                    we.scroll = false;
+                    fx.redraw = true;
+                }
+            };
             if (we.scroll) fx.redraw = (if (hit) |t|
                 self.scrollFrom(frame, t, d, .wheel, now_ms)
             else
                 self.scrollBy(&frame.viewport, d, .wheel, now_ms)) or fx.redraw;
+        },
+        .pinch => |p| {
+            self.point(p.x, p.y);
+            fx.redraw = try self.rehover(frame);
+            var pe: element.PinchEvent = .{ .phase = switch (p.phase) {
+                .start => .start,
+                .move => .move,
+                .end => .end,
+            }, .scale = p.scale, .x = p.x, .y = p.y, .mods = p.mods };
+            if (frame.hitTest(p.x, p.y)) |t| fx.redraw = bubble(frame, t, "on_pinch", &pe) or fx.redraw;
         },
         .key_down => |k| {
             if (self.dragging.active and !self.dragging.external and k.code == .escape) {
@@ -335,6 +373,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
         },
         .key_up => |k| {
+            self.setPrimary(frame);
             if (!Keystroke.isModifier(k.code)) if (self.focusTarget(frame)) |target| {
                 var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
                 fx.redraw = bubbleFocused(frame, target, "on_key_up", &ke);
@@ -385,6 +424,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.text_selection.dragging = false;
             self.text_pressed = false;
             self.release(frame);
+            fx.redraw = self.endPan(frame) or fx.redraw;
             self.clearPending();
             if (!self.dragging.external) fx.redraw = try self.endDrag(frame, false) or fx.redraw;
             self.dragging.press = null;
@@ -407,6 +447,7 @@ fn point(self: *Input, x: f32, y: f32) void {
 fn beginDrag(self: *Input, frame: *const Frame, p: ev.Pointer) Error!bool {
     if (self.pressed != .left or !try self.dragging.begins(self.gpa, frame, p.x, p.y)) return false;
     // The press is the drag's now, and the pointer is no longer over anything.
+    _ = self.endPan(frame);
     self.active.clearRetainingCapacity();
     _ = try self.rehover(frame);
     return true;
@@ -471,6 +512,15 @@ pub fn tick(self: *Input, frame: *Frame, now_ms: i64) Effects {
     self.now_ms = now_ms;
     if (self.tellFocus(frame)) return .{ .redraw = true, .cursor = self.cursor(frame) };
     const blinked = self.caret_gid != 0 and self.caretOn(now_ms) != self.caret_drawn;
+    if (self.gestures.held(now_ms)) |h| {
+        self.dragging.press = null;
+        var e: element.MouseEvent = .{ .x = h.at[0], .y = h.at[1], .held = .left };
+        if (hitOf(frame, h.gid)) |i| if (!frame.hits.items[i].el.disabled) {
+            aim(frame, i, &e);
+            if (frame.hits.items[i].el.eventsOf().on_long_press) |f| f.call(&e);
+        };
+        return .{ .redraw = true, .cursor = self.cursor(frame) };
+    }
     if (self.held) |h| if (!h.started and now_ms >= h.since_ms + autoscroll_delay_ms) {
         _ = self.glideHeld(frame, now_ms);
         return .{ .redraw = true, .cursor = self.cursor(frame) };
@@ -494,6 +544,7 @@ pub fn deadline(self: *const Input) ?i64 {
     if (self.pending_len > 0) at = earliest(at, self.pending_deadline);
     if (self.text_scrolled_ms != 0) at = earliest(at, self.text_scrolled_ms + text_scroll_step_ms);
     if (self.dragging.deadline()) |t| at = earliest(at, t);
+    if (self.gestures.deadline()) |t| at = earliest(at, t);
     if (self.caret_gid != 0) {
         const t = self.now_ms - self.caret_since;
         if (t < blink_for_ms) at = earliest(at, self.caret_since + (@divFloor(t, blink_ms) + 1) * blink_ms);
@@ -579,6 +630,25 @@ fn aim(frame: *const Frame, i: u32, e: *element.MouseEvent) void {
     e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
     e.size = .{ h.bounds.w, h.bounds.h };
     e.region = frame.regionAt(i, e.x, e.y);
+}
+
+/// Tells the box panned, by gid, wherever the pointer is; whether it is still there.
+fn tellPan(frame: *const Frame, gid: u64, pan: element.PanEvent, mods: ev.Mods) bool {
+    const h = frame.hits.items[hitOf(frame, gid) orelse return false];
+    const f = h.el.eventsOf().on_pan orelse return false;
+    var e = pan;
+    const p = h.local(e.x, e.y);
+    e.local = .{ p[0] - h.bounds.x, p[1] - h.bounds.y };
+    e.size = .{ h.bounds.w, h.bounds.h };
+    e.mods = mods;
+    f.call(&e);
+    return true;
+}
+
+/// Ends a pan the button did not; whether its box heard.
+fn endPan(self: *Input, frame: *const Frame) bool {
+    const gid = self.gestures.panning();
+    return tellPan(frame, gid, self.gestures.cancel(self.now_ms) orelse return false, .{});
 }
 
 fn mouseEvent(b: ev.Button) element.MouseEvent {
@@ -767,6 +837,7 @@ fn lineAction(el: *const Element, gpa: std.mem.Allocator, action: element.Action
 /// After an edit or caret move in `el`: the caret shows steadily, and its handlers hear of it.
 fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
     self.caret_since = self.now_ms;
+    self.selected = true;
     // An input sized by its content is laid out again.
     if (out.changed) self.states_version +%= 1;
     const f = el.data.input.field;
@@ -800,6 +871,40 @@ fn pressInput(self: *Input, hit: Frame.Hit, b: ev.Button, line: ?usize) void {
     s.by = if (b.clicks == 2) .word else .line;
     s.from = s.around(f, i);
     f.select(s.from[0], s.from[1]);
+}
+
+/// Gives other apps what was just selected in the focused input to paste with a middle click.
+fn setPrimary(self: *Input, frame: *const Frame) void {
+    if (!self.selected) return;
+    self.selected = false;
+    const i = hitOf(frame, self.caret_gid) orelse return;
+    const f = (inputOf(frame, i) orelse return).data.input.field;
+    if (!f.secret) self.putPrimary(f.selected());
+}
+
+fn putPrimary(self: *Input, s: []const u8) void {
+    const cb = self.clipboard orelse return;
+    if (s.len > 0) if (cb.set_primary) |set| set(cb.ctx, self.gpa, s) catch {};
+}
+
+/// A middle click in an input puts the caret there and pastes what was last selected.
+fn pastePrimary(self: *Input, frame: *const Frame, hit: u32, b: ev.Button) Error!void {
+    const el = inputOf(frame, hit) orelse return;
+    const cb = self.clipboard orelse return;
+    const get = cb.get_primary orelse return;
+    if (el.data.input.read_only or frame.regionAt(hit, b.x, b.y) != null) return;
+    const got = get(cb.ctx, self.gpa) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Clipboard => return,
+    };
+    defer self.gpa.free(got);
+    if (got.len == 0) return;
+    const f = el.data.input.field;
+    const p = frame.hits.items[hit].local(b.x, b.y);
+    f.moveTo(element.TextInput.indexAt(el, p[0], p[1]), false);
+    const v = f.version;
+    try editing.insertText(f, self.gpa, got, .other, .of(el.data.input));
+    self.edited(el, .{ .handled = true, .changed = f.version != v });
 }
 
 /// Selects from what `s` started on to `to`, whichever way.
@@ -998,6 +1103,7 @@ fn tellSelect(self: *Input, frame: *const Frame) Error!void {
     if (try self.loadText(frame)) {
         const txt = try self.text_items.sel.text(self.gpa);
         defer self.gpa.free(txt);
+        self.putPrimary(txt);
         var e: element.SelectEvent = .{ .text = txt, .bounds = try self.text_items.sel.bounds(self.gpa) };
         // The text may have shrunk under it, to an empty selection.
         const r = self.text_items.sel.range() orelse return;
@@ -1033,6 +1139,24 @@ fn textKey(self: *Input, frame: *const Frame, k: ev.Key) bool {
         return true;
     }
     return false;
+}
+
+/// The keys that move the end of the selection, once nothing else took them.
+fn extendText(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) Error!bool {
+    const s = &self.text_selection;
+    const area = hitOf(frame, if (s.area == 0) return false else s.area) orelse return false;
+    const b = self.keymap.match(&.{Keystroke.of(k)}, &.{text_select.context}).exact orelse return false;
+    const across = b.action.as(editing.Move);
+    const line = b.action.as(editing.MoveVertically);
+    if (across == null and (line == null or line.?.page)) return false;
+    try self.text_items.collect(self.gpa, frame, frame.hits.items[area].el);
+    const items = &self.text_items;
+    if (!(if (across) |m| items.extend(s, m.by, m.forward) else items.extendLine(s, line.?.down))) return false;
+    if (items.sel.focusCaret()) |at| if (hitOf(frame, s.focus.gid)) |i| {
+        _ = frame.scrollToShow(i, at, .nearest, null, now_ms);
+    };
+    try self.tellSelect(frame);
+    return true;
 }
 
 /// A press focuses the nearest focusable box around it, or takes focus away.
@@ -1379,6 +1503,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     var buf: ContextPath = undefined;
     if (self.keystroke(frame, contextPath(frame, target, &buf), Keystroke.of(k), now_ms)) return true;
     if (dismissTop(frame, k)) return true;
+    if (!ran and inputOf(frame, target) == null and (self.extendText(frame, k, now_ms) catch false)) return true;
     return self.scrollKey(frame, k, now_ms) or ran;
 }
 

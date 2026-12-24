@@ -118,6 +118,46 @@ pub const WheelEvent = struct {
     }
 };
 
+pub const GesturePhase = enum { start, move, end, cancel };
+
+/// A drag of the pointer over an element with the primary button, from where it was pressed:
+/// what moves a map, a sheet or a divider. It starts once the pointer has moved a little, goes to
+/// the innermost element that asks wherever the pointer is, and no click follows. `cancel` ends
+/// it when the window loses focus.
+pub const PanEvent = struct {
+    phase: GesturePhase,
+    /// In window coordinates.
+    x: f32,
+    y: f32,
+    local: [2]f32 = .{ 0, 0 },
+    size: [2]f32 = .{ 0, 0 },
+    /// How far since the last event, and since the press.
+    delta: [2]f32,
+    total: [2]f32,
+    /// In pixels a second: at the end, how hard it was thrown.
+    velocity: [2]f32,
+    mods: ev.Mods = .{},
+};
+
+/// Two fingers spread or closed on a touchpad, or the wheel turned with Ctrl, over an element.
+/// It bubbles.
+pub const PinchEvent = struct {
+    phase: GesturePhase,
+    /// How much larger since the last event: 1.1 is a tenth. Multiply a zoom by it.
+    scale: f32 = 1,
+    /// Where the pointer is, which a zoom keeps in place, in window coordinates and `local` ones.
+    x: f32,
+    y: f32,
+    local: [2]f32 = .{ 0, 0 },
+    size: [2]f32 = .{ 0, 0 },
+    mods: ev.Mods = .{},
+    propagate: bool = true,
+
+    pub fn stop(self: *PinchEvent) void {
+        self.propagate = false;
+    }
+};
+
 /// Focus came to an element or left it. It does not bubble.
 pub const FocusEvent = struct {
     /// Whether it came from the keyboard, as `:focus-visible` shows it.

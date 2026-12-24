@@ -36,6 +36,12 @@ pub const Handlers = struct {
     on_mouse_enter: ?events.Handler(events.MouseEvent) = null,
     on_mouse_leave: ?events.Handler(events.MouseEvent) = null,
     on_wheel: ?events.Handler(events.WheelEvent) = null,
+    /// The primary button held on it for half a second without moving.
+    on_long_press: ?events.Handler(events.MouseEvent) = null,
+    /// It is dragged with the pointer: see `PanEvent`.
+    on_pan: ?events.Handler(events.PanEvent) = null,
+    /// Zoomed with two fingers, or the wheel and Ctrl: see `PinchEvent`.
+    on_pinch: ?events.Handler(events.PinchEvent) = null,
     /// Its scroll position changed.
     on_scroll: ?events.Handler(events.ScrollEvent) = null,
     /// Its content box was laid out at a new size: see `ResizeEvent`.
