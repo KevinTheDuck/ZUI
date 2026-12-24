@@ -85,7 +85,7 @@ pub fn select(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     if (!p.open) return button;
 
     const list = ui.div(cx, .{
-        .overlay = .{ .gap = 4, .margin = 8 },
+        .overlay = .{ .gap = 4, .margin = 8, .past_window = true },
         .class = &.{ &l.menu, &l.select_list },
         .a11y = .{ .role = .list_box, .label = opts.label },
         .on_dismiss = .on(cx, p, popup_mod.dismissed, .{@as(u8, 0)}),

@@ -12,6 +12,7 @@ test {
     _ = Headless;
     _ = Inspector;
     _ = @import("run.zig");
+    _ = @import("popup_windows.zig");
     _ = @import("Images.zig");
     _ = @import("Tasks.zig");
     _ = @import("Job.zig");

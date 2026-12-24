@@ -292,6 +292,13 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
 
 /// Renders a finished scene offscreen and returns its pixels as straight RGBA8, row-major.
 pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, size: [2]u32, clear: Color) Error![]u8 {
+    const pixels = try self.read(gpa, scene, size, clear);
+    unpremultiply(pixels);
+    return pixels;
+}
+
+/// As `snapshot`, with colors multiplied by their alpha, as windows take them.
+pub fn read(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, size: [2]u32, clear: Color) Error![]u8 {
     if (size[0] == 0 or size[1] == 0) return gpa.alloc(u8, 0);
     const bytes = std.math.cast(u32, std.math.mul(u64, @as(u64, size[0]) * size[1], 4) catch return error.Buffer) orelse return error.Buffer;
     const dl_info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = bytes, .props = 0 };
@@ -330,7 +337,6 @@ pub fn snapshot(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, si
         var i: usize = 0;
         while (i < bytes) : (i += 4) std.mem.swap(u8, &pixels[i], &pixels[i + 2]);
     }
-    unpremultiply(pixels);
     return pixels;
 }
 

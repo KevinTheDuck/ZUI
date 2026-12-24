@@ -150,7 +150,8 @@ pub fn undoMoveOnly(self: *Frame) bool {
 /// its ancestors' clips can hide it; others are where their transform puts them now, with
 /// room for strokes and shadows.
 pub fn motionShows(self: *const Frame, viewport: [2]f32, now_ms: i64) bool {
-    const window: scene.Bounds = .{ .x = 0, .y = 0, .w = viewport[0], .h = viewport[1] };
+    var window: scene.Bounds = .{ .x = 0, .y = 0, .w = viewport[0], .h = viewport[1] };
+    for (self.popups.shown()) |p| window = unionBounds(window, p.bounds);
     for (self.moving.items) |el| {
         if (el.hit >= self.hits.items.len or self.hits.items[el.hit].el != el) continue;
         const hit = self.hits.items[el.hit];

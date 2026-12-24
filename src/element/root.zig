@@ -3,6 +3,7 @@ pub const Frame = @import("Frame.zig");
 pub const Scroll = @import("Scroll.zig");
 pub const Virtual = @import("Virtual.zig");
 pub const Presence = @import("Presence.zig");
+pub const Popups = @import("Popups.zig");
 pub const Overlay = @import("Overlay.zig");
 pub const TextInput = @import("TextInput.zig");
 pub const A11y = @import("A11y.zig");
@@ -52,6 +53,7 @@ test {
     _ = Frame;
     _ = Scroll;
     _ = Overlay;
+    _ = Popups;
     _ = TextInput;
     _ = A11y;
     _ = ui;

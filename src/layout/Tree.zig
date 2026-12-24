@@ -98,7 +98,7 @@ const Node = struct {
     dirty: bool = true,
     has_abs: bool = false,
     /// Placed against the viewport, whatever it is in: see `setTopLayer`.
-    top_layer: bool = false,
+    top_layer: TopLayer = .none,
 };
 
 const cache_slots = 8;
@@ -207,9 +207,9 @@ pub fn compute(t: *Tree, root: NodeId, size: [2]f32, cx: ?*const anyopaque) Erro
 }
 
 /// Places `id`, a fixed box, against the viewport even within a box that traps fixed ones, as
-/// the browser's top layer does.
-pub fn setTopLayer(t: *Tree, id: NodeId) void {
-    t.nodes.items(.top_layer)[id] = true;
+/// the browser's top layer does; or against `room` if given, for one that may leave the window.
+pub fn setTopLayer(t: *Tree, id: NodeId, room: ?[2]f32) void {
+    t.nodes.items(.top_layer)[id] = if (room) |r| .{ .room = r } else .viewport;
 }
 
 fn childrenOf(t: *const Tree, id: NodeId) []const NodeId {
@@ -2102,7 +2102,11 @@ fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Containing, fixed_cb:
         const is_abs = cs.position == .absolute or cs.position == .fixed;
         if (!t.nodes.items(.has_abs)[child] and !is_abs) continue;
         const top_layer = t.nodes.items(.top_layer)[child];
-        const child_fixed: Containing = if (top_layer) .{ .rect = viewport } else own_fixed_cb;
+        const child_fixed: Containing = switch (top_layer) {
+            .none => own_fixed_cb,
+            .viewport => .{ .rect = viewport },
+            .room => |r| .{ .rect = .{ .w = r[0], .h = r[1] } },
+        };
         if (is_abs) {
             const box = if (cs.position == .fixed) child_fixed else own_cb;
             try t.absolute(child, box.rect, staticPosition(t, id, child, origin, pb, if (box.id == id) padding_box else null), origin);
@@ -2120,6 +2124,8 @@ fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Containing, fixed_cb:
         }
     }
 }
+
+const TopLayer = union(enum) { none, viewport, room: [2]f32 };
 
 /// What an absolute box is placed against: a box's padding box, or the viewport.
 const Containing = struct { rect: Rect, id: NodeId = no_node };

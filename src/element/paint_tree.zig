@@ -12,6 +12,7 @@ const Frame = @import("Frame.zig");
 const Scene = scene.Scene;
 const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
+const Popups = @import("Popups.zig");
 const styling = @import("styling.zig");
 const svg_outlines = @import("svg_outlines.zig");
 const text_boxes = @import("text_boxes.zig");
@@ -48,6 +49,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     self.adopted.clearRetainingCapacity();
     self.overlays.clearRetainingCapacity();
     self.overlay_hits.clearRetainingCapacity();
+    self.popups.len = 0;
     svg_outlines.trimSvgText(self);
     const top: Place = .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] };
     try paintElement(self, root, env, sc, atlas, top, true);
@@ -59,7 +61,12 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
         var at = top;
         // Its parent's entry, which keys, focus and actions go on to (see `pointerParent`).
         if (parent.hit < index and self.hits.items[parent.hit].el == parent) at.parent = parent.hit;
-        try paintElement(self, o, env, sc, atlas, at, true);
+        if (try Popups.open(self, o, at.parent, env, sc)) |p| {
+            try p.scene.pushTransform(env.gpa, .translate(-p.bounds.x, -p.bounds.y));
+            try paintElement(self, o, env, &p.scene, atlas, at, true);
+            p.scene.popTransform();
+            try p.scene.finish(env.gpa);
+        } else try paintElement(self, o, env, sc, atlas, at, true);
         // Only the overlay's own entry: a hidden overlay may still paint visible children.
         if (self.hits.items.len > index and self.hits.items[index].el == o) try self.overlay_hits.append(self.gpa, index);
     }

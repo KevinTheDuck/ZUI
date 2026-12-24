@@ -20,6 +20,7 @@ const Scroll = @import("Scroll.zig");
 const Virtual = @import("Virtual.zig");
 const Transitions = @import("Transitions.zig");
 const Animations = @import("Animations.zig");
+const Popups = @import("Popups.zig");
 const Presence = @import("Presence.zig");
 const Scene = scene.Scene;
 const styling = @import("styling.zig");
@@ -142,6 +143,9 @@ adopted: std.ArrayList(struct { u32, *const Element }) = .empty,
 /// their hit entries, for dismissing them.
 overlays: std.ArrayList(struct { *Element, *const Element }) = .empty,
 overlay_hits: std.ArrayList(u32) = .empty,
+/// Those of them painted in windows of their own.
+popups: Popups = .{},
+screen: ?Popups.Screen = null,
 last_root: ?*const Element = null,
 last_theme: ?*const style.Theme = null,
 last_theme_version: u64 = 0,
@@ -288,6 +292,8 @@ pub const Env = struct {
     /// The view the root comes from, whose memory leaving boxes may hold.
     root_view: u64 = 0,
     caret: Caret = .{},
+    /// What is around the window; null where overlays cannot leave it.
+    screen: ?Popups.Screen = null,
     /// Where the pointer is, for overlays that go with it.
     pointer: ?[2]f32 = null,
     /// The box being dragged, to show a copy of.
@@ -366,6 +372,7 @@ pub fn deinit(self: *Frame) void {
     self.adopted.deinit(self.gpa);
     self.overlays.deinit(self.gpa);
     self.overlay_hits.deinit(self.gpa);
+    self.popups.deinit(self.gpa);
     self.cached_styles.deinit(self.gpa);
     self.shared_styles.deinit(self.gpa);
     self.class_hashes.deinit(self.gpa);
@@ -390,6 +397,7 @@ pub fn forgetTree(self: *Frame) void {
     self.shapes.clearRetainingCapacity();
     self.shape_points.clearRetainingCapacity();
     self.overlay_hits.clearRetainingCapacity();
+    self.popups.len = 0;
     self.observed.clearRetainingCapacity();
     self.scrollers.clearRetainingCapacity();
     self.moving.clearRetainingCapacity();
@@ -471,6 +479,9 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.scale = env.scale;
     self.pointer = env.pointer;
     self.visit_gen +%= 1;
+    const room = if (env.screen) |s| s.size else null;
+    if (!std.meta.eql(room, if (self.screen) |s| s.size else null)) self.tree_valid = false;
+    self.screen = env.screen;
     const was_valid = self.tree_valid;
     self.tree_valid = false;
     self.class_hashes.clearRetainingCapacity();
@@ -740,7 +751,7 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Aroun
             var fitted = o.*;
             // Out of the window, it is out of sight.
             if (o.anchor == .pointer and self.pointer == null) fitted.fit = false;
-            const put = fitted.position(a, .{ r.w, r.h }, self.viewport_size);
+            const put = fitted.position(a, .{ r.w, r.h }, self.viewport_size, if (self.screen) |s| s.area else null);
             el.bounds.x = put[0];
             el.bounds.y = put[1];
         }

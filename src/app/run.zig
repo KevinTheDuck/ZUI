@@ -10,6 +10,7 @@ const trace = @import("trace");
 const input = @import("input");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
+const PopupWindows = @import("popup_windows.zig").PopupWindows;
 
 pub const Options = struct {
     title: [:0]const u8 = "zui",
@@ -168,9 +169,11 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 continue;
             };
             const at = for (hosts.items, 0..) |h, n| {
-                if (h.pw.id() == id) break n;
+                if (h.pw.id() == id or h.popups.find(id) != null) break n;
             } else continue;
-            if (!try hosts.items[at].handle(&p, e)) hosts.orderedRemove(at).close();
+            const host = hosts.items[at];
+            const mine = if (host.popups.find(id)) |s| host.fromPopup(s, e) orelse continue else e;
+            if (!try host.handle(&p, mine)) hosts.orderedRemove(at).close();
         }
         var hi: usize = 0;
         while (hi < hosts.items.len) {
@@ -218,8 +221,12 @@ fn platformClipboard(p: *platform.Platform) App.Clipboard {
 const Host = struct {
     app: *App,
     pw: platform.Window,
+    device: *render.Device,
     renderer: render.Renderer,
     window: Window,
+    popups: PopupWindows = .{},
+    /// The pointer left the window or a popup of it, and has not come to another yet.
+    left: bool = false,
     opts: Options,
     hits: Hits,
     hit_test: platform.Window.HitTest,
@@ -237,6 +244,7 @@ const Host = struct {
         h.* = .{
             .app = app,
             .pw = pw,
+            .device = device,
             .renderer = try render.Renderer.initShared(device, pw),
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
             .opts = opts,
@@ -264,11 +272,33 @@ const Host = struct {
         const opts = h.opts;
         const default_release = h.default_release;
         h.pw.setHitTest(null);
+        h.popups.deinit(app.gpa);
         h.window.deinit();
         h.renderer.deinit();
         h.pw.close();
         app.gpa.destroy(h);
         finishClose(app, root, opts, default_release);
+    }
+
+    /// An event of popup `s` as the window's own, or null when it is not one for it.
+    fn fromPopup(h: *Host, s: anytype, e: core.event.Event) ?core.event.Event {
+        var out = e;
+        switch (out) {
+            inline .mouse_moved, .mouse_down, .mouse_up, .mouse_wheel, .drop_moved, .dropped => |*v| {
+                v.x += s.bounds.x;
+                v.y += s.bounds.y;
+            },
+            .exposed => {
+                s.content = 0;
+                h.window.dirty = true;
+                return null;
+            },
+            // The system closed it.
+            .close_requested => |id| return .{ .moved = id },
+            .resized, .scale_changed, .moved, .minimized, .restored, .occluded, .focus_lost => return null,
+            else => {},
+        }
+        return out;
     }
 
     /// Handles an event for this window; false when the window is to close.
@@ -284,6 +314,12 @@ const Host = struct {
                     if (h.opts.max_size) |s| h.pw.setMaxSize(s[0], s[1]);
                 }
             },
+            // It may be on its way between the window and a popup.
+            .mouse_left => if (h.popups.open.items.len > 0) {
+                h.left = true;
+                return true;
+            },
+            .mouse_moved => h.left = false,
             else => {},
         }
         const fx = w.handle(e, p.now()) catch |err| {
@@ -329,6 +365,10 @@ const Host = struct {
     /// Returns `false` when a pending close action requested shutting down this window.
     fn frame(h: *Host, p: *platform.Platform) !bool {
         const w = &h.window;
+        if (h.left) {
+            h.left = false;
+            _ = w.handle(.{ .mouse_left = h.pw.id() }, p.now()) catch |err| try h.failures.note("an event", err);
+        }
         w.tick(p.now()) catch |err| try h.failures.note("a timer", err);
         if (!h.applyPending()) return false;
         if (!w.needsFrame()) return true;
@@ -339,6 +379,7 @@ const Host = struct {
             try h.failures.note("a freeze", err);
             return true;
         };
+        h.popups.look(w, h.pw);
         const fx = w.draw(h.renderer.atlas()) catch |err| {
             try h.failures.note("a frame", err);
             return true;
@@ -350,6 +391,11 @@ const Host = struct {
             h.renderer.draw(&w.scene, h.opts.background) catch |err| {
                 w.dirty = true;
                 try h.failures.note("rendering", err);
+                return true;
+            };
+            h.popups.show(w, h.pw, h.device) catch |err| {
+                w.dirty = true;
+                try h.failures.note("a popup", err);
                 return true;
             };
         }

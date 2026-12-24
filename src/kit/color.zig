@@ -258,7 +258,7 @@ pub fn colorWell(cx: *RenderCx, opts: Options, content: anytype) *Element {
     inner.style = null;
     return well.child(ui.div(cx, .{
         .key = .of("popup"),
-        .overlay = .{ .gap = 8, .margin = 8, .@"align" = .center },
+        .overlay = .{ .gap = 8, .margin = 8, .@"align" = .center, .past_window = true },
         .class = &.{&l.color_popup},
         .a11y = .{ .role = .dialog, .label = opts.label },
         .on_dismiss = .on(cx, p, popup_mod.dismissed, .{@as(u8, 0)}),

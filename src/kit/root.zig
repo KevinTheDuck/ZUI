@@ -149,4 +149,5 @@ test {
     _ = popup;
     _ = theme_mod;
     _ = @import("tests.zig");
+    _ = @import("popup_tests.zig");
 }

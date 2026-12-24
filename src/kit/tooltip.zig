@@ -119,7 +119,7 @@ pub fn tooltip(cx: *RenderCx, opts: Options, anchor: anytype) *Element {
         .on_key_down = .on(cx, t, Tip.keys, .{}),
     }).children(anchor);
     if (t.shown) box.add(ui.div(cx, .{
-        .overlay = .{ .side = opts.side, .@"align" = opts.@"align", .gap = 6, .margin = 8 },
+        .overlay = .{ .side = opts.side, .@"align" = opts.@"align", .gap = 6, .margin = 8, .past_window = true },
         .class = &.{&l.tooltip},
         .a11y = .{ .role = .tooltip },
     }).children(.{

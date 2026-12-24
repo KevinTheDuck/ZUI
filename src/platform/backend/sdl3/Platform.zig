@@ -235,6 +235,7 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => .{ .resized = e.window.windowID },
         c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => .{ .scale_changed = e.window.windowID },
         c.SDL_EVENT_WINDOW_EXPOSED => .{ .exposed = e.window.windowID },
+        c.SDL_EVENT_WINDOW_MOVED => .{ .moved = e.window.windowID },
         c.SDL_EVENT_WINDOW_MINIMIZED => .{ .minimized = e.window.windowID },
         c.SDL_EVENT_WINDOW_RESTORED => .{ .restored = e.window.windowID },
         c.SDL_EVENT_WINDOW_OCCLUDED => .{ .occluded = e.window.windowID },

@@ -121,10 +121,13 @@ pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
     var size: [2]f32 = .{ 420, 360 };
     var h: zui.app.Headless = .init(app, v, size);
     defer h.deinit();
+    // Half the time menus may leave the window.
+    if (r.boolean()) h.window.screen = .{ .area = .{ .x = -200, .y = -100, .w = 900, .h = 700 }, .size = .{ 900, 700 } };
     try h.settle();
     for (0..steps) |_| {
-        const x = r.float(f32) * size[0];
-        const y = r.float(f32) * size[1];
+        // Some of them past the window's edges, where popups are.
+        const x = r.float(f32) * (size[0] + 100);
+        const y = r.float(f32) * (size[1] + 100);
         switch (r.uintLessThan(u8, 20)) {
             0...3 => try h.click(x, y),
             4 => try h.rightClick(x, y),

@@ -117,6 +117,7 @@ pub fn updateViewport(self: *Frame, root: *const Element) bool {
 /// Whether a point is on the viewport's scrollbars, which cover the page.
 pub fn onViewportBar(self: *const Frame, x: f32, y: f32) bool {
     const size = self.viewport_scrollbar.size;
+    if (x >= self.viewport_size[0] or y >= self.viewport_size[1] or self.popups.covers(x, y)) return false;
     return (self.viewport.bars[1] and x >= self.viewport_size[0] - size) or (self.viewport.bars[0] and y >= self.viewport_size[1] - size);
 }
 
@@ -131,17 +132,21 @@ pub fn viewportBounds(self: *const Frame) scene.Bounds {
 pub const Align = enum { start, center, end, nearest, center_if_needed };
 
 /// Scrolls the containers around hit `i`, innermost first, then the page, until its border
-/// box shows as `how` says; smoothly with `kind`, else at once. Whether anything moved.
+/// box shows as `how` says; smoothly with `kind`, else at once. Whether anything moved. An
+/// overlay does not scroll with what it is in, so neither goes for it.
 pub fn scrollIntoView(self: *Frame, i: u32, how: Align, kind: ?Scroll.Kind, now_ms: i64) bool {
     var r = self.hits.items[i].bounds;
     var moved = false;
+    if (self.hits.items[i].el.overlay != null) return false;
     var j = self.hits.items[i].parent;
     while (j != no_parent) : (j = self.hits.items[j].parent) {
         const h = self.hits.items[j];
-        if (!isScroller(h.el.computed)) continue;
-        const border = paint_box.borderWidths(h.el.computed, self.scale);
-        const s = scrollOf(self, h.el);
-        moved = reveal(s, &r, .{ h.bounds.x + border.left, h.bounds.y + border.top }, how, kind, now_ms) or moved;
+        if (isScroller(h.el.computed)) {
+            const border = paint_box.borderWidths(h.el.computed, self.scale);
+            const s = scrollOf(self, h.el);
+            moved = reveal(s, &r, .{ h.bounds.x + border.left, h.bounds.y + border.top }, how, kind, now_ms) or moved;
+        }
+        if (h.el.overlay != null) return moved;
     }
     return reveal(&self.viewport, &r, .{ 0, 0 }, how, kind, now_ms) or moved;
 }

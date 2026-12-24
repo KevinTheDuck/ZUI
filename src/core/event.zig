@@ -11,6 +11,8 @@ pub const Event = union(enum) {
     resized: WindowId,
     scale_changed: WindowId,
     exposed: WindowId,
+    /// The window has another place on the screen. Not every system tells.
+    moved: WindowId,
     minimized: WindowId,
     restored: WindowId,
     occluded: WindowId,

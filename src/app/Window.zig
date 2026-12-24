@@ -55,6 +55,8 @@ refills: u8 = 0,
 /// The app's images' version this window last laid out with.
 images: u64 = 0,
 visible: bool = true,
+/// What is around the window, for overlays that leave it; null keeps them in.
+screen: ?element.Popups.Screen = null,
 pending: PendingPlatform = .{},
 inspector: Inspector,
 /// The last frame's timings and counts, for the inspector.
@@ -328,6 +330,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             .views_version = app.views_version,
             .root_view = @backingInt(shown.view),
             .caret = self.input.caretAt(self.now_ms),
+            .screen = self.screen,
             .pointer = self.input.pointer,
             .ghost = self.input.dragging.ghost(self.scale),
         };

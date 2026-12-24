@@ -376,7 +376,10 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.clearPending();
             if (!self.dragging.external) fx.redraw = try self.endDrag(frame, false) or fx.redraw;
             self.dragging.press = null;
+            if (dismissPopups(frame)) fx.redraw = true;
         },
+        // A popup window does not go with it.
+        .moved => fx.redraw = dismissPopups(frame),
         else => {},
     }
     if (self.tellFocus(frame)) fx.redraw = true;
@@ -1588,6 +1591,26 @@ fn dismissOutside(frame: *const Frame, hit: ?u32) bool {
             const anchor = frame.hits.items[o].parent;
             if (el.overlay.?.anchor == .parent and anchor != Frame.no_parent and within(frame, t, anchor)) continue;
         }
+        var e: element.DismissEvent = .{ .reason = .outside_press };
+        h.call(&e);
+        ran = true;
+    }
+    return ran;
+}
+
+/// Closes the overlays that left the window, which go when the user does, the topmost first.
+/// Whether one did.
+pub fn dismissPopups(frame: *const Frame) bool {
+    var ran = false;
+    var n = frame.overlay_hits.items.len;
+    while (n > 0) {
+        n -= 1;
+        const el = frame.hits.items[frame.overlay_hits.items[n]].el;
+        if (el.disabled or el.leaving) continue;
+        const h = el.eventsOf().on_dismiss orelse continue;
+        for (frame.popups.shown()) |p| {
+            if (p.gid == el.gid) break;
+        } else continue;
         var e: element.DismissEvent = .{ .reason = .outside_press };
         h.call(&e);
         ran = true;
