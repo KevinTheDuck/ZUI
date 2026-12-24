@@ -29,6 +29,8 @@ pub const ImageSource = image.Source;
 /// Tracy zones, frame marks and messages, compiled away unless built with `-Dtracy=true`.
 pub const trace = @import("trace");
 pub const element = @import("element");
+/// Line, area, bar and pie charts.
+pub const charts = @import("charts");
 pub const ui = element.ui;
 pub const Element = element.Element;
 pub const input = @import("input");

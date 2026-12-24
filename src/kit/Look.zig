@@ -16,6 +16,7 @@ pub const Feedback = @import("look/feedback.zig");
 pub const Structure = @import("look/structure.zig");
 pub const Forms = @import("look/forms.zig");
 pub const Data = @import("look/data.zig");
+pub const Charts = @import("look/charts.zig");
 
 button: Style,
 variant: Variants,
@@ -171,6 +172,7 @@ feedback: Feedback,
 structure: Structure,
 forms: Forms,
 data: Data,
+charts: Charts,
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
@@ -329,6 +331,8 @@ pub const Palette = struct {
     /// Behind blocks of code; the track's color when null.
     code_background: ?ColorRef = null,
     syntax: Syntax = .{},
+    /// Charts' series in order: neighbors must stay apart for the color blind too.
+    series: [8]ColorRef = .{ .hex("#338ced"), .hex("#e76624"), .hex("#00a888"), .hex("#d28e05"), .hex("#e24d8b"), .hex("#0aac23"), .hex("#9887ef"), .hex("#eb6263") },
     code_font: style.FontRef = .{ .stack = &.{ "JetBrains Mono", "monospace" } },
 };
 
@@ -366,6 +370,7 @@ pub const light: Look = .make(.{
     .important = .hex("#a3218f"),
     .code_background = .hex("#fafaf8"),
     .syntax = .light,
+    .series = .{ .hex("#257de0"), .hex("#f47230"), .hex("#00b894"), .hex("#f2a600"), .hex("#ee7fac"), .hex("#008a17"), .hex("#6a4ce2"), .hex("#ec4647") },
 });
 
 fn proseLook(comptime p: Palette) Prose {
@@ -919,6 +924,7 @@ pub fn make(comptime p: Palette) Look {
         .structure = .make(p),
         .forms = .make(p),
         .data = .make(p),
+        .charts = .make(p),
         .svg_view = .{
             .root = .{ .name = "kit-svg-view", .position = .relative, .display = .flex, .flex_direction = .column, .min_width = .px(0) },
             .pan = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .auto, .min_width = .px(0), .scrollbar = bars(p, true) },

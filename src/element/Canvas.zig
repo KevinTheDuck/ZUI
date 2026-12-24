@@ -156,6 +156,8 @@ pub const Rect = struct {
     color: ColorRef = .transparent,
     gradient: ?Gradient = null,
     radius: f32 = 0,
+    /// In place of `radius`, each corner its own.
+    corners: ?scene.Corners = null,
     border: f32 = 0,
     border_color: ColorRef = .current,
 };
@@ -201,19 +203,22 @@ pub fn stroke(c: *Canvas, p: *const Path, opts: Stroke) void {
     } }));
 }
 
-/// A line; one straight across or down lands on whole device pixels, so that it is sharp.
+/// A line; one straight across or down lands on whole device pixels, so that it is sharp, and
+/// as wide wherever it is.
 pub fn line(c: *Canvas, from: [2]f32, to: [2]f32, opts: Stroke) void {
     const flat = from[1] == to[1];
     const upright = from[0] == to[0];
     if ((flat or upright) and opts.cap == .butt and opts.dash.len == 0 and opts.gradient == null) {
-        const h = opts.width / 2;
+        if (opts.width <= 0) return;
+        const wide = @max(1, @floor(opts.width * c.scale + 0.01)) / c.scale;
+        const h = wide / 2;
         var b: Bounds = if (flat)
-            .{ .x = @min(from[0], to[0]), .y = from[1] - h, .w = @abs(to[0] - from[0]), .h = opts.width }
+            .{ .x = @min(from[0], to[0]), .y = from[1] - h, .w = @abs(to[0] - from[0]), .h = wide }
         else
-            .{ .x = from[0] - h, .y = @min(from[1], to[1]), .w = opts.width, .h = @abs(to[1] - from[1]) };
+            .{ .x = from[0] - h, .y = @min(from[1], to[1]), .w = wide, .h = @abs(to[1] - from[1]) };
         if (b.w <= 0 or b.h <= 0) return;
         b = c.snap(b);
-        if (flat) b.h = @max(b.h, 1 / c.scale) else b.w = @max(b.w, 1 / c.scale);
+        if (flat) b.h = wide else b.w = wide;
         return c.rect(b, .{ .color = opts.color });
     }
     var p = c.path();
@@ -227,7 +232,7 @@ pub fn rect(c: *Canvas, b: Bounds, opts: Rect) void {
     c.check(c.sc.addQuad(c.env.gpa, b, .{
         .background = c.color(opts.color),
         .gradient = if (opts.gradient) |g| c.gradientOf(g, .{ b.x + opts.border, b.y + opts.border }) else null,
-        .corner_radii = .all(opts.radius),
+        .corner_radii = opts.corners orelse .all(opts.radius),
         .border_widths = .all(opts.border),
         .border_color = c.color(opts.border_color),
     }));
