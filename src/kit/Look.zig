@@ -839,7 +839,7 @@ pub fn make(comptime p: Palette) Look {
             .focus_within = &.{ .border = .all(1, p.focus), .outline = .{ .width = 3, .color = ColorRef.mixed(p.focus, 30, .transparent), .offset = 0 } },
             .disabled = disabled,
         },
-        .field_size = .{ .sm = .{ .height = .px(30), .font_size = .px(13) }, .md = .{ .height = .px(36) }, .lg = .{ .height = .px(42), .font_size = .px(15) } },
+        .field_size = .{ .sm = .{ .height = .px(28), .font_size = .px(13) }, .md = .{ .height = .px(32) }, .lg = .{ .height = .px(40), .font_size = .px(15) } },
         .field_box_area = .{ .height = .auto, .align_items = .start, .padding = .{ .top = .px(8), .bottom = .px(8), .left = .px(10), .right = .px(10) } },
         .field_invalid = .{
             .border = .all(1, p.danger),

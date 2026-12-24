@@ -1,12 +1,10 @@
-//! A minimal PNG encoder for snapshots (8-bit RGBA, stored deflate blocks) and a decoder for
-//! non-interlaced images of any color type and bit depth, as color emoji fonts embed.
+//! A PNG encoder for pictures of a window (8-bit RGBA) and a decoder for non-interlaced images
+//! of any color type and bit depth, as color emoji fonts embed.
 
 const std = @import("std");
 const Crc32 = std.hash.Crc32;
-const Adler32 = std.hash.Adler32;
 const Writer = std.Io.Writer;
-
-const max_block = 65535;
+const flate = std.compress.flate;
 
 pub fn writeRgba(w: *Writer, width: u32, height: u32, rgba: []const u8) Writer.Error!void {
     std.debug.assert(rgba.len == @as(usize, width) * height * 4);
@@ -18,46 +16,77 @@ pub fn writeRgba(w: *Writer, width: u32, height: u32, rgba: []const u8) Writer.E
     ihdr[8..13].* = .{ 8, 6, 0, 0, 0 };
     try chunk(w, "IHDR", &ihdr);
 
+    var data: Idat = undefined;
+    data.init(w);
+    var window: [flate.max_window_len]u8 = undefined;
+    var packer: flate.Compress = try .init(&data.writer, &window, .zlib, .default);
     const stride = @as(usize, width) * 4;
-    const raw = (stride + 1) * height;
-    const blocks = @max(1, (raw + max_block - 1) / max_block);
-    try w.writeInt(u32, @intCast(2 + blocks * 5 + raw + 4), .big);
-    var crc: Crc32 = .init();
-    var adler: Adler32 = .{};
-    try put(w, &crc, "IDAT\x78\x01");
-    var left = raw;
-    var in_block: usize = 0;
-    // Without a row, one empty block still ends the data.
-    if (raw == 0) try put(w, &crc, &.{ 1, 0, 0, 0xff, 0xff });
     for (0..height) |y| {
-        const pieces = [2][]const u8{ &.{0}, rgba[y * stride ..][0..stride] };
-        for (pieces) |piece| {
-            var rest = piece;
-            while (rest.len > 0) {
-                if (in_block == 0) {
-                    const n = @min(left, max_block);
-                    left -= n;
-                    in_block = n;
-                    var header: [5]u8 = undefined;
-                    header[0] = @intFromBool(left == 0);
-                    std.mem.writeInt(u16, header[1..3], @intCast(n), .little);
-                    std.mem.writeInt(u16, header[3..5], ~@as(u16, @intCast(n)), .little);
-                    try put(w, &crc, &header);
-                }
-                const take = @min(rest.len, in_block);
-                try put(w, &crc, rest[0..take]);
-                adler.update(rest[0..take]);
-                rest = rest[take..];
-                in_block -= take;
-            }
-        }
+        const row = rgba[y * stride ..][0..stride];
+        const above: ?[]const u8 = if (y > 0) rgba[(y - 1) * stride ..][0..stride] else null;
+        const filter = bestFilter(row, above);
+        try packer.writer.writeByte(@backingInt(filter));
+        for (0..stride) |x| try packer.writer.writeByte(filter.of(row, above, x));
     }
-    var sum: [4]u8 = undefined;
-    std.mem.writeInt(u32, &sum, adler.adler, .big);
-    try put(w, &crc, &sum);
-    try w.writeInt(u32, crc.final(), .big);
+    try packer.finish();
+    try data.writer.flush();
     try chunk(w, "IEND", "");
 }
+
+const Filter = enum(u8) {
+    none,
+    left,
+    up,
+
+    fn of(f: Filter, row: []const u8, above: ?[]const u8, x: usize) u8 {
+        return switch (f) {
+            .none => row[x],
+            .left => row[x] -% if (x >= 4) row[x - 4] else 0,
+            .up => row[x] -% if (above) |a| a[x] else 0,
+        };
+    }
+};
+
+/// The filter that leaves the smallest differences, which pack best.
+fn bestFilter(row: []const u8, above: ?[]const u8) Filter {
+    var best: Filter = .none;
+    var least: u64 = std.math.maxInt(u64);
+    for ([_]Filter{ .up, .left, .none }) |f| {
+        var sum: u64 = 0;
+        for (0..row.len) |x| sum += @abs(@as(i8, @bitCast(f.of(row, above, x))));
+        if (sum < least) {
+            least = sum;
+            best = f;
+        }
+    }
+    return best;
+}
+
+/// Writes what comes to it as IDAT chunks.
+const Idat = struct {
+    out: *Writer,
+    writer: Writer,
+    buffer: [32 << 10]u8,
+
+    fn init(self: *Idat, out: *Writer) void {
+        self.out = out;
+        self.writer = .{ .buffer = &self.buffer, .vtable = &.{ .drain = drain } };
+    }
+
+    fn drain(w: *Writer, data: []const []const u8, splat: usize) Writer.Error!usize {
+        const self: *Idat = @alignCast(@fieldParentPtr("writer", w));
+        if (w.end > 0) try chunk(self.out, "IDAT", w.buffered());
+        w.end = 0;
+        for (data, 0..) |bytes, i| {
+            if (bytes.len == 0 or (i == data.len - 1 and splat == 0)) continue;
+            const n = @min(bytes.len, w.buffer.len);
+            @memcpy(w.buffer[0..n], bytes[0..n]);
+            w.end = n;
+            return n;
+        }
+        return 0;
+    }
+};
 
 fn chunk(w: *Writer, comptime kind: *const [4]u8, data: []const u8) Writer.Error!void {
     try w.writeInt(u32, @intCast(data.len), .big);
@@ -72,12 +101,12 @@ fn put(w: *Writer, crc: *Crc32, bytes: []const u8) Writer.Error!void {
     try w.writeAll(bytes);
 }
 
-test "a 2x1 image has the expected size and trailer" {
+test "a file starts and ends as PNGs do" {
     var buf: [128]u8 = undefined;
     var w: Writer = .fixed(&buf);
     try writeRgba(&w, 2, 1, &.{ 255, 0, 0, 255, 0, 0, 255, 128 });
     const out = w.buffered();
-    try std.testing.expectEqual(@as(usize, 8 + 25 + 12 + 2 + 5 + 9 + 4 + 12), out.len);
+    try std.testing.expectEqualSlices(u8, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR", out[0..16]);
     try std.testing.expectEqualSlices(u8, "\x00\x00\x00\x00IEND\xae\x42\x60\x82", out[out.len - 12 ..]);
 }
 
@@ -237,6 +266,25 @@ fn sample(row: []const u8, x: usize, ch: u32, channels: u32, depth: u8) u8 {
         8 => @intCast(v),
         else => @intCast(v * 255 / ((@as(u16, 1) << @intCast(depth)) - 1)),
     };
+}
+
+test "a large flat picture packs small, and decodes to what it was" {
+    const gpa = std.testing.allocator;
+    const w = 300;
+    const h = 200;
+    const pixels = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(pixels);
+    var random: std.Random.DefaultPrng = .init(1);
+    // Half of it flat, half noise, which fills several chunks.
+    @memset(pixels, 0x20);
+    random.random().bytes(pixels[0 .. pixels.len / 2]);
+    var out: Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try writeRgba(&out.writer, w, h, pixels);
+    try std.testing.expect(out.written().len < pixels.len * 11 / 20);
+    const img = try decode(gpa, out.written());
+    defer gpa.free(img.pixels);
+    try std.testing.expectEqualSlices(u8, pixels, img.pixels);
 }
 
 test "decodes what it encodes" {

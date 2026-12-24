@@ -1603,7 +1603,7 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
         .destroy = destroyer(T),
         .mount = if (@hasDecl(T, "mounted")) struct {
             fn f(p: *anyopaque, cx: *EventCx) void {
-                T.mounted(@ptrCast(@alignCast(p)), cx);
+                heed(cx.app, T.mounted(@ptrCast(@alignCast(p)), cx));
             }
         }.f else null,
     };
