@@ -161,7 +161,7 @@ pub fn find(self: *CoreText, gpa: std.mem.Allocator, cp: u21, kind: Kind, weight
     if (weight != 400) {
         if (f.ct.CTFontCopyFamilyName(font)) |fam| {
             defer f.cf.CFRelease(fam);
-            if (self.bestInFamily(fam, weight)) |best| {
+            if (self.bestInFamily(fam, weight, false)) |best| {
                 defer f.cf.CFRelease(best);
                 if (self.hasChar(best, cp)) return self.match(gpa, best);
             }
@@ -205,7 +205,7 @@ fn monoEmoji(self: *CoreText, color: Ref, str: Ref, range: Range) ?Ref {
 
 /// The installed family `name` at the face nearest `weight` (100–900), or Chromium's default
 /// for a generic.
-pub fn family(self: *CoreText, gpa: std.mem.Allocator, name: []const u8, weight: u16) !?Match {
+pub fn family(self: *CoreText, gpa: std.mem.Allocator, name: []const u8, weight: u16, italic: bool) !?Match {
     const f = &self.fn_;
     if (std.ascii.eqlIgnoreCase(name, "system-ui")) {
         // One variable font, at any weight.
@@ -218,7 +218,7 @@ pub fn family(self: *CoreText, gpa: std.mem.Allocator, name: []const u8, weight:
     defer gpa.free(z);
     const cf_name = self.string(z) orelse return error.OutOfMemory;
     defer f.cf.CFRelease(cf_name);
-    if (self.bestInFamily(cf_name, weight)) |best| {
+    if (self.bestInFamily(cf_name, weight, italic)) |best| {
         defer f.cf.CFRelease(best);
         return self.match(gpa, best);
     }
@@ -240,9 +240,9 @@ fn genericFamily(name: []const u8) ?[]const u8 {
 }
 
 /// Chromium's `BestStyleMatchForFamily`: the family's faces in CoreText's order, preferring
-/// upright normal-width faces, then the CSS weight search over OS/2 weights. The caller
+/// normal-width faces, upright or italic as asked, then the CSS weight search over OS/2 weights. The caller
 /// releases it.
-fn bestInFamily(self: *CoreText, name: Ref, weight: u16) ?Ref {
+fn bestInFamily(self: *CoreText, name: Ref, weight: u16, italic: bool) ?Ref {
     const f = &self.fn_;
     const all = f.ct.CTFontCollectionCreateFromAvailableFonts(null) orelse return null;
     defer f.cf.CFRelease(all);
@@ -254,7 +254,9 @@ fn bestInFamily(self: *CoreText, name: Ref, weight: u16) ?Ref {
     for (0..@intCast(f.cf.CFArrayGetCount(faces))) |i| {
         const desc = f.cf.CFArrayGetValueAtIndex(faces, @intCast(i));
         const font = f.ct.CTFontCreateWithFontDescriptor(desc, 16, null) orelse continue;
-        const t = self.traits(desc);
+        var t = self.traits(desc);
+        // Upright is what is not wanted, then.
+        if (italic) t.symbolic ^= trait_italic;
         const w = self.os2Weight(font) orelse t.weight;
         if (best == null or betterChoice(weight, best_traits, best_weight, t.symbolic, w)) {
             if (best) |b| f.cf.CFRelease(b);
@@ -289,31 +291,7 @@ fn betterChoice(desired: u16, chosen_traits: u32, chosen: i32, candidate_traits:
         if (!candidate_unwanted and chosen_unwanted) return true;
         if (!chosen_unwanted and candidate_unwanted) return false;
     }
-    return betterWeight(desired, chosen, candidate);
-}
-
-/// The CSS Fonts 4 weight search: above 500 heavier first, below 400 lighter first, in between
-/// up to 500 first, then lighter, then heavier; then the nearer weight.
-pub fn betterWeight(desired: u16, chosen: i32, candidate: i32) bool {
-    const d: i32 = desired;
-    if (d > 500) {
-        const chosen_above = chosen >= d;
-        const candidate_above = candidate >= d;
-        if (chosen_above != candidate_above) return candidate_above;
-    } else if (d < 400) {
-        const chosen_below = chosen <= d;
-        const candidate_below = candidate <= d;
-        if (chosen_below != candidate_below) return candidate_below;
-    } else {
-        const rank = struct {
-            fn f(want: i32, w: i32) u2 {
-                if (w >= want and w <= 500) return 0;
-                return if (w < want) 1 else 2;
-            }
-        }.f;
-        if (rank(d, chosen) != rank(d, candidate)) return rank(d, candidate) < rank(d, chosen);
-    }
-    return @abs(candidate - d) < @abs(chosen - d);
+    return system.betterWeight(desired, chosen, candidate);
 }
 
 const Traits = struct { symbolic: u32, weight: i32 };
@@ -441,14 +419,7 @@ fn match(self: *CoreText, gpa: std.mem.Allocator, font: Ref) !?Match {
     };
 }
 
-test "the CSS weight search prefers the direction the weight asks for" {
-    // 600 asked: 700 beats 500, though both are 100 away.
-    try std.testing.expect(betterWeight(600, 500, 700));
-    // 300 asked: 200 beats 400.
-    try std.testing.expect(betterWeight(300, 400, 200));
-    // 400 asked: 500 beats 300, and 300 beats 600.
-    try std.testing.expect(betterWeight(400, 300, 500));
-    try std.testing.expect(betterWeight(400, 600, 300));
+test "CoreText weights are CSS ones" {
     try std.testing.expectEqual(@as(i32, 700), cssWeight(0.4));
     try std.testing.expectEqual(@as(i32, 400), cssWeight(0));
 }

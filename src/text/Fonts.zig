@@ -27,6 +27,8 @@ blank: std.AutoHashMapUnmanaged(u64, void) = .empty,
 last_resort: std.ArrayList(FamilyId) = .empty,
 /// System families found by name and weight; null when not installed.
 system_named: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
+/// The font each family has for a weight and slant.
+styled: std.AutoHashMapUnmanaged(Styled, FontId) = .empty,
 /// Whether to ask the system for families and characters.
 use_system: bool = true,
 lookup: ?system.Lookup = null,
@@ -63,6 +65,9 @@ const Family = struct {
     index: u32,
     /// The file it was loaded from, owned; null for data the caller keeps.
     path: ?[]const u8,
+    /// What the system was asked for to find it, for its other faces, owned; null for a font the
+    /// app registered.
+    asked: ?[]const u8 = null,
     /// File bytes owned by `Fonts` when loaded via `addFamilyOwnedMemory`; null for caller-owned or mmapped data.
     owned_data: ?[]u8 = null,
     /// Tried in order for characters its fonts lack, before the system. Owned.
@@ -80,6 +85,11 @@ const Family = struct {
     fn reach(f: Family, weight: u16) f32 {
         const w: f32 = @floatFromInt(weight);
         return if (f.wght) |r| std.math.clamp(w, r[0], r[1]) else @floatFromInt(f.weight);
+    }
+
+    /// Whether its glyphs slant, or can by an axis.
+    fn slants(f: Family) bool {
+        return f.is_italic or f.ital != null or f.slnt != null;
     }
 };
 
@@ -149,6 +159,7 @@ pub fn deinit(self: *Fonts) void {
         if (f.owned_data) |d| self.gpa.free(d);
         self.gpa.free(f.name);
         if (f.path) |p| self.gpa.free(p);
+        if (f.asked) |a| self.gpa.free(a);
         freeFallbacks(self.gpa, f.fallbacks);
     }
     for (&self.prepared) |*slot| if (slot.*) |p| {
@@ -160,6 +171,7 @@ pub fn deinit(self: *Fonts) void {
     self.blank.deinit(self.gpa);
     self.system_found.deinit(self.gpa);
     self.system_named.deinit(self.gpa);
+    self.styled.deinit(self.gpa);
     self.last_resort.deinit(self.gpa);
     c.hb_buffer_destroy(self.buffer);
     _ = c.FT_Done_FreeType(self.library);
@@ -168,6 +180,8 @@ pub fn deinit(self: *Fonts) void {
 }
 
 /// Registers a TrueType or OpenType font file kept alive by the caller, such as an `@embedFile`.
+/// Files of one family, its bold and its italic, are registered under one name: text takes the
+/// face nearest its weight and slant.
 pub fn addFamily(self: *Fonts, name: []const u8, data: []const u8) Error!FamilyId {
     return self.addFamilyAt(name, data, 0);
 }
@@ -260,6 +274,7 @@ fn addProbe(self: *Fonts, name: []const u8, p: Probe, index: u32, path: ?[]const
         .ital = p.ital,
         .slnt = p.slnt,
     });
+    self.styled.clearRetainingCapacity();
     return @fromBackingInt(@intCast(self.families.items.len - 1));
 }
 
@@ -425,7 +440,7 @@ fn openInto(gpa: std.mem.Allocator, out: *?system.Lookup, prepared: *[prepare_na
     out.* = system.Lookup.open();
     const lookup = if (out.*) |*l| l else return;
     for (prepare_names, 0..) |name, i| for (prepare_weights, 0..) |w, j| {
-        const found = lookup.family(gpa, name, w) catch null;
+        const found = lookup.family(gpa, name, w, false) catch null;
         if (locked) {
             environ.unlock();
             locked = false;
@@ -474,7 +489,7 @@ fn takePrepared(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyId {
         return err;
     };
     p.match.data = null;
-    return fam;
+    return try self.fromSystem(fam, name);
 }
 
 fn systemLookup(self: *Fonts) ?*system.Lookup {
@@ -491,24 +506,37 @@ fn systemFamily(self: *Fonts, cp: u21, kind: system.Kind, weight: u16) Error!?Fa
     const key = @as(u64, cp) | @as(u64, @backingInt(kind)) << 21 | @as(u64, weight) << 23;
     if (self.system_found.get(key)) |found| return found;
     const lookup = self.systemLookup() orelse return null;
-    const found = try self.loadMatch(try lookup.find(self.gpa, cp, kind, weight));
+    const found = try self.loadMatch(try lookup.find(self.gpa, cp, kind, weight), null);
     try self.system_found.put(self.gpa, key, found);
     return found;
 }
 
 fn namedSystemFamily(self: *Fonts, name: []const u8, weight: u16) Error!?FamilyId {
-    var h = std.hash.Wyhash.init(weight);
+    return self.systemFace(name, weight, false);
+}
+
+/// The installed face of family `name` nearest `weight` and slant.
+fn systemFace(self: *Fonts, name: []const u8, weight: u16, italic: bool) Error!?FamilyId {
+    var h = std.hash.Wyhash.init(weight | @as(u64, @intFromBool(italic)) << 16);
     h.update(name);
     const key = h.final();
     if (self.system_named.get(key)) |found| return found;
     const lookup = self.systemLookup() orelse return null;
-    const found = try self.takePrepared(name, weight) orelse try self.loadMatch(try lookup.family(self.gpa, name, weight));
+    const ready = if (italic) null else try self.takePrepared(name, weight);
+    const found = ready orelse try self.loadMatch(try lookup.family(self.gpa, name, weight, italic), name);
     try self.system_named.put(self.gpa, key, found);
     return found;
 }
 
-/// The family for a system font file, loaded once.
-fn loadMatch(self: *Fonts, match: ?system.Match) Error!?FamilyId {
+/// Notes that the system gave `fam` for `asked`, unless something did before.
+fn fromSystem(self: *Fonts, fam: FamilyId, asked: []const u8) Error!FamilyId {
+    const f = &self.families.items[@backingInt(fam)];
+    if (f.asked == null) f.asked = try self.gpa.dupe(u8, asked);
+    return fam;
+}
+
+/// The family for a system font file, loaded once: found for `asked`, or else for a character.
+fn loadMatch(self: *Fonts, match: ?system.Match, asked: ?[]const u8) Error!?FamilyId {
     var m = match orelse return null;
     defer m.deinit(self.gpa);
     const index = if (m.postscript) |ps|
@@ -524,12 +552,13 @@ fn loadMatch(self: *Fonts, match: ?system.Match) Error!?FamilyId {
             else => |e| return e,
         };
         m.data = null;
-        return fam;
+        return try self.fromSystem(fam, asked orelse m.family);
     }
-    return self.addFamilyFile(m.family, m.path, index) catch |err| switch (err) {
-        error.FontLoad => null,
+    const fam = self.addFamilyFile(m.family, m.path, index) catch |err| switch (err) {
+        error.FontLoad => return null,
         else => |e| return e,
     };
+    return try self.fromSystem(fam, asked orelse m.family);
 }
 
 /// The face of the font file at `path` with PostScript name `ps`, for collections the system
@@ -573,7 +602,9 @@ pub fn family(self: *const Fonts, name: []const u8) ?FamilyId {
 /// generic system fonts), falling back to `fallback_fam`.
 pub fn resolveFamily(self: *Fonts, stack: []const []const u8, weight: u16, fallback_fam: FamilyId) Error!FamilyId {
     for (stack) |name| {
-        if (self.family(name)) |fam| return fam;
+        for (self.families.items, 0..) |f, i| {
+            if (f.asked == null and std.ascii.eqlIgnoreCase(f.name, name)) return @fromBackingInt(@intCast(i));
+        }
         if (try self.namedSystemFamily(name, weight)) |fam| return fam;
     }
     return fallback_fam;
@@ -595,14 +626,47 @@ pub fn font(self: *Fonts, fam: FamilyId, weight: u16) Error!FontId {
     return self.fontStyled(fam, weight, .normal);
 }
 
-/// The font for `family` at `weight` and `slant`, synthesizing oblique when no italic face or
-/// `ital`/`slnt` variation axis is available.
+const Styled = struct { family: FamilyId, weight: u16, slant: Slant };
+
+/// The font for `family` at `weight` and `slant`: of its face nearest to them, synthesizing
+/// oblique when none is italic or has an `ital` or `slnt` axis.
 pub fn fontStyled(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant) Error!FontId {
-    const f = self.families.items[@backingInt(fam)];
+    const key: Styled = .{ .family = fam, .weight = weight, .slant = slant };
+    if (self.styled.get(key)) |id| return id;
+    const face = try self.nearestFace(fam, weight, slant);
+    const f = self.families.items[@backingInt(face)];
     const reachable = if (f.wght) |r| r[1] > 400 else false;
-    const synthetic_bold = weight >= bold_threshold and f.weight < bold_threshold and !reachable;
-    const synthetic_oblique = slant != .normal and !f.is_italic and f.ital == null and f.slnt == null;
-    return self.fontWith(fam, weight, slant, synthetic_bold, synthetic_oblique);
+    // Chromium fakes bold for an installed face more than 200 lighter than asked.
+    const synthetic_bold = weight >= bold_threshold and if (f.asked != null)
+        @as(f32, @floatFromInt(weight)) > f.reach(weight) + 200
+    else
+        f.weight < bold_threshold and !reachable;
+    const id = try self.fontWith(face, weight, slant, synthetic_bold, slant != .normal and !f.slants());
+    try self.styled.put(self.gpa, key, id);
+    return id;
+}
+
+/// The face of `fam`'s family nearest `weight` and `slant`: of those the app registered under its
+/// name, or those the system has.
+fn nearestFace(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant) Error!FamilyId {
+    const f = self.families.items[@backingInt(fam)];
+    const italic = slant != .normal;
+    if (f.asked) |name| {
+        // What was found is of a weight and upright; one face holds every weight or it does not.
+        if (@as(f32, @floatFromInt(weight)) == f.reach(weight) and italic == f.is_italic) return fam;
+        const owned = try self.gpa.dupe(u8, name);
+        defer self.gpa.free(owned);
+        return try self.systemFace(owned, weight, italic) orelse fam;
+    }
+    var best = fam;
+    for (self.families.items, 0..) |g, i| {
+        if (g.asked != null or !std.ascii.eqlIgnoreCase(g.name, f.name)) continue;
+        const b = self.families.items[@backingInt(best)];
+        const fits = if (italic) g.slants() else !g.is_italic;
+        const best_fits = if (italic) b.slants() else !b.is_italic;
+        if (if (fits == best_fits) system.betterWeight(weight, @intFromFloat(b.reach(weight)), @intFromFloat(g.reach(weight))) else fits) best = @fromBackingInt(@intCast(i));
+    }
+    return best;
 }
 
 fn fontWith(self: *Fonts, fam: FamilyId, weight: u16, slant: Slant, synthetic_bold: bool, synthetic_oblique: bool) Error!FontId {
@@ -1441,6 +1505,49 @@ test "COLRv1 glyphs are painted with their gradients" {
     }
 }
 
+test "files registered under one name are faces of one family" {
+    const gpa = std.testing.allocator;
+    const bundled = @import("bundled_fonts");
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    fonts.use_system = false;
+    // Neither varies: a face of weight 400, and one made to stand for its bold.
+    const regular = try fonts.addFamily("Sans", bundled.noto_sans);
+    const bold = try fonts.addFamily("sans", bundled.noto_sans_symbols2);
+    for ([_]FamilyId{ regular, bold }, [_]u16{ 400, 700 }) |f, w| {
+        fonts.families.items[@backingInt(f)].weight = w;
+        fonts.families.items[@backingInt(f)].wght = null;
+    }
+    const heavy = fonts.get(try fonts.font(regular, 600));
+    try std.testing.expectEqual(bold, heavy.family);
+    try std.testing.expect(!heavy.embolden);
+    try std.testing.expectEqual(regular, fonts.get(try fonts.font(bold, 500)).family);
+    // One registered later counts too.
+    const italic = try fonts.addFamily("Sans", bundled.noto_sans);
+    fonts.families.items[@backingInt(italic)].is_italic = true;
+    const slanted = fonts.get(try fonts.fontStyled(regular, 400, .italic));
+    try std.testing.expectEqual(italic, slanted.family);
+    try std.testing.expect(!slanted.oblique);
+    try std.testing.expectEqual(regular, fonts.get(try fonts.font(regular, 400)).family);
+}
+
+test "an installed family's bold and italic are its own faces" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const fam = try fonts.resolveFamily(&.{"Liberation Sans"}, 400, @fromBackingInt(0));
+    if (fonts.families.items.len == 0) return error.SkipZigTest;
+    const regular = fonts.get(try fonts.font(fam, 400)).*;
+    const bold = fonts.get(try fonts.font(fam, 600)).*;
+    try std.testing.expect(!bold.embolden and bold.family != regular.family);
+    const italic = fonts.get(try fonts.fontStyled(fam, 400, .italic)).*;
+    try std.testing.expect(!italic.oblique and italic.family != regular.family);
+    // Named again once one face is there, it still finds the others.
+    const again = try fonts.resolveFamily(&.{"Liberation Sans"}, 700, @fromBackingInt(0));
+    try std.testing.expect(!fonts.get(try fonts.font(again, 700)).embolden);
+}
+
 test "bold a family cannot reach is synthesized by stroking its outlines" {
     const gpa = std.testing.allocator;
     var fonts = try Fonts.init(gpa);
@@ -1539,8 +1646,8 @@ test "loadMatch handles owned font memory bytes and deduplicates by path and ind
         }
     }.f;
 
-    const f1 = (try fonts.loadMatch(try makeMatch(gpa))).?;
-    const f2 = (try fonts.loadMatch(try makeMatch(gpa))).?;
+    const f1 = (try fonts.loadMatch(try makeMatch(gpa), null)).?;
+    const f2 = (try fonts.loadMatch(try makeMatch(gpa), null)).?;
     try std.testing.expectEqual(f1, f2);
 
     const font_id = try fonts.font(f1, 400);

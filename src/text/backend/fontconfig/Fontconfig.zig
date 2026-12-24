@@ -138,7 +138,7 @@ fn sortedFor(self: *Fontconfig, emoji: bool) !?*FontSet {
 }
 
 /// The installed family `name` at `weight` (100–900), or what fontconfig picks for a generic.
-pub fn family(self: *Fontconfig, gpa: std.mem.Allocator, name: []const u8, weight: u16) !?Match {
+pub fn family(self: *Fontconfig, gpa: std.mem.Allocator, name: []const u8, weight: u16, italic: bool) !?Match {
     const f = &self.fn_;
     const z = try gpa.dupeSentinel(u8, name, 0);
     defer gpa.free(z);
@@ -146,6 +146,8 @@ pub fn family(self: *Fontconfig, gpa: std.mem.Allocator, name: []const u8, weigh
     defer f.FcPatternDestroy(pattern);
     _ = f.FcPatternAddString(pattern, "family", z);
     _ = f.FcPatternAddInteger(pattern, "weight", f.FcWeightFromOpenType(weight));
+    // FC_SLANT_ITALIC
+    if (italic) _ = f.FcPatternAddInteger(pattern, "slant", 100);
     _ = f.FcPatternAddBool(pattern, "scalable", 1);
     _ = f.FcConfigSubstitute(self.config, pattern, match_pattern);
     f.FcDefaultSubstitute(pattern);

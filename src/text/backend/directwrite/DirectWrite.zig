@@ -39,6 +39,7 @@ const iid_unknown: Guid = .{ .a = 0, .b = 0, .c = 0, .d = .{ 0xc0, 0, 0, 0, 0, 0
 const iid_analysis_source: Guid = .{ .a = 0x688e1a58, .b = 0x5094, .c = 0x47c8, .d = .{ 0xad, 0xc8, 0xfb, 0xce, 0xa6, 0x0a, 0xe9, 0x2b } };
 
 const style_normal = 0;
+const style_italic = 2;
 const stretch_normal = 5;
 
 extern "dwrite" fn DWriteCreateFactory(kind: u32, iid: *const Guid, factory: *?*Com) callconv(.winapi) HRESULT;
@@ -73,14 +74,14 @@ pub fn find(self: *DirectWrite, gpa: std.mem.Allocator, cp: u21, kind: Kind, wei
     const choice = hardcoded.choose(cp, kind);
     lists: for (choice.lists) |list| {
         for (list) |name| {
-            const f = try self.font(gpa, name, weight) orelse continue;
+            const f = try self.font(gpa, name, weight, false) orelse continue;
             defer f.release();
             if (hasChar(f, cp)) return try match(gpa, f);
             break :lists;
         }
     }
     for (choice.wide) |name| {
-        const f = try self.font(gpa, name, weight) orelse continue;
+        const f = try self.font(gpa, name, weight, false) orelse continue;
         defer f.release();
         if (hasChar(f, cp)) return try match(gpa, f);
     }
@@ -91,10 +92,10 @@ pub fn find(self: *DirectWrite, gpa: std.mem.Allocator, cp: u21, kind: Kind, wei
 
 /// The installed family `name` at the face nearest `weight` (100–900), or Chromium's default
 /// for a generic.
-pub fn family(self: *DirectWrite, gpa: std.mem.Allocator, name: []const u8, weight: u16) error{OutOfMemory}!?Match {
+pub fn family(self: *DirectWrite, gpa: std.mem.Allocator, name: []const u8, weight: u16, italic: bool) error{OutOfMemory}!?Match {
     var ui: [96]u8 = undefined;
     const real = if (std.ascii.eqlIgnoreCase(name, "system-ui")) messageFont(&ui) else genericFamily(name) orelse name;
-    const f = try self.font(gpa, real, weight) orelse return null;
+    const f = try self.font(gpa, real, weight, italic) orelse return null;
     defer f.release();
     return try match(gpa, f);
 }
@@ -151,8 +152,8 @@ fn messageFont(buf: *[96]u8) []const u8 {
     return buf[0..n];
 }
 
-/// The face of installed family `name` nearest `weight`, upright and normal width.
-fn font(self: *DirectWrite, gpa: std.mem.Allocator, name: []const u8, weight: u16) error{OutOfMemory}!?*Com {
+/// The face of installed family `name` nearest `weight`, of normal width.
+fn font(self: *DirectWrite, gpa: std.mem.Allocator, name: []const u8, weight: u16, italic: bool) error{OutOfMemory}!?*Com {
     const wide = std.unicode.utf8ToUtf16LeAllocZ(gpa, name) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
@@ -166,7 +167,7 @@ fn font(self: *DirectWrite, gpa: std.mem.Allocator, name: []const u8, weight: u1
     if (c.method(4, fn (*Com, u32, *?*Com) callconv(.winapi) HRESULT)(c, index, &fam) < 0 or fam == null) return null;
     defer fam.?.release();
     var out: ?*Com = null;
-    if (fam.?.method(7, fn (*Com, u32, u32, u32, *?*Com) callconv(.winapi) HRESULT)(fam.?, faceWeight(weight), stretch_normal, style_normal, &out) < 0) return null;
+    if (fam.?.method(7, fn (*Com, u32, u32, u32, *?*Com) callconv(.winapi) HRESULT)(fam.?, faceWeight(weight), stretch_normal, if (italic) style_italic else style_normal, &out) < 0) return null;
     return out;
 }
 
