@@ -36,6 +36,43 @@ pub fn deinit(self: *Platform) void {
     c.SDL_Quit();
 }
 
+/// Tells the system which app this is, before `init`: `id`, as `com.example.notes`, groups its
+/// windows and finds its icon where one is installed.
+pub fn setApp(name: [:0]const u8, id: [:0]const u8) void {
+    _ = c.SDL_SetAppMetadata(name, null, id);
+}
+
+/// The folder app `id` keeps its files in, made if it is not there, ending with a separator;
+/// null when the system gives none.
+pub fn dataDir(gpa: std.mem.Allocator, id: [:0]const u8) error{OutOfMemory}!?[]u8 {
+    const p = c.SDL_GetPrefPath(null, id) orelse return null;
+    defer c.SDL_free(p);
+    return try gpa.dupe(u8, std.mem.span(p));
+}
+
+/// As `dataDir`, for what lasts only while the user is logged in, where the system has such a
+/// folder.
+pub fn runtimeDir(gpa: std.mem.Allocator, id: [:0]const u8) error{OutOfMemory}!?[]u8 {
+    if (c.SDL_getenv("XDG_RUNTIME_DIR")) |p| {
+        const dir = std.mem.span(p);
+        if (dir.len > 0 and dir[0] == '/') return try std.mem.concat(gpa, u8, &.{ std.mem.trimEnd(u8, dir, "/"), "/" });
+    }
+    return dataDir(gpa, id);
+}
+
+/// A small file's bytes, owned by the caller; null when it cannot be read.
+pub fn loadFile(gpa: std.mem.Allocator, path: [:0]const u8) error{OutOfMemory}!?[]u8 {
+    var n: usize = 0;
+    const p: [*]const u8 = @ptrCast(c.SDL_LoadFile(path, &n) orelse return null);
+    defer c.SDL_free(@constCast(p));
+    return try gpa.dupe(u8, p[0..n]);
+}
+
+/// Whether it was written.
+pub fn saveFile(path: [:0]const u8, bytes: []const u8) bool {
+    return c.SDL_SaveFile(path, bytes.ptr, bytes.len);
+}
+
 /// Shows a system cursor over the app's windows.
 pub fn setCursor(self: *Platform, cursor: event.Cursor) void {
     if (cursor == self.cursor) return;
@@ -232,7 +269,11 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
     return switch (e.type) {
         c.SDL_EVENT_QUIT => .quit,
         c.SDL_EVENT_WINDOW_CLOSE_REQUESTED => .{ .close_requested = e.window.windowID },
-        c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => .{ .resized = e.window.windowID },
+        c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
+        c.SDL_EVENT_WINDOW_MAXIMIZED,
+        c.SDL_EVENT_WINDOW_ENTER_FULLSCREEN,
+        c.SDL_EVENT_WINDOW_LEAVE_FULLSCREEN,
+        => .{ .resized = e.window.windowID },
         c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => .{ .scale_changed = e.window.windowID },
         c.SDL_EVENT_WINDOW_EXPOSED => .{ .exposed = e.window.windowID },
         c.SDL_EVENT_WINDOW_MOVED => .{ .moved = e.window.windowID },

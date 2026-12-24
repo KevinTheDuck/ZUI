@@ -13,7 +13,22 @@ pub const Options = struct {
     resizable: bool = true,
     /// False for a window without the system's title bar and borders, which the app draws.
     decorated: bool = true,
+    position: Position = .auto,
+    state: State = .normal,
+    always_on_top: bool = false,
 };
+
+/// Where a window opens. Wayland leaves it to the desktop, whatever is asked.
+pub const Position = union(enum) {
+    /// Where the system puts it.
+    auto,
+    center,
+    /// The desktop's units, which run over all its displays; a place on none of them is as
+    /// `auto`.
+    at: [2]i32,
+};
+
+pub const State = enum { normal, maximized, full_screen };
 
 /// What a point of the window is to the system, in SDL's order.
 pub const HitRegion = enum(c_int) {
@@ -63,15 +78,98 @@ pub fn open(opts: Options) Error!Window {
     var flags: c.SDL_WindowFlags = c.SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (opts.resizable) flags |= c.SDL_WINDOW_RESIZABLE;
     if (!opts.decorated) flags |= c.SDL_WINDOW_BORDERLESS;
-    const handle = c.SDL_CreateWindow(opts.title, std.math.lossyCast(c_int, opts.width), std.math.lossyCast(c_int, opts.height), flags) orelse
-        return error.WindowCreate;
+    if (opts.always_on_top) flags |= c.SDL_WINDOW_ALWAYS_ON_TOP;
+    switch (opts.state) {
+        .normal => {},
+        .maximized => flags |= c.SDL_WINDOW_MAXIMIZED,
+        .full_screen => flags |= c.SDL_WINDOW_FULLSCREEN,
+    }
+    const at: [2]c_int = switch (opts.position) {
+        .at => |p| if (reachable(p, opts.width)) p else @splat(unplaced),
+        .center => @splat(centered),
+        .auto => @splat(unplaced),
+    };
+    const props = c.SDL_CreateProperties();
+    defer c.SDL_DestroyProperties(props);
+    _ = c.SDL_SetStringProperty(props, c.SDL_PROP_WINDOW_CREATE_TITLE_STRING, opts.title);
+    for ([_][*:0]const u8{ c.SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, c.SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, c.SDL_PROP_WINDOW_CREATE_X_NUMBER, c.SDL_PROP_WINDOW_CREATE_Y_NUMBER }, [_]i64{ opts.width, opts.height, at[0], at[1] }) |name, v| {
+        _ = c.SDL_SetNumberProperty(props, name, v);
+    }
+    _ = c.SDL_SetNumberProperty(props, c.SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, @bitCast(@as(u64, flags)));
+    const handle = c.SDL_CreateWindowWithProperties(props) orelse return error.WindowCreate;
     const display = c.SDL_GetWindowDisplayScale(handle);
     const density = c.SDL_GetWindowPixelDensity(handle);
     if (display > 0 and density > 0 and @abs(display / density - 1.0) > 0.01) {
         // Windows and X11 interpret window dimensions as physical pixels instead of logical points.
         _ = c.SDL_SetWindowSize(handle, scaleToWindowPoints(opts.width, display, density), scaleToWindowPoints(opts.height, display, density));
+        if (opts.position == .center) _ = c.SDL_SetWindowPosition(handle, centered, centered);
     }
     return .{ .handle = handle };
+}
+
+const unplaced: c_int = c.SDL_WINDOWPOS_UNDEFINED_MASK;
+const centered: c_int = c.SDL_WINDOWPOS_CENTERED_MASK;
+
+/// Whether a window at `at` could be taken by its title bar on a display there is now: the one
+/// it was on may be gone.
+fn reachable(at: [2]i32, width: u32) bool {
+    var n: c_int = 0;
+    const displays = c.SDL_GetDisplays(&n) orelse return false;
+    defer c.SDL_free(displays);
+    for (displays[0..@intCast(@max(n, 0))]) |d| {
+        var r: c.SDL_Rect = undefined;
+        if (c.SDL_GetDisplayUsableBounds(d, &r) and grabbable(at, width, .{ r.x, r.y, r.w, r.h })) return true;
+    }
+    return false;
+}
+
+fn grabbable(at: [2]i32, width: u32, screen_rect: [4]i32) bool {
+    const enough = 48;
+    const left = @max(@as(i64, at[0]), screen_rect[0]);
+    const right = @min(@as(i64, at[0]) + width, @as(i64, screen_rect[0]) + screen_rect[2]);
+    return right - left >= enough and at[1] >= @as(i64, screen_rect[1]) - 8 and at[1] <= @as(i64, screen_rect[1]) + screen_rect[3] - enough;
+}
+
+/// The window's own place, in the desktop's units; null where the system does not say.
+pub fn position(self: Window) ?[2]i32 {
+    const driver = std.mem.span(c.SDL_GetCurrentVideoDriver() orelse return null);
+    if (std.mem.eql(u8, driver, "wayland")) return null;
+    var at: [2]c_int = undefined;
+    return if (c.SDL_GetWindowPosition(self.handle, &at[0], &at[1])) at else null;
+}
+
+pub fn setPosition(self: Window, at: [2]i32) void {
+    _ = c.SDL_SetWindowPosition(self.handle, at[0], at[1]);
+}
+
+/// Logical pixels.
+pub fn setSize(self: Window, width: u32, height: u32) void {
+    const pts = toWindowPoints(self.handle, width, height);
+    _ = c.SDL_SetWindowSize(self.handle, pts[0], pts[1]);
+}
+
+pub fn setFullScreen(self: Window, on: bool) void {
+    _ = c.SDL_SetWindowFullscreen(self.handle, on);
+}
+
+pub fn setAlwaysOnTop(self: Window, on: bool) void {
+    _ = c.SDL_SetWindowAlwaysOnTop(self.handle, on);
+}
+
+/// Brings the window to the front, or where the system does not let an app do so, marks it as
+/// wanting to be looked at.
+pub fn raise(self: Window) void {
+    if (self.isMinimized()) _ = c.SDL_RestoreWindow(self.handle);
+    if (!c.SDL_RaiseWindow(self.handle)) _ = c.SDL_FlashWindow(self.handle, c.SDL_FLASH_UNTIL_FOCUSED);
+}
+
+/// The picture the system shows for the window: `rgba` is `width * height * 4` bytes, not
+/// multiplied by their alpha.
+pub fn setIcon(self: Window, width: u32, height: u32, rgba: []const u8) void {
+    std.debug.assert(rgba.len == @as(usize, width) * height * 4);
+    const s = c.SDL_CreateSurfaceFrom(@intCast(width), @intCast(height), c.SDL_PIXELFORMAT_RGBA32, @constCast(rgba.ptr), @intCast(width * 4)) orelse return;
+    defer c.SDL_DestroySurface(s);
+    _ = c.SDL_SetWindowIcon(self.handle, s);
 }
 
 /// Opens a popup window of this one, without the system's borders, and transparent where
@@ -244,6 +342,18 @@ fn hitTest(win: ?*c.SDL_Window, area: [*c]const c.SDL_Point, data: ?*anyopaque) 
     const k = logicalPerPoint(win);
     const region = h.f(h.ctx, @as(f32, @floatFromInt(area.*.x)) * k, @as(f32, @floatFromInt(area.*.y)) * k);
     return @intCast(@backingInt(region));
+}
+
+test "a window opens where it was only if its title bar can be taken there" {
+    const main: [4]i32 = .{ 0, 30, 1920, 1050 };
+    try std.testing.expect(grabbable(.{ 100, 100 }, 800, main));
+    try std.testing.expect(grabbable(.{ -700, 30 }, 800, main));
+    try std.testing.expect(!grabbable(.{ -780, 30 }, 800, main));
+    try std.testing.expect(!grabbable(.{ 1900, 30 }, 800, main));
+    try std.testing.expect(!grabbable(.{ 100, -400 }, 800, main));
+    try std.testing.expect(!grabbable(.{ 100, 1070 }, 800, main));
+    try std.testing.expect(!grabbable(.{ 2500, 100 }, 800, main));
+    try std.testing.expect(!grabbable(.{ std.math.maxInt(i32), std.math.minInt(i32) }, 800, main));
 }
 
 test "scaleToWindowPoints maps logical pixels across macOS, Wayland, Windows and X11" {

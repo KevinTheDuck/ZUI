@@ -43,6 +43,7 @@ size: [2]f32,
 /// Per-window logical size and maximized signals.
 size_signal: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
 maximized: reactive.Signal(bool) = .init(false),
+full_screen: reactive.Signal(bool) = .init(false),
 /// The input's count of drags begun and ended, for the views that show one.
 drags: reactive.Signal(u64) = .init(0),
 /// Hotkey that toggles the layout inspector overlay (`null` disables the shortcut).
@@ -97,6 +98,13 @@ pub const TextInputArea = struct { x: i32, y: i32, w: i32, h: i32, cursor: i32 =
 pub const PendingPlatform = struct {
     window_action: ?input_mod.Input.WindowAction = null,
     title: ?[:0]u8 = null,
+    full_screen: ?bool = null,
+    always_on_top: ?bool = null,
+    /// The desktop's units.
+    position: ?[2]i32 = null,
+    /// Logical pixels.
+    size: ?[2]u32 = null,
+    raise: bool = false,
     text_input: ?bool = null,
     text_input_area: ?TextInputArea = null,
 };
@@ -127,6 +135,7 @@ pub fn deinit(self: *Window) void {
     self.app.releaseWindowViews(self.id);
     self.size_signal.deinit(&self.app.graph);
     self.maximized.deinit(&self.app.graph);
+    self.full_screen.deinit(&self.app.graph);
     self.drags.deinit(&self.app.graph);
     self.inspector.deinit();
     self.scene.deinit(self.app.gpa);
@@ -182,6 +191,10 @@ pub fn resize(self: *Window, size: [2]f32, scale: f32) void {
 
 pub fn setMaximized(self: *Window, maximized: bool) void {
     self.maximized.set(self.app, maximized);
+}
+
+pub fn setFullScreen(self: *Window, on: bool) void {
+    self.full_screen.set(self.app, on);
 }
 
 /// Handles one event; the result's cursor is for the platform to show.

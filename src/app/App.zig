@@ -85,6 +85,12 @@ watchers: core.SlotMap(Watcher) = .empty,
 clipboard: ?Clipboard = null,
 /// Shows the system's file dialogs; null where there are none, as in tests.
 dialogs: ?Dialogs = null,
+/// The app's name to the system, from `Options.id`.
+id: ?[:0]const u8 = null,
+/// Asked to end, by `quit`.
+quitting: bool = false,
+/// What brings the app the arguments of its later copies.
+only: ?*@import("OnlyInstance.zig") = null,
 /// Opens a URL with the system; null where it cannot, as in tests.
 open_url: ?*const fn (url: [*:0]const u8) bool = null,
 
@@ -132,6 +138,9 @@ pub const Options = struct {
     /// environment for the processes they start. Without it they get an `Io` of the app's,
     /// with no environment.
     io: ?std.Io = null,
+    /// The app's name to the system, as `com.example.notes`: it groups the app's windows, finds
+    /// its icon where one is installed, and names the folder of what it keeps between runs.
+    id: ?[:0]const u8 = null,
     default_font: DefaultFont = .system,
     text_cache: TextCache = .{},
 };
@@ -166,6 +175,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .images = .init(gpa),
         .tasks = tasks,
         .theme = opts.theme,
+        .id = opts.id,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
     errdefer app.keymap.deinit();
@@ -175,6 +185,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
 }
 
 pub fn destroy(app: *App) void {
+    if (app.only) |only| only.app = null;
     // Jobs still running end first, told that nobody waits for them, then the views, which cancel what is left of theirs.
     app.tasks.cancelWithin(0, std.math.maxInt(usize));
     app.tasks.finish();
@@ -512,6 +523,13 @@ pub fn openWindow(app: *App, comptime T: type, value: T, opts: WindowOptions) er
     return v;
 }
 
+/// Ends the app once the handler running is done, as closing every window would: one whose
+/// `on_close_requested` refuses keeps them all.
+pub fn quit(app: *App) void {
+    app.quitting = true;
+    app.wantFrame();
+}
+
 pub fn clipboardText(app: *const App, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
     const cb = app.clipboard orelse return error.Clipboard;
     return cb.get(cb.ctx, gpa);
@@ -598,7 +616,7 @@ pub fn landImages(app: *App, wait: bool) bool {
     return true;
 }
 
-fn wantFrame(app: *App) void {
+pub fn wantFrame(app: *App) void {
     app.frames +%= 1;
 }
 
@@ -909,6 +927,40 @@ pub const EventCx = struct {
         if (self.window) |w| w.requestWindowAction(.toggle_maximize);
     }
 
+    /// Covers the whole display, or comes back from it.
+    pub fn setFullScreen(self: *const EventCx, on: bool) void {
+        if (self.window) |w| w.pending.full_screen = on;
+    }
+
+    pub fn toggleFullScreen(self: *const EventCx) void {
+        if (self.window) |w| w.pending.full_screen = !(w.pending.full_screen orelse w.full_screen.peek());
+    }
+
+    /// Keeps the window above others that are not. Wayland does not let an app.
+    pub fn setAlwaysOnTop(self: *const EventCx, on: bool) void {
+        if (self.window) |w| w.pending.always_on_top = on;
+    }
+
+    /// Moves the window, in the desktop's units. Wayland does not let an app.
+    pub fn moveWindow(self: *const EventCx, to: [2]i32) void {
+        if (self.window) |w| w.pending.position = to;
+    }
+
+    /// Resizes the window, in logical pixels.
+    pub fn resizeWindow(self: *const EventCx, size: [2]u32) void {
+        if (self.window) |w| w.pending.size = size;
+    }
+
+    /// Brings the window to the front, or has the system mark it where an app may not.
+    pub fn raiseWindow(self: *const EventCx) void {
+        if (self.window) |w| w.pending.raise = true;
+    }
+
+    /// Ends the app, as closing every window would. See `App.quit`.
+    pub fn quit(self: *const EventCx) void {
+        self.app.quit();
+    }
+
     /// The window's clock in milliseconds, which smooth scrolls start from:
     /// `scroll.animateBy(.{ 0, 100 }, .keyboard, cx.now())`.
     pub fn now(self: *const EventCx) i64 {
@@ -1213,6 +1265,10 @@ pub const RenderCx = struct {
     /// restore button.
     pub fn isMaximized(cx: *RenderCx) bool {
         return if (cx.app.active_window) |w| w.maximized.get(cx) else false;
+    }
+
+    pub fn isFullScreen(cx: *RenderCx) bool {
+        return if (cx.app.active_window) |w| w.full_screen.get(cx) else false;
     }
 };
 
@@ -5109,4 +5165,48 @@ test "a state there is no memory for is released with what it came to hold" {
     v.get(app).?.short = null;
     v.notify(app);
     _ = try app.rootOf(v.id);
+}
+
+test "a handler asks its window for full screen, a size and to end the app" {
+    const Player = struct {
+        const button: style.Style = .{ .width = .px(100), .height = .px(40) };
+
+        fn full(_: *@This(), cx: *EventCx) void {
+            cx.toggleFullScreen();
+            cx.resizeWindow(.{ 300, 200 });
+            cx.setAlwaysOnTop(true);
+        }
+
+        fn leave(_: *@This(), cx: *EventCx) void {
+            cx.quit();
+        }
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{}).children(.{
+                ui.div(cx, .{ .class = &.{&button}, .on_click = .on0(cx, self, full) }).child(if (cx.isFullScreen()) "Leave" else "Fill"),
+                ui.div(cx, .{ .class = &.{&button}, .on_click = .on0(cx, self, leave) }).child("Quit"),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var h: Headless = .init(app, try app.view(Player, .{}), .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    try h.click(50, 20);
+    try testing.expectEqual(true, h.window.pending.full_screen.?);
+    try testing.expectEqual(true, h.window.pending.always_on_top.?);
+    try testing.expectEqual([2]u32{ 300, 200 }, h.window.pending.size.?);
+    // As the platform does once it is.
+    h.window.pending.full_screen = null;
+    h.window.setFullScreen(true);
+    try h.settle();
+    const seen = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(seen);
+    try testing.expect(std.mem.find(u8, seen, "Leave") != null);
+    try h.click(50, 20);
+    try testing.expectEqual(false, h.window.pending.full_screen.?);
+    try testing.expect(!app.quitting);
+    try h.click(50, 60);
+    try testing.expect(app.quitting);
 }

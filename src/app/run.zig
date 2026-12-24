@@ -11,6 +11,8 @@ const input = @import("input");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const PopupWindows = @import("popup_windows.zig").PopupWindows;
+const placing = @import("placing.zig");
+const image = @import("image");
 
 pub const Options = struct {
     title: [:0]const u8 = "zui",
@@ -36,6 +38,15 @@ pub const Options = struct {
     /// Releases the window's root view when the window closes. Defaults to `true` for windows
     /// opened via `App.openWindow` and `false` for the initial window passed to `run`.
     release_on_close: ?bool = null,
+    /// Where it opens the first time, or always without `remember`.
+    position: platform.Window.Position = .auto,
+    state: platform.Window.State = .normal,
+    always_on_top: bool = false,
+    /// A picture file's bytes, as `@embedFile("icon.png")`, shown for the window by the system.
+    icon: ?[]const u8 = null,
+    /// Opens the window with the size and place it closed with, kept between runs under this
+    /// name: `.remember = "main"`. The app needs an `App.Options.id`.
+    remember: ?[]const u8 = null,
     /// Which GPU draws on a machine with two: the one the desktop draws with unless the app
     /// asks. All windows draw with the first window's.
     gpu: render.Device.Gpu = .auto,
@@ -88,6 +99,7 @@ fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) v
 /// they come, then each window draws a frame if anything it shows changed, and the loop
 /// sleeps while nothing does. `App.openWindow` opens more.
 pub fn run(app: *App, root: anytype, opts: Options) !void {
+    if (app.id) |id| platform.Platform.setApp(opts.title, id);
     var p = try platform.Platform.init();
     defer p.deinit();
     const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
@@ -127,6 +139,16 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             hosts.appendAssumeCapacity(h);
         }
 
+        if (app.quitting) {
+            app.quitting = false;
+            if (allowQuit(app, hosts.items)) return;
+        }
+        if (app.only) |only| if (only.pending()) {
+            const h = shows(app, hosts.items, only.view);
+            h.pw.raise();
+            try only.land(&h.window);
+        };
+
         _ = app.landImages(false);
         app.advanceClock(p.now());
         _ = app.landTasks(false);
@@ -147,10 +169,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             p.waitEvent();
         while (next) |e| : (next = p.pollEvent()) {
             if (e == .quit) {
-                // As closing each would: a window that refuses keeps them all.
-                for (hosts.items) |h| {
-                    if (!allowClose(app, &h.window, h.opts)) break;
-                } else return;
+                if (allowQuit(app, hosts.items)) return;
                 continue;
             }
             if (e == .system_theme) {
@@ -184,6 +203,19 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             }
         }
     }
+}
+
+/// As closing each would: a window that refuses keeps them all.
+fn allowQuit(app: *App, hosts: []const *Host) bool {
+    for (hosts) |h| if (!allowClose(app, &h.window, h.opts)) return false;
+    return true;
+}
+
+/// The host whose window shows view `id`, or the first.
+fn shows(app: *App, hosts: []const *Host, id: core.Id) *Host {
+    const owner = if (app.views.get(id)) |n| n.*.owner_window else 0;
+    for (hosts) |h| if (h.window.id == owner) return h;
+    return hosts[0];
 }
 
 /// Shows a system file dialog over the host of `window`.
@@ -233,12 +265,34 @@ const Host = struct {
     default_release: bool,
     pacer: Pacer = .{},
     failures: Failures = .{},
+    /// Its size and place when neither maximized nor full screen, to remember.
+    place: placing.Place,
 
     fn open(app: *App, device: *render.Device, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
         const h = try app.gpa.create(Host);
         errdefer app.gpa.destroy(h);
-        const pw = try platform.Window.open(.{ .title = title, .width = opts.size[0], .height = opts.size[1], .decorated = opts.decorated });
+        var place: placing.Place = .{ .size = opts.size, .state = opts.state };
+        var position = opts.position;
+        if (opts.remember) |name| if (app.id) |id| {
+            if (try placing.load(app.gpa, id, name)) |was| {
+                place = was;
+                if (was.at) |at| position = .{ .at = at };
+            }
+        } else std.log.warn("the window \"{s}\" is not remembered: the app has no id", .{name});
+        const pw = try platform.Window.open(.{
+            .title = title,
+            .width = place.size[0],
+            .height = place.size[1],
+            .decorated = opts.decorated,
+            .position = position,
+            .state = place.state,
+            .always_on_top = opts.always_on_top,
+        });
         errdefer pw.close();
+        if (opts.icon) |bytes| if (image.Image.decode(app.gpa, bytes)) |im| {
+            defer im.destroy(app.gpa);
+            try setIcon(app.gpa, pw, im);
+        } else |err| std.log.warn("the window's icon cannot be shown ({s})", .{@errorName(err)});
         if (opts.min_size) |s| pw.setMinSize(s[0], s[1]);
         if (opts.max_size) |s| pw.setMaxSize(s[0], s[1]);
         h.* = .{
@@ -248,6 +302,7 @@ const Host = struct {
             .renderer = try render.Renderer.initShared(device, pw),
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
             .opts = opts,
+            .place = place,
             .default_release = default_release,
             .hits = undefined,
             .hit_test = undefined,
@@ -260,6 +315,7 @@ const Host = struct {
         w.scene.reduced_effects = h.renderer.isSoftware();
         w.clock = platform.Platform.ticksNs;
         w.setMaximized(pw.isMaximized());
+        w.setFullScreen(pw.isFullscreen());
         h.hits = .{ .window = w, .pw = pw, .opts = &h.opts };
         h.hit_test = .{ .ctx = &h.hits, .f = Hits.region };
         pw.setHitTest(&h.hit_test);
@@ -271,6 +327,11 @@ const Host = struct {
         const root = h.window.root;
         const opts = h.opts;
         const default_release = h.default_release;
+        if (opts.remember) |name| if (app.id) |id| {
+            h.notePlace();
+            const kept = placing.save(app.gpa, id, name, h.place) catch false;
+            if (!kept) std.log.warn("the window's place was not kept", .{});
+        };
         h.pw.setHitTest(null);
         h.popups.deinit(app.gpa);
         h.window.deinit();
@@ -278,6 +339,16 @@ const Host = struct {
         h.pw.close();
         app.gpa.destroy(h);
         finishClose(app, root, opts, default_release);
+    }
+
+    /// Takes note of where the window is, for the next run.
+    fn notePlace(h: *Host) void {
+        h.place.state = if (h.pw.isFullscreen()) .full_screen else if (h.pw.isMaximized()) .maximized else .normal;
+        if (h.place.state != .normal or h.pw.isMinimized()) return;
+        const size = logicalSize(h.pw);
+        if (size[0] < 1 or size[1] < 1) return;
+        h.place.size = .{ @intFromFloat(@round(size[0])), @intFromFloat(@round(size[1])) };
+        h.place.at = h.pw.position();
     }
 
     /// An event of popup `s` as the window's own, or null when it is not one for it.
@@ -305,10 +376,17 @@ const Host = struct {
     fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
         const w = &h.window;
         switch (e) {
+            .resized, .scale_changed, .moved, .restored => {
+                h.notePlace();
+                if (h.pw.isMaximized() != w.maximized.peek()) w.setMaximized(h.pw.isMaximized());
+                if (h.pw.isFullscreen() != w.full_screen.peek()) w.setFullScreen(h.pw.isFullscreen());
+            },
+            else => {},
+        }
+        switch (e) {
             .close_requested => return !allowClose(h.app, w, h.opts),
             .resized, .scale_changed => {
                 w.resize(logicalSize(h.pw), h.pw.scale());
-                if (h.pw.isMaximized() != w.maximized.peek()) w.setMaximized(h.pw.isMaximized());
                 if (e == .scale_changed) {
                     if (h.opts.min_size) |s| h.pw.setMinSize(s[0], s[1]);
                     if (h.opts.max_size) |s| h.pw.setMaxSize(s[0], s[1]);
@@ -342,6 +420,16 @@ const Host = struct {
             h.app.gpa.free(t);
             w.pending.title = null;
         }
+        if (w.pending.full_screen) |on| h.pw.setFullScreen(on);
+        w.pending.full_screen = null;
+        if (w.pending.always_on_top) |on| h.pw.setAlwaysOnTop(on);
+        w.pending.always_on_top = null;
+        if (w.pending.size) |s| h.pw.setSize(s[0], s[1]);
+        w.pending.size = null;
+        if (w.pending.position) |at| h.pw.setPosition(at);
+        w.pending.position = null;
+        if (w.pending.raise) h.pw.raise();
+        w.pending.raise = false;
         if (w.pending.text_input) |on| {
             if (on) h.pw.startTextInput() else h.pw.stopTextInput();
             w.pending.text_input = null;
@@ -464,6 +552,20 @@ const Failures = struct {
         return self.retrying;
     }
 };
+
+fn setIcon(gpa: std.mem.Allocator, pw: platform.Window, im: *const image.Image) error{OutOfMemory}!void {
+    const level = im.levels[0];
+    const straight = try gpa.dupe(u8, level.pixels);
+    defer gpa.free(straight);
+    var i: usize = 0;
+    while (i < straight.len) : (i += 4) {
+        const a: u32 = straight[i + 3];
+        if (a > 0) for (straight[i..][0..3]) |*v| {
+            v.* = @intCast(@min(255, (@as(u32, v.*) * 255 + a / 2) / a));
+        };
+    }
+    pw.setIcon(level.width, level.height, straight);
+}
 
 fn earliest(a: ?i64, b: ?i64) ?i64 {
     if (a) |x| return if (b) |y| @min(x, y) else x;

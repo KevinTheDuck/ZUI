@@ -36,6 +36,8 @@ pub const Input = input.Input;
 pub const Keymap = input.Keymap;
 pub const Action = element.Action;
 pub const MouseEvent = element.MouseEvent;
+/// What a component of one's own takes to call back: `on_pick: zui.Handler(zui.MouseEvent)`.
+pub const Handler = element.Handler;
 pub const KeyEvent = element.KeyEvent;
 pub const TextInputEvent = element.TextInputEvent;
 pub const TextEditingEvent = element.TextEditingEvent;
@@ -72,6 +74,9 @@ pub const kit = @import("kit");
 pub const View = app.App.View;
 pub const RenderCx = app.App.RenderCx;
 pub const EventCx = app.App.EventCx;
+/// Keeps one copy of the app running, which later copies hand what they were started with.
+pub const OnlyInstance = app.OnlyInstance;
+pub const Opened = app.OnlyInstance.Opened;
 /// Work off the UI thread to cancel or show the progress of: `clone: zui.Job = .{}`.
 pub const Job = app.App.Job;
 /// What a job's `run` may take, to report how far it is and hear whether it is still wanted.

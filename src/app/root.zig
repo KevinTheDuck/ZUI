@@ -4,6 +4,10 @@ pub const Headless = @import("Headless.zig");
 pub const Inspector = @import("Inspector.zig");
 pub const run = @import("run.zig").run;
 pub const RunOptions = @import("run.zig").Options;
+/// Where a window opens and how: `RunOptions.position` and `.state`.
+pub const Position = @import("platform").Window.Position;
+pub const WindowState = @import("platform").Window.State;
+pub const OnlyInstance = @import("OnlyInstance.zig");
 pub const wake = @import("run.zig").wake;
 
 test {
@@ -13,6 +17,8 @@ test {
     _ = Inspector;
     _ = @import("run.zig");
     _ = @import("popup_windows.zig");
+    _ = @import("placing.zig");
+    _ = OnlyInstance;
     _ = @import("Images.zig");
     _ = @import("Tasks.zig");
     _ = @import("Job.zig");

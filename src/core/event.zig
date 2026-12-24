@@ -8,6 +8,7 @@ pub const WindowId = u32;
 pub const Event = union(enum) {
     quit,
     close_requested: WindowId,
+    /// It has another size, or was maximized, made full screen or brought back from either.
     resized: WindowId,
     scale_changed: WindowId,
     exposed: WindowId,
