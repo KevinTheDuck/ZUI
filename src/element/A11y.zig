@@ -20,6 +20,9 @@ expanded: ?bool = null,
 read_only: bool = false,
 /// A slider's or progress bar's value in its range.
 range: ?Range = null,
+/// A field that must be filled, and one whose value will not do.
+required: bool = false,
+invalid: bool = false,
 /// Announced when it changes, as `aria-live`: toasts and status lines.
 live: Live = .off,
 /// A heading's level, 1 to 6.
@@ -65,6 +68,8 @@ pub const Role = enum {
     text_input,
     multiline_text_input,
     search_input,
+    /// A number typed or stepped.
+    spin_button,
     slider,
     progress_indicator,
     scroll_view,
@@ -73,6 +78,12 @@ pub const Role = enum {
     toolbar,
     list,
     list_item,
+    /// Rows of cells: `grid` when its cells are moved between and picked.
+    table,
+    grid,
+    row,
+    cell,
+    column_header,
     tree,
     tree_item,
     heading,
@@ -83,7 +94,7 @@ pub const Role = enum {
     /// controls do.
     pub fn focusable(r: Role) bool {
         return switch (r) {
-            .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .text_input, .multiline_text_input, .search_input, .slider, .tree_item => true,
+            .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .text_input, .multiline_text_input, .search_input, .spin_button, .slider, .tree_item => true,
             else => false,
         };
     }

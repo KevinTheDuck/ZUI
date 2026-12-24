@@ -971,6 +971,14 @@ pub fn focusBeside(self: *const Input, frame: *const Frame, key: Element.Key) bo
     return box != Frame.no_parent and at != box and within(frame, at, box);
 }
 
+/// Whether focus is in the box `el`, or on its way to a box not painted yet: a popup of its own.
+pub fn focusIn(self: *const Input, frame: *const Frame, el: *const Element) bool {
+    if (self.focused == .none) return false;
+    const at = focusedIndex(frame, self.focused) orelse return true;
+    for (frame.hits.items, 0..) |h, i| if (h.el == el) return within(frame, at, @intCast(i));
+    return false;
+}
+
 /// Calls `field` on hit `start` and the boxes around it, as focus events bubble.
 fn bubbleFocus(frame: *const Frame, start: u32, comptime field: []const u8, e: *element.FocusEvent) bool {
     var ran = false;

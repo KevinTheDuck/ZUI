@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("sdl3");
-const event = @import("core").event;
+const core = @import("core");
+const event = core.event;
 const Event = event.Event;
 
 const Window = @import("Window.zig");
@@ -175,6 +176,36 @@ pub fn systemTheme() event.SystemTheme {
 /// A monotonic clock in nanoseconds, for timing.
 pub fn ticksNs() u64 {
     return c.SDL_GetTicksNS();
+}
+
+/// The date and time where the user is.
+pub fn dateTime() core.DateTime {
+    var t: c.SDL_Time = 0;
+    var d: c.SDL_DateTime = std.mem.zeroes(c.SDL_DateTime);
+    if (!c.SDL_GetCurrentTime(&t) or !c.SDL_TimeToDateTime(t, &d, true)) return .{ .date = .fromDays(0), .time = .{ .hour = 0 } };
+    return .{
+        .date = core.Date.of(d.year, d.month, d.day) orelse .fromDays(0),
+        // A leap second counts as the one before.
+        .time = core.Time.of(d.hour, d.minute, @min(d.second, 59)) orelse .{ .hour = 0 },
+    };
+}
+
+/// Sets how the user's system writes dates, times and numbers, leaving the names.
+pub fn readLocale(l: *core.Locale) void {
+    var n: c_int = 0;
+    if (c.SDL_GetPreferredLocales(&n)) |list| {
+        defer c.SDL_free(@ptrCast(list));
+        if (n > 0) if (list[0].*.country) |country| l.setCountry(std.mem.span(country));
+    }
+    var order: c.SDL_DateFormat = undefined;
+    var clock: c.SDL_TimeFormat = undefined;
+    if (!c.SDL_GetDateTimeLocalePreferences(&order, &clock)) return;
+    l.setOrder(switch (order) {
+        c.SDL_DATE_FORMAT_DDMMYYYY => .dmy,
+        c.SDL_DATE_FORMAT_MMDDYYYY => .mdy,
+        else => .ymd,
+    });
+    l.hour24 = clock == c.SDL_TIME_FORMAT_24HR;
 }
 
 /// Sleeps `ns` nanoseconds, to within a fraction of a millisecond.

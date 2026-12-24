@@ -50,6 +50,9 @@ pub const Options = struct {
     /// Which GPU draws on a machine with two: the one the desktop draws with unless the app
     /// asks. All windows draw with the first window's.
     gpu: render.Device.Gpu = .auto,
+    /// Dates, times and numbers are written as the system has them. False keeps `app.locale`
+    /// as the app set it.
+    system_locale: bool = true,
 };
 
 /// Answers the system's hit tests from the last painted frame: the resize edges of an
@@ -117,6 +120,9 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     app.open_url = platform.Platform.openUrl;
     app.system_theme.set(app, platform.Platform.systemTheme());
     defer app.open_url = null;
+    app.wall_clock = platform.Platform.dateTime;
+    defer app.wall_clock = null;
+    if (opts.system_locale) platform.Platform.readLocale(&app.locale);
     defer {
         // No dialog opens over a window on its way out.
         app.dialogs = null;

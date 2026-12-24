@@ -14,6 +14,7 @@ const Len = style.Len;
 const Look = @This();
 pub const Feedback = @import("look/feedback.zig");
 pub const Structure = @import("look/structure.zig");
+pub const Forms = @import("look/forms.zig");
 
 button: Style,
 variant: Variants,
@@ -164,12 +165,18 @@ syntax: Syntax,
 svg_view: SvgView,
 feedback: Feedback,
 structure: Structure,
+forms: Forms,
 /// The 16-unit icons inside a checkbox, checked and mixed.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
 /// 16-unit arrows: a select's, and a submenu's.
 down_icon: *const scene.Icon = &chevron_down,
 right_icon: *const scene.Icon = &chevron_right,
+up_icon: *const scene.Icon = &chevron_up,
+left_icon: *const scene.Icon = &chevron_left,
+/// What opens a date field's calendar and a time field's list.
+calendar_icon: *const scene.Icon = &calendar,
+clock_icon: *const scene.Icon = &clock,
 close_icon: *const scene.Icon = &cross,
 /// A toast's, by kind.
 info_icon: *const scene.Icon = &info,
@@ -767,9 +774,10 @@ pub fn make(comptime p: Palette) Look {
             .@"error" = .{ .color = p.danger, .flex_shrink = 0, .margin = .{ .top = .px(1) } },
         },
         .field = .{ .display = .flex, .flex_direction = .column, .gap = .px(6), .min_width = .px(0) },
-        .field_label = .{ .font_size = .px(13), .weight = 500, .color = p.text, .user_select = false },
+        .field_label = .{ .display = .flex, .font_size = .px(13), .weight = 500, .color = p.text, .user_select = false },
         .field_box = .{
             .name = "kit-field",
+            .position = .relative,
             .display = .flex,
             .align_items = .center,
             .gap = .px(8),
@@ -904,6 +912,7 @@ pub fn make(comptime p: Palette) Look {
         .syntax = p.syntax,
         .feedback = .make(p),
         .structure = .make(p),
+        .forms = .make(p),
         .svg_view = .{
             .root = .{ .name = "kit-svg-view", .position = .relative, .display = .flex, .flex_direction = .column, .min_width = .px(0) },
             .pan = .{ .display = .flex, .overflow_x = .auto, .overflow_y = .auto, .min_width = .px(0), .scrollbar = bars(p, true) },
@@ -1125,6 +1134,10 @@ const minus: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M3.5 8h9", .stroke
 const check_mark: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M3.5 8.5 6.5 11.5 12.5 4.5", .stroke = 2 }} };
 const chevron_down: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 6l4 4 4-4", .stroke = 1.5 }} };
 const chevron_right: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M6 4l4 4-4 4", .stroke = 1.5 }} };
+const chevron_up: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 10l4-4 4 4", .stroke = 1.5 }} };
+const chevron_left: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M10 4l-4 4 4 4", .stroke = 1.5 }} };
+const calendar: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M3.5 3.5h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z", .stroke = 1.5 }, .{ .d = "M2.5 6.5h11M5.5 2v2.5M10.5 2v2.5", .stroke = 1.5 } } };
+const clock: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M8 4.5V8l2.5 1.5", .stroke = 1.5 } } };
 const cross: scene.Icon = .{ .view = 16, .parts = &.{.{ .d = "M4 4l8 8M12 4l-8 8", .stroke = 1.5 }} };
 const info: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M8 7.5v4M8 5v.01", .stroke = 1.5 } } };
 const success: scene.Icon = .{ .view = 16, .parts = &.{ .{ .d = "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", .stroke = 1.5 }, .{ .d = "M5.5 8.2l1.8 1.8 3.4-3.8", .stroke = 1.5 } } };

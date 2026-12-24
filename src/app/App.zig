@@ -55,6 +55,12 @@ reduced_motion: bool = false,
 /// Whether the system asks for light or dark apps, for one that follows it: `get` it in a view,
 /// or `app.watch` it. `run` keeps it current.
 system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
+/// How dates, times and numbers are written: `run` takes the system's order, clock and first
+/// day of the week, unless told not to. The names are English until set.
+locale: core.Locale = .{},
+/// The time where the user is, from the system while `run` runs the app. Without it `now` is
+/// always noon on 1 January 2026, so tests see the same day.
+wall_clock: ?*const fn () core.DateTime = null,
 /// Asked for by `reveal`, for the next frame a window draws.
 /// The last reveal asked for, and how many have been: each window plays the ones it has not.
 last_reveal: Reveal = .{},
@@ -306,6 +312,12 @@ fn cancelWithin(app: *App, start: usize, len: usize) void {
         const at = @intFromPtr(app.timers.items[i].ctx);
         if (at >= start and at - start < len) _ = app.timers.orderedRemove(i) else i += 1;
     }
+}
+
+/// The date and time where the user is.
+pub fn now(app: *const App) core.DateTime {
+    if (app.wall_clock) |f| return f();
+    return .{ .date = .{ .year = 2026, .month = 1, .day = 1 }, .time = .{ .hour = 12 } };
 }
 
 /// Moves the app's clock to `now_ms`, never back: timers scheduled from now count from it.
