@@ -7,6 +7,7 @@ const core = @import("core");
 const scene = @import("scene");
 const element = @import("element");
 const input = @import("input");
+const a11y = @import("a11y");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const Element = element.Element;
@@ -18,14 +19,18 @@ const Headless = @This();
 
 window: Window,
 now_ms: i64 = 0,
+/// See `access`.
+tree: ?a11y.Tree = null,
 
 pub const Error = Window.Error || error{InvalidKey};
+pub const Role = element.A11y.Role;
 
 pub fn init(app: *App, root: anytype, size: [2]f32) Headless {
     return .{ .window = .init(app, root, size, 1) };
 }
 
 pub fn deinit(self: *Headless) void {
+    if (self.tree) |*t| t.deinit();
     self.window.deinit();
 }
 
@@ -198,6 +203,40 @@ pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) (Error || std.Io.Write
     return out.toOwnedSlice();
 }
 
+/// The window as a screen reader has it: what is there by role, name and value. Good until the
+/// next call that changes something.
+pub fn access(self: *Headless) error{OutOfMemory}!*const a11y.Tree {
+    if (self.tree == null) self.tree = .init(self.window.app.gpa);
+    try self.window.access(&self.tree.?, "");
+    return &self.tree.?;
+}
+
+/// `access` as text, a line for each: `button "Save" focused`. The caller frees it.
+pub fn accessText(self: *Headless, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    (try self.access()).dump(&out.writer) catch return error.OutOfMemory;
+    return out.toOwnedSlice();
+}
+
+/// Clicks what has the role and name, wherever it is: `try h.clickOn(.button, "Save")`.
+pub fn clickOn(self: *Headless, role: Role, name: []const u8) (Error || error{NotThere})!void {
+    try self.act(role, name, .click);
+}
+
+/// Types `s` in place of what the input named `name` holds.
+pub fn fill(self: *Headless, role: Role, name: []const u8, s: []const u8) (Error || error{NotThere})!void {
+    try self.act(role, name, .{ .set_text = s });
+}
+
+/// Does to what has the role and name what a screen reader can.
+pub fn act(self: *Headless, role: Role, name: []const u8, what: input.Act) (Error || error{NotThere})!void {
+    const n = (try self.access()).find(role, name) orelse return error.NotThere;
+    const did = if (n.link) |l| try self.window.act(l[0], .{ .link = l[1] }, self.now_ms) else try self.window.act(n.id, what, self.now_ms);
+    if (!did) return error.NotThere;
+    try self.settle();
+}
+
 pub const Picture = struct {
     /// Pixels for each logical one.
     scale: f32 = 1,
@@ -243,6 +282,7 @@ fn dumpElement(el: *const Element, depth: usize, w: *std.Io.Writer) std.Io.Write
         try w.print(" [{t}", .{a.role});
         if (a.label) |l| try w.print(" \"{s}\"", .{l});
         if (a.toggled) |t| try w.print(" {t}", .{t});
+        if (a.active) try w.writeAll(" active");
         if (a.range) |r| try w.print(" {d}", .{round(r.value)});
         try w.writeAll("]");
     }

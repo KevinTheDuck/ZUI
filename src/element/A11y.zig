@@ -16,6 +16,11 @@ description: ?[]const u8 = null,
 toggled: ?Toggled = null,
 /// Whether what it opens (a menu, a disclosure, a combo box's list) is open.
 expanded: ?bool = null,
+/// The option or row the arrow keys are on while focus stays on its list or its input, as
+/// `aria-activedescendant` names it.
+active: bool = false,
+/// Which way a column header sorts its column, when it does.
+sorted: ?Sorted = null,
 /// Its text can be read and copied but not changed.
 read_only: bool = false,
 /// A slider's or progress bar's value in its range.
@@ -27,6 +32,10 @@ invalid: bool = false,
 live: Live = .off,
 /// A heading's level, 1 to 6, or a tree item's, from 1.
 level: u8 = 0,
+/// Where it is among the items of a list that builds only those that show, from 1, and how many
+/// there are.
+position: u32 = 0,
+count: u32 = 0,
 /// Shuts out the rest of the window, as `aria-modal` with a backdrop: Tab keeps focus in the
 /// topmost such box, and the wheel scrolls nothing behind it.
 modal: bool = false,
@@ -36,6 +45,7 @@ modal: bool = false,
 focusable: bool = true,
 
 pub const Toggled = enum { off, on, mixed };
+pub const Sorted = enum { up, down };
 pub const Range = struct { value: f32, min: f32 = 0, max: f32 = 100, step: ?f32 = null };
 pub const Live = enum { off, polite, assertive };
 
@@ -106,6 +116,22 @@ pub const Role = enum {
             .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio, .combo_box, .column_header => true,
             .link => key == .enter,
             .checkbox, .@"switch", .radio => key == .space,
+            else => false,
+        };
+    }
+
+    /// Whether its text is its name, as a button's is, rather than something in it.
+    pub fn namedByContent(r: Role) bool {
+        return switch (r) {
+            .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .heading, .tooltip, .column_header, .cell, .tree_item => true,
+            else => false,
+        };
+    }
+
+    /// Whether text is typed in it.
+    pub fn typed(r: Role) bool {
+        return switch (r) {
+            .text_input, .multiline_text_input, .search_input, .combo_box, .spin_button => true,
             else => false,
         };
     }

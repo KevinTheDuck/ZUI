@@ -239,6 +239,7 @@ test {
     _ = dock_mod;
     _ = @import("dock_tests.zig");
     _ = @import("data_tests.zig");
+    _ = @import("access_tests.zig");
     _ = @import("popup_tests.zig");
     _ = @import("list_tests.zig");
 }

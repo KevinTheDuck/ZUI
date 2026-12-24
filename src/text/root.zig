@@ -6,6 +6,7 @@ pub const Selection = @import("Selection.zig");
 pub const Field = @import("Field.zig");
 pub const Marks = @import("Marks.zig");
 pub const casing = @import("casing.zig");
+pub const boundaries = @import("boundaries.zig");
 
 test {
     _ = Fonts;
@@ -18,7 +19,7 @@ test {
     _ = casing;
     _ = @import("breaks.zig");
     _ = @import("bidi.zig");
-    _ = @import("boundaries.zig");
+    _ = boundaries;
     _ = @import("gamma.zig");
     _ = @import("system.zig");
     _ = @import("emoji.zig");

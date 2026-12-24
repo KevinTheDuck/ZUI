@@ -203,6 +203,26 @@ fn snap(b: scene.Bounds, scale: f32) scene.Bounds {
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 
+/// The box around span `i`, in the box's own coordinates, as the element last painted.
+pub fn boundsOf(el: *const Element, arena: std.mem.Allocator, i: usize) error{OutOfMemory}!?scene.Bounds {
+    const lines = el.lines orelse return null;
+    const rich = el.data.rich;
+    const r = range(lines, i) orelse return null;
+    var rects: std.ArrayList(scene.Bounds) = .empty;
+    defer rects.deinit(arena);
+    try lines.selectionRectsAligned(r[0], r[1], false, rich.width, rich.@"align", &rects, arena);
+    if (rects.items.len == 0) return null;
+    var out = rects.items[0];
+    for (rects.items[1..]) |b| {
+        const x = @min(out.x, b.x);
+        const y = @min(out.y, b.y);
+        out = .{ .x = x, .y = y, .w = @max(out.x + out.w, b.x + b.w) - x, .h = @max(out.y + out.h, b.y + b.h) - y };
+    }
+    out.x += rich.origin[0];
+    out.y += rich.origin[1];
+    return out;
+}
+
 /// The link under the point, in the box's own coordinates (`Hit.local`), as the element last
 /// painted.
 pub fn linkAt(el: *const Element, gpa: std.mem.Allocator, x: f32, y: f32) ?u32 {

@@ -34,6 +34,8 @@ pub const charts = @import("charts");
 pub const ui = element.ui;
 pub const Element = element.Element;
 pub const input = @import("input");
+/// A window as assistive technology sees it: see `app.Headless.access`.
+pub const a11y = @import("a11y");
 pub const Input = input.Input;
 pub const Keymap = input.Keymap;
 pub const Action = element.Action;
@@ -126,6 +128,7 @@ test {
     _ = layout;
     _ = element;
     _ = input;
+    _ = a11y;
     _ = app;
     _ = kit;
 }

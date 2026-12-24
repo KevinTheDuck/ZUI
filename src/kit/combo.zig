@@ -435,7 +435,7 @@ fn list(cx: *RenderCx, comptime T: type, opts: anytype, c: *Core(T), options: []
             .class = &.{&l.option},
             .selected = i == c.active,
             .disabled = r.option.disabled,
-            .a11y = .{ .role = .option, .label = r.option.text, .toggled = if (on) .on else .off, .focusable = false },
+            .a11y = .{ .role = .option, .label = r.option.text, .toggled = if (on) .on else .off, .active = i == c.active, .focusable = false },
             .on_click = .on(cx, h, C.clicked, .{i}),
             .on_mouse_move = .on(cx, h, C.hovered, .{i}),
         }).children(.{

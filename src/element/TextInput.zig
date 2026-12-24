@@ -141,7 +141,7 @@ fn place(el: *const Element, lines: *Paragraphs, w: f32) void {
 }
 
 /// The field's text as it was last painted; null while it is empty.
-fn painted(el: *const Element) ?*Paragraphs {
+pub fn painted(el: *const Element) ?*Paragraphs {
     const v = &el.data.input.field.view;
     return v.lines.getPtr(v.painted orelse return null);
 }

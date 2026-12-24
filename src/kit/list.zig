@@ -459,6 +459,9 @@ const Builder = struct {
             .tree => .tree_item,
         };
         a11y.focusable = false;
+        a11y.active = active and b.picks;
+        a11y.position = i + 1;
+        a11y.count = @intCast(b.p.opts.count);
         a11y.toggled = if (!b.picks) null else if (on) .on else .off;
         return ui.div(cx, .{
             .key = .of(@as(usize, i)),

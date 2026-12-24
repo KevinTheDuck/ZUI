@@ -10,6 +10,7 @@ const reactive = @import("reactive");
 const scene_mod = @import("scene");
 const element = @import("element");
 const input_mod = @import("input");
+const a11y = @import("a11y");
 const trace = @import("trace");
 const App = @import("App.zig");
 const Inspector = @import("Inspector.zig");
@@ -267,6 +268,23 @@ pub fn deadline(self: *const Window) ?i64 {
     const a = self.input.deadline();
     const b = self.frame.wake_ms orelse return a;
     return if (a) |x| @min(x, b) else b;
+}
+
+/// Takes the window as assistive technology sees it, by the frame last drawn, into `tree`.
+pub fn access(self: *const Window, tree: *a11y.Tree, title: []const u8) error{OutOfMemory}!void {
+    try tree.update(.{ .frame = &self.frame, .title = title, .focus = self.input.focused });
+}
+
+/// Does to node `id` of the last tree what assistive technology asked; false when it is gone or
+/// does not take it.
+pub fn act(self: *Window, id: u64, what: input_mod.Act, now_ms: i64) Error!bool {
+    const before = self.app.active_window;
+    self.app.active_window = self;
+    defer self.app.active_window = before;
+    self.now_ms = now_ms;
+    if (!try self.input.act(&self.frame, id, what, now_ms)) return false;
+    self.dirty = true;
+    return true;
 }
 
 /// Builds the frame into `self.scene`, rasterizing glyphs into `atlas`.

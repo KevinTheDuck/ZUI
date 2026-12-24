@@ -461,7 +461,7 @@ test "command palette: shortcuts and commands from where focus was, fuzzy filter
     // The query narrows it; Enter runs the lit one from the Doc button, which handles Bold.
     try h.textInput("tgbld");
     try testing.expect(!try has(&h, "[option \"Save file\""));
-    try testing.expect(try has(&h, "[option \"Toggle bold\" on]"));
+    try testing.expect(try has(&h, "[option \"Toggle bold\" active]"));
     try h.press("enter");
     try testing.expectEqual(@as(u32, 1), p.bolded);
     try testing.expectEqual(element.DismissEvent.Reason.done, p.closed.?);
@@ -476,7 +476,7 @@ test "command palette: shortcuts and commands from where focus was, fuzzy filter
         try testing.expect(std.mem.indexOf(u8, d, "Toggle bold").? < std.mem.indexOf(u8, d, "Save file").?);
     }
     try h.textInput("appear");
-    try testing.expect(try has(&h, "[option \"Dark theme\" on]"));
+    try testing.expect(try has(&h, "[option \"Dark theme\" active]"));
     try testing.expect(!try has(&h, "[option \"Toggle bold\""));
     try h.press("down up enter");
     try testing.expectEqual(@as(u32, 1), p.dark);

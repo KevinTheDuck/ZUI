@@ -29,8 +29,9 @@ const features = [_]Feature{
     .{ .name = "layout", .deps = &.{ "trace", "core", "style", "text" } },
     .{ .name = "element", .deps = &.{ "trace", "core", "anim", "scene", "text", "style", "layout", "image" }, .fonts = true },
     .{ .name = "input", .deps = &.{ "core", "scene", "text", "style", "element" } },
-    .{ .name = "app", .deps = &.{ "trace", "core", "anim", "reactive", "scene", "platform", "render", "text", "style", "element", "input", "image" }, .fonts = true },
-    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "text", "style", "element", "input", "app", "image", "markdown", "syntax" } },
+    .{ .name = "a11y", .deps = &.{ "core", "scene", "text", "style", "element", "input" } },
+    .{ .name = "app", .deps = &.{ "trace", "core", "anim", "reactive", "scene", "platform", "render", "text", "style", "element", "input", "image", "a11y" }, .fonts = true },
+    .{ .name = "kit", .deps = &.{ "core", "reactive", "scene", "text", "style", "element", "input", "a11y", "app", "image", "markdown", "syntax" } },
     .{ .name = "charts", .deps = &.{ "core", "scene", "style", "element", "app", "kit" } },
 };
 

@@ -206,7 +206,7 @@ test "a combo box narrows as it is typed in, picks, puts back, and offers to add
     const p = b.page();
     try testing.expectEqualStrings("Banana", b.textIn("Fruit"));
     try b.click("Fruit");
-    try testing.expect(try b.has("[option \"Cherry\" off]") and try b.has("[option \"Banana\" on]"));
+    try testing.expect(try b.has("[option \"Cherry\" off]") and try b.has("[option \"Banana\" on active]"));
     try b.h.press("ctrl-a");
     try b.h.textInput("ap");
     try testing.expect(!try b.has("Cherry") and try b.has("Apricot"));

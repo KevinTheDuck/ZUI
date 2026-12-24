@@ -617,6 +617,20 @@ pub fn blur(self: *Input) void {
     self.focus_visible = false;
 }
 
+pub const act = @import("acting.zig").act;
+
+/// Gives the box at hit `i` focus, shown as focus from the keyboard is, and brings it in view;
+/// false when it takes none.
+pub fn focusOn(self: *Input, frame: *Frame, i: u32) bool {
+    const key = frame.hits.items[i].el.focusKey();
+    if (key == .none) return false;
+    if (self.focused != key or !self.focus_visible) self.states_version +%= 1;
+    self.focused = key;
+    self.focus_visible = true;
+    _ = frame.scrollIntoView(i, .center_if_needed, null, 0);
+    return true;
+}
+
 /// Runs the action's handler nearest the focused element (or the root), bubbling up. A
 /// focused input takes the editing actions first.
 pub fn dispatch(self: *Input, frame: *const Frame, action: element.Action) bool {
@@ -721,7 +735,7 @@ fn bubbleFocused(frame: *const Frame, start: u32, comptime field: []const u8, e:
     return ran;
 }
 
-fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytype) bool {
+pub fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytype) bool {
     var ran = false;
     var i = start;
     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
@@ -777,7 +791,7 @@ fn tellHover(self: *const Input, frame: *const Frame, gid: u64, comptime field: 
     handler.call(&e);
 }
 
-fn hitOf(frame: *const Frame, gid: u64) ?u32 {
+pub fn hitOf(frame: *const Frame, gid: u64) ?u32 {
     for (frame.hits.items, 0..) |h, i| if (h.el.gid == gid) return @intCast(i);
     return null;
 }
@@ -869,7 +883,7 @@ fn lineAction(el: *const Element, gpa: std.mem.Allocator, action: element.Action
 }
 
 /// After an edit or caret move in `el`: the caret shows steadily, and its handlers hear of it.
-fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
+pub fn edited(self: *Input, el: *const Element, out: editing.Outcome) void {
     self.caret_since = self.now_ms;
     self.selected = true;
     // An input sized by its content is laid out again.
@@ -1703,7 +1717,7 @@ fn controlKey(self: *Input, frame: *Frame, target: u32, k: ev.Key) bool {
 }
 
 /// Clicks the box at hit `i`, as a key that activates it does.
-fn activate(frame: *const Frame, i: u32) void {
+pub fn activate(frame: *const Frame, i: u32) void {
     const b = frame.hits.items[i].el.bounds;
     var me: element.MouseEvent = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
     _ = bubble(frame, i, "on_click", &me);

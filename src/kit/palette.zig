@@ -292,7 +292,7 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
             .class = &.{&l.palette_item},
             .selected = on,
             .disabled = c.disabled,
-            .a11y = .{ .role = .option, .label = c.text, .toggled = if (on) .on else .off, .focusable = false },
+            .a11y = .{ .role = .option, .label = c.text, .active = on, .focusable = false },
             .on_click = .on(cx, p, Palette.clicked, .{c}),
             .on_mouse_move = .on(cx, p, Palette.hovered, .{i}),
         });

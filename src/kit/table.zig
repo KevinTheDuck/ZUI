@@ -209,7 +209,7 @@ const Bound = struct {
                 .a11y = .{
                     .role = .column_header,
                     .label = c.title,
-                    .description = if (sorted) |d| (if (d) "Sorted, last first" else "Sorted") else null,
+                    .sorted = if (sorted) |d| (if (d) .down else .up) else null,
                 },
                 .on_click = if (sorts) .on(cx, b, sort, .{i}) else null,
                 .on_key_down = .on(cx, b, titleKeys, .{i}),
