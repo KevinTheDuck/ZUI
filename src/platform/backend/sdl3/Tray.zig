@@ -1,6 +1,7 @@
 //! The app's icon in the tray on Windows, and in the menu bar on macOS.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("sdl3");
 const desktop = @import("../../desktop.zig");
 
@@ -16,7 +17,8 @@ var told: ?desktop.Told = null;
 pub fn open(what: desktop.Tray, tell: desktop.Told) ?Tray {
     const icon = surface(what.icon);
     defer if (icon) |s| c.SDL_DestroySurface(s);
-    const handle = c.SDL_CreateTray(icon, null) orelse return null;
+    // SDL reads the tooltip on Windows even when there is none.
+    const handle = c.SDL_CreateTray(icon, "") orelse return null;
     const menu = c.SDL_CreateTrayMenu(handle) orelse {
         c.SDL_DestroyTray(handle);
         return null;
@@ -96,4 +98,21 @@ test cut {
     const long: [200]u8 = @splat('a');
     try std.testing.expectEqualStrings(&(@as([254]u8, @splat('b'))), std.mem.span(cut(&buf, (@as([254]u8, @splat('b'))) ++ "ü")));
     try std.testing.expectEqualStrings(&long, std.mem.span(cut(&buf, &long)));
+}
+
+test "a tray opens with a menu and takes another" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const quiet: desktop.Told = undefined;
+    var tray = open(.{ .icon = null, .items = &.{
+        .{ .id = 1, .text = "Show" },
+        .{ .separator = true },
+        .{ .text = "More", .items = &.{.{ .id = 2, .text = "Quit" }} },
+    } }, quiet) orelse return error.NoTray;
+    defer tray.close();
+    var n: c_int = 0;
+    _ = c.SDL_GetTrayEntries(tray.menu, &n);
+    try std.testing.expectEqual(3, n);
+    tray.set(.{ .icon = null, .tooltip = "Reminder", .items = &.{.{ .id = 1, .text = "Show" }} });
+    _ = c.SDL_GetTrayEntries(tray.menu, &n);
+    try std.testing.expectEqual(1, n);
 }

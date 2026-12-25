@@ -2,6 +2,13 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Fixed
+
+- Windows: opening a tray icon crashed the app
+- Windows: `OnlyInstance` did not pass arguments to the first instance or bring it to the front in apps built with `-Dtarget`
+
 ## 0.1.0 - 2026-12-25
 
 Requires Zig 0.17.1.
