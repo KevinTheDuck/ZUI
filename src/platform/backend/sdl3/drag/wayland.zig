@@ -216,7 +216,7 @@ pub fn touchpad(self: *const Wayland) ?bool {
 
 /// Hands the press under way to the system as a drag of `out`, which must last until it ends;
 /// false when it cannot.
-pub fn start(self: *Wayland, out: DragOut) bool {
+pub fn start(self: *Wayland, _: *c.SDL_Window, out: DragOut) bool {
     self.end();
     const manager = self.manager orelse return false;
     const seat = self.pressed orelse return false;

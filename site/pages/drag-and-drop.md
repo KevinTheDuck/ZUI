@@ -34,7 +34,7 @@ Scroll containers scroll automatically while the pointer is near an edge. Escape
 
 Files dropped from other apps are received as `zui.Files`, and text as `zui.DroppedText`.
 
-`.drag_out` provides the data for other apps, as `.{ .files = &.{path} }` or `.{ .text = text }`. It is supported on Linux only.
+`.drag_out` provides the data for other apps, as `.{ .files = &.{path} }` or `.{ .text = text }`. It is supported on Linux and Windows.
 
 ## Rows
 

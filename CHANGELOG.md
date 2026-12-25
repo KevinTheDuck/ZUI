@@ -4,6 +4,10 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ## Unreleased
 
+### Added
+
+- Windows: `.drag_out` drags files and text to other apps
+
 ### Fixed
 
 - Windows: apps crashed when the GPU was lost

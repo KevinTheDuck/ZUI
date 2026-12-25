@@ -95,7 +95,7 @@ pub const Options = struct {
     /// Copied.
     drag: ?dragging.Item = null,
     /// The data provided to other apps when the element is dragged out of the window: `.drag_out =
-    /// .{ .files = &.{path} }`. Supported on Linux only.
+    /// .{ .files = &.{path} }`. Supported on Linux and Windows.
     drag_out: ?core.event.DragOut = null,
     /// Displays a translucent copy of the element at the pointer while it is dragged.
     drag_ghost: bool = true,
