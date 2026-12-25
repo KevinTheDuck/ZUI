@@ -427,7 +427,8 @@ pub fn nextTimer(app: *const App) ?i64 {
 }
 
 /// Runs `job` on a worker thread, then calls `land` on the main thread with `owner`, the view with
-/// id `view_id`, and the finished job. See `Tasks`.
+/// id `view_id`, and the finished job. With `.none` for `view_id`, `owner` must remain valid until
+/// then. See `Tasks`.
 pub fn spawn(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
     _ = try app.spawnTask(window, view_id, owner, job, land);
 }
@@ -462,8 +463,8 @@ pub fn spawnTask(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, 
 }
 
 /// Opens the system's file dialog above `window`, then calls `land` on the main thread with
-/// `owner`, the view with id `view_id`, and the selected paths. The list is empty if the dialog was
-/// cancelled or failed. Returns `error.Unsupported` if dialogs are not available, as in tests.
+/// `owner`, the view with id `view_id`, and the selected paths. With `.none` for `view_id`, `owner`
+/// must remain valid until then. The list is empty if the dialog was cancelled or failed. Returns `error.Unsupported` if dialogs are not available, as in tests.
 pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, opts: FileDialog, comptime land: fn (@TypeOf(owner), *EventCx, []const []const u8) void) error{ OutOfMemory, Unsupported }!void {
     const dialogs = app.dialogs orelse return error.Unsupported;
     const O = @TypeOf(owner);
@@ -557,7 +558,7 @@ pub fn landTasks(app: *App, wait: bool) bool {
     while (it) |t| {
         it = t.done_next;
         // Its owner may be state that went away with its view, or before it.
-        const live = if (app.views.get(t.view)) |n| !n.*.leaving else false;
+        const live = if (t.view == .none) true else if (app.views.get(t.view)) |n| !n.*.leaving else false;
         t.landing = true;
         if (!t.cancelled and !t.stopped.load(.acquire) and live) {
             const w: ?*Window = if (t.window) |p| @ptrCast(@alignCast(p)) else app.active_window;
@@ -2951,6 +2952,37 @@ test "a file dialog's answer lands in the view that asked, and none is unsupport
     try h.finishTasks();
     try testing.expectEqual(@as(usize, 1), p.count);
     try testing.expectEqualStrings("/tmp/notes.zip", p.first[0..p.first_len]);
+}
+
+test "answers and jobs asked for by a timer of no view land, unless their owner went with its view" {
+    const Asks = struct {
+        fn both(p: *Picking, cx: *EventCx) void {
+            p.clicked(cx);
+            cx.spawn(p, Counting.Sum{ .upto = 100, .ui = std.Thread.getCurrentId() }, summed) catch {};
+        }
+        fn summed(p: *Picking, _: *EventCx, job: *Counting.Sum) void {
+            p.count += @intCast(job.result);
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var ctx: u8 = 0;
+    app.dialogs = .{ .ctx = &ctx, .show = StubDialogs.show };
+    const v = try app.view(Picking, .{});
+    const gone = try app.view(Picking, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    const p = v.get(app).?;
+    _ = try app.after(10, p, Asks.both);
+    try h.advance(20);
+    try h.finishTasks();
+    try testing.expectEqual(@as(usize, 5051), p.count);
+
+    _ = try app.after(10, gone.get(app).?, Asks.both);
+    try h.advance(20);
+    app.release(gone);
+    try h.finishTasks();
 }
 
 test "a box told its content width renders as many cells as fit, and is told again only when it changes" {

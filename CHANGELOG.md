@@ -2,6 +2,14 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Fixed
+
+- Results of `cx.chooseFiles` and `cx.spawn` were dropped when called from an `App.after` callback
+- Windows: file dialogs opened the parent of the `default` folder
+- Windows: `cx.clipboardText` returned lines ending in CRLF
+
 ## 0.1.1 - 2026-12-25
 
 ### Fixed

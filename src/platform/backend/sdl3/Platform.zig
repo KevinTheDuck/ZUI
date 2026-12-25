@@ -132,7 +132,10 @@ pub fn primarySelection(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
 pub fn clipboardText(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
     const p = c.SDL_GetClipboardText() orelse return error.Clipboard;
     defer c.SDL_free(p);
-    return gpa.dupe(u8, std.mem.span(p));
+    const text = std.mem.span(p);
+    if (builtin.os.tag != .windows) return gpa.dupe(u8, text);
+    // Windows ends lines with CRLF, which SDL writes and leaves in what it reads.
+    return std.mem.replaceOwned(u8, gpa, text, "\r\n", "\n");
 }
 
 pub fn lastError(_: *const Platform) [*:0]const u8 {
@@ -255,10 +258,18 @@ pub fn showFileDialog(gpa: std.mem.Allocator, parent: ?*const Window, d: FileDia
     pending.* = .{ .gpa = gpa, .done = done, .ctx = ctx, .filters = filters };
     const w = if (parent) |pw| pw.handle else null;
     const list: ?[*]const c.SDL_DialogFileFilter = if (filters.len > 0) filters.ptr else null;
+    // On Windows SDL takes what follows the last separator for a file's name. It copies the path.
+    var folder: ?[:0]u8 = null;
+    defer if (folder) |f| gpa.free(f);
+    if (builtin.os.tag == .windows and d.kind != .save) if (d.default) |p| {
+        const path = std.mem.span(p);
+        if (path.len > 0 and !std.fs.path.isSep(path[path.len - 1])) folder = try std.mem.concatWithSentinel(gpa, u8, &.{ path, "\\" }, 0);
+    };
+    const default = if (folder) |f| f.ptr else d.default;
     switch (d.kind) {
-        .open => c.SDL_ShowOpenFileDialog(PendingDialog.answered, pending, w, list, @intCast(filters.len), d.default, d.many),
-        .save => c.SDL_ShowSaveFileDialog(PendingDialog.answered, pending, w, list, @intCast(filters.len), d.default),
-        .folder => c.SDL_ShowOpenFolderDialog(PendingDialog.answered, pending, w, d.default, d.many),
+        .open => c.SDL_ShowOpenFileDialog(PendingDialog.answered, pending, w, list, @intCast(filters.len), default, d.many),
+        .save => c.SDL_ShowSaveFileDialog(PendingDialog.answered, pending, w, list, @intCast(filters.len), default),
+        .folder => c.SDL_ShowOpenFolderDialog(PendingDialog.answered, pending, w, default, d.many),
     }
 }
 
