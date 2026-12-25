@@ -2,7 +2,7 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
-## 0.1.0 (unreleased)
+## 0.1.0 - 2026-12-25
 
 Requires Zig 0.17.1.
 
