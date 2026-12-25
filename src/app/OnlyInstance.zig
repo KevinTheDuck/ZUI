@@ -7,9 +7,10 @@
 //!   only.onOpen(app, view, Notes.open); // fn open(self: *Notes, cx: *EventCx, from: Opened) void
 //!
 //! The first instance holds a lock on a file, which is released if the process crashes. Arguments
-//! are passed over a local socket.
+//! are passed over a local socket, or a window message on Windows.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 const platform = @import("platform");
 const App = @import("App.zig");
@@ -17,6 +18,8 @@ const Window = @import("Window.zig");
 
 const OnlyInstance = @This();
 const net = std.Io.net;
+const Handover = platform.Handover;
+const windows = builtin.os.tag == .windows;
 
 /// The arguments of a later instance.
 pub const Opened = struct {
@@ -33,7 +36,9 @@ gpa: std.mem.Allocator,
 io: std.Io,
 lock: std.Io.File,
 /// Null when the system has no such sockets: later copies just end.
-server: ?net.Server,
+server: ?net.Server = null,
+handover: if (windows) Handover else void = if (windows) undefined else {},
+receiver: if (windows) Handover.Receiver else void = if (windows) undefined else {},
 socket_path: []u8,
 listening: ?std.Io.Future(void) = null,
 mutex: std.Io.Mutex = .init,
@@ -67,6 +72,11 @@ fn claimIn(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, id: []const u8, 
     errdefer lock.close(io);
     const self = try gpa.create(OnlyInstance);
     errdefer gpa.destroy(self);
+    if (windows) {
+        self.* = .{ .gpa = gpa, .io = io, .lock = lock, .socket_path = socket_path, .receiver = .{ .ctx = self, .take = took } };
+        self.handover = try Handover.open(gpa, socket_path, &self.receiver);
+        return self;
+    }
     // Of a copy that did not get to remove it.
     std.Io.Dir.deleteFileAbsolute(io, socket_path) catch {};
     const at: net.UnixAddress = try .init(socket_path);
@@ -81,6 +91,7 @@ fn claimIn(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, id: []const u8, 
 
 pub fn release(self: *OnlyInstance) void {
     if (self.app) |app| app.only = null;
+    if (windows) self.handover.close();
     if (self.listening) |*l| l.cancel(self.io);
     if (self.server) |*s| s.deinit(self.io);
     std.Io.Dir.deleteFileAbsolute(self.io, self.socket_path) catch {};
@@ -152,23 +163,43 @@ fn listen(self: *OnlyInstance) void {
             if (r.err) |e| if (e == error.Canceled) return;
             continue;
         };
-        {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            self.waiting.append(self.gpa, message) catch {
-                self.gpa.free(message);
-                continue;
-            };
-        }
-        platform.Platform.wake();
+        self.keep(message);
     }
+}
+
+fn took(ctx: *anyopaque, bytes: []const u8) void {
+    const self: *OnlyInstance = @ptrCast(@alignCast(ctx));
+    if (bytes.len > longest) return;
+    self.keep(self.gpa.dupe(u8, bytes) catch return);
+}
+
+/// Leaves `message` for the loop, which frees it.
+fn keep(self: *OnlyInstance, message: []u8) void {
+    {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.waiting.append(self.gpa, message) catch return self.gpa.free(message);
+    }
+    platform.Platform.wake();
 }
 
 /// Gives the first copy the folder this one is in and its arguments, each after its length.
 fn send(gpa: std.mem.Allocator, io: std.Io, socket_path: []const u8, args: []const []const u8) !void {
+    const cwd = std.process.currentPathAlloc(io, gpa) catch null;
+    defer if (cwd) |p| gpa.free(p);
+    var waited: i64 = 0;
+    if (windows) {
+        var message: std.Io.Writer.Allocating = .init(gpa);
+        defer message.deinit();
+        try write(&message.writer, cwd orelse "", args);
+        while (!try Handover.send(gpa, socket_path, message.written())) : (waited += 50) {
+            if (waited >= patience_ms) return error.FileNotFound;
+            try io.sleep(.fromMilliseconds(50), .awake);
+        }
+        return;
+    }
     if (!net.has_unix_sockets) return;
     const at: net.UnixAddress = try .init(socket_path);
-    var waited: i64 = 0;
     const stream = while (true) : (waited += 50) {
         break at.connect(io) catch |err| switch (err) {
             // It has the lock and does not listen yet.
@@ -180,13 +211,15 @@ fn send(gpa: std.mem.Allocator, io: std.Io, socket_path: []const u8, args: []con
         };
     };
     defer stream.close(io);
-    const cwd = std.process.currentPathAlloc(io, gpa) catch null;
-    defer if (cwd) |p| gpa.free(p);
     var buf: [4096]u8 = undefined;
     var w = stream.writer(io, &buf);
-    try part(&w.interface, cwd orelse "");
-    for (args) |a| try part(&w.interface, a);
+    try write(&w.interface, cwd orelse "", args);
     try w.interface.flush();
+}
+
+fn write(w: *std.Io.Writer, cwd: []const u8, args: []const []const u8) !void {
+    try part(w, cwd);
+    for (args) |a| try part(w, a);
 }
 
 fn part(w: *std.Io.Writer, bytes: []const u8) !void {
@@ -208,7 +241,7 @@ fn split(gpa: std.mem.Allocator, message: []const u8, out: *std.ArrayList([]cons
 }
 
 test "a second copy hands the first its arguments, and a crashed one leaves nothing in the way" {
-    if (!net.has_unix_sockets) return error.SkipZigTest;
+    if (!windows and !net.has_unix_sockets) return error.SkipZigTest;
     const testing = std.testing;
     const gpa = testing.allocator;
     const Notes = struct {

@@ -7,6 +7,8 @@ pub const Picture = @import("desktop.zig").Picture;
 pub const Window = @import("backend/sdl3/Window.zig");
 /// The desktop's message buses, on Linux.
 pub const Bus = if (builtin.os.tag == .linux) @import("backend/linux/Bus.zig") else void;
+/// Messages between processes, on Windows.
+pub const Handover = if (builtin.os.tag == .windows) @import("backend/windows/Handover.zig") else void;
 pub const FrameTurn = @import("backend/sdl3/FrameTurn.zig");
 pub const sessionBus = @import("backend/sdl3/Desktop.zig").sessionBus;
 pub const Event = event.Event;
@@ -24,4 +26,5 @@ test {
     _ = Window;
     _ = @import("backend/sdl3/DragSource.zig");
     _ = @import("backend/sdl3/Desktop.zig");
+    if (Handover != void) _ = Handover;
 }
