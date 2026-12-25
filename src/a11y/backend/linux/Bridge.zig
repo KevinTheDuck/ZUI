@@ -7,6 +7,7 @@ const platform = @import("platform");
 const input = @import("input");
 const Tree = @import("../../Tree.zig");
 const Place = @import("../../Readers.zig").Place;
+const Source = @import("../../Readers.zig").Source;
 const answers = @import("answers.zig");
 const changes = @import("changes.zig");
 const meaning = @import("meaning.zig");
@@ -60,7 +61,7 @@ pub const Request = struct {
 /// A node of a window, or the app over them all.
 pub const Ref = struct { window: u32 = 0, node: u64 = 0 };
 
-pub fn open(gpa: Allocator, name: []const u8) error{OutOfMemory}!Bridge {
+pub fn open(gpa: Allocator, name: []const u8, _: Source) error{OutOfMemory}!Bridge {
     var self: Bridge = .{ .gpa = gpa, .name = try gpa.dupe(u8, name), .session = platform.sessionBus() };
     if (self.session) |s| {
         s.hear("type='signal',sender='" ++ launcher ++ "',interface='" ++ properties ++ "',member='PropertiesChanged',arg0='" ++ status ++ "'");
@@ -76,6 +77,9 @@ pub fn deinit(self: *Bridge) void {
     if (self.session) |s| s.close();
     self.gpa.free(self.name);
 }
+
+/// A window is there from when it is first shown.
+pub fn opened(_: *Bridge, _: u32, _: ?*anyopaque) error{OutOfMemory}!void {}
 
 /// Whether anything reads the app.
 pub fn on(self: *const Bridge) bool {

@@ -25,10 +25,12 @@ Set `.live` to have changes to the text of an element announced.
 | Platform | Interface | Support |
 | --- | --- | --- |
 | Linux | AT-SPI | Supported |
-| Windows | UI Automation | Not supported |
+| Windows | UI Automation | Supported |
 | macOS | NSAccessibility | Not supported |
 
-On Linux, the app connects to AT-SPI when assistive technology is running. Screen readers such as Orca can read, focus, activate, select and edit elements. No configuration is required.
+Screen readers can read, focus, activate, select and edit elements. No configuration is required. The accessibility tree is built only while assistive technology is running.
+
+Setting the value of a slider or spin button moves it one step toward that value.
 
 ## Testing
 

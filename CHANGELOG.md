@@ -4,6 +4,10 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ## Unreleased
 
+### Added
+
+- Screen reader support on Windows through UI Automation
+
 ### Fixed
 
 - Results of `cx.chooseFiles` and `cx.spawn` were dropped when called from an `App.after` callback

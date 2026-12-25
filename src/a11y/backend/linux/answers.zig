@@ -7,7 +7,7 @@ const Bridge = @import("Bridge.zig");
 const changes = @import("changes.zig");
 const meaning = @import("meaning.zig");
 const Node = Tree.Node;
-const Text = meaning.Text;
+const Text = @import("../../Text.zig");
 const Interface = meaning.Interface;
 
 const Allocator = std.mem.Allocator;
@@ -656,7 +656,7 @@ const Fixture = struct {
         var app: Bridge = .{ .gpa = testing.allocator, .name = try testing.allocator.dupe(u8, "Notes"), .session = null };
         const w = try app.window(3);
         w.next.deinit();
-        w.next = try changes.treeOf(nodes);
+        w.next = try Tree.of(nodes);
         try app.changed(w, .{ .at = .{ 100, 50 }, .scale = 2 }, true);
         return .{ .arena = .init(testing.allocator), .app = app };
     }

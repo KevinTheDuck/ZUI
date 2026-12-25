@@ -6,7 +6,7 @@ const Tree = @import("../../Tree.zig");
 const meaning = @import("meaning.zig");
 const Node = Tree.Node;
 const State = meaning.State;
-const Text = meaning.Text;
+const Text = @import("../../Text.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -62,7 +62,7 @@ pub fn between(a: Allocator, old: Shown, new: Shown) error{OutOfMemory}![]const 
             if (s == .selected and now.contains(s)) try out.append(a, .{ .node = n.parent, .what = .SelectionChanged });
         }
         if (meaning.has(n, .Text) and meaning.has(was, .Text)) try edits(a, &out, old.tree, was, new.tree, n);
-        if (n.live != .off) try announce(a, &out, new.tree, n, try words(a, old.tree, was));
+        if (n.live != .off) try announce(a, &out, new.tree, n, try old.tree.said(a, was));
     }
     if (focused) |id| try out.append(a, .{ .node = id, .what = .StateChanged, .detail = State.focused.name(), .a = 1 });
     return out.items;
@@ -115,44 +115,12 @@ fn cuts(s: []const u8, i: usize) bool {
 }
 
 fn announce(a: Allocator, out: *std.ArrayList(Event), tree: *const Tree, n: *const Node, was: []const u8) error{OutOfMemory}!void {
-    const now = try words(a, tree, n);
+    const now = try tree.said(a, n);
     if (now.len == 0 or std.mem.eql(u8, was, now)) return;
     try out.append(a, .{ .node = n.id, .what = .Announcement, .a = if (n.live == .assertive) 2 else 1, .with = .{ .text = now } });
 }
 
-/// A live node's name, else the names of what is in it.
-fn words(a: Allocator, tree: *const Tree, n: *const Node) error{OutOfMemory}![]const u8 {
-    if (n.name.len > 0) return n.name;
-    var out: std.ArrayList(u8) = .empty;
-    for (n.children) |id| {
-        const c = tree.get(id) orelse continue;
-        // What can be done about it is not what it says.
-        if (c.role == .text_run or c.can.click) continue;
-        const s = try words(a, tree, c);
-        if (s.len == 0) continue;
-        if (out.items.len > 0) try out.append(a, ' ');
-        try out.appendSlice(a, s);
-    }
-    return out.items;
-}
-
 const testing = std.testing;
-
-/// A tree of these nodes, each naming its parent; the first is the window.
-pub fn treeOf(nodes: []const Node) !Tree {
-    var t: Tree = .init(testing.allocator);
-    errdefer t.deinit();
-    const a = t.arena.allocator();
-    for (nodes) |n| {
-        var kids: std.ArrayList(u64) = .empty;
-        for (nodes) |c| if (c.parent == n.id) try kids.append(a, c.id);
-        var own = n;
-        own.children = kids.items;
-        try t.nodes.append(a, own);
-        try t.by_id.put(a, n.id, @intCast(t.nodes.items.len - 1));
-    }
-    return t;
-}
 
 fn expectEvents(want: []const u8, old: Shown, new: Shown) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -172,7 +140,7 @@ fn expectEvents(want: []const u8, old: Shown, new: Shown) !void {
 
 test "what comes, goes and changes is told once, and focus last" {
     const window: Node = .{ .id = 1, .role = .window };
-    var old = try treeOf(&.{
+    var old = try Tree.of(&.{
         window,
         .{ .id = 2, .role = .{ .element = .checkbox }, .parent = 1, .name = "Wrap", .toggled = .off, .can = .{ .focus = true, .click = true } },
         .{ .id = 3, .role = .{ .element = .group }, .parent = 1 },
@@ -181,7 +149,7 @@ test "what comes, goes and changes is told once, and focus last" {
     });
     defer old.deinit();
     old.focus = 2;
-    var new = try treeOf(&.{
+    var new = try Tree.of(&.{
         window,
         .{ .id = 2, .role = .{ .element = .checkbox }, .parent = 1, .name = "Wrap lines", .toggled = .on, .can = .{ .focus = true, .click = true } },
         .{ .id = 5, .role = .{ .element = .slider }, .parent = 1, .range = .{ .value = 2.5 }, .can = .{ .focus = true } },
@@ -211,7 +179,7 @@ test "what comes, goes and changes is told once, and focus last" {
 test "an edit is told as the characters taken out and put in" {
     const Field = struct {
         fn of(s: []const u8, anchor: u32, caret: u32) !Tree {
-            var t = try treeOf(&.{
+            var t = try Tree.of(&.{
                 .{ .id = 1, .role = .window },
                 .{ .id = 2, .role = .{ .element = .text_input }, .parent = 1, .value = s, .can = .{ .set_text = true } },
                 .{ .id = 3, .role = .{ .text_run = .{ .start = 0, .lengths = &.{}, .words = &.{} } }, .parent = 2, .value = s },

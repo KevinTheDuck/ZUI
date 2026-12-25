@@ -17,7 +17,7 @@ The table lists the system interfaces ZUI uses on each platform:
 | --- | --- | --- | --- |
 | Receiving files and text from other apps | Yes | Yes | Yes |
 | Dragging files and text to other apps | Yes | No | No |
-| Screen readers | Yes | No | No |
+| Screen readers | Yes | Yes | No |
 | Positioning windows, always on top | X11 only | Yes | Yes |
 | System menu bar | No, use `kit.menuBar` | No, use `kit.menuBar` | Yes |
 

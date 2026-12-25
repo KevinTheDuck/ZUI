@@ -1,5 +1,5 @@
 //! The app's windows as screen readers and other assistive technology have them, over what each
-//! system has for it: AT-SPI on Linux. Nothing is shown on Windows and macOS yet.
+//! system has for it: AT-SPI on Linux, UI Automation on Windows. Nothing is shown on macOS yet.
 //!
 //! The loop gives each window's tree after a frame and carries out what readers ask:
 //!
@@ -13,7 +13,15 @@ const builtin = @import("builtin");
 /// them a logical pixel is.
 pub const Place = struct { at: ?[2]f32 = null, scale: f32 = 1 };
 
-pub const Readers = if (builtin.os.tag == .linux) @import("backend/linux/Bridge.zig") else @import("backend/none.zig");
+/// Shows `window` as it is now, for readers that ask between frames. Does nothing while the app is
+/// in the middle of changing it.
+pub const Source = struct { ctx: *anyopaque, show: *const fn (ctx: *anyopaque, window: u32) void };
+
+pub const Readers = switch (builtin.os.tag) {
+    .linux => @import("backend/linux/Bridge.zig"),
+    .windows => @import("backend/windows/Bridge.zig"),
+    else => @import("backend/none.zig"),
+};
 
 test {
     _ = Readers;

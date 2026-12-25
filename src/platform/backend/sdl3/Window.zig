@@ -308,6 +308,11 @@ pub fn scale(self: Window) f32 {
     return if (s > 0) s else 1;
 }
 
+/// The system's own handle of it: an `HWND`. Null except on Windows.
+pub fn native(self: Window) ?*anyopaque {
+    return c.SDL_GetPointerProperty(c.SDL_GetWindowProperties(self.handle), c.SDL_PROP_WINDOW_WIN32_HWND_POINTER, null);
+}
+
 pub fn minimize(self: Window) void {
     _ = c.SDL_MinimizeWindow(self.handle);
 }

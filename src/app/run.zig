@@ -122,7 +122,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     defer hosts.deinit(app.gpa);
     var outside: outside_mod.Outside = .{};
     defer outside.deinit(app.gpa);
-    var readers: a11y.Readers = try .open(app.gpa, opts.title);
+    var readers: a11y.Readers = try .open(app.gpa, opts.title, .{ .ctx = &hosts, .show = showReaders });
     defer readers.deinit();
     // The window used last: menus and notifications act there.
     var front: core.event.WindowId = 0;
@@ -270,6 +270,12 @@ fn showDialog(ctx: *anyopaque, gpa: std.mem.Allocator, window: ?*Window, d: plat
     try platform.Platform.showFileDialog(gpa, parent, d, done, done_ctx);
 }
 
+/// Shows screen readers a window that is not in the middle of an event or a frame.
+fn showReaders(ctx: *anyopaque, id: u32) void {
+    const hosts: *std.ArrayList(*Host) = @ptrCast(@alignCast(ctx));
+    for (hosts.items) |h| if (h.pw.id() == id and h.app.busy == 0) return h.read() catch {};
+}
+
 fn platformClipboard(p: *platform.Platform) App.Clipboard {
     const Wrap = struct {
         fn get(ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
@@ -395,6 +401,7 @@ const Host = struct {
         h.hits = .{ .window = w, .pw = pw, .opts = &h.opts };
         h.hit_test = .{ .ctx = &h.hits, .f = Hits.region };
         pw.setHitTest(&h.hit_test);
+        try readers.opened(pw.id(), pw.native());
         return h;
     }
 

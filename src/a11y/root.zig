@@ -8,5 +8,8 @@ pub const Place = @import("Readers.zig").Place;
 
 test {
     _ = Tree;
+    _ = @import("Text.zig");
     _ = @import("Readers.zig");
+    _ = @import("backend/windows/meaning.zig");
+    _ = @import("backend/windows/changes.zig");
 }

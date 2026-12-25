@@ -147,6 +147,45 @@ pub fn find(self: *const Tree, role: A11y.Role, name: []const u8) ?*const Node {
     return null;
 }
 
+/// The node a reader is to be on: the option that is gone through where the input keeps focus.
+pub fn reading(self: *const Tree) u64 {
+    const n = self.get(self.focus) orelse return window_id;
+    const at = n.active orelse return n.id;
+    return if (self.get(at) != null) at else n.id;
+}
+
+/// What a live node says: its name, else the names of what is in it.
+pub fn said(self: *const Tree, a: std.mem.Allocator, n: *const Node) error{OutOfMemory}![]const u8 {
+    if (n.name.len > 0) return n.name;
+    var out: std.ArrayList(u8) = .empty;
+    for (n.children) |id| {
+        const c = self.get(id) orelse continue;
+        // What can be done about it is not what it says.
+        if (c.role == .text_run or c.can.click) continue;
+        const s = try self.said(a, c);
+        if (s.len == 0) continue;
+        if (out.items.len > 0) try out.append(a, ' ');
+        try out.appendSlice(a, s);
+    }
+    return out.items;
+}
+
+/// For tests, a tree of these nodes, each naming its parent; the first is the window.
+pub fn of(nodes: []const Node) !Tree {
+    var t: Tree = .init(std.testing.allocator);
+    errdefer t.deinit();
+    const a = t.arena.allocator();
+    for (nodes) |n| {
+        var kids: std.ArrayList(u64) = .empty;
+        for (nodes) |c| if (c.parent == n.id) try kids.append(a, c.id);
+        var own = n;
+        own.children = kids.items;
+        try t.nodes.append(a, own);
+        try t.by_id.put(a, n.id, @intCast(t.nodes.items.len - 1));
+    }
+    return t;
+}
+
 /// The byte of the text shown that a place in an input is before.
 pub fn byteAt(self: *const Tree, p: Place) ?u32 {
     const n = self.get(p.run) orelse return null;
