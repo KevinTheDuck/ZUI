@@ -1,6 +1,7 @@
 //! What a node is in AT-SPI's words: its role, its states and what it can be asked.
 
 const std = @import("std");
+const Grid = @import("../../Grid.zig");
 const Tree = @import("../../Tree.zig");
 const Node = Tree.Node;
 
@@ -133,9 +134,9 @@ pub fn states(tree: *const Tree, n: *const Node, active: bool) States {
     return s;
 }
 
-pub const Interface = enum { Accessible, Application, Component, Action, Value, Text, EditableText };
+pub const Interface = enum { Accessible, Application, Component, Action, Value, Text, EditableText, Table, TableCell };
 
-pub fn has(n: *const Node, what: Interface) bool {
+pub fn has(tree: *const Tree, n: *const Node, what: Interface) bool {
     return switch (what) {
         .Accessible, .Component => true,
         .Application => false,
@@ -144,5 +145,7 @@ pub fn has(n: *const Node, what: Interface) bool {
         // `Value` has the text of a number.
         .Text => n.selection != null or (n.value.len > 0 and n.range == null),
         .EditableText => n.can.set_text,
+        .Table => Grid.isTable(n),
+        .TableCell => n.is(.cell) and Grid.tableOf(tree, n) != null,
     };
 }

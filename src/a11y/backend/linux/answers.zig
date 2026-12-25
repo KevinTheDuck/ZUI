@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const Grid = @import("../../Grid.zig");
 const Tree = @import("../../Tree.zig");
 const Bridge = @import("Bridge.zig");
 const changes = @import("changes.zig");
@@ -37,7 +38,7 @@ const About = struct {
 
     fn ask(s: *const About, what: @FieldType(Bridge.Request, "what")) Error!void {
         if (s.n.link) |l| return s.app.ask(.{ .window = s.w.id, .node = l[0], .what = if (what == .click) .{ .link = l[1] } else what });
-        try s.app.ask(.{ .window = s.w.id, .node = s.n.id, .what = what });
+        try s.app.ask(.{ .window = s.w.id, .node = s.n.stands_for orelse s.n.id, .what = what });
     }
 
     /// Answers whether it could be done, having asked for it when it can.
@@ -67,7 +68,7 @@ pub fn answer(app: *Bridge, a: Allocator, m: *const Bus.Message, b: *Body) Error
         if (w.id == at.window and !w.fresh) break w;
     } else return error.Unknown;
     const n = w.tree.get(at.node) orelse return error.Unknown;
-    if (n.role == .text_run or !meaning.has(n, interface)) return error.Unknown;
+    if (n.role == .text_run or !meaning.has(&w.tree, n, interface)) return error.Unknown;
     var s: About = .{ .app = app, .a = a, .r = r, .b = b, .w = w, .n = n };
     if (props) return property(app, &s, m.member, interface, &s.r, b);
     return switch (interface) {
@@ -76,6 +77,8 @@ pub fn answer(app: *Bridge, a: Allocator, m: *const Bus.Message, b: *Body) Error
         .Action => action(&s, m.member),
         .Text => textCall(&s, m.member),
         .EditableText => edit(&s, m.member),
+        .Table => table(&s, m.member),
+        .TableCell => tableCell(&s, m.member),
         .Application, .Value => error.Unknown,
     };
 }
@@ -103,13 +106,24 @@ const Property = enum {
     Text,
     CharacterCount,
     CaretOffset,
+    NRows,
+    NColumns,
+    NSelectedRows,
+    NSelectedColumns,
+    Caption,
+    Summary,
+    RowSpan,
+    ColumnSpan,
+    Position,
+    Table,
 
     fn signature(p: Property) []const u8 {
         return switch (p) {
             .version, .InterfaceVersion => "u",
             .Name, .Description, .Locale, .AccessibleId, .HelpText, .ToolkitName, .Version, .ToolkitVersion, .AtspiVersion, .Text => "s",
-            .Parent => "(so)",
-            .ChildCount, .Id, .NActions, .CharacterCount, .CaretOffset => "i",
+            .Parent, .Caption, .Summary, .Table => "(so)",
+            .Position => "(ii)",
+            .ChildCount, .Id, .NActions, .CharacterCount, .CaretOffset, .NRows, .NColumns, .NSelectedRows, .NSelectedColumns, .RowSpan, .ColumnSpan => "i",
             .MinimumValue, .MaximumValue, .MinimumIncrement, .CurrentValue => "d",
         };
     }
@@ -123,6 +137,8 @@ fn propertiesOf(i: Interface) []const Property {
         .Action => &.{ .version, .NActions },
         .Value => &.{ .version, .MinimumValue, .MaximumValue, .MinimumIncrement, .CurrentValue, .Text },
         .Text => &.{ .version, .CharacterCount, .CaretOffset },
+        .Table => &.{ .version, .NRows, .NColumns, .Caption, .Summary, .NSelectedRows, .NSelectedColumns },
+        .TableCell => &.{ .version, .ColumnSpan, .Position, .RowSpan, .Table },
     };
 }
 
@@ -187,6 +203,17 @@ fn put(app: *Bridge, s: ?*About, p: Property, b: *Body) Error!void {
             const t: Text = try .of(s.?.a, s.?.tree(), n.?);
             b.i(@intCast(if (n.?.selection) |sel| t.place(s.?.tree(), sel.focus) else 0));
         },
+        .NRows => b.i(@intCast((try gridOf(s.?)).row_count)),
+        .NColumns => b.i(@intCast((try gridOf(s.?)).column_count)),
+        .NSelectedRows => b.i(@intCast((try selectedRows(s.?)).len)),
+        .NSelectedColumns => b.i(0),
+        .Caption, .Summary => app.putRef(b, null),
+        .RowSpan, .ColumnSpan => b.i(1),
+        .Position => {
+            b.pad(8);
+            for (try placeOf(s.?)) |v| b.i(@intCast(v));
+        },
+        .Table => app.putRef(b, s.?.ref(Grid.tableOf(s.?.tree(), n.?).?.id)),
     }
 }
 
@@ -340,7 +367,7 @@ fn accessible(s: *About, member: []const u8) Error![]const u8 {
         },
         .GetInterfaces => {
             const all = b.open(4);
-            for (std.enums.values(Interface)) |one| if (meaning.has(s.n, one)) putInterface(b, one);
+            for (std.enums.values(Interface)) |one| if (meaning.has(s.tree(), s.n, one)) putInterface(b, one);
             b.close(all);
             return "as";
         },
@@ -645,6 +672,141 @@ fn edit(s: *About, member: []const u8) Error![]const u8 {
     }
 }
 
+/// The table asked about, or the one the cell asked about is in.
+fn gridOf(s: *const About) Error!Grid {
+    return .of(s.a, s.tree(), if (Grid.isTable(s.n)) s.n else Grid.tableOf(s.tree(), s.n) orelse return error.Unknown);
+}
+
+/// The row and column of the cell asked about.
+fn placeOf(s: *const About) Error![2]u32 {
+    return try (try gridOf(s)).find(s.a, s.tree(), s.n.id) orelse error.Unknown;
+}
+
+/// The numbers of the selected rows that are built.
+fn selectedRows(s: *const About) Error![]const u32 {
+    const g = try gridOf(s);
+    var out: std.ArrayList(u32) = .empty;
+    for (g.rows, 0..) |id, i| if (s.tree().get(id).?.selected == true) try out.append(s.a, g.indexOfRow(s.tree(), i));
+    return out.items;
+}
+
+const TableMember = enum { GetAccessibleAt, GetIndexAt, GetRowAtIndex, GetColumnAtIndex, GetRowDescription, GetColumnDescription, GetRowExtentAt, GetColumnExtentAt, GetRowHeader, GetColumnHeader, GetSelectedRows, GetSelectedColumns, IsRowSelected, IsColumnSelected, IsSelected, AddRowSelection, AddColumnSelection, RemoveRowSelection, RemoveColumnSelection, GetRowColumnExtentsAtIndex };
+
+fn table(s: *About, member: []const u8) Error![]const u8 {
+    const b = s.b;
+    const g = try gridOf(s);
+    const which = std.meta.stringToEnum(TableMember, member) orelse return error.Unknown;
+    switch (which) {
+        .GetAccessibleAt => {
+            const at = try cellAsked(s, g);
+            const id = if (at) |p| try g.item(s.a, s.tree(), p[0], p[1]) else null;
+            s.app.putRef(b, if (id) |x| s.ref(x) else null);
+            return "(so)";
+        },
+        .GetIndexAt => {
+            const at = try cellAsked(s, g);
+            b.i(if (at) |p| std.math.lossyCast(i32, @as(u64, p[0]) * g.column_count + p[1]) else -1);
+            return "i";
+        },
+        .GetRowAtIndex, .GetColumnAtIndex => {
+            const at = atIndex(g, try s.r.i());
+            b.i(if (at) |p| @intCast(p[@intFromBool(which == .GetColumnAtIndex)]) else -1);
+            return "i";
+        },
+        .GetRowDescription => {
+            b.str("");
+            return "s";
+        },
+        .GetColumnDescription => {
+            const id = headerOf(g, try s.r.i());
+            b.str(if (id) |x| s.tree().get(x).?.name else "");
+            return "s";
+        },
+        .GetRowExtentAt, .GetColumnExtentAt => {
+            b.i(if (try cellAsked(s, g) != null) 1 else 0);
+            return "i";
+        },
+        .GetRowHeader => {
+            s.app.putRef(b, null);
+            return "(so)";
+        },
+        .GetColumnHeader => {
+            const id = headerOf(g, try s.r.i());
+            s.app.putRef(b, if (id) |x| s.ref(x) else null);
+            return "(so)";
+        },
+        .GetSelectedRows, .GetSelectedColumns => {
+            const all = b.open(4);
+            if (which == .GetSelectedRows) for (try selectedRows(s)) |v| b.i(@intCast(v));
+            b.close(all);
+            return "ai";
+        },
+        .IsRowSelected, .IsSelected => {
+            b.boolean(isSelected(s, g, try s.r.i()));
+            return "b";
+        },
+        .IsColumnSelected, .AddRowSelection, .AddColumnSelection, .RemoveRowSelection, .RemoveColumnSelection => {
+            b.boolean(false);
+            return "b";
+        },
+        .GetRowColumnExtentsAtIndex => {
+            const at = atIndex(g, try s.r.i());
+            b.boolean(at != null);
+            const p = at orelse .{ 0, 0 };
+            for ([_]u32{ p[0], p[1], 1, 1 }) |v| b.i(@intCast(v));
+            b.boolean(at != null and isSelected(s, g, @intCast(p[0])));
+            return "biiiib";
+        },
+    }
+}
+
+/// The row and column asked about, when the table has them.
+fn cellAsked(s: *About, g: Grid) Error!?[2]u32 {
+    const row = try s.r.i();
+    const column = try s.r.i();
+    if (row < 0 or column < 0 or row >= g.row_count or column >= g.column_count) return null;
+    return .{ @intCast(row), @intCast(column) };
+}
+
+/// Cells are numbered row by row.
+fn atIndex(g: Grid, i: i32) ?[2]u32 {
+    if (i < 0 or g.column_count == 0) return null;
+    const at: u32 = @intCast(i);
+    const row = at / g.column_count;
+    return if (row < g.row_count) .{ row, at % g.column_count } else null;
+}
+
+fn headerOf(g: Grid, column: i32) ?u64 {
+    return if (column >= 0 and column < g.headers.len) g.headers[@intCast(column)] else null;
+}
+
+fn isSelected(s: *const About, g: Grid, row: i32) bool {
+    if (row < 0) return false;
+    const n = g.rowAt(s.tree(), @intCast(row)) orelse return false;
+    return n.selected == true;
+}
+
+const CellMember = enum { GetRowColumnSpan, GetColumnHeaderCells, GetRowHeaderCells };
+
+fn tableCell(s: *About, member: []const u8) Error![]const u8 {
+    const b = s.b;
+    const p = try placeOf(s);
+    switch (std.meta.stringToEnum(CellMember, member) orelse return error.Unknown) {
+        .GetRowColumnSpan => {
+            b.boolean(true);
+            for ([_]u32{ p[0], p[1], 1, 1 }) |v| b.i(@intCast(v));
+            return "biiii";
+        },
+        .GetColumnHeaderCells => {
+            const all = b.open(8);
+            if (headerOf(try gridOf(s), @intCast(p[1]))) |id| s.app.putRef(b, s.ref(id));
+            b.close(all);
+        },
+        .GetRowHeaderCells => b.close(b.open(8)),
+    }
+    return "a(so)";
+}
+
 const testing = std.testing;
 
 /// An app that shows one window, without a bus.
@@ -760,14 +922,66 @@ test "an input's text is read, selected and edited by its characters" {
     try testing.expectEqualStrings("kůň tu běží", r.what.set_text);
 }
 
+test "a table is asked about by row and column" {
+    var f: Fixture = try .init(&table_nodes);
+    defer f.deinit();
+    const table_ = lead ++ "Table";
+    const props = "org.freedesktop.DBus.Properties";
+    var got = try f.call(10, props, "Get", .{ table_, "NRows" });
+    _ = try got[1].sig();
+    try testing.expectEqual(40, try got[1].i());
+    got = try f.call(10, table_, "GetAccessibleAt", .{ 6, 1 });
+    _ = try got[1].str();
+    try testing.expectEqualStrings("/org/a11y/atspi/accessible/3/10", try got[1].str());
+    // A row that is not built, and one that is not there.
+    for ([_]i32{ 7, 99, -1 }) |row| {
+        var in = try f.call(10, table_, "GetIndexAt", .{ 0, 0 });
+        try testing.expectEqual(0, try in[1].i());
+        in = if (row == 7) try f.call(10, table_, "GetAccessibleAt", .{ 7, 1 }) else if (row == 99) try f.call(10, table_, "GetAccessibleAt", .{ 99, 1 }) else try f.call(10, table_, "GetAccessibleAt", .{ -1, 1 });
+        _ = try in[1].str();
+        try testing.expectEqualStrings("/org/a11y/atspi/null", try in[1].str());
+    }
+    got = try f.call(10, table_, "GetColumnDescription", .{1});
+    try testing.expectEqualStrings("Size", try got[1].str());
+    got = try f.call(10, table_, "GetRowColumnExtentsAtIndex", .{13});
+    try testing.expectEqualStrings("biiiib", got[0]);
+    for ([_]i32{ 1, 6, 1, 1, 1, 1 }) |v| try testing.expectEqual(v, try got[1].i());
+    got = try f.call(10, table_, "GetSelectedRows", .{});
+    try testing.expectEqualStrings("ai", got[0]);
+    _ = try got[1].array(4);
+    try testing.expectEqual(6, try got[1].i());
+
+    const cell = lead ++ "TableCell";
+    got = try f.call(16, props, "Get", .{ cell, "Position" });
+    try testing.expectEqualStrings("(ii)", try got[1].sig());
+    got = try f.call(16, cell, "GetColumnHeaderCells", .{});
+    _ = try got[1].array(8);
+    _ = try got[1].str();
+    try testing.expectEqualStrings("/org/a11y/atspi/accessible/3/d", try got[1].str());
+    try testing.expectError(error.Unknown, f.call(13, cell, "GetRowHeaderCells", .{}));
+}
+
+/// Forty rows, of which one is built.
+const table_nodes = [_]Node{
+    .{ .id = 1, .role = .window },
+    .{ .id = 10, .role = .{ .element = .grid }, .parent = 1 },
+    .{ .id = 11, .role = .{ .element = .row }, .parent = 10 },
+    .{ .id = 12, .role = .{ .element = .column_header }, .parent = 11, .name = "Name" },
+    .{ .id = 13, .role = .{ .element = .column_header }, .parent = 11, .name = "Size" },
+    .{ .id = 14, .role = .{ .element = .row }, .parent = 10, .position = 7, .count = 40, .selected = true },
+    .{ .id = 15, .role = .{ .element = .cell }, .parent = 14, .name = "a.zig" },
+    .{ .id = 16, .role = .{ .element = .cell }, .parent = 14, .name = "4 KB" },
+};
+
 test "whatever is asked is answered or refused" {
-    var f: Fixture = try .init(&.{
+    var f: Fixture = try .init(&([_]Node{
         .{ .id = 1, .role = .window },
         .{ .id = 2, .role = .{ .element = .text_input }, .parent = 1, .value = "kůň\nběží", .can = .{ .set_text = true, .step = true, .click = true, .focus = true }, .range = .{ .value = 1 }, .selection = .{ .anchor = .{ .run = 5, .index = 1 }, .focus = .{ .run = 5, .index = 3 } } },
         .{ .id = 5, .role = .{ .text_run = .{ .start = 0, .lengths = &.{ 1, 2, 2, 1 }, .words = &.{0}, .at = &.{ 0, 5, 10, 15 }, .widths = &.{ 5, 5, 5, 5 } } }, .parent = 2, .value = "kůň\n", .bounds = .{ .x = 0, .y = 0, .w = 20, .h = 10 } },
-    });
+    } ++ table_nodes[1..].*));
     defer f.deinit();
-    const members = [_][]const u8{ "Get", "GetAll", "Set", "GetChildAtIndex", "Contains", "GetAccessibleAtPoint", "GetExtents", "GetPosition", "GetName", "DoAction", "GetText", "GetStringAtOffset", "GetTextBeforeOffset", "GetTextAtOffset", "GetTextAfterOffset", "GetCharacterAtOffset", "GetCharacterExtents", "GetRangeExtents", "GetOffsetAtPoint", "GetSelection", "SetSelection", "AddSelection", "RemoveSelection", "SetCaretOffset", "InsertText", "DeleteText", "SetTextContents", "GetState", "GetAttributes", "GetIndexInParent" };
+    const members = comptime [_][]const u8{ "Get", "GetAll", "Set", "GetChildAtIndex", "Contains", "GetAccessibleAtPoint", "GetExtents", "GetPosition", "GetName", "DoAction", "GetText", "GetStringAtOffset", "GetTextBeforeOffset", "GetTextAtOffset", "GetTextAfterOffset", "GetCharacterAtOffset", "GetCharacterExtents", "GetRangeExtents", "GetOffsetAtPoint", "GetSelection", "SetSelection", "AddSelection", "RemoveSelection", "SetCaretOffset", "InsertText", "DeleteText", "SetTextContents", "GetState", "GetAttributes", "GetIndexInParent" } ++ std.meta.fieldNames(TableMember) ++ std.meta.fieldNames(CellMember);
+    const nodes_asked = [_]u64{ 0, 1, 2, 10, 13, 16 };
     const ints = [_]i32{ 0, 1, -1, 2, 5, 8, 9, 100, std.math.maxInt(i32), std.math.minInt(i32) };
     var prng: std.Random.DefaultPrng = .init(7);
     const random = prng.random();
@@ -787,7 +1001,7 @@ test "whatever is asked is answered or refused" {
         for (0..random.uintLessThan(usize, 5)) |_| if (random.uintLessThan(u8, 4) == 0) in.str("ěx") else in.i(ints[random.uintLessThan(usize, ints.len)]);
         var buf: [96]u8 = undefined;
         const m: Bus.Message = .{
-            .path = Bridge.pathOf(.{ .window = 3, .node = random.uintLessThan(u64, 3) }, &buf),
+            .path = Bridge.pathOf(.{ .window = 3, .node = nodes_asked[random.uintLessThan(usize, nodes_asked.len)] }, &buf),
             .interface = if (props) "org.freedesktop.DBus.Properties" else try std.mem.concat(f.arena.allocator(), u8, &.{ lead, @tagName(interface) }),
             .member = members[random.uintLessThan(usize, members.len)],
             .body = in.done().?,

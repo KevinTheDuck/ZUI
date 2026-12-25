@@ -229,7 +229,7 @@ const Render = struct {
             return @constCast(ui.none);
         };
         @memset(tracks, .table);
-        const grid = ui.div(cx, .{ .class = &.{&r.l.table}, .style = .{ .grid_template_columns = tracks }, .a11y = .{ .role = .group } });
+        const grid = ui.div(cx, .{ .class = &.{&r.l.table}, .style = .{ .grid_template_columns = tracks }, .a11y = .{ .role = .table, .columns = @intCast(t.columns.len) } });
         const rows = t.head.len + t.body.len;
         for (0..rows) |y| {
             const head = y < t.head.len;
@@ -249,6 +249,7 @@ const Render = struct {
                         .center => .center,
                         .right => .end,
                     } },
+                    .a11y = .{ .role = if (head) .column_header else .cell },
                 }, r.inlines(spans));
                 grid.add(cell);
             }

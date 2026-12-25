@@ -22,6 +22,13 @@ pub const Bounds = extern struct {
         return .{ .x = self.x + dx, .y = self.y + dy, .w = self.w, .h = self.h };
     }
 
+    /// The smallest bounds that contain both.
+    pub fn unite(self: Bounds, o: Bounds) Bounds {
+        const x = @min(self.x, o.x);
+        const y = @min(self.y, o.y);
+        return .{ .x = x, .y = y, .w = @max(self.x + self.w, o.x + o.w) - x, .h = @max(self.y + self.h, o.y + o.h) - y };
+    }
+
     pub fn intersect(self: Bounds, o: Bounds) Bounds {
         const x0 = @max(self.x, o.x);
         const y0 = @max(self.y, o.y);

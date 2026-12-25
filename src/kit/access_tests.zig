@@ -237,3 +237,41 @@ test "an input without a label is named by its placeholder" {
     try h.settle();
     try testing.expect((try h.access()).find(.text_input, "Search") != null);
 }
+
+test "a Markdown table is read by row and column, and the links in its cells followed" {
+    const Page_ = struct {
+        followed: bool = false,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return kit.markdown(cx, .{ .source = "| Name | Size |\n|---|--:|\n| [a.zig](a) | 4 KB |\n| **b** | |\n", .on_link = .on(cx, self, follow, .{}) });
+        }
+        fn follow(self: *@This(), _: *App.EventCx, _: *kit.MarkdownLink) void {
+            self.followed = true;
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page_, .{});
+    var h: Headless = .init(app, v, .{ 500, 400 });
+    defer h.deinit();
+    try h.settle();
+    const s = try h.accessText(testing.allocator);
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings(
+        \\window focused
+        \\  table
+        \\    row
+        \\      column_header "Name"
+        \\      column_header "Size"
+        \\    row
+        \\      cell "a.zig"
+        \\        link "a.zig"
+        \\      cell "4 KB"
+        \\    row
+        \\      cell "b"
+        \\      cell
+        \\
+    , s);
+    try h.clickOn(.link, "a.zig");
+    try testing.expect(v.get(app).?.followed);
+}

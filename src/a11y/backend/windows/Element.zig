@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const input = @import("input");
+const Grid = @import("../../Grid.zig");
 const Tree = @import("../../Tree.zig");
 const Text = @import("../../Text.zig");
 const Bridge = @import("Bridge.zig");
@@ -186,7 +187,7 @@ pub const At = struct {
     pub fn ask(s: At, what: input.Act) Error!void {
         if (s.n.disabled and what != .show) return error.Disabled;
         if (s.n.link) |l| return s.app.ask(.{ .window = s.w.id, .node = l[0], .what = if (what == .click) .{ .link = l[1] } else what });
-        try s.app.ask(.{ .window = s.w.id, .node = s.n.id, .what = what });
+        try s.app.ask(.{ .window = s.w.id, .node = s.n.stands_for orelse s.n.id, .what = what });
     }
 
     /// Node `id` of its window, with a reference for whoever is given it.
@@ -522,8 +523,8 @@ fn caretRange(this: *Face, active: *i32, out: *?*Face) callconv(.winapi) i32 {
     return com.ok;
 }
 
-fn gridHere(s: At, a: std.mem.Allocator) Error!meaning.Grid {
-    const t = if (s.n.is(.table) or s.n.is(.grid)) s.n else meaning.tableOf(&s.w.tree, s.n) orelse return error.Refused;
+fn gridHere(s: At, a: std.mem.Allocator) Error!Grid {
+    const t = if (s.n.is(.table) or s.n.is(.grid)) s.n else Grid.tableOf(&s.w.tree, s.n) orelse return error.Refused;
     return .of(a, &s.w.tree, t);
 }
 
@@ -574,7 +575,7 @@ fn one(_: At) Error!i32 {
 }
 
 fn gridOf(s: At) Error!?*Face {
-    return try s.element((meaning.tableOf(&s.w.tree, s.n) orelse return null).id, .simple);
+    return try s.element((Grid.tableOf(&s.w.tree, s.n) orelse return null).id, .simple);
 }
 
 fn noHeaders(s: At) Error!?*com.Array {

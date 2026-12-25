@@ -39,6 +39,9 @@ level: u8 = 0,
 position: u32 = 0,
 /// The total number of items in a virtualized list.
 count: u32 = 0,
+/// The number of columns of a table whose cells are its direct children, as in a CSS grid. Every
+/// `columns` cells form a row, so the cells need no row elements around them.
+columns: u32 = 0,
 /// Whether content outside the element is inert. Focus stays inside the topmost modal element, and
 /// content behind it does not scroll.
 modal: bool = false,

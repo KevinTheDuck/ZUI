@@ -79,6 +79,8 @@ pub const Node = struct {
     selection: ?Selection = null,
     /// A link in a paragraph: the box it is in, and what its `on_link` hears.
     link: ?struct { u64, u32 } = null,
+    /// The node asked in its place, for one that has no element of its own.
+    stands_for: ?u64 = null,
     can: Can = .{},
 
     pub fn is(self: Node, role: A11y.Role) bool {
@@ -245,7 +247,9 @@ const Builder = struct {
             .count = info.count,
             .can = .{
                 .focus = focusable and !inside.disabled,
-                .click = !inside.disabled and (el.eventsOf().on_click != null or role.activatedBy(.enter) or role.activatedBy(.space)),
+                .click = !inside.disabled and (el.eventsOf().on_click != null or
+                    // A header that takes no focus only names its column.
+                    (role != .column_header or focusable) and (role.activatedBy(.enter) or role.activatedBy(.space))),
                 .step = !inside.disabled and info.range != null and role != .progress_indicator,
             },
         };
@@ -275,8 +279,34 @@ const Builder = struct {
         inside = .{ .kids = &kids, .parent = el.gid, .named = named or el.kind == .text or el.kind == .rich, .disabled = inside.disabled };
         if (el.kind == .input) try b.input(el, at, &kids);
         if (el.kind == .rich) try b.links(el, at, &kids);
-        try b.children(el, inside);
+        if (info.columns > 0) try b.rowsOf(el, info.columns, inside) else try b.children(el, inside);
         b.tree.nodes.items[at].children = kids.items;
+    }
+
+    /// The cells in `el`, a node for each row of them.
+    fn rowsOf(b: *Builder, el: *const Element, columns: u32, in: Within) error{OutOfMemory}!void {
+        var it = el.iterator();
+        var next = it.next();
+        while (next != null) {
+            const at = b.tree.nodes.items.len;
+            const id = Element.idOf(el.gid, .of("row"), 0) +% in.kids.items.len;
+            try b.tree.nodes.append(b.a, .{ .id = id, .role = .{ .element = .row }, .parent = in.parent, .disabled = in.disabled });
+            var cells: std.ArrayList(u64) = .empty;
+            var bounds: ?scene.Bounds = null;
+            while (next) |c| : (next = it.next()) {
+                if (cells.items.len >= columns) break;
+                const before = cells.items.len;
+                try b.walk(c, .{ .kids = &cells, .parent = id, .named = in.named, .disabled = in.disabled });
+                if (cells.items.len == before) continue;
+                const o = b.boundsOf(c);
+                bounds = if (bounds) |r| r.unite(o) else o;
+            }
+            const n = &b.tree.nodes.items[at];
+            n.bounds = bounds orelse continue;
+            n.children = cells.items;
+            n.stands_for = cells.items[0];
+            try in.kids.append(b.a, id);
+        }
     }
 
     fn children(b: *Builder, el: *const Element, in: Within) error{OutOfMemory}!void {

@@ -28,6 +28,14 @@ snippets.zig accessible
 
 Set `.live` to have changes to the text of an element announced.
 
+## Tables
+
+Screen readers read `kit.table` and the tables in `kit.markdown` by row and column. For a custom table, set the `.table` role on the container and `.columns` to the number of columns. Its children are the cells, in reading order:
+
+```example
+snippets.zig table
+```
+
 ## Screen readers
 
 | Platform | Interface | Support |

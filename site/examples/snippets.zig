@@ -323,6 +323,20 @@ pub const Snippets = struct {
         // [/value_text]
     }
 
+    fn shortcuts(_: *Snippets, cx: *zui.RenderCx) *zui.Element {
+        // [table]
+        const cells = [_][]const u8{ "Action", "Shortcut", "Save", "Ctrl+S", "Undo", "Ctrl+Z" };
+        const table = ui.div(cx, .{
+            .a11y = .{ .role = .table, .label = "Shortcuts", .columns = 2 },
+            .style = .{ .display = .grid, .grid_template_columns = &.{ .{ .fr = 1 }, .{ .fr = 1 } } },
+        });
+        for (cells, 0..) |text, i| {
+            _ = table.child(ui.div(cx, .{ .key = .of(i), .a11y = .{ .role = if (i < 2) .column_header else .cell } }).child(text));
+        }
+        return table;
+        // [/table]
+    }
+
     fn cards(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         return card(cx, "A card", .on0(cx, self, save));
     }
@@ -405,7 +419,7 @@ test "every piece renders" {
     setUp(app);
     app.setScheme(.dark);
     const S = Snippets;
-    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.titleBar, S.listed, S.images, S.named, S.spoken, S.cards }) |page| {
+    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.titleBar, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
         const view = try app.view(S, .{ .page = page });
         defer app.release(view);
         var h: zui.app.Headless = .init(app, view, .{ 480, 320 });

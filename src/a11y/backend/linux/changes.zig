@@ -61,7 +61,7 @@ pub fn between(a: Allocator, old: Shown, new: Shown) error{OutOfMemory}![]const 
             try out.append(a, .{ .node = n.id, .what = .StateChanged, .detail = s.name(), .a = @intFromBool(now.contains(s)) });
             if (s == .selected and now.contains(s)) try out.append(a, .{ .node = n.parent, .what = .SelectionChanged });
         }
-        if (meaning.has(n, .Text) and meaning.has(was, .Text)) try edits(a, &out, old.tree, was, new.tree, n);
+        if (meaning.has(new.tree, n, .Text) and meaning.has(old.tree, was, .Text)) try edits(a, &out, old.tree, was, new.tree, n);
         if (n.live != .off) try announce(a, &out, new.tree, n, try old.tree.said(a, was));
     }
     if (focused) |id| try out.append(a, .{ .node = id, .what = .StateChanged, .detail = State.focused.name(), .a = 1 });

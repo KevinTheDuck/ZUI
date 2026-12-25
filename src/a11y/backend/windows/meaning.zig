@@ -2,6 +2,7 @@
 //! that say what can be done with it. Plain data, so it is tested on every system.
 
 const std = @import("std");
+const Grid = @import("../../Grid.zig");
 const Tree = @import("../../Tree.zig");
 const Node = Tree.Node;
 
@@ -216,7 +217,7 @@ pub fn has(tree: *const Tree, n: *const Node, p: Pattern) bool {
         .scroll_item => true,
         .text, .text2 => n.selection != null,
         .grid, .table => n.is(.table) or n.is(.grid),
-        .grid_item, .table_item => n.is(.cell) and tableOf(tree, n) != null,
+        .grid_item, .table_item => n.is(.cell) and Grid.tableOf(tree, n) != null,
         _ => false,
     };
 }
@@ -246,19 +247,12 @@ pub fn containerOf(tree: *const Tree, n: *const Node) ?*const Node {
 /// The picked nodes in `n`.
 pub fn picked(a: Allocator, tree: *const Tree, n: *const Node) error{OutOfMemory}![]const u64 {
     var out: std.ArrayList(u64) = .empty;
-    try gather(a, tree, n, &out, struct {
+    try Grid.gather(a, tree, n, &out, struct {
         fn wants(c: *const Node) bool {
             return c.selected == true;
         }
     }.wants);
     return out.items;
-}
-
-fn gather(a: Allocator, tree: *const Tree, n: *const Node, out: *std.ArrayList(u64), wants: *const fn (*const Node) bool) error{OutOfMemory}!void {
-    for (n.children) |id| {
-        const c = tree.get(id) orelse continue;
-        if (wants(c)) try out.append(a, id) else try gather(a, tree, c, out, wants);
-    }
 }
 
 /// Where it is in its set, from 1, and how many there are.
@@ -325,79 +319,6 @@ pub fn nodeAt(tree: *const Tree, n: *const Node, x: f32, y: f32) ?*const Node {
     return if (x >= b.x and y >= b.y and x < b.x + b.w and y < b.y + b.h and !offscreen(tree, n)) n else null;
 }
 
-pub fn tableOf(tree: *const Tree, n: *const Node) ?*const Node {
-    var at = tree.get(n.parent);
-    while (at) |p| : (at = tree.get(p.parent)) if (p.is(.table) or p.is(.grid)) return p;
-    return null;
-}
-
-/// A table by its rows and columns. Rows that are not built have no nodes but are counted.
-pub const Grid = struct {
-    rows: []const u64,
-    headers: []const u64,
-    row_count: u32,
-    column_count: u32,
-
-    pub fn of(a: Allocator, tree: *const Tree, table: *const Node) error{OutOfMemory}!Grid {
-        var rows: std.ArrayList(u64) = .empty;
-        var headers: std.ArrayList(u64) = .empty;
-        try gather(a, tree, table, &headers, struct {
-            fn wants(c: *const Node) bool {
-                return c.is(.column_header);
-            }
-        }.wants);
-        try gather(a, tree, table, &rows, struct {
-            fn wants(c: *const Node) bool {
-                return c.is(.row);
-            }
-        }.wants);
-        var g: Grid = .{ .rows = &.{}, .headers = headers.items, .row_count = 0, .column_count = @intCast(headers.items.len) };
-        var kept: usize = 0;
-        for (rows.items) |id| {
-            const r = tree.get(id).?;
-            const width = (try cells(a, tree, r)).len;
-            // The headers' own row.
-            if (width == 0 and headers.items.len > 0) continue;
-            g.column_count = @max(g.column_count, @as(u32, @intCast(width)));
-            g.row_count = @max(g.row_count, r.count);
-            rows.items[kept] = id;
-            kept += 1;
-        }
-        g.rows = rows.items[0..kept];
-        g.row_count = @max(g.row_count, @as(u32, @intCast(kept)));
-        return g;
-    }
-
-    pub fn cells(a: Allocator, tree: *const Tree, r: *const Node) error{OutOfMemory}![]const u64 {
-        var out: std.ArrayList(u64) = .empty;
-        try gather(a, tree, r, &out, struct {
-            fn wants(c: *const Node) bool {
-                return c.is(.cell);
-            }
-        }.wants);
-        return out.items;
-    }
-
-    fn indexOfRow(g: Grid, tree: *const Tree, i: usize) u32 {
-        const r = tree.get(g.rows[i]).?;
-        return if (r.count > 0 and r.position > 0) r.position - 1 else @intCast(i);
-    }
-
-    pub fn item(g: Grid, a: Allocator, tree: *const Tree, row: u32, column: u32) error{OutOfMemory}!?u64 {
-        for (g.rows, 0..) |id, i| if (g.indexOfRow(tree, i) == row) {
-            const in = try cells(a, tree, tree.get(id).?);
-            return if (column < in.len) in[column] else null;
-        };
-        return null;
-    }
-
-    /// The row and column of cell `id`, from 0.
-    pub fn find(g: Grid, a: Allocator, tree: *const Tree, id: u64) error{OutOfMemory}!?[2]u32 {
-        for (g.rows, 0..) |r, i| for (try cells(a, tree, tree.get(r).?), 0..) |c, column| if (c == id) return .{ g.indexOfRow(tree, i), @intCast(column) };
-        return null;
-    }
-};
-
 const testing = std.testing;
 
 test "a node is told by its type, properties and patterns" {
@@ -460,30 +381,4 @@ test "a node is told by its type, properties and patterns" {
     try testing.expectEqualSlices(u64, &.{5}, try picked(a, &t, t.get(3).?));
     try testing.expectEqual(4, nodeAt(&t, t.get(1).?, 5, 25).?.id);
     try testing.expectEqual(1, nodeAt(&t, t.get(1).?, 5, 45).?.id);
-}
-
-test "a table is read by row and column, though only some rows are built" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var t: Tree = try .of(&.{
-        .{ .id = 1, .role = .window },
-        .{ .id = 2, .role = .{ .element = .grid }, .parent = 1 },
-        .{ .id = 3, .role = .{ .element = .row }, .parent = 2 },
-        .{ .id = 4, .role = .{ .element = .column_header }, .parent = 3, .name = "Name" },
-        .{ .id = 5, .role = .{ .element = .column_header }, .parent = 3, .name = "Size" },
-        .{ .id = 6, .role = .{ .element = .group }, .parent = 2 },
-        .{ .id = 7, .role = .{ .element = .row }, .parent = 6, .position = 41, .count = 900 },
-        .{ .id = 8, .role = .{ .element = .cell }, .parent = 7 },
-        .{ .id = 9, .role = .{ .element = .cell }, .parent = 7 },
-    });
-    defer t.deinit();
-    const g: Grid = try .of(a, &t, t.get(2).?);
-    try testing.expectEqual(900, g.row_count);
-    try testing.expectEqual(2, g.column_count);
-    try testing.expectEqualSlices(u64, &.{ 4, 5 }, g.headers);
-    try testing.expectEqual(9, (try g.item(a, &t, 40, 1)).?);
-    try testing.expectEqual(null, try g.item(a, &t, 0, 0));
-    try testing.expectEqual([2]u32{ 40, 0 }, (try g.find(a, &t, 8)).?);
-    try testing.expect(has(&t, t.get(9).?, .table_item));
 }
