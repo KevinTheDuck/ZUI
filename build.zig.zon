@@ -1,6 +1,6 @@
 .{
     .name = .zui,
-    .version = "0.1.2",
+    .version = "0.1.3",
     .fingerprint = 0xc00160dbafd882db,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

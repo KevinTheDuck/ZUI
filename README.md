@@ -67,7 +67,7 @@ See [Platforms](https://kevintheduck.github.io/ZUI/platforms.html) for the featu
 Add ZUI to a project:
 
 ```sh
-zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.1.2
+zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.1.3
 ```
 
 Import the module in `build.zig`:
