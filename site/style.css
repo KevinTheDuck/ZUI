@@ -41,6 +41,7 @@ pre code { font-size: inherit; }
 .bar nav a { color: var(--quiet); font-size: 16px; }
 .bar nav a:hover { color: var(--ink); }
 .home { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 19px; }
+.home .joint { fill: light-dark(#e39a2d, #e8b061); }
 .version { color: var(--quiet); font-weight: 400; font-size: 14px; }
 .search { position: relative; margin-left: auto; width: min(260px, 40vw); }
 .search input { width: 100%; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: inherit; font: inherit; font-size: 15px; }

@@ -142,7 +142,7 @@ pub const files = [_][2][]const u8{
     .{ "site/style.css", "style.css" },
     .{ "site/search.js", "search.js" },
     .{ "site/theme.js", "theme.js" },
-    .{ "brand/mark.svg", "mark.svg" },
+    .{ "brand/mark-small.svg", "mark.svg" },
     .{ "brand/banner.jpg", "banner.jpg" },
     .{ "assets/fonts/outfit/Outfit[wght].ttf", "outfit.ttf" },
     .{ "assets/fonts/jetbrains-mono/JetBrainsMono[wght].ttf", "jetbrains-mono.ttf" },

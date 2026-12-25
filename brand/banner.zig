@@ -15,12 +15,10 @@ const sweep: zui.Shader = .{
     .dxil = @embedFile("bin/banner.frag.dxil"),
 };
 
-/// Two panels, as layers of an interface, held by the joint between them: a Z.
-const mark: zui.Icon = .{ .view = 6, .parts = &.{
-    .{ .d = "M2 0h4l-2 2h-4z", .fill = true },
-    .{ .d = "M3 2l1 1l-1 1l-1 -1z", .fill = true },
-    .{ .d = "M2 4h4l-2 2h-4z", .fill = true },
-} };
+/// The character 最, read zui, in leaning panels.
+const mark: zui.Icon = .{ .view = 32, .parts = &.{.{ .d = "M13.25 5.74L27.92 5.74L26.12 12.43L8.79 12.43L10.03 7.79zM32 13.05L28.78 15.11L13.97 15.11L10.98 26.26L8.93 26.26L9.36 24.66L0 24.66L3.22 22.6L5.23 15.11L2.56 15.11L5.78 13.05zM12.08 7.79L11.86 8.64L25.09 8.64L25.31 7.79zM11.46 10.11L11.23 10.96L24.46 10.96L24.69 10.11zM7.28 15.11L6.87 16.62L11.52 16.62L11.92 15.11zM6.48 18.1L6.07 19.61L10.71 19.61L11.12 18.1zM5.68 21.09L5.27 22.6L9.91 22.6L10.32 21.09zM13.9 18.19L17.05 16.18L31.16 16.18L23.64 20.87L22.33 19.6L24.72 18.19L19.54 18.19L21.17 19.6L19.19 20.87L16.25 18.19zM18.88 22.02L20.19 23.28L15.35 26.26L12.06 26.26zM23.33 22.02L21.35 23.28L24.59 26.26L27.88 26.26z", .fill = true }} };
+/// The joint of its last two strokes.
+const diamond: zui.Icon = .{ .view = 32, .parts = &.{.{ .d = "M21.67 19.92L23.24 21.44L20.85 22.96L19.28 21.44z", .fill = true }} };
 
 const Banner = struct {
     animate: bool,
@@ -28,8 +26,12 @@ const Banner = struct {
     const fill: zui.Style = .{ .width = .pct(100), .height = .pct(100), .display = .flex, .align_items = .center, .justify_content = .center, .color = .white };
 
     pub fn render(self: *Banner, cx: *zui.RenderCx) *zui.Element {
-        return ui.surface(cx, .{ .class = &.{&fill} }, .{ .shader = &sweep, .params = &.{1.6}, .animate = self.animate })
-            .child(ui.icon(cx, .{ .a11y = .{ .role = .image, .label = "ZUI" } }, &mark, 108));
+        const over: zui.Style = .{ .position = .absolute, .inset = .{ .top = .zero, .left = .zero }, .color = .hex("#e8b061") };
+        const logo = ui.div(cx, .{ .style = .{ .position = .relative } }).children(.{
+            ui.icon(cx, .{ .a11y = .{ .role = .image, .label = "ZUI" } }, &mark, 190),
+            ui.icon(cx, .{ .style = over }, &diamond, 190),
+        });
+        return ui.surface(cx, .{ .class = &.{&fill} }, .{ .shader = &sweep, .params = &.{1.6}, .animate = self.animate }).child(logo);
     }
 };
 
