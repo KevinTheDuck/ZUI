@@ -2,7 +2,7 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
-## Unreleased
+## 0.1.2 - 2026-12-25
 
 ### Added
 

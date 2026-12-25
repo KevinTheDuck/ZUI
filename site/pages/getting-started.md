@@ -19,7 +19,7 @@ SDL, FreeType and HarfBuzz are built from source by the Zig build system. No dev
 ```sh
 mkdir counter && cd counter
 zig init
-zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.1.1
+zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.1.2
 ```
 
 `zig fetch` adds ZUI to the dependencies in `build.zig.zon`. Replace the contents of `build.zig` with:
