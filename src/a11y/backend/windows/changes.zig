@@ -45,6 +45,8 @@ pub fn between(a: Allocator, old: Shown, new: Shown) error{OutOfMemory}![]const 
             const before = try meaning.property(a, old.tree, was, old.active, id);
             const now = try meaning.property(a, new.tree, n, new.active, id);
             if (before.eql(now)) continue;
+            // Its text tells it; some readers would say both.
+            if (id == .range_value and n.value.len > 0 and !std.mem.eql(u8, was.value, n.value)) continue;
             try out.append(a, .{ .node = n.id, .what = .{ .property = .{ .id = id, .was = before, .now = now } } });
             if (id == .is_selected and now.eql(.{ .boolean = true })) try out.append(a, .{ .node = n.id, .what = .selected });
             if (id == .name and n.live != .off and now.text.len > 0) try out.append(a, .{ .node = n.id, .what = .live });
@@ -117,6 +119,11 @@ test "what changes is told once, and focus last" {
         \\
     , .{ .tree = &old, .active = true }, .{ .tree = &new, .active = true });
     try expectEvents("", .{ .tree = &new, .active = true }, .{ .tree = &new, .active = true });
+    var told: Tree = try .of(&.{ window, .{ .id = 5, .role = .{ .element = .slider }, .parent = 1, .value = "Loud", .range = .{ .value = 9 } } });
+    defer told.deinit();
+    var quiet: Tree = try .of(&.{ window, .{ .id = 5, .role = .{ .element = .slider }, .parent = 1, .value = "Quiet", .range = .{ .value = 1 } } });
+    defer quiet.deinit();
+    try expectEvents("5 property value \"Quiet\"\n", .{ .tree = &told, .active = true }, .{ .tree = &quiet, .active = true });
     try expectEvents("", .{ .tree = &new, .active = true }, .{ .tree = &new, .active = false });
     try expectEvents("5 focus\n", .{ .tree = &new, .active = false }, .{ .tree = &new, .active = true });
 }

@@ -381,7 +381,7 @@ fn valueText(s: At) Error!com.Bstr {
 }
 
 fn textFixed(s: At) Error!i32 {
-    return @intFromBool(!s.n.can.set_text);
+    return @intFromBool(meaning.fixed(s.n));
 }
 
 fn setNumber(this: *Face, to: f64) callconv(.winapi) i32 {

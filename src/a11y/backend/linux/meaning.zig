@@ -141,7 +141,8 @@ pub fn has(n: *const Node, what: Interface) bool {
         .Application => false,
         .Action => n.can.click or n.can.step,
         .Value => n.range != null,
-        .Text => n.selection != null or n.value.len > 0,
+        // `Value` has the text of a number.
+        .Text => n.selection != null or (n.value.len > 0 and n.range == null),
         .EditableText => n.can.set_text,
     };
 }

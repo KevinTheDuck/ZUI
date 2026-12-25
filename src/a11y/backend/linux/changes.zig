@@ -48,7 +48,7 @@ pub fn between(a: Allocator, old: Shown, new: Shown) error{OutOfMemory}![]const 
         };
         if (!std.mem.eql(u8, was.name, n.name)) try out.append(a, .{ .node = n.id, .what = .PropertyChange, .detail = "accessible-name", .with = .{ .text = n.name } });
         if (!std.mem.eql(u8, was.description, n.description)) try out.append(a, .{ .node = n.id, .what = .PropertyChange, .detail = "accessible-description", .with = .{ .text = n.description } });
-        if (n.range) |r| if (was.range == null or was.range.?.value != r.value) try out.append(a, .{ .node = n.id, .what = .PropertyChange, .detail = "accessible-value", .with = .{ .number = r.value } });
+        if (n.range) |r| if (was.range == null or was.range.?.value != r.value or (n.selection == null and !std.mem.eql(u8, was.value, n.value))) try out.append(a, .{ .node = n.id, .what = .PropertyChange, .detail = "accessible-value", .with = .{ .number = r.value } });
         const before = meaning.states(old.tree, was, old.active);
         const now = meaning.states(new.tree, n, new.active);
         var each = before.xorWith(now).iterator();

@@ -221,6 +221,11 @@ pub fn has(tree: *const Tree, n: *const Node, p: Pattern) bool {
     };
 }
 
+/// Whether its value cannot be changed, by typing or otherwise.
+pub fn fixed(n: *const Node) bool {
+    return n.read_only or n.disabled or !(n.can.set_text or n.can.step or (n.can.click and n.expanded != null));
+}
+
 /// Whether one of what is in it is picked.
 fn holds(n: *const Node) bool {
     return switch (n.role) {
@@ -413,6 +418,9 @@ test "a node is told by its type, properties and patterns" {
         .{ .id = 11, .role = .{ .element = .row }, .parent = 1 },
         .{ .id = 12, .role = .{ .element = .cell }, .parent = 11, .name = "a.zig" },
         .{ .id = 13, .role = .{ .element = .cell }, .parent = 11, .name = "4 KB" },
+        .{ .id = 14, .role = .{ .element = .slider }, .parent = 1, .value = "100%", .range = .{ .value = 100, .min = 50, .max = 200 }, .can = .{ .focus = true, .step = true } },
+        .{ .id = 15, .role = .{ .element = .combo_box }, .parent = 1, .value = "Light", .expanded = false, .can = .{ .focus = true, .click = true } },
+        .{ .id = 16, .role = .{ .element = .progress_indicator }, .parent = 1, .value = "2 of 9", .range = .{ .value = 22 } },
     });
     defer t.deinit();
     t.focus = 2;
@@ -443,6 +451,9 @@ test "a node is told by its type, properties and patterns" {
             return err;
         };
     }
+    // A slider is read by its text, and a value that is picked from a list can be changed.
+    try testing.expect((try property(a, &t, t.get(14).?, true, .value)).eql(.{ .text = "100%" }));
+    try testing.expect(!fixed(t.get(14).?) and !fixed(t.get(15).?) and fixed(t.get(16).?));
     try testing.expect(has(&t, t.get(2).?, .toggle) and !has(&t, t.get(2).?, .invoke));
     try testing.expect(has(&t, t.get(10).?, .selection_item) and !has(&t, t.get(10).?, .toggle));
     try testing.expect(has(&t, t.get(4).?, .selection_item) and !has(&t, t.get(4).?, .invoke));

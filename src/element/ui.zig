@@ -209,7 +209,7 @@ fn makeWithBase(cx: anytype, kind: Element.Kind, base_class: ?*const style.Style
             return @constCast(none);
         };
         p.* = a;
-        inline for (.{ "label", "description" }) |f| if (@field(a, f)) |s| {
+        inline for (.{ "label", "description", "value_text" }) |f| if (@field(a, f)) |s| {
             @field(p, f) = b.arena.dupe(u8, s) catch {
                 b.failed = true;
                 return @constCast(none);

@@ -3,7 +3,7 @@
 //! limits.
 //!
 //!   kit.slider(cx, .{ .bind = &self.volume, .label = "Volume" })
-//!   kit.slider(cx, .{ .signal = &self.zoom, .min = 50, .max = 200, .step = 10, .label = "Zoom" })
+//!   kit.slider(cx, .{ .signal = &self.zoom, .min = 50, .max = 200, .step = 10, .label = "Zoom", .value_text = ui.fmt(cx, "{d:.0}%", .{self.zoom.get(cx)}) })
 
 const std = @import("std");
 const reactive = @import("reactive");
@@ -34,6 +34,9 @@ pub const Options = struct {
     track: ?style.Background = null,
     /// The accessible name. Copied.
     label: ?[]const u8 = null,
+    /// The value as screen readers say it, such as "100%". By default its number or percentage.
+    /// Copied.
+    value_text: ?[]const u8 = null,
     disabled: bool = false,
     /// The focus key of the thumb. Generated if not set.
     focus: Element.Key = .none,
@@ -155,7 +158,7 @@ pub fn slider(cx: *RenderCx, opts: Options) *Element {
             .class = &.{&l.slider_thumb},
             .style = .{ .inset = .{ .left = left } },
             .disabled = opts.disabled,
-            .a11y = .{ .role = .slider, .label = opts.label, .range = .{ .value = s.now, .min = s.min, .max = s.max, .step = opts.step } },
+            .a11y = .{ .role = .slider, .label = opts.label, .value_text = opts.value_text, .range = .{ .value = s.now, .min = s.min, .max = s.max, .step = opts.step } },
             .on_key_down = .on(cx, s, Slider.keys, .{}),
         }),
     });

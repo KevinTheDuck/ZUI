@@ -60,10 +60,10 @@ const Page = struct {
             kit.toggleSwitch(cx, .{ .text = "Sound", .bind = &self.sound }),
             kit.select(cx, Theme, .{ .label = "Theme", .bind = &self.theme }),
             kit.radioGroup(cx, Size, .{ .label = "Size", .bind = &self.size }),
-            kit.slider(cx, .{ .label = "Volume", .bind = &self.volume, .step = 5 }),
+            kit.slider(cx, .{ .label = "Volume", .bind = &self.volume, .step = 5, .value_text = ui.fmt(cx, "{d:.0} dB", .{self.volume}) }),
             kit.numberField(cx, u8, .{ .label = "Copies", .bind = &self.count }),
             kit.tabs(cx, Size, .{ .label = "Pages", .bind = &self.tab, .tabs = &.{ .{ .value = .small, .text = "First" }, .{ .value = .large, .text = "Second" } } }, "Second page"),
-            kit.progress(cx, .{ .label = "Copying", .value = 0.4 }),
+            kit.progress(cx, .{ .label = "Copying", .value = 0.4, .value_text = "2 of 5 files" }),
             ui.rich(cx, .{}, &.{ .{ .text = "Read " }, .{ .text = "the guide", .link = 7 }, .{ .text = " first." } }),
             kit.button(cx, .{ .text = "Save", .variant = .primary, .on_click = .on0(cx, self, save) }),
             kit.button(cx, .{ .text = "Never", .disabled = true, .on_click = .on0(cx, self, save) }),
@@ -97,7 +97,7 @@ test "a screen reader hears each control by role, name, value and state" {
         \\  radio_group "Size"
         \\    radio "Small" on selected
         \\    radio "Large" off
-        \\  slider "Volume" 30 of 0 to 100
+        \\  slider "Volume" = "30 dB" 30 of 0 to 100
         \\  label "Copies"
         \\  spin_button "Copies" = "3" 3 of 0 to 255
         \\  button "Increase"
@@ -107,7 +107,7 @@ test "a screen reader hears each control by role, name, value and state" {
         \\    tab "Second" selected
         \\  tab_panel "Second"
         \\    label "Second page"
-        \\  progress_indicator "Copying" 40 of 0 to 100
+        \\  progress_indicator "Copying" = "2 of 5 files" 40 of 0 to 100
         \\  label "Read the guide first."
         \\    link "the guide"
         \\  button "Save"

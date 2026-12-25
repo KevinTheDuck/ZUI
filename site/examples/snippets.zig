@@ -312,6 +312,17 @@ pub const Snippets = struct {
         // [/named]
     }
 
+    fn spoken(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
+        // [value_text]
+        return kit.slider(cx, .{
+            .bind = &self.volume,
+            .max = 1,
+            .label = "Volume",
+            .value_text = ui.fmt(cx, "{d:.0} percent", .{self.volume * 100}),
+        });
+        // [/value_text]
+    }
+
     fn cards(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         return card(cx, "A card", .on0(cx, self, save));
     }
@@ -394,7 +405,7 @@ test "every piece renders" {
     setUp(app);
     app.setScheme(.dark);
     const S = Snippets;
-    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.titleBar, S.listed, S.images, S.named, S.cards }) |page| {
+    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.titleBar, S.listed, S.images, S.named, S.spoken, S.cards }) |page| {
         const view = try app.view(S, .{ .page = page });
         defer app.release(view);
         var h: zui.app.Headless = .init(app, view, .{ 480, 320 });

@@ -10,6 +10,14 @@ Provide a name for controls and images that have no text:
 snippets.zig named
 ```
 
+## Values
+
+Screen readers read a slider or progress bar as a number or a percentage of its range. Set `.value_text` when the value is displayed differently:
+
+```example
+snippets.zig value_text
+```
+
 ## Custom elements
 
 `.a11y` sets the role, name and state of an element. The role also determines its keyboard behavior. This checkbox can be focused and toggled with Space:

@@ -24,6 +24,9 @@ sorted: ?Sorted = null,
 read_only: bool = false,
 /// The value and limits of a slider or progress bar.
 range: ?Range = null,
+/// The value as text, when its number is not how it is displayed, such as "100%" or "Medium".
+/// Equivalent to `aria-valuetext`.
+value_text: ?[]const u8 = null,
 /// Whether a value is required.
 required: bool = false,
 /// Whether the value is invalid.

@@ -26,6 +26,9 @@ pub const ProgressOptions = struct {
     value: ?f32 = null,
     /// The accessible name. Copied.
     label: ?[]const u8 = null,
+    /// The value as screen readers say it, such as "100%". By default its number or percentage.
+    /// Copied.
+    value_text: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
@@ -39,7 +42,7 @@ pub fn progress(cx: *RenderCx, opts: ProgressOptions) *Element {
         .key = opts.key,
         .class = classes(cx, &.{&l.progress}, opts.class),
         .style = opts.style,
-        .a11y = .{ .role = .progress_indicator, .label = opts.label, .range = if (v) |x| .{ .value = x * 100 } else null },
+        .a11y = .{ .role = .progress_indicator, .label = opts.label, .value_text = opts.value_text, .range = if (v) |x| .{ .value = x * 100 } else null },
     }).child(ui.div(cx, .{
         // Another box once the value is known, or its width would run from the unknown one's.
         .key = .of(v == null),

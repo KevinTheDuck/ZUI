@@ -7,6 +7,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 ### Added
 
 - Screen reader support on Windows through UI Automation
+- `value_text` on `.a11y`, `kit.slider` and `kit.progress`: the value as screen readers say it
 
 ### Fixed
 

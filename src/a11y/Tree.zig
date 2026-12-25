@@ -229,6 +229,7 @@ const Builder = struct {
             .bounds = b.boundsOf(el),
             .name = try b.a.dupe(u8, info.label orelse ""),
             .description = try b.a.dupe(u8, info.description orelse ""),
+            .value = try b.a.dupe(u8, info.value_text orelse ""),
             .toggled = info.toggled,
             .expanded = info.expanded,
             .range = info.range,
@@ -261,7 +262,7 @@ const Builder = struct {
         const named = role.namedByContent();
         if (named or n.is(.label)) {
             const content = try b.textIn(el);
-            if (n.name.len == 0) n.name = content else if (role == .combo_box and el.kind != .input) n.value = content;
+            if (n.name.len == 0) n.name = content else if (role == .combo_box and el.kind != .input and n.value.len == 0) n.value = content;
         }
         if (focusable and el.focusKey() == b.from.focus) b.tree.focus = el.gid;
         try b.tree.nodes.append(b.a, n);
