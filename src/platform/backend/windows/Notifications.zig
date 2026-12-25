@@ -46,6 +46,11 @@ extern "user32" fn CreateWindowExW(u32, [*:0]const u16, ?[*:0]const u16, u32, i3
 extern "user32" fn DefWindowProcW(Handle, u32, usize, isize) callconv(.winapi) isize;
 extern "user32" fn DestroyWindow(Handle) callconv(.winapi) i32;
 extern "user32" fn LoadIconW(?Handle, usize) callconv(.winapi) ?Handle;
+extern "user32" fn EnumThreadWindows(u32, *const fn (Handle, *?Handle) callconv(.winapi) i32, *?Handle) callconv(.winapi) i32;
+extern "user32" fn GetClassLongPtrW(Handle, i32) callconv(.winapi) usize;
+extern "user32" fn IsWindowVisible(Handle) callconv(.winapi) i32;
+extern "user32" fn SendMessageW(Handle, u32, usize, isize) callconv(.winapi) isize;
+extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) u32;
 extern "kernel32" fn GetModuleHandleW(?[*:0]const u16) callconv(.winapi) ?Handle;
 extern "shell32" fn Shell_NotifyIconW(u32, *const Data) callconv(.winapi) i32;
 
@@ -80,14 +85,31 @@ pub fn close(self: *Notifications) void {
 }
 
 pub fn show(self: *Notifications, n: desktop.Notification) bool {
-    const application = 32512;
     // Icon, message and balloon.
-    var d: Data = .{ .window = self.window, .flags = 0x1 | 0x2 | 0x10, .icon = LoadIconW(null, application) };
+    var d: Data = .{ .window = self.window, .flags = 0x1 | 0x2 | 0x10, .icon = appIcon() };
     put(&d.title, n.title);
     // The shell shows nothing without a text.
     put(&d.info, if (n.body.len > 0) n.body else " ");
     current = n.id;
     return Shell_NotifyIconW(change, &d) != 0 or Shell_NotifyIconW(add, &d) != 0;
+}
+
+/// That of the app's windows, else the system's for any app.
+fn appIcon() ?Handle {
+    const application = 32512;
+    var icon: ?Handle = null;
+    _ = EnumThreadWindows(GetCurrentThreadId(), iconOf, &icon);
+    return icon orelse LoadIconW(null, application);
+}
+
+fn iconOf(window: Handle, icon: *?Handle) callconv(.winapi) i32 {
+    if (IsWindowVisible(window) == 0) return 1;
+    const get_icon = 0x7f;
+    const big = 1;
+    const of_class = -14;
+    const own: usize = @bitCast(SendMessageW(window, get_icon, big, 0));
+    icon.* = @ptrFromInt(if (own != 0) own else GetClassLongPtrW(window, of_class));
+    return @intFromBool(icon.* == null);
 }
 
 fn hide(window: Handle) void {

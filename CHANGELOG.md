@@ -7,6 +7,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 ### Fixed
 
 - Windows: apps crashed when the GPU was lost
+- Windows: notifications showed a generic icon instead of the app's icon
 
 ## 0.1.2 - 2026-12-25
 
