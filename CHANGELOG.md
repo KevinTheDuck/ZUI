@@ -9,6 +9,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - Results of `cx.chooseFiles` and `cx.spawn` were dropped when called from an `App.after` callback
 - Windows: file dialogs opened the parent of the `default` folder
 - Windows: `cx.clipboardText` returned lines ending in CRLF
+- Windows: windows kept their size in pixels when the display scale changed, and displayed less content
 
 ## 0.1.1 - 2026-12-25
 

@@ -326,6 +326,8 @@ const Host = struct {
     popups: PopupWindows = .{},
     /// The pointer left the window or a popup of it, and has not come to another yet.
     left: bool = false,
+    /// The scale its size in pixels was chosen at.
+    sized_at: f32,
     opts: Options,
     hits: Hits,
     hit_test: platform.Window.HitTest,
@@ -373,6 +375,7 @@ const Host = struct {
             .readers = readers,
             .renderer = try render.Renderer.initShared(device, pw),
             .window = .init(app, .{ .id = root }, logicalSize(pw), pw.scale()),
+            .sized_at = pw.scale(),
             .opts = opts,
             .place = place,
             .turn = .init(pw),
@@ -472,6 +475,17 @@ const Host = struct {
         return out;
     }
 
+    /// Windows keeps a window's pixels as the display's scale changes, so it would show less as the
+    /// scale grows. A maximized window waits until it is restored.
+    fn keepSize(h: *Host) void {
+        if (@import("builtin").os.tag != .windows) return;
+        const now = h.pw.scale();
+        if (now == h.sized_at or h.pw.isMaximized() or h.pw.isFullscreen() or h.pw.isMinimized()) return;
+        const px = h.pw.sizePx();
+        h.pw.setSize(@intFromFloat(@round(@as(f32, @floatFromInt(px[0])) / h.sized_at)), @intFromFloat(@round(@as(f32, @floatFromInt(px[1])) / h.sized_at)));
+        h.sized_at = now;
+    }
+
     /// Handles an event for this window; false when the window is to close.
     fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
         const w = &h.window;
@@ -486,11 +500,12 @@ const Host = struct {
         switch (e) {
             .close_requested => return !h.closes(),
             .resized, .scale_changed => {
-                w.resize(logicalSize(h.pw), h.pw.scale());
                 if (e == .scale_changed) {
                     if (h.opts.min_size) |s| h.pw.setMinSize(s[0], s[1]);
                     if (h.opts.max_size) |s| h.pw.setMaxSize(s[0], s[1]);
                 }
+                h.keepSize();
+                w.resize(logicalSize(h.pw), h.pw.scale());
             },
             // It may be on its way between the window and a popup.
             .mouse_left => if (h.popups.open.items.len > 0) {
