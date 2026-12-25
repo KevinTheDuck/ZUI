@@ -8,6 +8,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 - Windows: apps crashed when the GPU was lost
 - Windows: notifications showed a generic icon instead of the app's icon
+- Windows: text fields did not show the text being composed with an IME
+- Windows and Wayland: the first click in a window that was not in front was ignored
 
 ## 0.1.2 - 2026-12-25
 

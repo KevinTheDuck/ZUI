@@ -37,6 +37,10 @@ pub fn init() Error!Platform {
     _ = c.SDL_SetHint(c.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     // Fingers are told as fingers, not as a mouse too.
     _ = c.SDL_SetHint(c.SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    // The click that brings a window to the front is a click on what is under it, but on macOS.
+    if (builtin.os.tag != .macos) _ = c.SDL_SetHint(c.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+    // Text fields draw the word being composed: Windows tells of it only then.
+    if (builtin.os.tag == .windows) _ = c.SDL_SetHint(c.SDL_HINT_IME_IMPLEMENTED_UI, "composition");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.PlatformInit;
     return .{ .drag_source = .init() };
 }
