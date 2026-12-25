@@ -5,11 +5,14 @@ ZUI is a GPU-accelerated, declarative UI library for building desktop apps in Zi
 ## Requirements
 
 - [Zig 0.17.1](https://ziglang.org/download/). Other versions are not supported.
-- A GPU driver for Vulkan (Linux), Direct3D 12 (Windows) or Metal (macOS).
+- A GPU driver for Vulkan (Linux), Direct3D 12 (Windows) or Metal (macOS, experimental).
 - On Linux, fontconfig, which desktop distributions include.
 - On macOS, the Xcode command line tools.
 
 SDL, FreeType and HarfBuzz are built from source by the Zig build system. No development packages are required.
+
+> [!WARNING]
+> macOS support is experimental and at an early stage. Expect bugs and missing features, and do not rely on it in production.
 
 ## Create a project
 

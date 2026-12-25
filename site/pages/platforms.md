@@ -1,6 +1,11 @@
 # Platforms
 
-| | Linux | Windows | macOS |
+> [!WARNING]
+> macOS support is experimental and at an early stage. Expect bugs and missing features, and do not rely on it in production.
+
+The table lists the system interfaces ZUI uses on each platform:
+
+| | Linux | Windows | macOS (experimental) |
 | --- | --- | --- | --- |
 | Windowing | Wayland, X11 | Win32 | Cocoa |
 | Graphics | Vulkan | Direct3D 12 | Metal |
