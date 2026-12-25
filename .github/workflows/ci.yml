@@ -20,11 +20,15 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
+      # Retried: the packages come from several hosts, and one of them may drop a connection.
+      - name: Fetch dependencies
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdbus-1-dev libudev-dev libgl-dev libvulkan-dev libfontconfig1
+          for wait in 5 15 45; do
+            zig build --fetch && exit 0
+            sleep $wait
+          done
+          zig build --fetch
 
       - name: Check Zig formatting
         if: runner.os == 'Linux'

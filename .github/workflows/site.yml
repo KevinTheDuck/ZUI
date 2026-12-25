@@ -24,6 +24,16 @@ jobs:
         with:
           version: 0.17.1
 
+      # Retried: the packages come from several hosts, and one of them may drop a connection.
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          for wait in 5 15 45; do
+            zig build --fetch && exit 0
+            sleep $wait
+          done
+          zig build --fetch
+
       - name: Make the site
         run: zig build site
 
