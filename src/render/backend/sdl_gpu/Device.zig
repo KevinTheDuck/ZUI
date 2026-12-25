@@ -28,6 +28,9 @@ atlas_pages: Atlas,
 sets: std.ArrayList(*Pipelines) = .empty,
 /// The apps' own shaders, by where they are kept.
 custom: std.AutoHashMapUnmanaged(*const scene_mod.Shader, *c.SDL_GPUGraphicsPipeline) = .empty,
+/// Of work long done, which reads as not done once the device is lost.
+fences: Fences,
+lost: bool = false,
 /// How many devices the app lost before this one.
 restarts: u32 = 0,
 
@@ -92,6 +95,8 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
     errdefer c.SDL_ReleaseGPUSampler(handle, mirror);
     const sharp = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, c.SDL_GPU_FILTER_NEAREST);
     errdefer c.SDL_ReleaseGPUSampler(handle, sharp);
+    const fences = try finished(handle);
+    errdefer release(handle, fences);
     const self = try gpa.create(Device);
     self.* = .{
         .gpa = gpa,
@@ -101,6 +106,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
         .mirror_sampler = mirror,
         .sharp_sampler = sharp,
         .atlas_pages = .init(gpa, handle),
+        .fences = fences,
     };
     return self;
 }
@@ -117,11 +123,43 @@ pub fn destroy(self: *Device) void {
     while (custom.next()) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl.*);
     self.custom.deinit(self.gpa);
     self.atlas_pages.deinit();
+    if (!self.lost) release(self.handle, self.fences);
     c.SDL_ReleaseGPUSampler(self.handle, self.sampler);
     c.SDL_ReleaseGPUSampler(self.handle, self.mirror_sampler);
     c.SDL_ReleaseGPUSampler(self.handle, self.sharp_sampler);
     c.SDL_DestroyGPUDevice(self.handle);
     self.gpa.destroy(self);
+}
+
+/// Whether the system took the GPU away, as when its driver restarts. To be asked before drawing:
+/// on Direct3D 12, SDL crashes when it is given uniforms with the device gone.
+pub fn isLost(self: *Device) bool {
+    if (self.lost) return true;
+    if (c.SDL_QueryGPUFence(self.handle, self.fences[0])) return false;
+    // SDL takes fences to let go of the device, which can make no more. While something holds a
+    // lost one, Direct3D gives no other.
+    release(self.handle, self.fences);
+    self.lost = true;
+    return true;
+}
+
+/// One to ask, one to submit the frame under way with, and one to wait for the end with.
+const Fences = [3]*c.SDL_GPUFence;
+
+fn finished(handle: *c.SDL_GPUDevice) Error!Fences {
+    var fences: Fences = undefined;
+    for (&fences, 0..) |*f, n| {
+        errdefer for (fences[0..n]) |made| c.SDL_ReleaseGPUFence(handle, made);
+        const cmd = c.SDL_AcquireGPUCommandBuffer(handle) orelse return error.GpuDevice;
+        f.* = c.SDL_SubmitGPUCommandBufferAndAcquireFence(cmd) orelse return error.GpuDevice;
+    }
+    errdefer release(handle, fences);
+    if (!c.SDL_WaitForGPUFences(handle, true, &fences, fences.len)) return error.GpuDevice;
+    return fences;
+}
+
+fn release(handle: *c.SDL_GPUDevice, fences: Fences) void {
+    for (fences) |f| c.SDL_ReleaseGPUFence(handle, f);
 }
 
 /// The sprite atlas every renderer on this device draws from.

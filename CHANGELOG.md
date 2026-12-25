@@ -2,6 +2,12 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Fixed
+
+- Windows: apps crashed when the GPU was lost
+
 ## 0.1.2 - 2026-12-25
 
 ### Added

@@ -755,10 +755,11 @@ const Failures = struct {
         if (self.n >= limit) return err;
     }
 
-    /// A frame failed. After a few in a row the GPU may be lost, and again some after that.
+    /// A frame failed: the GPU is known to be lost, or may be after a few in a row, and again some
+    /// after that.
     fn undrawn(self: *Failures, what: []const u8, err: anyerror) anyerror!void {
         self.frames += 1;
-        self.wants_gpu = err != error.OutOfMemory and self.frames % 10 == 3;
+        self.wants_gpu = err == error.GpuDevice or (err != error.OutOfMemory and self.frames % 10 == 3);
         try self.note(what, err);
     }
 
@@ -895,7 +896,7 @@ test "frames after a pause are spaced a refresh apart, not drawn back to back" {
     try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_001, 0));
 }
 
-test "the GPU is started again after three frames in a row fail, not for one or for want of memory" {
+test "the GPU is started again when lost or after three frames in a row fail, not for one or for want of memory" {
     var f: Failures = .{};
     for (0..2) |_| try f.undrawn("rendering", error.Frame);
     try std.testing.expect(!f.wantsGpu());
@@ -909,6 +910,8 @@ test "the GPU is started again after three frames in a row fail, not for one or 
     f.drew();
     for (0..3) |_| try f.undrawn("a frame", error.OutOfMemory);
     try std.testing.expect(!f.wantsGpu());
+    try f.undrawn("rendering", error.GpuDevice);
+    try std.testing.expect(f.wantsGpu());
 }
 
 test "Failures backs off and only fails after reaching limit" {

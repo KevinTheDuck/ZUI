@@ -206,6 +206,7 @@ fn hasRootBackdrop(scene: *const Scene) bool {
 /// Draws a finished scene to the window at `scene.scale` and presents it; false when the window
 /// has no room to draw in.
 pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
+    if (self.device.isLost()) return error.GpuDevice;
     const cmd = c.SDL_AcquireGPUCommandBuffer(self.device.handle) orelse return error.Frame;
     var pending_cmd: ?*c.SDL_GPUCommandBuffer = cmd;
     errdefer if (pending_cmd) |cb| {
@@ -389,6 +390,7 @@ fn evictUnusedTargets(self: *Renderer) void {
 fn encode(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, root_target: *Target, clear: Color, fresh: bool) Error!void {
     const scale = scene.scale;
     try self.uploadScene(cmd, scene);
+    if (self.device.isLost()) return error.GpuDevice;
     self.frame_index += 1;
     if (fresh) try self.surfaces.fill(self.device, cmd, scene.surfaces.items, scale, self.frame_index);
     self.pool.beginFrame();
