@@ -1,5 +1,4 @@
-//! A pager: previous, the page numbers with gaps where there are many, and next. The page is
-//! the kit's convention (`bind`, `signal`, or `value` with `on_change`), and counts from 1.
+//! Navigation between pages: previous, page numbers and next. Pages start at 1.
 //!
 //!   kit.pager(cx, .{ .pages = 12, .bind = &self.page })
 
@@ -23,7 +22,7 @@ pub const Options = struct {
     bind: ?*usize = null,
     signal: ?*reactive.Signal(usize) = null,
     on_change: ?element.Handler(state.Change(usize)) = null,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: []const u8 = "Pages",
     size: Look.Size = .sm,
     key: Element.Key = .none,
@@ -31,8 +30,8 @@ pub const Options = struct {
     style: ?style.Style = null,
 };
 
-/// The page numbers to show, 0 for a gap: all of them up to 7 pages, else the first, the last
-/// and the current one with its neighbors.
+/// Returns the page numbers to display, with 0 for a gap. Displays all pages if there are 7 or
+/// fewer, otherwise the first, the last, and the current page with its neighbors.
 pub fn pageNumbers(buf: *[7]usize, page: usize, pages: usize) []const usize {
     if (pages <= buf.len) {
         for (0..pages) |i| buf[i] = i + 1;
@@ -53,7 +52,7 @@ pub fn pageNumbers(buf: *[7]usize, page: usize, pages: usize) []const usize {
     return buf[0..n];
 }
 
-/// Null when there is one page or none.
+/// Creates a pager. Returns null if there are fewer than two pages.
 pub fn pager(cx: *RenderCx, opts: Options) ?*Element {
     if (opts.pages <= 1) return null;
     const s = state.State(usize).of(opts);

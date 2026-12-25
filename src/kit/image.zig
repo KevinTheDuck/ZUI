@@ -1,7 +1,6 @@
-//! Images and avatars. An image holds its box's place while it loads, fades in when it
-//! lands, and stays a muted box if it cannot load (`cx.image(src).state` tells the app, to
-//! show something else). An avatar is a round picture of someone,
-//! or their initials on a color their name picks when there is no picture.
+//! Images and avatars. An image reserves its space while loading, fades in when loaded and displays
+//! a placeholder if loading fails. `cx.image(src).state` returns the loading state. An avatar
+//! displays a picture or, if there is none, the initials of a name on a colored background.
 //!
 //!   kit.image(cx, .{ .src = .{ .path = "covers/zig.jpg" }, .alt = "Album cover", .ratio = 16.0 / 9.0 })
 //!   kit.avatar(cx, .{ .name = "Ada Lovelace", .src = .{ .path = "ada.png" } })
@@ -21,12 +20,12 @@ const RenderCx = App.RenderCx;
 
 pub const Options = struct {
     src: image_mod.Source,
-    /// What it shows, for screen readers; without one it is decoration, which they skip.
+    /// A description for assistive technology. Without it, the image is treated as decorative.
     /// Copied.
     alt: ?[]const u8 = null,
     fit: style.ObjectFit = .cover,
-    /// Width over height, which the box keeps before the image loads and after; without
-    /// one it takes the image's.
+    /// The ratio of width to height, which reserves space before the image is loaded. Defaults to
+    /// the ratio of the image.
     ratio: ?f32 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -83,8 +82,7 @@ fn build(cx: *RenderCx, opts: Options, seen: *Seen, on_landed: ?element.Handler(
 pub const AvatarSize = enum { sm, md, lg, xl };
 
 pub const AvatarOptions = struct {
-    /// Whose it is: their initials stand in for a picture, and name it for screen readers.
-    /// Copied.
+    /// The name of the person. Provides the initials and the accessible name. Copied.
     name: []const u8,
     src: ?image_mod.Source = null,
     size: AvatarSize = .md,

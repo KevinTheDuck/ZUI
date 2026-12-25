@@ -1,5 +1,5 @@
-//! A block of code, its tokens colored for its language, scrolling across when wider than
-//! its box, under a bar with the language and a copy button.
+//! A block of source code with syntax highlighting, horizontal scrolling, and a header with the
+//! language and a copy button.
 //!
 //!   kit.codeBlock(cx, .{ .text = source, .lang = "cpp" })
 
@@ -22,10 +22,10 @@ const Look = kit.Look;
 pub const Options = struct {
     /// Copied.
     text: []const u8,
-    /// What its tokens are colored as: a fence's or a file's name for it (`cpp`, `py`,
-    /// `zig`); plain when unknown.
+    /// The language, by name or file extension, such as `cpp`, `py` or `zig`. Unknown languages are
+    /// not highlighted.
     lang: []const u8 = "",
-    /// The bar over it, with the language and a copy button.
+    /// Displays a header with the language and a copy button.
     head: bool = true,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -97,8 +97,8 @@ fn settle(copy: *Copy, cx: *EventCx) void {
     cx.notify();
 }
 
-/// `text` in spans colored by its tokens as the look has them, for a block of code laid out
-/// another way: `ui.rich(cx, .{ .class = &.{&code} }, kit.codeSpans(cx, "cpp", text))`.
+/// Returns highlighted spans for custom layouts: `ui.rich(cx, .{ .class = &.{&code} },
+/// kit.codeSpans(cx, "cpp", text))`.
 pub fn codeSpans(cx: *RenderCx, lang: []const u8, text: []const u8) []const element.Span {
     return colored(cx, &kit.look(cx).syntax, syntax.languageFor(lang), text);
 }

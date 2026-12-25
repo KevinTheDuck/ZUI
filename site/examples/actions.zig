@@ -1,4 +1,4 @@
-//! Actions, the keys bound to them, and menus that show both.
+//! Actions, key bindings and menus.
 
 const std = @import("std");
 const zui = @import("zui");

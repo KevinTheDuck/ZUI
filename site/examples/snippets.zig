@@ -1,4 +1,4 @@
-//! The guide's smaller pieces of code, each shown in it as it is here, and each rendered by a test.
+//! Code snippets for the guide.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -49,11 +49,11 @@ pub const Snippets = struct {
     fn values(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         // [values]
         return ui.col(cx, .{ .style = .{ .gap = .px(12) } }).children(.{
-            // A field of the view: written, and the view rendered again.
+            // Writes a field of the view.
             kit.checkbox(cx, .{ .text = "Wrap lines", .bind = &self.wrap }),
-            // A signal, which other views may read too.
+            // Reads and sets a signal.
             kit.toggleSwitch(cx, .{ .text = "Sound", .signal = &self.sound }),
-            // The value, and a handler told of the one picked.
+            // Calls a handler with the new value.
             kit.segmented(cx, Range, .{ .value = self.range, .label = "Range", .on_change = .on(cx, self, setRange, .{}) }),
         });
         // [/values]
@@ -93,7 +93,7 @@ pub const Snippets = struct {
                     kit.button(cx, .{ .text = "Delete", .variant = .danger, .on_click = .on0(cx, self, delete) }),
                 }),
             }) else null,
-            // Once, in the root view: where toasts show.
+            // Displays toasts. Render it once, in the root view.
             kit.toaster(cx, .{}),
         });
         // [/dialog]
@@ -177,7 +177,7 @@ pub const Snippets = struct {
 
     // [link]
     fn follow(self: *Snippets, cx: *zui.EventCx, e: *zui.LinkEvent) void {
-        self.linked = e.link; // the number given to the span
+        self.linked = e.link; // the number assigned to the span
         cx.notify();
     }
     // [/link]
@@ -202,7 +202,7 @@ pub const Snippets = struct {
 
     // [typed]
     fn typed(_: *Snippets, cx: *zui.EventCx) void {
-        cx.notify(); // what renders from self.query.text() follows
+        cx.notify(); // render again with the new text
     }
     // [/typed]
 
@@ -324,7 +324,7 @@ pub const Snippets = struct {
     }
 
     fn chosen(_: *Snippets, _: *zui.EventCx, paths: []const []const u8) void {
-        for (paths) |path| std.log.info("{s}", .{path}); // none when it was cancelled
+        for (paths) |path| std.log.info("{s}", .{path}); // empty if cancelled
     }
     // [/files]
 
@@ -373,7 +373,7 @@ fn card(cx: *zui.RenderCx, title: []const u8, on_click: zui.Handler(zui.MouseEve
 // [/card]
 
 // [settings]
-/// One for the whole app, made the first time something asks for it.
+/// Shared by the whole app and created on first use.
 const Settings = struct {
     scale: zui.Signal(f32) = .init(1),
 

@@ -1,18 +1,17 @@
-//! A set of CSS properties, each optional, so styles merge property by property. Classes are
-//! `const` styles. An element's style is, as CSS specificity orders it: its classes in order,
-//! then their variants for the states it is in (`.btn:hover` beats a later class's base), then
-//! its own style and own variants, as inline style beats class rules.
+//! A set of CSS properties. All fields are optional, and styles are merged property by property.
+//! Precedence, from lowest to highest: classes in order, state variants of the classes in order,
+//! the element's own style, and its state variants.
 
 const std = @import("std");
 const v = @import("values.zig");
 
 const Style = @This();
 
-/// What the inspector calls the style: a class's name.
+/// The name displayed in the inspector.
 name: ?[]const u8 = null,
 display: ?v.Display = null,
 position: ?v.Position = null,
-/// `border-box` unless set: unlike CSS's `content-box` default, as most UI stylesheets reset it.
+/// Defaults to `border-box`, unlike CSS.
 box_sizing: ?v.BoxSizing = null,
 inset: v.Edges(v.Len) = .{},
 z: ?i16 = null,
@@ -23,7 +22,8 @@ min_width: ?v.Len = null,
 min_height: ?v.Len = null,
 max_width: ?v.Len = null,
 max_height: ?v.Len = null,
-/// Width over height, which gives an auto size from the other (16/9); 0 for none.
+/// The ratio of width to height, used to compute an automatic dimension from the other. 0 disables
+/// it.
 aspect_ratio: ?f32 = null,
 padding: v.Edges(v.Len) = .{},
 margin: v.Edges(v.Len) = .{},
@@ -40,7 +40,7 @@ align_content: ?v.Justify = null,
 justify_content: ?v.Justify = null,
 justify_items: ?v.Align = null,
 justify_self: ?v.Align = null,
-/// Both gaps; `row_gap` and `column_gap` override one.
+/// Sets the row and column gap. `row_gap` and `column_gap` take precedence.
 gap: ?v.Len = null,
 row_gap: ?v.Len = null,
 column_gap: ?v.Len = null,
@@ -52,16 +52,16 @@ grid_auto_flow: ?v.GridAutoFlow = null,
 grid_auto_columns: ?[]const v.Track = null,
 grid_auto_rows: ?[]const v.Track = null,
 
-/// Both axes; `overflow_x` and `overflow_y` override one.
+/// Sets overflow for both axes. `overflow_x` and `overflow_y` take precedence.
 overflow: ?v.Overflow = null,
 overflow_x: ?v.Overflow = null,
 overflow_y: ?v.Overflow = null,
-/// Inherited: every scroll container inside draws its bars so.
+/// The scrollbar style. Inherited.
 scrollbar: ?v.Scrollbar = null,
 
 background: ?v.Background = null,
-/// `background-size` and `background-position`, per layer (repeating, as CSS lists do): each
-/// image is laid out in a tile this size at this position, and repeats. Auto is the padding box.
+/// `background-size` and `background-position` for each layer. If there are fewer values than
+/// layers, they repeat.
 background_size: ?[]const [2]v.Len = null,
 background_position: ?[]const [2]v.Len = null,
 border: v.Border = .{},
@@ -72,8 +72,8 @@ outline: v.Outline = .{},
 opacity: ?f32 = null,
 visibility: ?v.Visibility = null,
 transform: ?v.Transform = null,
-/// The point the transform turns and scales about, from the border box's corner: `.{ .pct(0),
-/// .pct(100) }` is the bottom-left corner. The center when unset.
+/// The origin of the transform, relative to the border box: `.{ .pct(0), .pct(100) }` is the bottom
+/// left corner. Defaults to the center.
 transform_origin: ?[2]v.Len = null,
 backdrop_blur: ?f32 = null,
 
@@ -84,95 +84,90 @@ font_style: ?v.FontStyle = null,
 color: ?v.ColorRef = null,
 line_height: ?v.LineHeight = null,
 letter_spacing: ?v.Len = null,
-/// OpenType features, inherited: `font-feature-settings`, and `font-variant-numeric` as the
-/// features it names (`tabular-nums` is `tnum`). The list replaces the parent's.
+/// OpenType features. Equivalent to `font-feature-settings`. Replaces the inherited list.
 font_features: ?[]const v.FontFeature = null,
 text_align: ?v.TextAlign = null,
-/// Which way paragraphs run, inherited: each as its first letter does unless given. Boxes are
-/// laid out from left to right either way.
+/// The direction of paragraphs. By default it is determined by the first strong character of each
+/// paragraph. Inherited. Does not affect box layout.
 direction: ?v.Direction = null,
 white_space: ?v.WhiteSpace = null,
-/// How many spaces wide a tab is where white space is kept: 8 unless given.
+/// The width of a tab in spaces, where white space is preserved. Defaults to 8.
 tab_size: ?f32 = null,
 text_overflow: ?v.TextOverflow = null,
-/// How an image fills its content box, and where in it it sits (50% 50% centers it).
+/// How an image is sized within its content box.
 object_fit: ?v.ObjectFit = null,
+/// The position of an image within its content box. `50% 50%` centers it.
 object_position: ?[2]v.Len = null,
 field_sizing: ?v.FieldSizing = null,
 line_clamp: ?u8 = null,
 text_transform: ?v.TextTransform = null,
 text_decoration: ?v.TextDecoration = null,
-/// CSS `text-shadow`, inherited: blurred copies of the text under it, the first on top.
-/// `spread` and `inset` do not apply.
+/// CSS `text-shadow`. Inherited. The first shadow is on top. `spread` and `inset` are ignored.
 text_shadow: ?[]const v.Shadow = null,
 writing_mode: ?v.WritingMode = null,
 
 cursor: ?v.Cursor = null,
 pointer_events: ?bool = null,
 touch_action: ?v.TouchAction = null,
-/// An icon's strokes drawn as dashes and gaps of these lengths, in the icon's view units, as
-/// SVG's `stroke-dasharray`; inherited. Empty draws them whole.
+/// The dash pattern of icon strokes, in icon units. Equivalent to `stroke-dasharray`. Inherited.
 stroke_dasharray: ?[]const f32 = null,
-/// Where the dashes start along the stroke, in view units; inherited and animatable, as the
-/// `draw` and progress-ring animations use it.
+/// The offset of the dash pattern, in icon units. Inherited and animatable.
 stroke_dashoffset: ?f32 = null,
 user_select: ?bool = null,
-/// An input's caret, as CSS `caret-color`; the text color when unset. Inherited.
+/// The caret color of an input. Defaults to the text color. Inherited.
 caret_color: ?v.ColorRef = null,
-/// An input's placeholder text, as `::placeholder { color }`; the text color at half its
-/// alpha when unset. Inherited.
+/// The placeholder color of an input. Defaults to the text color at half opacity. Inherited.
 placeholder_color: ?v.ColorRef = null,
-/// Behind selected text in an input, as `::selection { background }`. Inherited.
+/// The background of selected text in an input. Inherited.
 selection_color: ?v.ColorRef = null,
 transition: ?[]const v.Transition = null,
 transition_delay: ?v.Transition.Delay = null,
 animation: ?[]const Animation = null,
-/// `animation-delay`, set apart from `animation`: it replaces the delay of every animation.
+/// Overrides the delay of every animation in `animation`.
 animation_delay: ?Animation.Delay = null,
 
-/// Rules under `@media`: each applies after every class's own properties when the viewport
-/// matches, and before state variants.
+/// Properties applied when the window matches a media query. Applied after the properties of all
+/// classes and before state variants.
 media: []const Media = &.{},
 
-/// CSS `@starting-style`: what a box transitions from when it first shows, or shows again
-/// after `display: none`, laid over its own style. Only properties with a transition move.
+/// The style from which an element transitions when it is first displayed. Equivalent to
+/// `@starting-style`. Only properties with a transition are affected.
 starting: ?*const Style = null,
 
 hover: ?*const Style = null,
-/// While the nearest box around it marked `group` is hovered, as Tailwind's `group-hover`
-/// (`.row:hover .check` in CSS): a tab's close button showing as the pointer is on the tab.
+/// Applied while the nearest ancestor with the `group` option is hovered.
 group_hover: ?*const Style = null,
-/// `:focus-within`: focus is on the box or inside it, however it came there.
+/// Applied while the element or a descendant has focus.
 focus_within: ?*const Style = null,
 focus_visible: ?*const Style = null,
 selected: ?*const Style = null,
 active: ?*const Style = null,
-/// While a drag it can take is on, wherever the pointer is; and while it would drop on it.
+/// Applied during a drag whose value the element accepts.
 can_drop: ?*const Style = null,
+/// Applied while an accepted value is over the element.
 drag_over: ?*const Style = null,
-/// While it is dragged; the copy at the pointer keeps its own style.
+/// Applied to the source element during a drag. Does not affect the copy at the pointer.
 dragging: ?*const Style = null,
 disabled: ?*const Style = null,
 
-/// One frame of a CSS `@keyframes`: the properties it sets, `at` 0 to 1. A property that no
-/// frame sets at 0 or 1 starts or ends at the box's own value there, as in CSS.
+/// A keyframe of an animation. `at` is the position from 0 to 1. Properties not set at 0 or 1 use
+/// the element's own value at that point.
 pub const Keyframe = struct {
     at: f32,
     style: Style,
-    /// The easing from this frame to the next one that sets the same property; the
-    /// animation's when null.
+    /// The easing from this keyframe to the next. Defaults to the easing of the animation.
     ease: ?v.EaseRef = null,
 };
 
-/// CSS `animation`. It starts when it first applies to a box, its first style included, and
-/// runs for as long as it keeps applying.
+/// CSS `animation`. It starts when it first applies to an element and runs while it continues to
+/// apply.
 pub const Animation = struct {
     keyframes: []const Keyframe,
     ms: f32,
     delay_ms: f32 = 0,
-    /// Added once per sibling index (`animation-delay: calc(var(--i) * 32ms)`).
+    /// An additional delay multiplied by the element's index.
     delay_per_index_ms: f32 = 0,
-    /// Eases each interval between keyframes, as `animation-timing-function` does.
+    /// The easing between consecutive keyframes. Equivalent to `animation-timing-function`.
     ease: v.EaseRef = .{ .easing = .ease },
     iterations: f32 = 1,
     direction: Direction = .normal,

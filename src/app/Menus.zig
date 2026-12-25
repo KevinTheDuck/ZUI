@@ -1,5 +1,4 @@
-//! What the system shows for the app beside its windows: its menus, an icon in the tray, and
-//! notifications. Items run actions, as keys do:
+//! The app's menus, tray icon and notifications. Their items dispatch actions:
 //!
 //!   try app.setMenus(&.{
 //!       .{ .text = "File", .items = &.{ .{ .text = "Open…", .action = .of(Open{}) }, .separator, .{ .text = "Quit", .action = .of(Quit{}) } } },
@@ -22,10 +21,10 @@ pub const Menu = struct {
 
     pub const Item = struct {
         text: []const u8 = "",
-        /// What it runs, where the user was in the window; its keys show from the keymap. Made
-        /// with `.of`.
+        /// The action to dispatch, starting from the focused element. The key bound to it is
+        /// displayed in the menu. Created with `.of`.
         action: ?Action = null,
-        /// Makes it a checkable item, checked or not.
+        /// Makes the item checkable and sets its state.
         checked: ?bool = null,
         disabled: bool = false,
         submenu: []const Item = &.{},
@@ -36,12 +35,12 @@ pub const Menu = struct {
     };
 };
 
-/// An icon in the system's tray, or in the menu bar on macOS, with a menu.
+/// An icon in the system tray with a menu. On macOS it is displayed in the menu bar.
 pub const Tray = struct {
-    /// A picture file's bytes, as `@embedFile("tray.png")`, which must last: 32 to 64 pixels a
-    /// side serve every screen.
+    /// The encoded image, such as `@embedFile("tray.png")`. Must outlive the tray icon. Recommended
+    /// size: 32 to 64 pixels.
     icon: []const u8,
-    /// Shown over it, where the system does.
+    /// The tooltip, on platforms that support it.
     tooltip: []const u8 = "",
     menu: []const Menu.Item = &.{},
 };
@@ -49,8 +48,8 @@ pub const Tray = struct {
 pub const Notification = struct {
     title: []const u8,
     body: []const u8 = "",
-    /// Runs as the user clicks it, in the window used last, which comes to the front. Made with
-    /// `.of`.
+    /// The action to dispatch when the notification is clicked. It is dispatched in the most
+    /// recently used window, which is brought to the front. Created with `.of`.
     action: ?Action = null,
 };
 

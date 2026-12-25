@@ -1,9 +1,7 @@
-//! A list that builds only the rows in view, for any number of them: a file tree, a log, a
-//! chat. Rows are all `row_height` tall, or take their own heights, measured as they come
-//! into view; the rows in view stay still when ones above them turn out taller or shorter
-//! than guessed, or when the app adds rows above them. It scrolls as a scroll view does, and
-//! with `on_select` or `on_activate`, arrows, Page Up and Down, Home and End move an active
-//! row and Enter or a double click activates it.
+//! A virtualized list that builds only the visible rows. Rows have a fixed `row_height`, or are
+//! measured as they come into view. The scroll position is preserved when rows above the visible
+//! ones are measured or inserted. If `on_select` or `on_activate` is set, arrow keys, Page Up, Page
+//! Down, Home and End move the active row, and Enter or a double click activates it.
 //!
 //!   kit.list(cx, .{ .count = self.files.len, .row_height = 28, .list = &self.file_list }, self, Self.fileRow)
 //!
@@ -11,11 +9,11 @@
 //!       return ui.div(cx, .{ .class = &.{&cls.file} }).children(.{self.files[r.index].name});
 //!   }
 //!
-//! `.columns` puts several rows side by side, as a grid of pictures; `.groups` puts them under
-//! headers that stay in view while their rows scroll by; `.direction` lays them out across.
+//! `.columns` arranges the items in a grid. `.groups` adds sticky headers. `.direction` creates a
+//! horizontal list.
 //!
-//! Rows render in the list's own view, so a scroll that needs others renders only the list;
-//! their handlers act for the view that shows the list, which renders it again in turn.
+//! Rows are rendered by the list's own view, so scrolling does not render the view that contains
+//! the list. Handlers bound in a row notify the containing view.
 
 const std = @import("std");
 const style = @import("style");
@@ -36,24 +34,24 @@ const EventCx = App.EventCx;
 
 pub const Scroll = element.Scroll;
 
-/// What a row function gets.
+/// The argument of the row function.
 pub const Row = struct {
-    /// Among all rows; headers do not count.
+    /// The index among all rows, excluding headers.
     index: usize,
-    /// With `groups`: the row's, and which of its rows it is.
+    /// The index of the group, if `groups` is set.
     group: usize = 0,
     nth: usize = 0,
-    /// Build the header of `group` instead of a row.
+    /// Whether to build the header of `group` instead of a row.
     header: bool = false,
-    /// Build what stays over all the rows instead of one, as `Options.head` asks.
+    /// Whether to build the list header instead of a row. See `ListOptions.head`.
     head: bool = false,
-    /// The row arrows and Enter act on.
+    /// Whether the row is active.
     active: bool = false,
-    /// It is in `Options.selection`.
+    /// Whether the row is selected.
     selected: bool = false,
 };
 
-/// Gives a row its id, by its index: `.id = .of(self, Self.fileId)`.
+/// Returns the id of a row by its index: `.id = .of(self, Self.fileId)`.
 pub const RowId = struct {
     ctx: *const anyopaque,
     f: *const fn (*const anyopaque, usize) u64,
@@ -67,8 +65,7 @@ pub const RowId = struct {
     }
 };
 
-/// What a row is to assistive technology beyond its place in the list, by its index: how deep
-/// in a tree, whether it is open.
+/// Returns additional accessibility properties of a row by its index, such as its level in a tree.
 pub const RowA11y = struct {
     ctx: *const anyopaque,
     f: *const fn (*const anyopaque, usize) element.A11y,
@@ -85,11 +82,11 @@ pub const RowA11y = struct {
 /// What a list is to assistive technology.
 pub const Kind = enum { list, table, tree };
 
-/// A row picked or activated.
+/// Sent when a row is selected or activated.
 pub const Event = struct { index: usize, group: usize = 0, nth: usize = 0 };
 
 pub const Align = enum {
-    /// As little as brings it fully into view; not at all when it is.
+    /// The smallest distance that makes the row fully visible.
     nearest,
     start,
     center,
@@ -100,30 +97,30 @@ pub const Direction = enum { down, across };
 
 pub const Columns = union(enum) {
     exactly: u32,
-    /// As many as fit, each at least this wide.
+    /// As many columns as fit with this minimum width.
     at_least: f32,
 };
 
-/// Where a list is scrolled to, its rows' heights and its active row: kept by the view
-/// (`opts.list`, released with `deinit`) to scroll from code, or by the list itself.
+/// The state of a list: its scroll position, row heights and active row. Store it in the view to
+/// control the list from code, and release it with `deinit`.
 pub const List = struct {
     scroll: Scroll = .{},
-    /// The lines rows are in: their heights, and which are built.
+    /// The row heights and the range of visible rows.
     rows: ?Virtual = null,
     lines: Lines = .{},
-    /// The row arrows and Enter act on; the app may set it, as to the open file's row.
+    /// The index of the active row. Can be set by the app.
     active: ?usize = null,
-    /// What the last render asked for, which keys and clicks act on.
+    /// The number of rows in the last render.
     count: usize = 0,
     on_select: ?Handler(Event) = null,
     on_activate: ?Handler(Event) = null,
     selection: ?*Selection = null,
     id: ?RowId = null,
-    /// A scroll asked for before the rows were laid out.
+    /// A scroll request made before layout.
     pending: ?Pending = null,
-    /// The row to keep in place as rows change around it, when a splice moved it.
+    /// The row whose position is preserved after `splice`.
     hold: ?Top = null,
-    /// How tall a header last was: what others are taken to be.
+    /// The last measured header height, used as an estimate for others.
     header: f32 = 0,
     gap: f32 = 0,
 
@@ -131,7 +128,7 @@ pub const List = struct {
     /// What is at the start of the box: a row's line, or the header over it.
     const Top = struct { row: u32, header: bool };
 
-    /// The id row `i` has: its index, unless the app gives rows their own.
+    /// Returns the id of row `i`. Defaults to its index.
     pub fn idOf(self: *const List, i: usize) u64 {
         return if (self.id) |id| id.f(id.ctx, i) else i;
     }
@@ -143,7 +140,7 @@ pub const List = struct {
         self.lines = .{};
     }
 
-    /// Scrolls row `index` into view: from a handler, then `cx.notify()`.
+    /// Scrolls row `index` into view. Call `cx.notify()` afterwards.
     pub fn scrollTo(self: *List, index: usize, how: Align) void {
         const v = if (self.rows) |*v| v else null;
         if (v == null or v.?.count == 0 or self.lines.rows() == 0 or self.scroll.client[v.?.axis] <= 0) {
@@ -176,9 +173,9 @@ pub const List = struct {
         self.pending = null;
     }
 
-    /// Takes `removed` rows from `at` and puts `added` new ones there, before the render that
-    /// shows them: rows in view stay where they are, as a chat's do when older messages load
-    /// above them. Rows added or taken at the end need no call.
+    /// Reports that `removed` rows at index `at` were replaced with `added` rows. Call it before
+    /// the next render to preserve the position of the visible rows. Not required for changes at
+    /// the end of the list.
     pub fn splice(self: *List, at: usize, removed: usize, added: usize) error{OutOfMemory}!void {
         // Before its first render it holds no rows yet: there is nothing to keep in place.
         if (at > self.count or removed > self.count - at) return;
@@ -204,45 +201,47 @@ pub const List = struct {
 };
 
 pub const Options = struct {
-    /// How many rows; with `groups` they say.
+    /// The number of rows. Ignored if `groups` is set.
     count: usize = 0,
-    /// How many rows are in each group, under a header that stays in view while they scroll by:
-    /// the row function builds it when `row.header` is set.
+    /// The number of rows in each group. The row function builds a sticky header for each group
+    /// when `row.header` is true.
     groups: ?[]const usize = null,
-    /// Several rows side by side, sharing the width; in a list across, above each other.
+    /// The number of items per row, which share the available width.
     columns: Columns = .{ .exactly = 1 },
-    /// Between rows, and between columns.
+    /// The space between rows and between columns.
     gap: f32 = 0,
     direction: Direction = .down,
-    /// Every row is this tall, and none is measured. Without it rows take their own heights.
+    /// The height of every row. When null, rows are measured.
     row_height: ?f32 = null,
-    /// As `row_height`, for a list across: how wide every row is.
+    /// The width of every row in a horizontal list.
     row_width: ?f32 = null,
-    /// How tall, or wide in a list across, a row is taken to be until it comes into view.
+    /// The estimated height of rows that have not been measured, or their width in a horizontal
+    /// list.
     estimate: f32 = 32,
     list: ?*List = null,
-    /// Once scrolled to the end, it stays there as rows come in. It starts there.
+    /// Keeps the list scrolled to the end when rows are added, unless the user scrolls away. The
+    /// initial position is the end.
     stick_to_end: bool = false,
     bars: kit.ScrollBars = .auto,
-    /// The active row changed, by a key or a click.
+    /// Called when the active row changes.
     on_select: ?Handler(Event) = null,
-    /// Enter or a double click on the active row.
+    /// Called when the active row is activated with Enter or a double click.
     on_activate: ?Handler(Event) = null,
-    /// Lets rows be picked, several at once, and keeps which are.
+    /// Enables the selection of multiple rows and stores the selected ids.
     selection: ?*Selection = null,
-    /// Gives rows ids for `selection`, when they do not keep their indices.
+    /// Provides the ids used by `selection`. Defaults to row indices.
     id: ?RowId = null,
     row_a11y: ?RowA11y = null,
-    /// The row function builds, when `row.head` is set, what stays at the start over all the
-    /// rows: a table's column titles.
+    /// Adds a sticky header above all rows. The row function builds it when `row.head` is true.
     head: bool = false,
-    /// Rows are at least this wide, scrolling across when that is more than the list is; in a
-    /// list across, this tall.
+    /// The minimum width of the rows. The list scrolls horizontally if it is narrower. In a
+    /// horizontal list, the minimum height.
     room: ?f32 = null,
-    /// Told of keys before the list acts on them; one it stops, the list does not.
+    /// Called with key events before the list handles them. `e.stop()` prevents the list from
+    /// handling the event.
     on_key_down: ?Handler(element.KeyEvent) = null,
     kind: Kind = .list,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -253,7 +252,7 @@ pub const Options = struct {
     }
 };
 
-/// The list, building row `i` as `row(ctx, cx, .{ .index = i, ... })` for the rows in view.
+/// Creates a list. `row(ctx, cx, r)` builds each visible row, where `r` is a `kit.Row`.
 pub fn list(cx: *RenderCx, opts: Options, ctx: anytype, comptime row: fn (@TypeOf(ctx), *RenderCx, Row) *Element) *Element {
     const Ctx = @TypeOf(ctx);
     const S = struct {

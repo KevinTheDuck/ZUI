@@ -1,24 +1,24 @@
 # Background work
 
-Handlers run on the main thread, which also draws. Anything that takes more than a few milliseconds belongs in a job: a struct with a `run` function, which ZUI calls on a worker thread.
+Event handlers run on the main thread, which also renders the interface. Run work that takes more than a few milliseconds in a job. A job is a struct with a `run` function that is called on a worker thread:
 
 ```example
 jobs.zig job
 ```
 
-Keep a `zui.Job` in the view to start it, follow it and cancel it:
+`zui.Job` starts, tracks and cancels a job. Store it in the view:
 
 ```example
 jobs.zig view
 ```
 
-- `run` works on its own copy of the struct. When it is done, the struct comes back to the view's handler, here `counted`, on the main thread. So results need no locks.
-- `running(cx)` and `progress(cx)` in `render` keep the view up to date.
-- Starting a job that is under way cancels it first. A view that is released leaves its jobs behind.
-- `io` is the app's `std.Io`, for files, processes and the network.
+- `run` operates on a copy of the struct. When it returns, the copy is passed to the completion handler (`counted` in this example) on the main thread. No locking is required.
+- `running(cx)` and `progress(cx)` subscribe the view to the state of the job.
+- Starting a job that is already running cancels the previous run.
+- `io` is the `std.Io` of the app.
 
-`cx.spawn` starts a job you do not need to follow, and `run` may leave out the progress.
+Use `cx.spawn` to start a job without tracking it. The progress parameter of `run` is optional.
 
 ## Timers
 
-`cx.after(ms, self, function)` calls a function of the view once. Call it again from there to repeat, as the clock in [Views](views.html#views-in-views) does.
+`cx.after(ms, self, function)` calls a function of the view once after a delay. To repeat it, call `cx.after` again from the function. See the clock in [Child views](views.html#child-views).

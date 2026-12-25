@@ -1,23 +1,25 @@
 # Getting started
 
-ZUI is a library for building desktop apps in Zig. You describe the interface as a tree of elements made from your state. ZUI lays it out, draws it on the GPU, and draws it again when that state changes.
-
-This page takes you from an empty folder to a window with a tested button.
+ZUI is a GPU-accelerated, declarative UI library for building desktop apps in Zig. This guide creates a counter app and a test for it.
 
 ## Requirements
 
-- [Zig 0.17.1](https://ziglang.org/download/). ZUI follows Zig's releases, and other versions will not build it.
-- On Linux, the headers SDL is built with. [Platforms](platforms.html#building-on-linux) has the packages to install. Windows needs nothing more, and macOS needs Xcode's command line tools.
+- [Zig 0.17.1](https://ziglang.org/download/). Other versions are not supported.
+- A GPU driver for Vulkan (Linux), Direct3D 12 (Windows) or Metal (macOS).
+- On Linux, fontconfig, which desktop distributions include.
+- On macOS, the Xcode command line tools.
+
+SDL, FreeType and HarfBuzz are built from source by the Zig build system. No development packages are required.
 
 ## Create a project
 
 ```sh
 mkdir counter && cd counter
 zig init
-zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.1.0
+zig fetch --save git+https://github.com/KevinTheDuck/ZUI
 ```
 
-`zig fetch` adds ZUI to `build.zig.zon`, pinned by its hash. Replace `build.zig` with:
+`zig fetch` adds ZUI to the dependencies in `build.zig.zon`. Replace the contents of `build.zig` with:
 
 ```example
 app/build.zig
@@ -25,7 +27,7 @@ app/build.zig
 
 ## Write the app
 
-Replace `src/main.zig` with these three parts. First, the imports and a view:
+Replace the contents of `src/main.zig` with the code in this section, starting with the imports:
 
 ```zig
 const std = @import("std");
@@ -34,39 +36,41 @@ const ui = zui.ui;
 const kit = zui.kit;
 ```
 
+Define a view. A view is a struct with a `render` function that returns a tree of elements:
+
 ```example
 app/src/main.zig view
 ```
 
-A view is a struct with a `render` function. `count` is a signal: reading it with `get(cx)` in `render` subscribes the view, and setting it renders the view again.
+`count` is a [signal](views.html#signals). Reading it with `get(cx)` inside `render` subscribes the view, and changing it with `set` causes the view to render again.
 
-Then `main`, which makes the app and opens a window on the view:
+Create the app in `main` and run it with the view as the content of its first window:
 
 ```example
 app/src/main.zig main
 ```
 
-And a test, which clicks the button without opening a window:
+Add a test that clicks the button. `Headless` runs the app without opening a window:
 
 ```example
 app/src/main.zig test
 ```
 
-## Run it
+## Build and run
 
 ```sh
 zig build run
 zig build test
 ```
 
-The first build compiles SDL, FreeType and HarfBuzz from source and takes a minute or two. Later builds compile only your app.
+The first build compiles the C dependencies and takes a minute or two. Subsequent builds compile only the app.
 
 ```picture
 counter A window that says "Clicked 0 times" above a button
 ```
 
-## Where to go next
+## Next steps
 
-- [Your first app](first-app.html) builds a task list: text input, lists, styles and animation.
-- [How it works](how-it-works.html) explains views, rendering and memory.
-- [Components](components.html) shows what `zui.kit` gives you.
+- [Tutorial](first-app.html): build a task list with text input, styles and animation.
+- [Core concepts](how-it-works.html): views, elements, contexts and memory.
+- [Components](components.html): the controls in `zui.kit`.

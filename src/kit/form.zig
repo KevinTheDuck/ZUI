@@ -1,6 +1,6 @@
-//! Forms: what is wrong with a field, when it is said, and a submit that waits until nothing
-//! is. A field's `rules` and `check` show once the user has left it after changing it, or tried
-//! to submit; submitting with something wrong puts focus on the first such field instead.
+//! Form validation. Errors from `rules` and `check` are displayed after the user changes a field
+//! and leaves it, or attempts to submit the form. If a field is invalid, submitting focuses it
+//! instead.
 //!
 //!   form: kit.Form = .{},
 //!
@@ -23,19 +23,20 @@ const Handler = element.Handler;
 const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
-/// Something a text must be. All but `required` let an empty one be.
+/// A validation rule for text. All rules except `required` accept an empty string.
 pub const Rule = struct {
     is: Is,
-    /// Said instead of the rule's own words: `.{ .is = .email, .message = "..." }`.
+    /// Replaces the default error message: `.{ .is = .email, .message = "..." }`.
     message: ?[]const u8 = null,
 
     pub const Is = union(enum) {
         required,
         email,
-        /// At least, or at most, this many characters.
+        /// The minimum number of characters.
         at_least: u32,
+        /// The maximum number of characters.
         at_most: u32,
-        /// What is wrong with the text, or null: shown as it is, so not from the stack.
+        /// Returns an error message, or null if the text is valid. The message is not copied.
         custom: *const fn (text: []const u8) ?[]const u8,
     };
 
@@ -54,7 +55,7 @@ pub const Rule = struct {
         return .{ .is = .{ .custom = f } };
     }
 
-    /// What `s` breaks of `rules`, in their order.
+    /// Returns the error message of the first rule that `s` violates, or null.
     pub fn firstBroken(rules: []const Rule, s: []const u8) ?Broken {
         for (rules) |r| {
             const words: ?[]const u8 = switch (r.is) {
@@ -99,14 +100,14 @@ pub const Rule = struct {
     }
 };
 
-/// Nothing is wrong, so the app can take what the form holds.
+/// Sent when the form is submitted and all fields are valid.
 pub const Submit = struct {};
 
-/// Kept in the view beside what its fields hold. Its fields are all in that view.
+/// The state of a form. Store it in the view that contains the fields.
 pub const Form = struct {
-    /// Submitted with something wrong: every field says what is.
+    /// Whether submission was attempted. When true, all errors are displayed.
     tried: bool = false,
-    /// Counts what `reset` starts over.
+    /// Incremented by `reset`.
     round: u32 = 0,
     first: ?*Check = null,
     last: ?*Check = null,
@@ -126,21 +127,22 @@ pub const Form = struct {
         }
     };
 
-    /// For the button that submits it. Enter in its text fields submits it too.
+    /// Returns the click handler for the submit button. Enter in a text field of the form also
+    /// submits it.
     pub fn submit(self: *Form, cx: *RenderCx, on_submit: Handler(Submit)) Handler(element.MouseEvent) {
         self.sync(cx);
         self.on_submit = on_submit;
         return .on(cx, self, clicked, .{});
     }
 
-    /// Starts over, as for the next thing to fill in: nothing says it is wrong until it is
-    /// changed or submitted. A submit that goes through does this by itself.
+    /// Resets the validation state, which hides all errors. Called automatically after a successful
+    /// submission.
     pub fn reset(self: *Form) void {
         self.tried = false;
         self.round +%= 1;
     }
 
-    /// Runs `on_submit` if nothing is wrong, else shows what is.
+    /// Calls `on_submit` if all fields are valid, otherwise displays the errors.
     pub fn send(self: *Form, cx: *EventCx) void {
         cx.notify();
         var c = self.first;
@@ -235,18 +237,18 @@ pub fn textProblem(cx: *RenderCx, w: *const Watch, form: ?*const Form, value: []
 }
 
 pub const FieldOptions = struct {
-    /// Shown above the control, or before it in a row. Copied.
+    /// The label above the control, or beside it if `row` is true. Copied.
     label: []const u8 = "",
     description: ?[]const u8 = null,
-    /// What is wrong, shown at once: what a server said of it.
+    /// An error message to display immediately, such as an error returned by a server.
     @"error": ?[]const u8 = null,
-    /// What is wrong with its value, if anything: shown once the user has left the control, or
-    /// tried to submit, and until it is null `form` does not submit.
+    /// An error message, or null if the value is valid. Displayed after the user leaves the control
+    /// or attempts to submit the form.
     check: ?[]const u8 = null,
     form: ?*Form = null,
-    /// Marks the label.
+    /// Displays an indicator on the label.
     required: bool = false,
-    /// The control at the end of a row, after the label and description, as settings have it.
+    /// Places the control at the end of a row, after the label and description.
     row: bool = false,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -268,8 +270,7 @@ const Leaving = struct {
     }
 };
 
-/// Gives a control that has none of its own (a select, a switch, a slider, the app's) a label,
-/// a description and what is wrong with it.
+/// Adds a label, a description and an error message to a control.
 pub fn formField(cx: *RenderCx, opts: FieldOptions, control: *Element) *Element {
     const all = kit.look(cx);
     const l = &all.forms;
@@ -322,7 +323,7 @@ pub const GroupOptions = struct {
     style: ?style.Style = null,
 };
 
-/// Fields that go together, under a title.
+/// A titled group of fields.
 pub fn fieldGroup(cx: *RenderCx, opts: GroupOptions, fields: anytype) *Element {
     const l = &kit.look(cx).forms;
     return ui.div(cx, .{

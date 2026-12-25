@@ -1,16 +1,16 @@
-//! Element builders: `ui.div(cx, .{ .class = &.{&cls.btn} }).child("Save")`.
-//! Elements go to the frame arena. Builders never fail: when the arena is out of memory they
-//! return `none`, and the frame reports it once the tree is built.
+//! Functions that create elements, such as `ui.div(cx, .{ .class = &.{&cls.btn} }).child("Save")`.
+//! Elements are allocated in the frame arena. If an allocation fails, the function returns `none`
+//! and the error is reported when the tree is complete.
 //!
-//! What the tree points to and how long it must live:
-//! - `.style` and strings (text, `ui.fmt`) are copied: build them anywhere.
-//! - `.class` and `.leave` styles are not: make them `const`s at file scope, fields of
-//!   something that outlives the view, or `ui.keep(cx, style)` for one made in `render`. Debug builds stop with a message when one is on
-//!   `render`'s stack.
-//! - Handlers' arguments are copied; the pointer they are bound to (`.on(cx, self, ...)`) must
-//!   outlive the view, as a view's own `self` does.
-//! - Icons, SVG documents and `.scroll` positions are not copied: keep them in consts or in
-//!   the view.
+//! Lifetimes:
+//! - `.style` and strings are copied.
+//! - `.class` and `.leave` styles are stored by pointer. Declare them as container-level constants,
+//!   or use `ui.keep(cx, style)` for a style created in `render`. Debug builds panic if one points
+//!   into the stack of `render`.
+//! - Handler arguments are copied. The pointer a handler is bound to (`.on(cx, self, ...)`) must
+//!   outlive the view.
+//! - Icons, SVG documents and `.scroll` positions are stored by pointer. Declare them as constants
+//!   or as fields of the view.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -42,28 +42,28 @@ pub const Build = struct {
 
 pub const Options = struct {
     key: Element.Key = .none,
-    /// Shared styles, applied in order; each pointed Style must outlive the frame (usually consts).
+    /// Shared styles, applied in order. Stored by pointer; must outlive the frame.
     class: []const *const style.Style = &.{},
-    /// This element's own style, copied into the view's arena with everything it points to
-    /// (backgrounds, transitions, keyframes, state variants...), so it may be built on the
-    /// stack. SVG documents it draws are not copied and must outlive the view.
+    /// The element's own style, applied after `class`. Copied, including the values it points to.
+    /// SVG documents are not copied and must outlive the view.
     style: ?style.Style = null,
     selected: bool = false,
-    /// While it is hovered, the `group_hover` styles of the boxes in it apply.
+    /// Enables the `group_hover` styles of descendants while this element is hovered.
     group: bool = false,
-    /// Disabled elements still hover, but take no focus and run no handlers.
+    /// Prevents the element from receiving focus and calling handlers. Hover styles still apply.
     disabled: bool = false,
     focus: Element.Key = .none,
-    /// A position the view keeps for this scroll container, to scroll from code.
+    /// The scroll position of a scroll container, for reading or changing it from code.
     scroll: ?*Scroll = null,
     window_region: Element.WindowRegion = .none,
-    /// Laid over the element when it is dropped from the tree, which shows it until the
-    /// animations and transitions this style starts end. Give it a `key`.
+    /// The style an element transitions to when it is removed. The element is displayed until the
+    /// animations and transitions of this style end. Requires `key`.
     leave: ?*const style.Style = null,
-    /// How the children enter while others leave: `.out_in` waits for them.
+    /// How entering children are ordered relative to leaving ones. `.out_in` delays them until the
+    /// leaving children are removed.
     presence: Element.Presence = .sync,
-    /// Puts the element in the window's top layer, beside its parent by default:
-    /// `.overlay = .{ .gap = 4 }`. Copied.
+    /// Displays the element in the top layer of the window, positioned relative to its parent by
+    /// default: `.overlay = .{ .gap = 4 }`. Copied.
     overlay: ?Overlay = null,
     // Handlers, as `Element.Handlers` describes them.
     key_context: ?[]const u8 = null,
@@ -91,14 +91,15 @@ pub const Options = struct {
     on_key_up: ?events.Handler(events.KeyEvent) = null,
     on_text_input: ?events.Handler(events.TextInputEvent) = null,
     on_text_editing: ?events.Handler(events.TextEditingEvent) = null,
-    /// What it carries when dragged, copied: `.drag = .of(cx, CardRef{ .id = id })`.
+    /// The value carried when the element is dragged: `.drag = .of(cx, CardRef{ .id = id })`.
+    /// Copied.
     drag: ?dragging.Item = null,
-    /// What other apps get when it is dragged out of the window, with `.drag` or without:
-    /// `.drag_out = .{ .files = &.{path} }`. Not on Windows and macOS yet.
+    /// The data provided to other apps when the element is dragged out of the window: `.drag_out =
+    /// .{ .files = &.{path} }`. Supported on Linux only.
     drag_out: ?core.event.DragOut = null,
-    /// While it is dragged, a translucent copy of it follows the pointer.
+    /// Displays a translucent copy of the element at the pointer while it is dragged.
     drag_ghost: bool = true,
-    /// What may be dropped on it, by type: `.drops = &.{.on(cx, self, Board.place, .{column})}`.
+    /// Drop handlers by value type: `.drops = &.{.on(cx, self, Board.place, .{column})}`.
     drops: []const dragging.DropHandler = &.{},
     on_drag_over: ?events.Handler(dragging.DragEvent) = null,
     on_drag_leave: ?events.Handler(dragging.DragEvent) = null,
@@ -107,34 +108,34 @@ pub const Options = struct {
     on_change: ?events.Handler(events.ChangeEvent) = null,
     on_submit: ?events.Handler(events.SubmitEvent) = null,
     on_caret: ?events.Handler(events.CaretEvent) = null,
-    /// A click on a link span of rich text inside it.
+    /// Called when a link span of rich text inside the element is clicked.
     on_link: ?events.Handler(events.LinkEvent) = null,
-    /// A text selection started in it ended or was cleared.
+    /// Called when a text selection that started in the element ends or is cleared.
     on_select: ?events.Handler(events.SelectEvent) = null,
-    /// For `ui.input`: shown while it is empty. Copied.
+    /// Inputs: text displayed while the input is empty. Copied.
     placeholder: []const u8 = "",
-    /// For an input: shows bullets for its text and keeps it from being copied (sets the
-    /// field's `secret`), as a password field.
+    /// Inputs: displays bullets instead of the text and disables copying. Sets the field's
+    /// `secret`.
     secret: bool = false,
-    /// For an input: its text is selected and copied but not changed.
+    /// Inputs: allows the text to be selected and copied but not edited.
     read_only: bool = false,
-    /// For an input: how many characters it takes; what is typed or pasted past them is left out.
+    /// Inputs: the maximum number of characters. Additional typed or pasted text is discarded.
     max_length: ?u32 = null,
-    /// For a text area: line numbers beside the text, or what the app draws there.
+    /// Text areas: displays line numbers or custom content beside the lines.
     gutter: ?Gutter = null,
-    /// For a text area: behind the line the caret is on.
+    /// Text areas: the background of the line that contains the caret.
     current_line: ?style.ColorRef = null,
-    /// Its role, name and state for assistive technology, which also give controls their
-    /// keyboard behavior: `.a11y = .{ .role = .checkbox, .toggled = .on }`. Copied.
+    /// The accessible role, name and state. The role also determines keyboard behavior: `.a11y = .{
+    /// .role = .checkbox, .toggled = .on }`. Copied.
     a11y: ?A11y = null,
     on_key_down_capture: ?events.Handler(events.KeyEvent) = null,
     on_mouse_down_capture: ?events.Handler(events.MouseEvent) = null,
-    /// Copied into the frame arena.
+    /// Action handlers. Copied.
     actions: []const events.ActionHandler = &.{},
 };
 
 const none_element: Element = .{ .kind = .none };
-/// An element that is not there: `if (open) panel else ui.none`.
+/// An empty element: `if (open) panel else ui.none`.
 pub const none: *const Element = &none_element;
 
 /// The `Build` of a context: a `*Build`, or anything with a `build: *Build` field.
@@ -280,10 +281,9 @@ fn stackPanic(comptime what: []const u8) noreturn {
     @panic(what ++ " is on `render`'s stack, and the tree outlives it: make it a `const` at file scope, or give its fields in `.style`, which is copied");
 }
 
-/// Classes for `.class`, some of them only when a condition holds, as Vue's `:class` object:
-/// `ui.classes(cx, .{ &cls.tab, .{ open, &cls.tab_open }, .{ i == active, &cls.tab_on } })`.
-/// Entries are a class, an optional class, a `.{ condition, class }` pair, or a slice of
-/// classes, as a component's `class` option is; order is kept.
+/// Returns a class list with conditional entries: `ui.classes(cx, .{ &cls.tab, .{ open,
+/// &cls.tab_open }, .{ i == active, &cls.tab_on } })`. An entry is a class, an optional class, a
+/// `.{ condition, class }` pair or a slice of classes. Order is preserved.
 pub fn classes(cx: anytype, list: anytype) []const *const style.Style {
     const b = buildOf(cx);
     var most: usize = 0;
@@ -317,8 +317,8 @@ pub fn classes(cx: anytype, list: anytype) []const *const style.Style {
     return buf[0..n];
 }
 
-/// A style made in `render`, kept with the tree, for `.class` and `.leave`, which are not
-/// copied: `.leave = ui.keep(cx, fadeTo(side))`.
+/// Copies a style created in `render` into the frame arena, for use in `.class` and `.leave`:
+/// `.leave = ui.keep(cx, fadeTo(side))`.
 pub fn keep(cx: anytype, s: style.Style) *const style.Style {
     const b = buildOf(cx);
     const p = b.arena.create(style.Style) catch {
@@ -334,7 +334,7 @@ pub fn keep(cx: anytype, s: style.Style) *const style.Style {
 
 const no_style: style.Style = .{};
 
-/// A string formatted into the view's arena, for a text child: `.child(ui.fmt(cx, "{d} items", .{n}))`.
+/// Formats a string into the frame arena: `.child(ui.fmt(cx, "{d} items", .{n}))`.
 pub fn fmt(cx: anytype, comptime f: []const u8, args: anytype) []const u8 {
     const b = buildOf(cx);
     return std.fmt.allocPrint(b.arena, f, args) catch {
@@ -362,33 +362,33 @@ const semantic_spacer: style.Style = .{ .name = "spacer", .flex_grow = 1 };
 const semantic_button: style.Style = .{ .name = "button", .display = .inline_flex, .align_items = .center, .justify_content = .center, .cursor = .pointer };
 const semantic_scroll: style.Style = .{ .name = "scroll", .overflow_y = .auto };
 
-/// A box: a layout container with a background, border, shadow and clip.
+/// Creates a block container.
 pub fn div(cx: anytype, opts: Options) *Element {
     return make(cx, .div, opts);
 }
 
-/// Horizontal flex container (`display: flex; flex-direction: row`).
+/// Creates a horizontal flex container (`display: flex; flex-direction: row`).
 pub fn row(cx: anytype, opts: Options) *Element {
     return makeWithBase(cx, .div, &semantic_row, opts);
 }
 
-/// Vertical flex container (`display: flex; flex-direction: column`).
+/// Creates a vertical flex container (`display: flex; flex-direction: column`).
 pub fn col(cx: anytype, opts: Options) *Element {
     return makeWithBase(cx, .div, &semantic_col, opts);
 }
 
-/// Flexible spacer (`flex-grow: 1`).
+/// Creates an element that fills the remaining space of a flex container (`flex-grow: 1`).
 pub fn spacer(cx: anytype) *Element {
     return makeWithBase(cx, .div, &semantic_spacer, .{});
 }
 
-/// Centered inline-flex container with a pointer cursor, and a button to assistive technology
-/// and the keyboard: it takes focus, and Enter or Space clicks it.
+/// Creates an unstyled button: a centered inline-flex container with a pointer cursor and the
+/// button role. It is focusable and activated with Enter or Space.
 pub fn button(cx: anytype, opts: Options) *Element {
     return makeWithBase(cx, .div, &semantic_button, withRole(opts, .button));
 }
 
-/// Vertical scroll container (`overflow-y: auto`).
+/// Creates a vertical scroll container (`overflow-y: auto`).
 pub fn scroll(cx: anytype, opts: Options) *Element {
     return makeWithBase(cx, .div, &semantic_scroll, opts);
 }
@@ -399,8 +399,8 @@ fn makeText(cx: anytype, opts: Options, s: []const u8) *Element {
     return e;
 }
 
-/// A box of text with options; plain text is a string child: `.child("Save")`. Non-empty
-/// strings are copied into the frame arena.
+/// Creates a text element with options. Text without options can be passed as a string child:
+/// `.child("Save")`. The string is copied.
 pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
     const copy = if (s.len > 0) blk: {
         const b = buildOf(cx);
@@ -412,8 +412,7 @@ pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
     return makeText(cx, opts, copy);
 }
 
-/// A paragraph of styled spans, wrapped together: bold or code inside a sentence, links.
-/// The spans and their text are copied into the frame arena.
+/// Creates a paragraph of spans with different styles. The spans and their text are copied.
 pub fn rich(cx: anytype, opts: Options, spans: []const rich_text.Span) *Element {
     const b = buildOf(cx);
     const copy = copySpans(b.arena, spans) catch {
@@ -433,17 +432,18 @@ fn copySpans(arena: std.mem.Allocator, spans: []const rich_text.Span) error{OutO
     return r;
 }
 
-/// An icon `size` px square unless its classes size it, drawn in the text color.
+/// Creates an icon of `size` × `size` pixels, unless its styles set a size. Drawn in the text
+/// color.
 pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Element {
     const e = make(cx, .icon, opts);
     if (e.kind != .none) e.data = .{ .icon = .{ .what = what, .size = size } };
     return e;
 }
 
-/// An image, as the app has it: `ui.image(cx, .{ .style = .{ .width = .px(64) } },
-/// cx.image(.{ .path = "cover.jpg" }))`. Without a size of its own it takes the image's, and
-/// with one side it keeps the aspect; it is empty until the image loads. Given a label
-/// (`.a11y = .{ .label = "Cover" }`) it is an image to screen readers; without, decoration.
+/// Creates an image: `ui.image(cx, .{ .style = .{ .width = .px(64) } }, cx.image(.{ .path =
+/// "cover.jpg" }))`. Without a style size, it uses the size of the image; with one dimension set,
+/// it preserves the aspect ratio. It is empty until the image is loaded. Set `.a11y = .{ .label =
+/// "Cover" }` to expose it to assistive technology; otherwise it is treated as decorative.
 pub fn image(cx: anytype, opts: Options, entry: *const image_mod.Entry) *Element {
     const labeled = if (opts.a11y) |a| a.label != null else false;
     const e = make(cx, .image, if (labeled) withRole(opts, .image) else opts);
@@ -451,10 +451,10 @@ pub fn image(cx: anytype, opts: Options, entry: *const image_mod.Entry) *Element
     return e;
 }
 
-/// A box the app draws in itself: `ui.canvas(cx, .{ .style = chart }, .on(cx, self,
-/// Chart.draw, .{}))`, where `fn draw(self: *const Chart, c: *zui.Canvas) void`. It is a `div`
-/// otherwise: sized by its style, with children over the drawing. `draw` runs each time the
-/// window paints, so signals it shows are read in `render` and given as args.
+/// Creates an element drawn by the app: `ui.canvas(cx, .{ .style = chart }, .on(cx, self,
+/// Chart.draw, .{}))`, where `fn draw(self: *const Chart, c: *zui.Canvas) void`. Children are
+/// displayed above the drawing. `draw` is called on every paint and does not subscribe to signals.
+/// Read signals in `render` and pass their values as arguments.
 pub fn canvas(cx: anytype, opts: Options, draw: events.Handler(Canvas)) *Element {
     const e = make(cx, .canvas, opts);
     if (e.kind == .none) return e;
@@ -468,10 +468,10 @@ pub fn canvas(cx: anytype, opts: Options, draw: events.Handler(Canvas)) *Element
     return e;
 }
 
-/// A texture the app fills: `ui.surface(cx, opts, .{ .pixels = &self.frame })` for pixels it
-/// writes, as a video's, `.{ .shader = &waves, .animate = true }` for a shader that colors it
-/// (see `zui.Shader`), or `.{ .gpu = .on0(cx, self, draw) }` for what it draws with the GPU
-/// itself, `fn draw(self: *Scene, gpu: *zui.Gpu) void`. Sized by its style, with children over it.
+/// Creates an element that displays a texture. The source is a pixel buffer, `.{ .pixels =
+/// &self.frame }`, a fragment shader, `.{ .shader = &waves, .animate = true }` (see `zui.Shader`),
+/// or a function that records GPU commands, `.{ .gpu = .on0(cx, self, draw) }`, where `fn
+/// draw(self: *Scene, gpu: *zui.Gpu) void`. Children are displayed above it.
 pub fn surface(cx: anytype, opts: Options, source: Element.Surface) *Element {
     const e = make(cx, .surface, opts);
     if (e.kind == .none) return e;
@@ -486,19 +486,18 @@ pub fn surface(cx: anytype, opts: Options, source: Element.Surface) *Element {
     return e;
 }
 
-/// A line of text the user edits, kept in `field`, which must outlive the view (make it a
-/// field of the view): `ui.input(cx, .{ .placeholder = "Name" }, &self.name)`. It takes
-/// focus by itself, and edits with the keys bound in the `TextInput` key context.
+/// Creates a single-line text input that edits `field`: `ui.input(cx, .{ .placeholder = "Name" },
+/// &self.name)`. `field` must outlive the view. Editing keys are bound in the `TextInput` key
+/// context.
 pub fn input(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
     return makeInput(cx, opts, field, false);
 }
 
-/// Lines of text the user edits, as `input`: they wrap, Enter starts a new one (Ctrl+Enter,
-/// Command+Enter on macOS, submits), and the box scrolls as any with `overflow = .auto` does.
-/// With `white_space = .pre` lines do not wrap and it scrolls sideways too. Two lines tall unless
-/// styled, or fitting its text with `field_sizing = .content`. A long text is laid out as it comes
-/// into view. For an editor: `.gutter`, `.current_line`, `.read_only`, `.on_caret`, and colors and
-/// underlines over ranges with the field's `setMarks`.
+/// Creates a multi-line text input that edits `field`. Enter inserts a line break, and Ctrl+Enter
+/// (Command+Enter on macOS) submits. Lines wrap unless `white_space = .pre`. The default height is
+/// two lines; `field_sizing = .content` fits the text. Lines are laid out as they scroll into view.
+/// For code editors, see `.gutter`, `.current_line`, `.read_only`, `.on_caret` and
+/// `TextField.setMarks`.
 pub fn textArea(cx: anytype, opts: Options, field: *text_mod.Field) *Element {
     return makeInput(cx, opts, field, true);
 }
@@ -538,7 +537,7 @@ pub fn viewElement(cx: anytype, key: Element.Key, id: u64) *Element {
     return e;
 }
 
-/// A box of formatted text with options, formatted into the frame arena.
+/// Creates a text element from a format string.
 pub fn textf(cx: anytype, opts: Options, comptime f: []const u8, args: anytype) *Element {
     const b = buildOf(cx);
     const s = std.fmt.allocPrint(b.arena, f, args) catch {

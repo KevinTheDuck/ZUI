@@ -6,23 +6,23 @@ drawing Three rings and a bar chart of steps by weekday
 
 ## Canvas
 
-`ui.canvas` is a box you draw in. Coordinates are logical pixels from its top left corner:
+`ui.canvas` calls a function to draw its content. Coordinates are logical pixels relative to the top left corner:
 
 ```example
 drawing.zig canvas
 ```
 
-`c.region` names a shape for the pointer. Mouse events on the canvas carry it as `e.region`:
+`c.region` associates a shape with an id. Mouse events inside the shape report the id in `e.region`:
 
 ```example
 drawing.zig render
 ```
 
-Paths fill and stroke with colors and gradients, and there is `text`, `image`, `icon` and `svg`. `save` and `restore` go around `translate`, `rotate`, `clip` and `opacity`. For a drawing that moves, use `c.now_ms` and call `c.animate()`. The [Canvas reference](api-canvas.html) has it all.
+A canvas can fill and stroke paths with colors and gradients, and draw text, images, icons and SVG. `save` and `restore` preserve the state changed by `translate`, `rotate`, `clip` and `opacity`. For animation, draw based on `c.now_ms` and call `c.animate()` to request the next frame. See [Canvas](api-canvas.html).
 
 ## Charts
 
-`zui.charts` draws lines, areas, bars and pies in the look's colors, with the values at the pointer or the arrow keys and a legend that hides series. `charts.table` shows the same numbers as a table. See [`zui.charts`](api-charts.html).
+`zui.charts` provides line, area, bar and pie charts with tooltips, keyboard navigation and an interactive legend. `charts.table` displays the data of a chart as a table. See [`zui.charts`](api-charts.html).
 
 ## Images and icons
 
@@ -30,14 +30,16 @@ Paths fill and stroke with colors and gradients, and there is `text`, `image`, `
 snippets.zig images
 ```
 
-PNG, JPEG, WebP, GIF, BMP and TGA load on a worker thread, and GIF and WebP play. An icon is SVG path data drawn in the text's color. `kit.svgView` shows whole SVG documents, to zoom and pan.
+Supported formats are PNG, JPEG, WebP, GIF, BMP and TGA, including animated GIF and WebP. Images are decoded on a worker thread. Icons are SVG paths drawn in the current text color. `kit.svgView` displays an SVG document with zooming and panning.
 
-## Pixels and shaders
+## Surfaces
 
-`ui.surface` shows a texture:
+`ui.surface` displays a texture from one of three sources:
 
-- `.pixels` takes pixels the app writes, for a video or an emulator.
-- `.shader` colors the box with a fragment shader of yours. ZUI's own [banner](https://github.com/KevinTheDuck/ZUI/blob/main/brand/banner.zig) is one.
-- `.gpu` hands your draw function SDL's GPU commands and a texture, for a 3D scene.
+| Source | Description |
+| --- | --- |
+| `.pixels` | A pixel buffer written by the app, such as a video frame |
+| `.shader` | A fragment shader |
+| `.gpu` | A function that records SDL GPU commands, such as a 3D scene |
 
-[Surfaces](api-surface.html) shows how to compile a shader for Vulkan, Metal and Direct3D from one HLSL file.
+See [Surfaces](api-surface.html) for how to compile shaders for Vulkan, Direct3D and Metal.

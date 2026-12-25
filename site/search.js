@@ -17,7 +17,7 @@ async function find() {
       const last = text.toLowerCase().split(".").pop();
       found.push([last === words[0] ? 1 : last.startsWith(words[0]) ? 2 : 3, p.u + ".html#" + id, text, p.t]);
     }
-    if (p.x && has(p.x)) found.push([4, p.u + ".html", p.t, "In the text"]);
+    if (p.x && has(p.x)) found.push([4, p.u + ".html", p.t, "Page content"]);
   }
   found.sort((a, b) => a[0] - b[0]);
   const seen = new Set();
@@ -30,7 +30,7 @@ async function find() {
       return li;
     }),
   );
-  if (!found.length) list.replaceChildren(Object.assign(document.createElement("li"), { textContent: "Nothing found" }));
+  if (!found.length) list.replaceChildren(Object.assign(document.createElement("li"), { textContent: "No results" }));
   list.hidden = false;
 }
 

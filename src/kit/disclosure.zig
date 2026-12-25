@@ -1,5 +1,5 @@
-//! Sections that open and close under their titles. A `disclosure` is one; an `accordion` puts
-//! several in a frame, and with `.one` keeps at most one open.
+//! Sections that can be expanded and collapsed. `disclosure` creates one section. `accordion`
+//! creates a group, in which `.one` limits the number of expanded sections to one.
 //!
 //!   kit.disclosure(cx, .{ .title = "Advanced", .bind = &self.advanced }, .{ self.proxy(cx), self.ports(cx) })
 //!   kit.accordion(cx, .{ .one = true }, &.{
@@ -24,9 +24,10 @@ const EventCx = App.EventCx;
 pub const Options = struct {
     title: []const u8,
     icon: ?*const scene.Icon = null,
-    /// What goes at the end of the title's row.
+    /// An element at the end of the title row.
     end: ?*Element = null,
-    /// Whether it is open. With none of these it keeps that itself, closed at first.
+    /// Whether the section is expanded. If `value`, `bind` and `signal` are null, the component
+    /// stores the state itself, starting collapsed.
     value: ?bool = null,
     bind: ?*bool = null,
     signal: ?*reactive.Signal(bool) = null,
@@ -79,13 +80,13 @@ pub const Section = struct {
     title: []const u8,
     content: *Element,
     icon: ?*const scene.Icon = null,
-    /// Open at first.
+    /// Whether the section is initially expanded.
     open: bool = false,
     disabled: bool = false,
 };
 
 pub const AccordionOptions = struct {
-    /// Opening a section closes the others.
+    /// Collapses other sections when one is expanded.
     one: bool = false,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -106,7 +107,7 @@ const Open = struct {
 };
 const max_sections = 256;
 
-/// At most 256 sections.
+/// Creates an accordion with up to 256 sections.
 pub fn accordion(cx: *RenderCx, opts: AccordionOptions, sections: []const Section) *Element {
     const l = &kit.look(cx).structure;
     const o = cx.state(Open, opts.key);

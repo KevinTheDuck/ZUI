@@ -1,46 +1,43 @@
 # Platforms
 
-| | Windowing | GPU | Fonts |
+| | Linux | Windows | macOS |
 | --- | --- | --- | --- |
-| Linux | Wayland and X11 | Vulkan | fontconfig |
-| Windows | Win32 | Direct3D 12 | DirectWrite |
-| macOS | Cocoa | Metal | Core Text |
+| Windowing | Wayland, X11 | Win32 | Cocoa |
+| Graphics | Vulkan | Direct3D 12 | Metal |
+| Font discovery | fontconfig | DirectWrite | Core Text |
 
-## State of each
+## Feature support
 
-- **Linux** is where ZUI is developed and used.
-- **Windows and macOS** build and pass the test suite on every change, but have had little use on real machines yet. Expect rough edges, and please [report them](https://github.com/KevinTheDuck/ZUI/issues).
+| Feature | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Receiving files and text from other apps | Yes | Yes | Yes |
+| Dragging files and text to other apps | Yes | No | No |
+| Screen readers | Yes | No | No |
+| Positioning windows, always on top | X11 only | Yes | Yes |
+| System menu bar | No, use `kit.menuBar` | No, use `kit.menuBar` | Yes |
 
-What is missing: files dragged out to other apps work on Linux only, and so do [screen readers](accessibility.html#screen-readers).
+## Graphics
 
-## Building on Linux
+A driver for Vulkan, Direct3D 12 or Metal is required. Software renderers are supported. They use reduced versions of expensive effects such as blur. `RunOptions.gpu` selects the GPU on systems with more than one.
 
-SDL is built from source and needs these headers. On Debian and Ubuntu:
+## Cross-compiling
 
-```sh
-sudo apt install libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-    libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
-    libdbus-1-dev libudev-dev libgl-dev libvulkan-dev
-```
-
-They are needed only to build. The app loads what it finds on the user's machine when it starts.
-
-## Building for another system
-
-Zig builds for Windows from Linux:
+Windows apps can be built on Linux:
 
 ```sh
 zig build -Dtarget=x86_64-windows
 ```
 
-Building for macOS needs a Mac, for Apple's SDK.
+macOS apps must be built on macOS, because the Apple SDK is required.
 
-## Shipping
+## Distribution
 
-An app is one file: SDL, FreeType and HarfBuzz are linked in. The counter from [Getting started](getting-started.html) is 8 MB on Linux with `-Doptimize=ReleaseSmall`, and links only to the C library.
+An app is a single executable. SDL, FreeType and HarfBuzz are linked statically. On Linux, the executable depends only on the C library and loads the display, graphics and font libraries at run time.
 
-Give `App.create` an `.id` such as `com.example.notes`. The system groups the app's windows by it, and ZUI keeps remembered window sizes under it.
+```sh
+zig build -Doptimize=ReleaseSmall
+```
 
-## Graphics
+Set `.id` in `App.create` to a reverse domain name such as `com.example.notes`. The system uses it to group the windows of the app, and ZUI stores remembered window positions under it.
 
-A GPU driver for Vulkan, Direct3D 12 or Metal is required. Software drivers work, and ZUI turns costly effects such as blur down on them. On a laptop with two GPUs, `RunOptions.gpu` chooses which one draws.
+[THIRD_PARTY.md](https://github.com/KevinTheDuck/ZUI/blob/main/THIRD_PARTY.md) lists the licenses that apply to distributed apps.

@@ -1,6 +1,7 @@
-//! Where a control's value lives. A control takes one of: `bind`, a field it writes itself
-//! (re-rendering the view); `signal`, which it reads and sets; or `value` with `on_change`, for
-//! an app that decides. `on_change` is also called after `bind` or `signal` changes.
+//! The value of a control. It is connected with one of three options: `bind`, a pointer to a field
+//! that the control writes; `signal`, a pointer to a signal that it reads and sets; or `value` with
+//! `on_change`, for an app that updates the value itself. `on_change` is also called when `bind` or
+//! `signal` changes.
 
 const std = @import("std");
 const reactive = @import("reactive");
@@ -11,7 +12,7 @@ const App = @import("app").App;
 const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
-/// What `on_change` gets: the value the control is changing to.
+/// The event passed to `on_change`, with the new value.
 pub fn Change(comptime T: type) type {
     return struct { value: T };
 }
@@ -25,7 +26,7 @@ pub fn State(comptime T: type) type {
 
         const Self = @This();
 
-        /// The state fields of a control's options.
+        /// Returns the state from the options of a control.
         pub fn of(opts: anytype) Self {
             return .{ .value = opts.value, .bind = opts.bind, .signal = opts.signal, .on_change = opts.on_change };
         }
@@ -37,8 +38,7 @@ pub fn State(comptime T: type) type {
             return null;
         }
 
-        /// Changes the value, from a handler: writes `bind` or sets `signal`, then calls
-        /// `on_change`.
+        /// Changes the value: writes `bind` or sets `signal`, then calls `on_change`.
         pub fn write(self: Self, cx: *EventCx, to: T) void {
             if (self.bind) |b| {
                 b.* = to;
@@ -51,7 +51,8 @@ pub fn State(comptime T: type) type {
             }
         }
 
-        /// A click handler that changes the value to `to`, or null if nothing would hear it.
+        /// Returns a click handler that sets the value to `to`, or null if the control has no
+        /// `bind`, `signal` or `on_change`.
         pub fn setTo(self: Self, cx: *RenderCx, to: T) ?element.Handler(element.MouseEvent) {
             if (self.bind == null and self.signal == null and self.on_change == null) return null;
             const set = cx.build.arena.create(Set) catch {

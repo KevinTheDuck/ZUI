@@ -1,7 +1,6 @@
-//! How the kit's components look: a style for each part, made from a palette at comptime.
-//! A palette can name the app's theme tokens (`.accent = .{ .token = .from(C.accent) }`), so
-//! components follow the app's theme and its transitions. Install one with `kit.use`; until
-//! then they are `Look.light` or `Look.dark`, as the system asks.
+//! The styles of all components, created from a palette at compile time with `make`. A palette can
+//! reference theme tokens (`.accent = .{ .token = .from(C.accent) }`). Install a look with
+//! `kit.use` or `kit.usePair`. The default looks are `Look.light` and `Look.dark`.
 
 const style = @import("style");
 const scene = @import("scene");
@@ -18,12 +17,12 @@ pub const Forms = @import("look/forms.zig");
 pub const Data = @import("look/data.zig");
 pub const Charts = @import("look/charts.zig");
 
-/// What styles take by name, as `.color = .muted`.
+/// The values of the theme colors.
 colors: style.Colors,
 button: Style,
 variant: Variants,
 size: Sizes,
-/// What `size` adds to a button that holds only an icon: square.
+/// Added to buttons with only an icon.
 icon_size: Sizes,
 check: Style,
 check_box: Style,
@@ -32,49 +31,49 @@ switch_track: Style,
 switch_thumb: Style,
 segmented: Style,
 segment: Style,
-/// A menu's or a select's list, in the top layer.
+/// The list of a menu or a select.
 menu: Style,
 menu_item: Style,
 menu_item_danger: Style,
 /// An item whose submenu is open.
 menu_item_open: Style,
-/// The column before items' text, for icons and check marks, when any item has one.
+/// The column for icons and check marks.
 menu_lead: Style,
-/// A shortcut or a submenu's arrow, at the end.
+/// The shortcut or submenu arrow at the end of an item.
 menu_end: Style,
 menu_separator: Style,
 menu_heading: Style,
-/// A menu bar, and the names in it.
+/// The menu bar and its titles.
 menu_bar: Style,
 menu_title: Style,
 menu_title_open: Style,
 select: Style,
-/// A select's value until one is picked.
+/// The value of a select when nothing is selected.
 placeholder: Style,
-/// What a select's list adds to `menu`: at least as wide as the select.
+/// Added to `menu` for the list of a select.
 select_list: Style,
 tooltip: Style,
-/// A tooltip's shortcut, after its text.
+/// The shortcut in a tooltip.
 tooltip_end: Style,
-/// What fills the window behind a modal.
+/// The area behind a modal dialog.
 backdrop: Style,
 dialog: Style,
-/// What `dialog_size` adds: its width.
+/// The width of a dialog for each size.
 dialog_size: Sizes,
 dialog_title: Style,
 dialog_close: Style,
-/// A row of buttons at a dialog's end.
+/// The row of buttons in a dialog.
 actions: Style,
-/// The stack toasts show in, at a corner of the window.
+/// The container of toasts.
 toaster: Style,
 toast: Style,
-/// What a toast goes to as it leaves.
+/// The style a toast transitions to when it is removed.
 toast_leave: Style,
 toast_text: Style,
 toast_description: Style,
-/// A toast's icon color, by kind.
+/// The icon color for each kind of toast.
 toast_icon: struct { info: Style, success: Style, warning: Style, @"error": Style },
-/// What a command palette's backdrop adds to `backdrop`: the palette near the top.
+/// Added to `backdrop` for the command palette.
 palette_backdrop: Style,
 palette: Style,
 /// The row with the search icon and the input.
@@ -82,62 +81,60 @@ palette_search: Style,
 palette_input: Style,
 palette_list: Style,
 palette_item: Style,
-/// The group before a command's text.
+/// The group displayed before the name of a command.
 palette_group: Style,
-/// The characters the query matched.
+/// The characters that match the search.
 palette_match: Style,
 palette_shortcut: Style,
-/// Shown when nothing matches.
+/// The text displayed when nothing matches.
 palette_empty: Style,
-/// A key of a shortcut, as a key cap.
+/// A key of a shortcut.
 kbd: Style,
-/// A text field: its label, the box with the input and its icons, and the text under it.
+/// A text field: its label, box, icons and description.
 field: Style,
 field_label: Style,
 field_box: Style,
-/// What `field_size` adds to the box: its height, a text area's least.
+/// Added to the box for each size.
 field_size: Sizes,
-/// What a text area's box adds.
+/// Added to the box of a multi-line field.
 field_box_area: Style,
-/// What the box adds when the field has an error.
+/// Added to the box of an invalid field.
 field_invalid: Style,
 field_input: Style,
 field_description: Style,
 field_error: Style,
-/// The button that clears it.
+/// The clear button.
 field_clear: Style,
 tabs: Style,
 tab_list: Style,
 tab: Style,
-/// A tab's close button: it shows on the tab the pointer is on, and on the picked one.
+/// The close button of a tab.
 tab_close: Style,
-/// What the picked tab's close button adds.
+/// Added to the close button of the selected tab.
 tab_close_shown: Style,
 tab_panel: Style,
 split: Style,
-/// What `split` adds when the panes stack.
+/// Added to `split` for vertical panes.
 split_vertical: Style,
 split_pane: Style,
-/// The line between the panes, and the wider strip around it that the pointer takes.
+/// The divider and the area around it that receives pointer events.
 split_divider: Style,
 split_divider_vertical: Style,
 split_handle: Style,
 split_handle_vertical: Style,
-/// An image, and what it adds while it loads, if it fails, once it shows, and as it lands
-/// after waiting (a fade).
+/// An image, and the styles added while loading, on failure, when loaded and while fading in.
 image: Style,
 image_loading: Style,
 image_failed: Style,
 image_ready: Style,
 image_landed: Style,
-/// An avatar: a round box, its sizes, the picture filling it, and initials on a tint its
-/// name picks.
+/// An avatar: its sizes, picture and initials.
 avatar: Style,
 avatar_sizes: AvatarSizes,
 avatar_image: Style,
 avatar_initials: Style,
 avatar_tints: [6]Style,
-/// A scroll view, what it adds as it scrolls down, across or both ways, and its bars.
+/// A scroll view, the styles added for each axis, and its scrollbars.
 scroll_view: Style,
 scroll_vertical: Style,
 scroll_horizontal: Style,
@@ -148,50 +145,49 @@ scroll_bars_none: Style,
 list: Style,
 list_row: Style,
 list_row_picks: Style,
-/// A line of rows side by side, and a group's header, which sticks to the start while it shows.
+/// A line of a list, and a sticky group header.
 list_line: Style,
 list_header: Style,
-/// The row keys are on, in a list where several can be picked, and what stays over all rows.
+/// The active row of a list with multiple selection, and the list header.
 list_row_active: Style,
 list_head: Style,
 slider: Style,
 slider_track: Style,
 slider_fill: Style,
 slider_thumb: Style,
-/// `kit.colorPicker`: its column, the area of saturation across and brightness up with the ring
-/// on the color in it, and the row of the color and its hex.
+/// The parts of `kit.colorPicker`.
 color_picker: Style,
 color_area: Style,
 color_ring: Style,
 color_row: Style,
 color_swatch: Style,
-/// What `kit.colorWell` opens the picker in.
+/// The popup of `kit.colorWell`.
 color_popup: Style,
-/// Markdown's blocks and inline styles (`kit.markdown`).
+/// The styles of `kit.markdown`.
 prose: Prose,
-/// A block of code (`kit.codeBlock`), and the colors of its tokens.
+/// The styles and syntax colors of `kit.codeBlock`.
 code: Code,
 syntax: Syntax,
-/// An SVG image to zoom into (`kit.svgView`).
+/// The styles of `kit.svgView`.
 svg_view: SvgView,
 feedback: Feedback,
 structure: Structure,
 forms: Forms,
 data: Data,
 charts: Charts,
-/// The 16-unit icons inside a checkbox, checked and mixed.
+/// The check marks of a checkbox, checked and indeterminate, in 16 units.
 check_icon: *const scene.Icon = &check_mark,
 mixed_icon: *const scene.Icon = &dash,
-/// 16-unit arrows: a select's, and a submenu's.
+/// The arrows of selects and submenus, in 16 units.
 down_icon: *const scene.Icon = &chevron_down,
 right_icon: *const scene.Icon = &chevron_right,
 up_icon: *const scene.Icon = &chevron_up,
 left_icon: *const scene.Icon = &chevron_left,
-/// What opens a date field's calendar and a time field's list.
+/// The icons of date and time fields.
 calendar_icon: *const scene.Icon = &calendar,
 clock_icon: *const scene.Icon = &clock,
 close_icon: *const scene.Icon = &cross,
-/// A toast's, by kind.
+/// The icons of toasts and banners by kind.
 info_icon: *const scene.Icon = &info,
 success_icon: *const scene.Icon = &success,
 warning_icon: *const scene.Icon = &warning,
@@ -207,7 +203,7 @@ pub const Variants = struct { primary: Style, secondary: Style, ghost: Style, da
 pub const Sizes = struct { sm: Style, md: Style, lg: Style };
 pub const AvatarSizes = struct { sm: Style, md: Style, lg: Style, xl: Style };
 
-/// What each kind of token in code is drawn in; plain text takes the block's color.
+/// The color of each kind of token in highlighted code. Other text uses the color of the block.
 pub const Syntax = struct {
     keyword: ColorRef = .hex("#7fbfff"),
     type: ColorRef = .hex("#7fe3c4"),
@@ -230,43 +226,43 @@ pub const Syntax = struct {
 };
 
 pub const Prose = struct {
-    /// The column of blocks, with the space between them.
+    /// The container, including the space between blocks.
     root: Style,
     paragraph: Style,
-    /// What a paragraph adds in a tight list's item, and as the last one in a callout.
+    /// Added to paragraphs in compact lists.
     paragraph_tight: Style = .{},
     callout_last: Style = .{},
-    /// `#` to `######`.
+    /// Headings from level 1 to 6.
     headings: [6]Style,
     quote: Style,
     callout: Style,
-    /// What a callout of each kind adds: note, tip, important, warning, caution.
+    /// Added for each kind of callout: note, tip, important, warning, caution.
     callouts: [5]Style,
     callout_head: Style,
     callout_heads: [5]Style,
     list: Style,
-    /// A tight list's: its items closer together.
+    /// A list with compact spacing.
     list_tight: Style,
     item: Style,
-    /// The bullet, number or task box before an item.
+    /// The bullet, number or checkbox of an item.
     marker: Style,
-    /// Bullets as boxes in place of the marker's dot: in a list, in one within it, and deeper.
+    /// Custom bullets for the first, second and deeper levels.
     bullets: ?[3]Style = null,
     task: Style,
     task_done: Style,
     item_body: Style,
-    /// Around a table, scrolling across when it is wider.
+    /// The scroll container of a table.
     table_wrap: Style,
     table: Style,
     head_cell: Style,
     cell: Style,
-    /// What a cell adds in an even body row, in the last column, and in the last row.
+    /// Added to the cells of even rows.
     cell_even: Style,
     cell_last_column: Style,
     cell_last_row: Style,
     rule: Style,
     image: Style,
-    /// Inline styles.
+    /// Inline text styles.
     strong: Inline = .{ .weight = 600 },
     em: Inline = .{ .italic = true },
     code: Inline,
@@ -277,11 +273,11 @@ pub const Prose = struct {
         weight: ?u16 = null,
         italic: bool = false,
         font: ?style.FontRef = null,
-        /// A multiple of the text's size.
+        /// A multiple of the text size.
         size: ?f32 = null,
         color: ?ColorRef = null,
         background: ?ColorRef = null,
-        /// Room, a border and corners around it, which its background fills.
+        /// Padding, border and corner radius.
         box: ?SpanBox = null,
         decoration: ?style.TextDecoration = null,
     };
@@ -289,7 +285,7 @@ pub const Prose = struct {
 
 pub const SvgView = struct {
     root: Style,
-    /// What scrolls; once zoomed, and while dragged.
+    /// The scroll container, and the styles added when zoomed and while dragging.
     pan: Style,
     pan_zoomed: Style,
     pan_dragging: Style,
@@ -300,28 +296,28 @@ pub const SvgView = struct {
 
 pub const Code = struct {
     block: Style,
-    /// The bar over the code: its language and a copy button.
+    /// The header with the language and the copy button.
     head: Style,
     lang: Style,
     copy: Style,
-    /// What scrolls across, and the code in it.
+    /// The scroll container and the text.
     body: Style,
     text: Style,
 };
 
 pub const Palette = struct {
-    /// The window's; the surface's when null.
+    /// The window background. Defaults to `surface`.
     background: ?ColorRef = null,
     text: ColorRef,
     muted: ColorRef,
-    /// A control's fill and its border.
+    /// The background of controls.
     surface: ColorRef,
     border: ColorRef,
-    /// An unchecked switch's track, and a segmented control's.
+    /// The track of switches and segmented controls.
     track: ColorRef,
-    /// What sits on a track: a segmented control's picked segment.
+    /// The selected item of a segmented control.
     raised: ColorRef,
-    /// Menus and lists over the page.
+    /// The background of menus and popups.
     popover: ColorRef,
     accent: ColorRef,
     on_accent: ColorRef,
@@ -333,13 +329,15 @@ pub const Palette = struct {
     focus: ColorRef,
     shadow: ColorRef = .of(.rgba8(0, 0, 0, 0.3)),
     radius: f32 = 6,
-    /// Callouts' notes, and their important ones.
+    /// The accent of note callouts.
     info: ColorRef = .hex("#6db5ff"),
+    /// The accent of important callouts.
     important: ColorRef = .hex("#c56bdc"),
-    /// Behind blocks of code; the track's color when null.
+    /// The background of code blocks. Defaults to `track`.
     code_background: ?ColorRef = null,
     syntax: Syntax = .{},
-    /// Charts' series in order: neighbors must stay apart for the color blind too.
+    /// The colors of chart series, in order. Adjacent colors should be distinguishable with color
+    /// vision deficiencies.
     series: [8]ColorRef = .{ .hex("#338ced"), .hex("#e76624"), .hex("#00a888"), .hex("#d28e05"), .hex("#e24d8b"), .hex("#0aac23"), .hex("#9887ef"), .hex("#eb6263") },
     code_font: style.FontRef = .{ .stack = &.{ "JetBrains Mono", "monospace" } },
 };
@@ -528,7 +526,7 @@ fn codeLook(comptime p: Palette) Code {
     };
 }
 
-/// Thin bars over the content: a rounded thumb with room around it, brighter while held.
+/// Overlay scrollbars with a rounded thumb.
 pub fn bars(comptime p: Palette, comptime auto_hide: bool) style.Scrollbar {
     return .{
         .size = 10,
@@ -1161,7 +1159,7 @@ pub fn focusRing(comptime p: Palette) *const Style {
     return &.{ .outline = .{ .width = 2, .color = p.focus, .offset = 2 } };
 }
 
-/// A menu item under the pointer or focus.
+/// A menu item that is hovered or focused.
 pub fn itemOn(comptime p: Palette) *const Style {
     return &.{ .background = .color(ColorRef.mixed(p.text, 9, .transparent)) };
 }

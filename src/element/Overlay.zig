@@ -1,7 +1,6 @@
-//! A box in the window's top layer: it paints after the whole tree, outside its ancestors'
-//! clips, transforms and opacity, and takes the pointer first. Menus, popovers and tooltips
-//! sit beside their parent box; a context menu at a point; modals and toasts where their own
-//! `position: fixed` insets put them. Set with `.overlay` on a builder's options.
+//! Displays an element in the top layer of the window, above all other content and outside the
+//! clips, transforms and opacity of its ancestors. It can be positioned relative to its parent, a
+//! point, the pointer or the window. Set with the `.overlay` option.
 
 const std = @import("std");
 const scene = @import("scene");
@@ -10,38 +9,36 @@ const text = @import("text");
 
 const Overlay = @This();
 
-/// What the box is placed against.
+/// What the element is positioned relative to.
 anchor: Anchor = .parent,
-/// Which side of the anchor the box goes on.
+/// The side of the anchor on which the element is placed.
 side: Side = .bottom,
-/// How the box lines up along that side: its start with the anchor's start, centered on it,
-/// or end with end.
+/// The alignment along that side.
 @"align": Align = .start,
-/// Space between the anchor and the box.
+/// The distance between the anchor and the element.
 gap: f32 = 0,
-/// Keeps the box in the window: on the opposite side when only that one has room, lined up
-/// by the anchor's other edge when that fits and this one does not, then slid along to stay
-/// `margin` from the edges.
+/// Keeps the element inside the window: it is moved to the opposite side if only that side has
+/// enough space, then aligned to the other edge of the anchor if that fits, then shifted to stay
+/// `margin` from the window edges.
 fit: bool = true,
-/// Whether fitting may line the box up by the anchor's other edge; when off it only slides
-/// along, as Floating UI's `shift` alone.
+/// Whether `fit` can align the element to the other edge of the anchor. When false, the element is
+/// only shifted.
 flip_align: bool = true,
 margin: f32 = 0,
-/// Lets the box leave the window when it does not fit there as asked, as the system's menus do,
-/// where the platform has popup windows. Not for boxes placed against the window.
+/// Allows the element to extend beyond the window on platforms that support popup windows. Not
+/// supported for elements anchored to the window.
 past_window: bool = false,
 
 pub const Anchor = union(enum) {
-    /// The parent element's border box.
+    /// The border box of the parent element.
     parent,
-    /// A point in window coordinates: where a context menu opened.
+    /// A point in window coordinates.
     point: [2]f32,
-    /// The pointer, which it follows and does not get in the way of: what `side` and `gap` put
-    /// beside it, as a preview of what is dragged.
+    /// The pointer. The element follows it and does not receive pointer events.
     pointer,
-    /// The caret of an input's field, as what completes a word being typed.
+    /// The caret of an input, for autocompletion.
     caret: *const text.Field,
-    /// The window, by the box's own insets, as `position: fixed` places it.
+    /// The window. The element is positioned by its insets, as with `position: fixed`.
     window,
 };
 

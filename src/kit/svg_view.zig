@@ -1,6 +1,5 @@
-//! An SVG image to look into: fitted to its width at first, zoomed with two
-//! fingers or Ctrl and the wheel around the pointer, or with its buttons, and dragged to pan once larger than its box. A
-//! diagram's view.
+//! Displays an SVG document with zooming and panning. The initial zoom fits the width. The user can
+//! zoom with a pinch gesture, Ctrl and the wheel, or the buttons, and pan by dragging.
 //!
 //!   kit.svgView(cx, .{ .doc = &lesson.diagram, .label = "Ownership diagram" })
 
@@ -20,12 +19,13 @@ const EventCx = App.EventCx;
 
 pub const Options = struct {
     doc: *const scene.Svg,
-    /// The zoom limits, 1 being the image's own size.
+    /// The minimum zoom, where 1 is the size of the document.
     min_zoom: f32 = 0.25,
+    /// The maximum zoom.
     max_zoom: f32 = 4,
-    /// Buttons over its corner to zoom out, fit and zoom in.
+    /// Displays buttons to zoom out, fit and zoom in.
     controls: bool = true,
-    /// What it shows, for screen readers. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

@@ -1,10 +1,10 @@
 # Lists, tables and trees
 
-For a few dozen rows, loop and add children. For more, use `kit.list`, `kit.table` or `kit.tree`, which build only the rows in view, so that a hundred thousand scroll as smoothly as ten.
+`kit.list`, `kit.table` and `kit.tree` are virtualized: they build only the rows in view. Use them for more than a few dozen rows.
 
 ## Tables
 
-The view keeps the table's state, which holds its column widths and order, and which rows are picked:
+`kit.Table` stores the column widths, column order and scroll position. `kit.Selection` stores the selected rows. Both are owned by the view:
 
 ```example
 lists.zig state
@@ -18,11 +18,11 @@ lists.zig render
 lists A table of cities and how many people live in each
 ```
 
-The user can sort by a title, drag columns wider or into another order, and pick rows with the mouse or the keyboard. The app sorts its own rows when told to.
+Columns can be sorted, resized and reordered by the user, and rows can be selected with the mouse or the keyboard. Sorting calls `.on_sort`, and the app sorts its data.
 
 ## Lists
 
-`kit.list` calls a function of yours for each row in view:
+`kit.list` calls a function to build each visible row:
 
 ```example
 snippets.zig list
@@ -32,11 +32,14 @@ snippets.zig list
 snippets.zig row
 ```
 
-- Leave `.row_height` out for rows of different heights. They are measured as they come into view.
-- `.columns` puts rows side by side, as a grid. `.groups` puts them under headers that stay in view.
-- `.stick_to_end = true` follows a log or a chat as rows come in.
-- `.on_select`, `.on_activate` and `.selection` make rows pickable, with the arrow keys as well.
+| Option | Description |
+| --- | --- |
+| `.row_height` | The height of every row. If omitted, rows are measured as they come into view. |
+| `.columns` | Arranges items in a grid |
+| `.groups` | Adds sticky group headers |
+| `.stick_to_end` | Keeps the list scrolled to the end as rows are added |
+| `.on_select`, `.on_activate`, `.selection` | Enables selection with the mouse and the keyboard |
 
 ## Trees
 
-[`kit.tree`](kit-tree.html) asks what is in each branch by an id of yours, and keeps which branches are open.
+`kit.tree` requests the children of each expanded node by its id. `kit.Tree` stores which nodes are expanded. See [Tree](kit-tree.html).

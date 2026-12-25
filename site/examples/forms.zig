@@ -1,4 +1,4 @@
-//! A form with rules, and controls bound to fields of the view.
+//! A form with validation.
 
 const std = @import("std");
 const zui = @import("zui");

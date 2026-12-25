@@ -1,4 +1,4 @@
-//! A drawing on a canvas, with regions the pointer finds, and a chart from the library.
+//! A canvas with pointer regions, and a chart.
 
 const std = @import("std");
 const zui = @import("zui");

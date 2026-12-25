@@ -1,6 +1,6 @@
-//! Tabs: a row of tabs that picks one of a few values, and the panel for the picked one.
-//! Arrows move along the row, picking as they go; Tab stops once, at the picked tab. With
-//! `on_close`, tabs close by their button, a middle click or Delete, as an editor's do.
+//! A row of tabs and a panel for the selected tab. Arrow keys move the selection, and the row is a
+//! single tab stop. If `on_close` is set, tabs can be closed with their close button, a middle
+//! click or Delete.
 //!
 //!   kit.tabs(cx, Section, .{ .bind = &self.section, .label = "Settings" }, switch (self.section) {
 //!       .general => self.general(cx),
@@ -29,24 +29,23 @@ pub fn Tab(comptime T: type) type {
         text: []const u8,
         icon: ?*const scene.Icon = null,
         disabled: bool = false,
-        /// It closes, when the tabs do.
+        /// Whether the tab can be closed if `on_close` is set.
         closes: bool = true,
     };
 }
 
 pub fn Options(comptime T: type) type {
     return struct {
-        /// The tabs, in order; for an enum, its fields when null. Empty shows none, as when
-        /// the last one closed.
+        /// The tabs in display order. For an enum, null uses its fields.
         tabs: ?[]const Tab(T) = null,
-        /// The row's accessible name. Copied.
+        /// The accessible name of the row. Copied.
         label: ?[]const u8 = null,
         value: ?T = null,
         bind: ?*T = null,
         signal: ?*reactive.Signal(T) = null,
         on_change: ?Handler(state.Change(T)) = null,
-        /// Called to close a tab: the app takes it out, and picks another if it was picked.
-        /// Tabs show a close button when it is set.
+        /// Called to close a tab. The app must remove it and, if it was selected, select another.
+        /// Setting it displays the close buttons.
         on_close: ?Handler(state.Change(T)) = null,
         key: Element.Key = .none,
         class: []const *const style.Style = &.{},
@@ -102,7 +101,7 @@ fn Closer(comptime T: type) type {
     };
 }
 
-/// The row of tabs alone, for an app that shows the panel itself.
+/// The row of tabs without a panel.
 pub fn tabList(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     return build(cx, T, opts, {});
 }
@@ -169,7 +168,7 @@ fn focusKey(row: *const Row, more: anytype, value: anytype) Element.Key {
     return if (@TypeOf(more) != void) more.focusKey(value) else row.tabKey(value);
 }
 
-/// The row of tabs over `content`, the picked tab's panel: one item or a tuple of them.
+/// The row of tabs and a panel with `content`, which is an element or a tuple of elements.
 pub fn tabs(cx: *RenderCx, comptime T: type, opts: Options(T), content: anytype) *Element {
     const l = kit.look(cx);
     var row_opts = opts;
@@ -191,7 +190,7 @@ pub fn tabs(cx: *RenderCx, comptime T: type, opts: Options(T), content: anytype)
     }).children(.{ tabList(cx, T, row_opts), panel });
 }
 
-/// `given`, or for an enum with none given, its fields.
+/// Returns `given`, or the fields of the enum if it is null.
 fn tabsOf(comptime T: type, given: ?[]const Tab(T)) []const Tab(T) {
     if (given) |g| return g;
     if (@typeInfo(T) != .@"enum") return &.{};

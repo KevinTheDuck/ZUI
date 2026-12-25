@@ -410,8 +410,8 @@ pub fn same(comptime T: type, a: T, b: T) bool {
     }
 }
 
-/// A value that tracks its readers. Its node is made by the first tracked read, so a signal is
-/// a plain field: `count: Signal(u32) = .init(0)`.
+/// An observable value. Views that read it with `get` render again when it changes. Can be declared
+/// as a field with an initial value: `count: Signal(u32) = .init(0)`.
 pub fn Signal(comptime T: type) type {
     return struct {
         const Self = @This();
@@ -424,7 +424,7 @@ pub fn Signal(comptime T: type) type {
             return .{ .value = value };
         }
 
-        /// The value; read while a view renders, it re-renders the view when the value changes.
+        /// Returns the value and subscribes the view being rendered.
         pub fn get(self: *Self, cx: anytype) T {
             const g = graphOf(cx);
             if (g.current == .none) return self.value;
@@ -433,7 +433,7 @@ pub fn Signal(comptime T: type) type {
             return self.value;
         }
 
-        /// The value, without becoming a reader of it.
+        /// Returns the value without subscribing.
         pub fn peek(self: *const Self) T {
             return self.value;
         }
@@ -444,34 +444,34 @@ pub fn Signal(comptime T: type) type {
             graphOf(cx).changed(self.node);
         }
 
-        /// Marks readers dirty even after an in-place mutation where `set` would compare equal.
+        /// Notifies subscribers unconditionally. Use it after modifying the value in place.
         pub fn notify(self: *Self, cx: anytype) void {
             graphOf(cx).changed(self.node);
         }
 
-        /// Replaces the value by applying `f` to the current value.
+        /// Sets the value to `f(value)`.
         pub fn update(self: *Self, cx: anytype, comptime f: fn (T) T) void {
             self.set(cx, f(self.value));
         }
 
-        /// Replaces the value by applying `f` to the current value and runtime `arg`.
+        /// Sets the value to `f(value, arg)`.
         pub fn updateWith(self: *Self, cx: anytype, arg: anytype, comptime f: fn (T, @TypeOf(arg)) T) void {
             self.set(cx, f(self.value, arg));
         }
 
-        /// Mutates the value in place via `f` and notifies readers.
+        /// Calls `f` with a pointer to the value, then notifies subscribers.
         pub fn mutate(self: *Self, cx: anytype, comptime f: fn (*T) void) void {
             f(&self.value);
             self.notify(cx);
         }
 
-        /// Mutates the value in place via `f` with runtime `arg` and notifies readers.
+        /// Calls `f` with a pointer to the value and `arg`, then notifies subscribers.
         pub fn mutateWith(self: *Self, cx: anytype, arg: anytype, comptime f: fn (*T, @TypeOf(arg)) void) void {
             f(&self.value, arg);
             self.notify(cx);
         }
 
-        /// Flips a boolean signal and notifies readers.
+        /// Inverts a boolean value and notifies subscribers.
         pub fn toggle(self: *Self, cx: anytype) void {
             comptime if (T != bool) @compileError("Signal.toggle requires Signal(bool)");
             self.set(cx, !self.value);
@@ -484,9 +484,9 @@ pub fn Signal(comptime T: type) type {
     };
 }
 
-/// A memoized function of other signals (Vue's `computed`), recomputed on the first read after
-/// one of them changed. Declared as a field of the struct its function takes:
-/// `total: Derived(u32) = .of(Cart, "total", Cart.sum)`.
+/// A value computed from signals. It is cached and computed again on the first read after a
+/// dependency changes. Declared as a field of the struct its function takes: `total: Derived(u32) =
+/// .of(Cart, "total", Cart.sum)`.
 pub fn Derived(comptime T: type) type {
     return struct {
         const Self = @This();
@@ -509,8 +509,8 @@ pub fn Derived(comptime T: type) type {
             return .{ .compute = compute };
         }
 
-        /// The value, computed now if what it reads changed. One that reads itself gets its
-        /// last value, or an empty one the first time, and a warning: a bug in the app.
+        /// Returns the value, computing it if a dependency changed. A value that depends on itself
+        /// returns its previous result and logs a warning.
         pub fn get(self: *Self, cx: anytype) T {
             const g = graphOf(cx);
             if (self.node == .none) {

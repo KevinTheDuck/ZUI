@@ -1,4 +1,4 @@
-//! The app the guide builds: a list of tasks.
+//! The task list from the tutorial.
 
 const std = @import("std");
 const zui = @import("zui");

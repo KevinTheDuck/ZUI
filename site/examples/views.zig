@@ -1,4 +1,4 @@
-//! Views, signals and views in views.
+//! Views, signals and child views.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -6,7 +6,7 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 // [clock]
-/// Renders once a second, and nothing around it does.
+/// Renders once per second, independently of its parent.
 const Clock = struct {
     seconds: u32 = 0,
 
@@ -27,7 +27,7 @@ const Clock = struct {
 // [/clock]
 
 // [shared]
-/// State several views share: each renders again when a signal it reads changes.
+/// State shared by several views.
 const Cart = struct {
     items: zui.Signal(u32) = .init(0),
 };

@@ -1,6 +1,6 @@
 # Forms
 
-A `kit.Form` holds back a submit until nothing is wrong with its fields.
+`kit.Form` validates fields and prevents submission while any of them is invalid.
 
 ```example
 forms.zig state
@@ -14,10 +14,16 @@ forms.zig render
 forms A form with a name, an email address, a plan, a number of seats and a switch
 ```
 
-- `.rules` say what a text must be: `.required`, `.email`, `.atLeast(8)`, `.atMost(80)`, or `.custom(f)` with a function of yours.
-- `.check` takes a message for anything else, such as a name that is taken. It is null when all is well.
-- `self.form.submit(cx, handler)` wraps the button's handler. When something is wrong it shows what, and moves focus to the first such field instead.
+## Validation
 
-A message shows only once the user has left a field after changing it, or tried to submit.
+- `.rules` validates text: `.required`, `.email`, `.atLeast(8)`, `.atMost(80)`, or `.custom(f)` with a custom function.
+- `.check` accepts an error message computed by the app, or `null` if the value is valid.
+- `self.form.submit(cx, handler)` wraps the handler of the submit button. If a field is invalid, the handler is not called, errors are displayed and the first invalid field is focused.
 
-`kit.formField` puts a label, a description and an error around any control, and `kit.fieldGroup` a title around several. Other fields that work in a form are [`numberField`](kit-number.html), [`comboBox` and `multiSelect`](kit-combo.html), and [`dateField` and `timeField`](kit-dates.html).
+An error is displayed after the user changes a field and leaves it, or attempts to submit the form.
+
+## Other controls
+
+`kit.formField` adds a label, a description and an error message to any control. `kit.fieldGroup` adds a title to a group of controls.
+
+[`numberField`](kit-number.html), [`comboBox` and `multiSelect`](kit-combo.html), and [`dateField` and `timeField`](kit-dates.html) can also be used in forms.

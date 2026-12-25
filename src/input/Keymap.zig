@@ -1,6 +1,6 @@
-//! Key bindings: keystroke sequences ("ctrl-s", "g g") bound to actions, optionally only
-//! inside a key context ("Studio > Editor"). The binding in the deepest matching context wins;
-//! among equals, the one bound last.
+//! Maps key sequences such as "ctrl-s" and "g g" to actions, optionally within a key context such
+//! as "Studio > Editor". The innermost matching context takes precedence, then the most recent
+//! binding.
 
 const std = @import("std");
 const core = @import("core");
@@ -18,7 +18,8 @@ pub const Keystroke = struct {
     code: ev.KeyCode,
     mods: ev.Mods = .{},
 
-    /// "ctrl-shift-k", "primary-s" (Command on macOS, Control elsewhere), "escape", "g".
+    /// Parses a key such as "ctrl-shift-k", "primary-s", "escape" or "g". `primary` is Command on
+    /// macOS and Control on other platforms.
     pub fn parse(s: []const u8) error{InvalidKey}!Keystroke {
         var ks: Keystroke = .{ .code = undefined };
         var rest = s;
@@ -43,7 +44,8 @@ pub const Keystroke = struct {
         return a.code == b.code and @as(u8, @bitCast(a.mods)) == @as(u8, @bitCast(b.mods));
     }
 
-    /// As the platform shows shortcuts: "Ctrl+Shift+P", or "⇧⌘P" on macOS. `{f}` formats it.
+    /// Formats the key in the style of the platform, such as "Ctrl+Shift+P", or "⇧⌘P" on macOS. Use
+    /// with `{f}`.
     pub fn format(self: Keystroke, w: *std.Io.Writer) std.Io.Writer.Error!void {
         const mac = @import("builtin").os.tag == .macos;
         const m = self.mods;
@@ -88,7 +90,7 @@ pub const Keystroke = struct {
         try w.writeAll(buf[0..n]);
     }
 
-    /// Whether the key is a modifier on its own, which never starts or ends a binding.
+    /// Returns whether the key is a modifier.
     pub fn isModifier(code: ev.KeyCode) bool {
         const k = @backingInt(code);
         return switch (k) {
@@ -148,8 +150,8 @@ pub fn deinit(self: *Keymap) void {
     self.bindings.deinit(self.gpa);
 }
 
-/// Binds keystrokes separated by spaces to an action, in a context ("" for everywhere). The
-/// context string must outlive the keymap.
+/// Binds a space-separated sequence of keys to an action in a context. An empty context applies
+/// everywhere. The context string must outlive the keymap.
 pub fn bind(self: *Keymap, keys: []const u8, action: element.Action, context: []const u8) error{ InvalidKey, OutOfMemory }!void {
     var b: Binding = .{ .keys = undefined, .len = 0, .action = action, .context = context };
     var it = std.mem.tokenizeScalar(u8, keys, ' ');

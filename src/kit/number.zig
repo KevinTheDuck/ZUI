@@ -1,6 +1,6 @@
-//! A number field: typed, or stepped by its buttons and by keys. Up and Down go a step, with
-//! Shift or by Page Up and Page Down ten. What is typed counts as soon as it is a number in the
-//! range; leaving the field puts back what is not.
+//! A number input with buttons to change the value by a step. Up and Down change the value by one
+//! step, and Page Up, Page Down or Shift by ten. A typed value is applied when it is a number
+//! within the range. Invalid text is reset when the field loses focus.
 //!
 //!   kit.numberField(cx, u16, .{ .label = "Port", .bind = &self.port, .min = 1 })
 //!   kit.numberField(cx, f32, .{ .label = "Opacity", .bind = &self.opacity, .min = 0, .max = 1, .step = 0.05 })
@@ -26,17 +26,18 @@ pub fn Options(comptime T: type) type {
         value: ?T = null,
         bind: ?*T = null,
         signal: ?*reactive.Signal(T) = null,
-        /// Called as it changes, typing included.
+        /// Called when the value changes, including while typing.
         on_change: ?element.Handler(state.Change(T)) = null,
-        /// The type's own ends when null.
+        /// The minimum value. Defaults to the minimum of the type.
         min: ?T = null,
+        /// The maximum value. Defaults to the maximum of the type.
         max: ?T = null,
         step: T = 1,
-        /// How many digits after the point; as many as it has when null.
+        /// The number of decimal places. When null, displays as many as necessary.
         decimals: ?u8 = null,
-        /// Shown after the number: "px", "%".
+        /// A unit displayed after the number, such as "px" or "%".
         unit: []const u8 = "",
-        /// Without them the field is stepped by keys alone.
+        /// Whether to display the step buttons.
         buttons: bool = true,
         label: ?[]const u8 = null,
         placeholder: []const u8 = "",

@@ -1,6 +1,6 @@
-# Motion
+# Animation
 
-Motion belongs to the style. State changes at once, and the style says how the change shows.
+Animations are declared in styles. Changing state starts them.
 
 ```example
 motion.zig styles
@@ -16,24 +16,24 @@ motion A wide panel, a green dot and a note
 
 ## Transitions
 
-`.transition` lists properties and how long a change of them takes. Any property that has values in between can move, layout ones too: when a width moves, what is beside it moves along. A change halfway starts from where the box is.
+`.transition` lists the properties to animate and their durations. Every property with intermediate values can be animated, including layout properties such as `width`. A transition that is interrupted continues from the current value.
 
-`.ease` takes the CSS curves, a cubic Bézier of your own, steps, and springs. See [`Easing`](api-values.html#Easing).
+`.ease` sets the timing function: a CSS keyword, a cubic Bézier curve, steps or a spring. See [`Easing`](api-values.html#Easing).
 
-## Entering and leaving
+## Enter and exit animations
 
-- `.starting` is the style a box transitions from when it first shows.
-- `.leave`, on an element with a `.key`, is the style laid over it once `render` no longer returns it. It stays until its transitions and animations end.
-- `.presence = .out_in` on the parent makes new children wait for the old ones to leave.
+- `.starting` sets the style an element transitions from when it is added.
+- `.leave` sets the style an element transitions to when it is removed. The element must have a `.key`. It is removed after its transitions and animations end.
+- `.presence = .out_in` on the parent delays entering children until leaving children are removed.
 
 ## Keyframes
 
-`.animation` runs a list of `zui.Keyframe`s, once or without end. An animation that is out of sight asks for no frames.
+`.animation` plays a list of `zui.Keyframe` values, once or repeatedly. Animations do not request frames while the element is out of view.
 
-## Staggering
+## Staggered animations
 
-`.delay_per_index_ms` starts each of a group a little after the one before it. Give the elements their `.index`.
+`.delay_per_index_ms` delays each element by its `.index` option multiplied by the given time.
 
-## A theme's reveal
+## Theme transitions
 
-`cx.reveal(.{ … })` before `cx.setScheme` opens the new theme in a growing circle over the old one.
+Call `cx.reveal(.{ … })` before `cx.setScheme` to reveal the new theme in an expanding circle.

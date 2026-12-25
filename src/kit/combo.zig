@@ -1,6 +1,7 @@
-//! Picking by typing: a combo box for one value, a multi-select for several, which it shows as
-//! chips. Typing narrows the options, Down and Up move among them, Enter picks, Escape puts
-//! back what was there. Backspace in an empty multi-select takes the last chip away.
+//! Text inputs that filter a list of options. `comboBox` selects one value and `multiSelect`
+//! selects several, which are displayed as chips. Up and Down move through the options, Enter
+//! selects and Escape restores the previous text. Backspace in an empty multi-select removes the
+//! last chip.
 //!
 //!   kit.comboBox(cx, Country, .{ .label = "Country", .bind = &self.country, .options = &countries })
 //!   kit.multiSelect(cx, Tag, .{ .label = "Tags", .bind = &self.tags })   // tags: std.ArrayList(Tag)
@@ -25,33 +26,33 @@ const Handler = element.Handler;
 const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
-/// What was typed is none of the options and the user wants it to be: the app adds it to them,
-/// and picks it. The text lasts for the call.
+/// Sent when the user requests to add text that matches no option. The app adds and selects the new
+/// option. The text is valid during the call.
 pub const Add = struct { text: []const u8 };
 
-/// An option of a multi-select was picked, or taken away.
+/// Sent when an option of a multi-select is selected or deselected.
 pub fn Toggle(comptime T: type) type {
     return struct { value: T, on: bool };
 }
 
 pub fn Options(comptime T: type) type {
     return struct {
-        /// The choices, in order; for an enum, its fields when null.
+        /// The options in display order. For an enum, null uses its fields.
         options: ?[]const choice.Option(T) = null,
         value: ?T = null,
         bind: ?*T = null,
         signal: ?*reactive.Signal(T) = null,
         on_change: ?Handler(state.Change(T)) = null,
-        /// Offers to add what was typed when it is none of the options.
+        /// Offers to add the entered text if it matches no option.
         on_add: ?Handler(Add) = null,
         label: ?[]const u8 = null,
         placeholder: []const u8 = "Select",
         description: ?[]const u8 = null,
         @"error": ?[]const u8 = null,
-        /// As a text field's.
+        /// See `TextFieldOptions.check`.
         check: ?[]const u8 = null,
         form: ?*form_mod.Form = null,
-        /// Shown when nothing matches.
+        /// The text displayed when nothing matches.
         empty: []const u8 = "Nothing found",
         size: Look.Size = .md,
         disabled: bool = false,
@@ -64,23 +65,23 @@ pub fn Options(comptime T: type) type {
 
 pub fn MultiOptions(comptime T: type) type {
     return struct {
-        /// The choices, in order; for an enum, its fields when null.
+        /// The options in display order. For an enum, null uses its fields.
         options: ?[]const choice.Option(T) = null,
-        /// The picked ones, in the order picked: changed in place, with the app's allocator
-        /// (`app.gpa`), or `value` with `on_change` for an app that keeps them its own way.
+        /// The selected values in the order of selection. Modified in place with `app.gpa`. Use
+        /// `value` and `on_change` to store them in another way.
         bind: ?*std.ArrayList(T) = null,
         value: []const T = &.{},
         on_change: ?Handler(Toggle(T)) = null,
-        /// Offers to add what was typed when it is none of the options.
+        /// Offers to add the entered text if it matches no option.
         on_add: ?Handler(Add) = null,
         label: ?[]const u8 = null,
         placeholder: []const u8 = "Select",
         description: ?[]const u8 = null,
         @"error": ?[]const u8 = null,
-        /// As a text field's.
+        /// See `TextFieldOptions.check`.
         check: ?[]const u8 = null,
         form: ?*form_mod.Form = null,
-        /// Shown when nothing matches.
+        /// The text displayed when nothing matches.
         empty: []const u8 = "Nothing found",
         disabled: bool = false,
         focus: Element.Key = .none,

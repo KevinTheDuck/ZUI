@@ -1,27 +1,27 @@
-//! Drag and drop. A box with `.drag` carries a value of any type; boxes with a `.drops` handler
-//! for that type take it:
+//! Drag and drop. An element with `.drag` carries a value of any type. Elements with a `.drops`
+//! handler for that type accept it:
 //!
 //!   ui.div(cx, .{ .key = .of(card.id), .drag = .of(cx, CardRef{ .id = card.id }) })
 //!   ui.div(cx, .{ .drops = &.{.on(cx, self, Board.place, .{column})} })
 //!
 //!   fn place(self: *Board, cx: *EventCx, drop: *const zui.Drop(CardRef), column: u32) void
 //!
-//! A translucent copy of the box follows the pointer. To show something else, turn it off with
-//! `.drag_ghost = false` and render an overlay at the pointer while `cx.dragged(CardRef)` gives
-//! the value. Files and text dragged in from other apps drop as `Files` and `DroppedText`.
+//! By default a translucent copy of the element follows the pointer. To display a custom preview,
+//! set `.drag_ghost = false` and render an overlay at the pointer while `cx.dragged(CardRef)`
+//! returns a value. Files and text from other apps are received as `Files` and `DroppedText`.
 //!
-//! A box with `.drag_out` gives other apps files or text once it is dragged out of the window:
-//! `.drag_out = .{ .files = &.{path} }`.
+//! `.drag_out` provides files or text to other apps: `.drag_out = .{ .files = &.{path} }`.
 //!
-//! While a drag is on, the box it came from has the `dragging` state, boxes that take the value
-//! have `can_drop`, and the one it would drop on has `drag_over`. Escape cancels it.
+//! During a drag, the source has the `dragging` state, elements that accept the value have
+//! `can_drop`, and the accepting element under the pointer has `drag_over`. Escape cancels the
+//! drag.
 
 const std = @import("std");
 const core = @import("core");
 const events = @import("events.zig");
 const ui = @import("ui.zig");
 
-/// What a box carries when dragged: `.of(cx, value)`.
+/// The value carried by a dragged element: `.of(cx, value)`.
 pub const Item = struct {
     id: Id,
     data: *const anyopaque,
@@ -36,8 +36,8 @@ pub const Item = struct {
         }
     };
 
-    /// `value`, copied; what a slice or pointer in it points to must outlive the drag, during
-    /// which views render again, so carry ids rather than strings made by `ui.fmt`.
+    /// Copies `value`. Memory it points to is not copied and must outlive the drag, during which
+    /// views may render again. Use ids instead of strings created with `ui.fmt`.
     pub fn of(cx: anytype, value: anytype) Item {
         const b = ui.buildOf(cx);
         const T = @TypeOf(value);
@@ -49,43 +49,44 @@ pub const Item = struct {
         return at(p);
     }
 
-    /// The item `ptr` points to, not copied.
+    /// Creates an item from a pointer, without copying the value.
     pub fn at(ptr: anytype) Item {
         const T = @typeInfo(@TypeOf(ptr)).pointer.child;
         return .{ .id = .of(T), .data = ptr, .size = @sizeOf(T), .alignment = .of(T) };
     }
 
-    /// The value, if it is a `T`.
+    /// Returns the value if its type is `T`, otherwise null.
     pub fn as(self: Item, comptime T: type) ?*const T {
         return if (self.id == Id.of(T)) @ptrCast(@alignCast(self.data)) else null;
     }
 };
 
-/// Files dropped from another app: `fn add(self: *View, cx: *EventCx, drop: *const zui.Drop(zui.Files)) void`.
+/// Files dropped from another app: `fn add(self: *View, cx: *EventCx, drop: *const
+/// zui.Drop(zui.Files)) void`.
 pub const Files = struct {
     /// Valid during the callback.
     paths: []const []const u8,
 };
 
-/// Text dropped from another app. Inputs take it on their own.
+/// Text dropped from another app. Inputs accept it automatically.
 pub const DroppedText = struct {
     /// Valid during the callback.
     text: []const u8,
 };
 
-/// What a `.drops` handler receives.
+/// The event passed to a drop handler.
 pub fn Drop(comptime T: type) type {
     return struct {
         /// Valid during the callback.
         item: *const T,
-        /// In window coordinates.
+        /// The pointer position in window coordinates.
         x: f32,
         y: f32,
-        /// From the top-left of the element the handler is on, before its transforms.
+        /// The pointer position relative to the top left corner of the element, before transforms.
         local: [2]f32,
-        /// The size of the element the handler is on.
+        /// The size of the element.
         size: [2]f32,
-        /// The keys held at the drop: apps often copy with Ctrl and move without.
+        /// The modifier keys held during the drop. By convention, Ctrl copies instead of moving.
         mods: core.event.Mods,
 
         pub const Item = T;
@@ -133,9 +134,9 @@ pub const DropHandler = struct {
     }
 };
 
-/// Something is dragged over an element, or left it. It bubbles.
+/// Sent while a value is dragged over an element, and when it leaves. Propagates to ancestors.
 pub const DragEvent = struct {
-    /// What is dragged; null for what comes from another app, which tells only on the drop.
+    /// The dragged value, or null for data from another app, which is available only on drop.
     item: ?Item,
     x: f32,
     y: f32,
@@ -145,7 +146,7 @@ pub const DragEvent = struct {
     propagate: bool = true,
     refused: bool = false,
 
-    /// What is dragged, if it is a `T`.
+    /// Returns the dragged value if its type is `T`, otherwise null.
     pub fn as(self: *const DragEvent, comptime T: type) ?*const T {
         return if (self.item) |i| i.as(T) else null;
     }
@@ -154,16 +155,15 @@ pub const DragEvent = struct {
         self.propagate = false;
     }
 
-    /// Keeps the item from dropping on this element, here and now: a full column. One around
-    /// it may still take it.
+    /// Rejects the drop at this position. Ancestors can still accept it.
     pub fn refuse(self: *DragEvent) void {
         self.refused = true;
     }
 };
 
-/// A drag of the element ended.
+/// Sent to the dragged element when the drag ends.
 pub const DragEndEvent = struct {
-    /// Whether something took it, another app included; false when it was let go elsewhere or canceled.
+    /// Whether the value was accepted, including by another app.
     dropped: bool,
 };
 

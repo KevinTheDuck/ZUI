@@ -1,4 +1,4 @@
-//! A checkbox and a switch: a box or track before its text, the whole row clickable.
+//! A checkbox and a switch. Clicking the text also toggles the control.
 
 const std = @import("std");
 const reactive = @import("reactive");
@@ -13,11 +13,11 @@ const Element = element.Element;
 const RenderCx = App.RenderCx;
 
 pub const Options = struct {
-    /// Shown after the box, and its accessible name.
+    /// The text beside the checkbox. Used as the accessible name.
     text: []const u8 = "",
-    /// The accessible name, when there is no `text`. Copied.
+    /// The accessible name if `text` is empty. Copied.
     label: ?[]const u8 = null,
-    /// Neither checked nor not, as a "select all" over some items is; clicking checks it.
+    /// Displays the indeterminate state. Clicking checks the checkbox.
     mixed: bool = false,
     value: ?bool = null,
     bind: ?*bool = null,
@@ -30,11 +30,11 @@ pub const Options = struct {
     style: ?style.Style = null,
 };
 
-/// A switch's options: a checkbox's, but it is always on or off.
+/// The options of a switch.
 pub const SwitchOptions = struct {
-    /// Shown after the track, and its accessible name.
+    /// The text beside the switch. Used as the accessible name.
     text: []const u8 = "",
-    /// The accessible name, when there is no `text`. Copied.
+    /// The accessible name if `text` is empty. Copied.
     label: ?[]const u8 = null,
     value: ?bool = null,
     bind: ?*bool = null,
@@ -56,8 +56,7 @@ pub fn checkbox(cx: *RenderCx, opts: Options) *Element {
     return withText(cx, row.child(box), opts.text);
 }
 
-/// A switch: for a setting that takes effect at once, where a checkbox is for a choice that
-/// is submitted.
+/// Creates a switch, for settings that take effect immediately.
 pub fn toggleSwitch(cx: *RenderCx, opts: SwitchOptions) *Element {
     const l = kit.look(cx);
     const on = state.State(bool).of(opts).get(cx) orelse false;

@@ -1,4 +1,4 @@
-//! A day of the calendar, with no time or zone: `Date{ .year = 2026, .month = 12, .day = 24 }`.
+//! A calendar date without a time or time zone: `Date{ .year = 2026, .month = 12, .day = 24 }`.
 
 const std = @import("std");
 
@@ -12,7 +12,7 @@ day: u8,
 
 pub const Weekday = enum(u3) { sunday, monday, tuesday, wednesday, thursday, friday, saturday };
 
-/// Null when there is no such day.
+/// Returns the date, or null if it does not exist.
 pub fn of(year: i32, month: i32, day: i32) ?Date {
     if (month < 1 or month > 12 or day < 1) return null;
     const m: u8 = @intCast(month);
@@ -32,7 +32,7 @@ pub fn daysIn(year: i32, month: u8) u8 {
     };
 }
 
-/// Days since 1 January 1970, before it negative.
+/// Returns the number of days since 1 January 1970. Negative for earlier dates.
 pub fn days(d: Date) i64 {
     // Years from March, so that the leap day is a year's last.
     const m: i64 = @mod(@as(i64, d.month) - 3, 12);
@@ -62,7 +62,7 @@ pub fn plusDays(d: Date, n: i64) Date {
     return fromDays(d.days() + n);
 }
 
-/// The same day `n` months on, or that month's last where it is shorter.
+/// Returns the date `n` months later. If that month is shorter, returns its last day.
 pub fn plusMonths(d: Date, n: i32) Date {
     const all = @as(i64, d.year) * 12 + d.month - 1 + n;
     const year: i32 = @intCast(@divFloor(all, 12));
@@ -82,14 +82,14 @@ pub fn eql(a: Date, b: Date) bool {
     return a.year == b.year and a.month == b.month and a.day == b.day;
 }
 
-/// The nearest day from `min` to `max`.
+/// Returns the date limited to the range from `min` to `max`.
 pub fn within(d: Date, min: ?Date, max: ?Date) Date {
     if (min) |m| if (d.order(m) == .lt) return m;
     if (max) |m| if (d.order(m) == .gt) return m;
     return d;
 }
 
-/// "2026-12-24", as ISO 8601 has it.
+/// Formats the date as ISO 8601, such as "2026-12-24".
 pub fn format(d: Date, w: *std.Io.Writer) std.Io.Writer.Error!void {
     if (d.year < 0) try w.writeByte('-');
     try w.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ @abs(d.year), d.month, d.day });

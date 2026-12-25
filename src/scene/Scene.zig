@@ -746,9 +746,8 @@ fn premultiplied(c: Color) [4]f32 {
     return .{ c.r * c.a, c.g * c.a, c.b * c.a, c.a };
 }
 
-/// An icon: path parts in a `view` × `view` box, in one color with round caps and joins, as
-/// SVG icons draw with `currentColor`. A cut part erases what the parts before it covered,
-/// as a mask does.
+/// An icon consisting of SVG paths in a square of `view` × `view` units. It is drawn in a single
+/// color, with round caps and joins. Parts marked as `cut` erase the parts before them.
 pub const Icon = struct {
     view: f32 = 24,
     parts: []const Part,
@@ -757,7 +756,7 @@ pub const Icon = struct {
         /// SVG path data.
         d: []const u8,
         fill: bool = false,
-        /// Stroke width in view units; 0 for none.
+        /// The stroke width in icon units. 0 disables the stroke.
         stroke: f32 = 0,
         cut: bool = false,
     };

@@ -1,6 +1,6 @@
-//! The app's menus in the window, as its title bar or above its page: what `App.setMenus` set,
-//! or items of its own. On macOS they are in the bar at the top of the screen, and this shows
-//! nothing. Items run from where focus was, and one that nothing there handles is off.
+//! Displays the menus set with `App.setMenus`, or custom menus, in the window. On macOS it displays
+//! nothing, because the app's menus are in the system menu bar. Actions are dispatched from the
+//! element that was focused before the menu opened. Items without a handler are disabled.
 //!
 //!   kit.menuBar(cx, .{})
 
@@ -23,7 +23,7 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Options = struct {
-    /// Shown instead of the app's, on every system.
+    /// Custom menus to display instead of the app's menus, on all platforms.
     menus: ?[]const Menu = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

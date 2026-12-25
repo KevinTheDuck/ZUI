@@ -1,4 +1,4 @@
-//! A hundred thousand rows in a table that sorts, of which only those in view are built.
+//! A sortable table with 100,000 rows.
 
 const std = @import("std");
 const zui = @import("zui");

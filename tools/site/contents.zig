@@ -6,8 +6,8 @@ pub const repository = "https://github.com/KevinTheDuck/ZUI";
 
 pub const guide = [_][2][]const u8{
     .{ "getting-started", "Getting started" },
-    .{ "first-app", "Your first app" },
-    .{ "how-it-works", "How it works" },
+    .{ "first-app", "Tutorial" },
+    .{ "how-it-works", "Core concepts" },
 };
 
 pub const topics = [_][2][]const u8{
@@ -19,7 +19,7 @@ pub const topics = [_][2][]const u8{
     .{ "forms", "Forms" },
     .{ "lists", "Lists, tables and trees" },
     .{ "events", "Events and actions" },
-    .{ "motion", "Motion" },
+    .{ "motion", "Animation" },
     .{ "drag-and-drop", "Drag and drop" },
     .{ "drawing", "Drawing and charts" },
     .{ "jobs", "Background work" },

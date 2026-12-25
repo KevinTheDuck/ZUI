@@ -1,5 +1,5 @@
-//! One of a few values: a radio group, or a segmented control. Both are radio groups to the
-//! keyboard: Tab stops once, at the picked item, and arrows pick the next.
+//! A radio group and a segmented control, which select one of several values. Arrow keys move the
+//! selection, and the group is a single tab stop.
 //!
 //!   kit.segmented(cx, Range, .{ .bind = &self.range })              // an enum's fields
 //!   kit.radioGroup(cx, u8, .{ .options = &.{ .{ .value = 1, .text = "One" }, ... }, ... })
@@ -26,16 +26,16 @@ pub fn Option(comptime T: type) type {
 
 pub fn Options(comptime T: type) type {
     return struct {
-        /// The choices, in order; for an enum, its fields when null, each shown as its name
-        /// with a capital and spaces (`last_week` as "Last week"). Empty shows none.
+        /// The options in display order. For an enum, null uses its fields, with names converted to
+        /// text: `last_week` is displayed as "Last week".
         options: ?[]const Option(T) = null,
-        /// The group's accessible name. Copied.
+        /// The accessible name of the group. Copied.
         label: ?[]const u8 = null,
         value: ?T = null,
         bind: ?*T = null,
         signal: ?*reactive.Signal(T) = null,
         on_change: ?element.Handler(state.Change(T)) = null,
-        /// A radio group's items go across instead of down.
+        /// Arranges the items of a radio group horizontally.
         row: bool = false,
         disabled: bool = false,
         key: Element.Key = .none,
@@ -91,7 +91,7 @@ const radio_group: style.Style = .{ .display = .flex, .flex_direction = .column,
 const radio_row: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .column_gap = .px(16), .row_gap = .px(8) };
 const round: style.Style = .{ .radius = .px(8) };
 
-/// `given`, or for an enum with none given, its fields.
+/// Returns `given`, or the fields of the enum if it is null.
 pub fn optionsOf(comptime T: type, given: ?[]const Option(T)) []const Option(T) {
     if (given) |g| return g;
     if (@typeInfo(T) != .@"enum") return &.{};

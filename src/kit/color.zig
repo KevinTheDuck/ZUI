@@ -1,6 +1,5 @@
-//! A color picker: an area of saturation and brightness, a hue slider, an alpha slider if asked
-//! for, and the color as hex to read or type. `colorWell` is any content that opens one beside
-//! it, a swatch of the color unless given. The value is the kit's convention.
+//! A color picker with a saturation and brightness area, a hue slider, an optional alpha slider and
+//! a hex field. `colorWell` opens the picker from a swatch or from custom content.
 //!
 //!   kit.colorPicker(cx, .{ .bind = &self.fill, .alpha = true })
 //!   kit.colorWell(cx, .{ .bind = &self.fill, .label = "Fill" }, null)
@@ -27,11 +26,11 @@ pub const Options = struct {
     value: ?Color = null,
     bind: ?*Color = null,
     signal: ?*reactive.Signal(Color) = null,
-    /// Called as it changes, dragging included.
+    /// Called when the value changes, including while dragging.
     on_change: ?element.Handler(state.Change(Color)) = null,
-    /// Whether it may be see-through: adds a slider for it.
+    /// Displays a slider for the alpha channel.
     alpha: bool = false,
-    /// Its accessible name; the well's too. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     disabled: bool = false,
     key: Element.Key = .none,
@@ -235,8 +234,8 @@ fn swatch(cx: *RenderCx, c: Color) *Element {
     } } } });
 }
 
-/// `content` as a button that opens a picker under it, or a swatch of the color when it is
-/// null. `opts.class` and `opts.style` are the button's, which is a `group` for hovers in it.
+/// A button that opens a color picker. Displays `content`, or a swatch of the color if it is null.
+/// `opts.class` and `opts.style` apply to the button.
 pub fn colorWell(cx: *RenderCx, opts: Options, content: anytype) *Element {
     const l = kit.look(cx);
     const p = cx.state(popup_mod.Popup, opts.key);

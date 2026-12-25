@@ -1,4 +1,4 @@
-//! Parts of a whole, a slice each, with their names and shares beside.
+//! Pie and donut charts.
 
 const std = @import("std");
 const style = @import("style");
@@ -18,22 +18,24 @@ const Writer = std.Io.Writer;
 
 pub const Slice = struct {
     name: []const u8,
-    /// Its size against the others'; none below 0 shows.
+    /// The size of the slice relative to the others. Slices with values of 0 or less are not
+    /// displayed.
     value: f64,
     color: ?style.ColorRef = null,
 };
 
 pub const Options = struct {
-    /// Past six or so they are hard to tell apart: put the smallest together.
+    /// Six slices or fewer are recommended. Combine smaller values into one slice.
     slices: []const Slice,
-    /// How much of the middle is open, 0 to 0.9, where the whole or the slice at the pointer is
-    /// written.
+    /// The radius of the hole relative to the chart, from 0 to 0.9. The total or the hovered slice
+    /// is displayed inside it.
     hole: f32 = 0.6,
     write: ?*const fn (w: *Writer, v: f64) Writer.Error!void = null,
-    /// The names and shares beside it, which also hide and show a slice.
+    /// Displays a legend with the name and share of each slice. Slices can be hidden by clicking
+    /// their entry.
     legend: bool = true,
     on_pick: ?element.Handler(xy.Pick) = null,
-    /// What it shows, its accessible name.
+    /// The accessible name.
     label: []const u8,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

@@ -1,5 +1,5 @@
-//! Dates and times: a calendar, and fields that are typed in or open one. They read and write
-//! dates as `app.locale` has them, which is as the user's system does.
+//! A calendar, and fields for dates and times. Values are formatted and parsed according to
+//! `app.locale`.
 //!
 //!   kit.dateField(cx, .{ .label = "Due", .bind = &self.due })            // due: ?zui.Date
 //!   kit.timeField(cx, .{ .label = "At", .bind = &self.at, .step = 15 })  // at: ?zui.Time
@@ -33,15 +33,16 @@ pub const CalendarOptions = struct {
     bind: ?*?Date = null,
     signal: ?*reactive.Signal(?Date) = null,
     on_change: ?Handler(state.Change(?Date)) = null,
-    /// The first and last days that can be picked.
+    /// The first date that can be selected.
     min: ?Date = null,
+    /// The last date that can be selected.
     max: ?Date = null,
-    /// Which days between them can: no weekends, say.
+    /// Returns whether a date can be selected, for example to exclude weekends.
     allowed: ?*const fn (Date) bool = null,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     disabled: bool = false,
-    /// The days' focus key; one is made when none is given.
+    /// The focus key of the calendar. Generated if not set.
     focus: Element.Key = .none,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -250,7 +251,8 @@ fn FieldOptions(comptime T: type) type {
         value: ??T = null,
         bind: ?*?T = null,
         signal: ?*reactive.Signal(?T) = null,
-        /// Called as it changes, typing included; null once the text is empty.
+        /// Called when the value changes, including while typing. The value is null when the text
+        /// is empty.
         on_change: ?Handler(state.Change(?T)) = null,
         /// The first and last that can be picked or typed.
         min: ?T = null,
@@ -258,7 +260,7 @@ fn FieldOptions(comptime T: type) type {
         label: ?[]const u8 = null,
         description: ?[]const u8 = null,
         @"error": ?[]const u8 = null,
-        /// As a text field's.
+        /// See `TextFieldOptions.check`.
         check: ?[]const u8 = null,
         form: ?*form_mod.Form = null,
         /// How it is written, when null.

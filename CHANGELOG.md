@@ -1,21 +1,24 @@
 # Changelog
 
-ZUI follows [semantic versioning](https://semver.org). Before 1.0, a minor version may break the API, and this file says what to change.
+ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
-## 0.1.0 (not released yet)
+## 0.1.0 (unreleased)
 
-The first version, for Zig 0.17.1.
+Requires Zig 0.17.1.
 
-- Views with signals, elements, and CSS's flexbox, grid and block layout
-- Styles with states, transitions, keyframes, and elements that enter and leave
-- A GPU renderer on Vulkan, Direct3D 12 and Metal
-- Text with system fallback fonts, color emoji, right-to-left scripts, selection, inputs with IME, and editors
-- `zui.kit`, more than forty components in light and dark
-- `zui.charts`, canvases, images, SVG, pixels and shaders
+### Added
+
+- Views, elements and signals
+- CSS flexbox, grid and block layout
+- Styles with state variants, media queries, transitions, keyframes, and enter and exit animations
+- GPU rendering with Vulkan, Direct3D 12 and Metal
+- Text rendering with system font fallback, color emoji, bidirectional text and selection
+- Inputs and text areas with IME support
+- `zui.kit`: more than forty components with light and dark themes
+- `zui.charts`: line, area, bar and pie charts
+- Canvases, images, SVG, pixel buffers and shaders
 - Drag and drop, touch and touchpad gestures
-- Several windows, menus, tray icons, notifications and file dialogs
-- Background jobs with progress and cancelling
-- Screen readers on Linux, over AT-SPI
-- `zui.app.Headless`, which tests an app without a window
-
-Not in it yet, on Windows and macOS: screen readers, and files dragged out to other apps.
+- Multiple windows, menus, tray icons, notifications and file dialogs
+- Background jobs with progress and cancellation
+- Screen reader support on Linux through AT-SPI
+- `zui.app.Headless` for testing without a window

@@ -139,13 +139,14 @@ pub const Task = struct {
     queue_next: ?*Task = null,
 };
 
-/// What a running job tells the UI thread, and hears from it. From the job's thread.
+/// Passed to a running job to report progress and check for cancellation. Used from the thread of
+/// the job.
 pub const Progress = struct {
     hub: *Hub,
     task: *Task,
 
-    /// Says the job is `part` done, from 0 to 1, which the view that started it renders again
-    /// to show. As cheap to call often as it is once.
+    /// Reports progress from 0 to 1. Views that display the progress render again. Can be called
+    /// frequently.
     pub fn report(self: Progress, part: f32) void {
         const t = self.task;
         t.far.store(@bitCast(std.math.clamp(part, 0, 1)), .release);
@@ -155,8 +156,7 @@ pub const Progress = struct {
         self.hub.wakeLoop();
     }
 
-    /// Whether nobody waits for the result any more: the job was cancelled, or the view that
-    /// started it is gone.
+    /// Returns whether the job was cancelled or the view that started it was released.
     pub fn cancelled(self: Progress) bool {
         return self.task.stopped.load(.acquire) or @atomicLoad(bool, &self.task.cancelled, .acquire);
     }

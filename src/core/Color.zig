@@ -21,19 +21,19 @@ pub const purple: Color = parse("purple") catch unreachable;
 pub const pink: Color = parse("pink") catch unreachable;
 pub const gray: Color = parse("gray") catch unreachable;
 
-/// The colors every look has, which styles take by name; what they are in light and in dark is
-/// the app's to say, or `kit.use`'s.
+/// The names of the theme colors. Their values in light and in dark mode are set with
+/// `App.setColors` or by the installed `kit.Look`.
 pub const Name = enum {
     /// A window's.
     background,
     text,
     /// Quieter text.
     muted,
-    /// A box that stands on the background, as a card or a control.
+    /// The background of cards and controls.
     surface,
     border,
     accent,
-    /// Text on the accent.
+    /// Text on an accent background.
     on_accent,
     danger,
     success,
@@ -66,7 +66,8 @@ pub fn parseHex(s: []const u8) error{InvalidColor}!Color {
     return rgba8(c[0], c[1], c[2], unit(c[3]));
 }
 
-/// A CSS color: `#hex`, `rgb()`/`rgba()`, `hsl()`/`hsla()`, a named color or `transparent`.
+/// Parses a CSS color: `#hex`, `rgb()`, `rgba()`, `hsl()`, `hsla()`, a named color or
+/// `transparent`.
 pub fn parse(input: []const u8) ParseError!Color {
     const s = std.mem.trim(u8, input, " \t\n");
     if (std.ascii.eqlIgnoreCase(s, "transparent")) return transparent;
@@ -100,8 +101,8 @@ pub fn withAlpha(self: Color, a: f32) Color {
     return c;
 }
 
-/// `color-mix(in srgb, a p%, b)`. CSS Color 5 interpolates premultiplied components,
-/// so mixing with `transparent` keeps the hue.
+/// Returns `color-mix(in srgb, a p%, b)`. Components are interpolated with premultiplied alpha, as
+/// specified by CSS Color 5.
 pub fn mix(a: Color, p_a: f32, b: Color) Color {
     const p = std.math.clamp(p_a, 0.0, 1.0);
     const q = 1.0 - p;
@@ -123,8 +124,7 @@ pub fn eql8(a: Color, b: Color) bool {
     return byte(a.r) == byte(b.r) and byte(a.g) == byte(b.g) and byte(a.b) == byte(b.b) and byte(a.a) == byte(b.a);
 }
 
-/// Hue in degrees from 0 up to 360, saturation and value from 0 to 1: how color pickers lay
-/// colors out.
+/// A color as hue in degrees, from 0 to 360, and saturation and value from 0 to 1.
 pub const Hsv = struct {
     h: f32 = 0,
     s: f32 = 0,
@@ -147,7 +147,7 @@ pub const Hsv = struct {
     }
 };
 
-/// A grey's hue is 0, and black's saturation: neither has one.
+/// Converts to HSV. The hue of grays and the saturation of black are 0.
 pub fn hsv(self: Color) Hsv {
     const most = @max(self.r, self.g, self.b);
     const c = most - @min(self.r, self.g, self.b);
@@ -156,7 +156,7 @@ pub fn hsv(self: Color) Hsv {
     return .{ .h = h * 60, .s = c / most, .v = most };
 }
 
-/// `#rrggbb`, or `#rrggbbaa` when it is not opaque.
+/// Formats the color as `#rrggbb`, or as `#rrggbbaa` if it is not opaque.
 pub fn hexText(self: Color, buf: *[9]u8) []const u8 {
     const channel = struct {
         fn f(x: f32) u8 {
@@ -189,7 +189,7 @@ fn nibble(c: u8) error{InvalidColor}!u8 {
 
 const testing = std.testing;
 
-/// One of CSS's named colors, as `lightgrey` or `rebeccapurple`, case aside.
+/// Returns the CSS color with this name, ignoring case, or null.
 pub fn named(name: []const u8) ?Color {
     for (names) |n| if (std.ascii.eqlIgnoreCase(n[0], name)) {
         const v = n[1];

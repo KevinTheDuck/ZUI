@@ -1,5 +1,5 @@
-//! A button: text, an icon, or both, in a variant and a size. With only an icon it is square
-//! and needs `label`, its accessible name. With `pressed` it is a toggle button.
+//! A button with text, an icon or both. A button with only an icon requires `label`. Set `pressed`
+//! to create a toggle button.
 
 const std = @import("std");
 const scene = @import("scene");
@@ -17,13 +17,13 @@ const RenderCx = App.RenderCx;
 pub const Options = struct {
     text: []const u8 = "",
     icon: ?*const scene.Icon = null,
-    /// The accessible name, when `text` does not give one (an icon-only button). Copied.
+    /// The accessible name. Required if `text` is empty. Copied.
     label: ?[]const u8 = null,
     variant: Look.Variant = .secondary,
     size: Look.Size = .md,
-    /// Makes it a toggle button, pressed or not.
+    /// Makes the button a toggle button and sets its state.
     pressed: ?bool = null,
-    /// Whether what it opens (a menu, a disclosure) is open.
+    /// Whether the content controlled by the button is expanded.
     expanded: ?bool = null,
     on_key_down: ?element.Handler(element.KeyEvent) = null,
     disabled: bool = false,

@@ -1,8 +1,6 @@
-//! A split pane: two panes side by side (or stacked) with a divider between that the pointer
-//! drags and the keyboard moves, as the APG's window splitter: arrows move it, Home and End
-//! go to the least and the most the first pane can be. The size is the first pane's, in
-//! pixels; the second takes the rest. With `.share` it is a share of the space, from 0 to 1,
-//! and both grow with the window.
+//! Two panes with a divider that can be dragged or moved with the arrow keys. Home and End move it
+//! to its limits. The value is the size of the first pane in pixels. If `share` is true, it is a
+//! fraction of the available space from 0 to 1, and both panes resize with the window.
 //!
 //!   kit.splitPane(cx, .{ .bind = &self.sidebar, .min = 160, .max = 480, .label = "Sidebar" }, sidebar, editor)
 
@@ -21,26 +19,29 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Options = struct {
-    /// The first pane's size; with none of these the pane keeps its own, from `initial`.
+    /// The size of the first pane. If `value`, `bind` and `signal` are null, the component stores
+    /// the size itself, starting with `initial`.
     value: ?f32 = null,
     bind: ?*f32 = null,
     signal: ?*reactive.Signal(f32) = null,
-    /// Called as it changes, dragging included.
+    /// Called when the size changes, including while dragging.
     on_change: ?element.Handler(state.Change(f32)) = null,
-    /// 240 when null, or half with `share`.
+    /// The initial size. Defaults to 240, or to 0.5 if `share` is true.
     initial: ?f32 = null,
-    /// The size is the first pane's share of the space; the least and most stay pixels.
+    /// Interprets the size as a fraction of the available space. `min`, `max` and `min_end` remain
+    /// in pixels.
     share: bool = false,
-    /// The first pane's least and most size.
+    /// The minimum size of the first pane.
     min: f32 = 80,
+    /// The maximum size of the first pane.
     max: f32 = std.math.inf(f32),
-    /// The second pane's least size, which a drag keeps.
+    /// The minimum size of the second pane.
     min_end: f32 = 80,
-    /// The panes stack, the first on top.
+    /// Stacks the panes vertically.
     vertical: bool = false,
-    /// What keys move the divider by.
+    /// The distance the arrow keys move the divider.
     step: f32 = 16,
-    /// The divider's accessible name: what the first pane is. Copied.
+    /// The accessible name of the divider, which should name the first pane. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

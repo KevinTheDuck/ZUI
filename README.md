@@ -9,9 +9,9 @@
 [![Zig 0.17.1](https://img.shields.io/badge/zig-0.17.1-e0a34f)](https://ziglang.org/download/)
 [![Documentation](https://img.shields.io/badge/docs-online-4f7fe0)](https://kevintheduck.github.io/ZUI/)
 
-ZUI is a GPU-accelerated, declarative UI library for Zig. It builds desktop apps for Linux, Windows and macOS from one codebase, without a web view.
+ZUI is a GPU-accelerated, declarative UI library for building desktop apps in Zig. It runs natively on Linux, Windows and macOS.
 
-You write views as plain structs with a `render` function, and style them with the properties of CSS. ZUI lays them out, draws them, and draws them again when their state changes.
+Views are structs with a `render` function that returns a tree of elements. Elements are styled with typed equivalents of CSS properties, and views render again when their state changes.
 
 ```zig
 const std = @import("std");
@@ -41,67 +41,74 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
-## Status
+## Features
 
-ZUI is pre-1.0, and minor versions may break its API. The [changelog](CHANGELOG.md) says what to change. It needs Zig 0.17.1.
+- **Reactive views.** Signals track the views that read them and render only those views when a value changes. An idle window uses no CPU.
+- **CSS layout and styling.** Flexbox, grid, sticky positioning, gradients, shadows, blur and state variants, checked at compile time.
+- **Animation.** Transitions on any property, including layout, keyframes, springs, and enter and exit animations.
+- **Components.** More than forty accessible components with light and dark themes, including virtualized lists, tables and trees, docks and a command palette.
+- **Text.** HarfBuzz shaping, system font fallback, color emoji, bidirectional text, IME input, selection across elements and a text area for large files.
+- **Graphics.** Canvases, charts, images, SVG, pixel buffers and custom shaders.
+- **Desktop integration.** Multiple windows, native menus, tray icons, notifications, file dialogs, and drag and drop.
+- **Testing.** Headless tests that locate controls by accessible role and name.
 
-It is developed and used on Linux. Windows and macOS pass the same test suite on every change, but have had little use on real machines yet. Screen readers work on Linux only so far. [Platforms](https://kevintheduck.github.io/ZUI/platforms.html) has the details.
+## Requirements
 
-## Getting started
+- [Zig 0.17.1](https://ziglang.org/download/)
+- Linux with Vulkan, Windows with Direct3D 12, or macOS with Metal
+
+See [Platforms](https://kevintheduck.github.io/ZUI/platforms.html) for the features supported on each platform.
+
+## Installation
+
+Add ZUI to a project:
 
 ```sh
 zig fetch --save git+https://github.com/KevinTheDuck/ZUI
 ```
 
-Then in `build.zig`:
+Import the module in `build.zig`:
 
 ```zig
 const zui = b.dependency("zui", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("zui", zui.module("zui"));
 ```
 
-[Getting started](https://kevintheduck.github.io/ZUI/getting-started.html) goes from an empty folder to a tested app. On Linux, install [the headers SDL needs](https://kevintheduck.github.io/ZUI/platforms.html#building-on-linux) first.
-
-## Features
-
-- **Reactive views.** Signals know which views read them, and only those render again. Nothing is drawn while nothing changes.
-- **CSS's layout and styles.** Flexbox, grid, sticky positioning, gradients, shadows, blur and states, as typed Zig values.
-- **Motion in the style.** Transitions on any property, layout included, keyframes, and elements that animate in and out.
-- **Components.** More than forty, from buttons to virtual tables, trees and docks, each usable from the keyboard.
-- **Text.** HarfBuzz shaping, system fallback fonts, color emoji, right-to-left scripts, IME, selection across elements, and an editor for large files.
-- **Drawing.** Canvases, charts, SVG, images, pixels and shaders. ZUI draws [its own banner](brand/banner.zig).
-- **Desktop integration.** Several windows, native menus, tray icons, notifications, file dialogs, and drag and drop.
-- **Testing.** Drive a whole app in a unit test, by the roles and names of its controls.
+ZUI is pre-1.0. Minor versions can include breaking changes, which are listed in the [changelog](CHANGELOG.md).
 
 ## Documentation
 
-- [Guide](https://kevintheduck.github.io/ZUI/getting-started.html)
+- [Getting started](https://kevintheduck.github.io/ZUI/getting-started.html)
+- [Tutorial](https://kevintheduck.github.io/ZUI/first-app.html)
 - [Components](https://kevintheduck.github.io/ZUI/components.html)
 - [API reference](https://kevintheduck.github.io/ZUI/api-ui.html)
 
-The examples in the documentation are in [`site/examples`](site/examples), and run from this repository:
+## Examples
+
+The [`site/examples`](site/examples) directory contains runnable examples:
 
 ```sh
 zig build run-example-tasks
 zig build run-example-styles
+zig build run-example-lists
 zig build run-example-drawing
 ```
 
 ## Contributing
 
-Issues and pull requests are welcome. Before you send one:
+Issues and pull requests are welcome. Run the formatter and the tests before opening a pull request:
 
 ```sh
 zig fmt --check src tools site build.zig
 zig build test
 ```
 
-`zig build site` makes the documentation in `zig-out/site`, and fails on a broken link or an example that does not compile.
+`zig build site` generates the documentation in `zig-out/site`.
 
 ## Acknowledgments
 
-ZUI's design owes much to [GPUI](https://github.com/zed-industries/zed), Vue and CSS. It is built on [SDL](https://libsdl.org), [FreeType](https://freetype.org) and [HarfBuzz](https://harfbuzz.github.io). [THIRD_PARTY.md](THIRD_PARTY.md) lists everything an app contains.
+ZUI is built on [SDL](https://libsdl.org), [FreeType](https://freetype.org) and [HarfBuzz](https://harfbuzz.github.io). Its design is influenced by [GPUI](https://github.com/zed-industries/zed) and [Vue](https://vuejs.org). See [THIRD_PARTY.md](THIRD_PARTY.md) for the licenses of all dependencies.
 
 ## License
 
-[MIT](LICENSE)
+ZUI is licensed under the [MIT License](LICENSE).

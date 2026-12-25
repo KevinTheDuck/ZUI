@@ -1,7 +1,5 @@
-//! A scroll view: content that scrolls inside a box, with thin bars over it that show while it
-//! scrolls or the pointer moves on it and fade when idle, as macOS and GTK draw theirs. It
-//! can stay at the end while the content grows, as a log or a chat does, and the app can
-//! read where it is or move it from code through its own `Scroll`.
+//! A scroll container with overlay scrollbars that are hidden when idle. Use `scroll` to read or
+//! change the position from code, and `stick_to_end` for logs and chats.
 //!
 //!   kit.scrollView(cx, .{ .style = .{ .height = .px(300) } }, rows)
 //!   kit.scrollView(cx, .{ .scroll = &self.log_scroll, .stick_to_end = true }, lines)
@@ -22,21 +20,22 @@ pub const Scroll = element.Scroll;
 pub const Axis = enum { vertical, horizontal, both };
 
 pub const Bars = enum {
-    /// Over the content, showing while it scrolls or the pointer moves on it.
+    /// Displayed above the content while scrolling or while the pointer moves over it.
     auto,
-    /// Over the content, always showing where there is more to scroll to.
+    /// Displayed above the content whenever it can be scrolled.
     always,
-    /// None; it still scrolls by wheel, keys and code.
+    /// Not displayed. The content can still be scrolled.
     none,
 };
 
 pub const Options = struct {
     axis: Axis = .vertical,
     bars: Bars = .auto,
-    /// Where it is scrolled to, for the app to read or move (`to`, `animateTo`, then
-    /// `cx.notify()`); the view keeps its own when null.
+    /// The scroll position, to read it or to change it with `to` or `animateTo`, followed by
+    /// `cx.notify()`. Stored internally when null.
     scroll: ?*Scroll = null,
-    /// Once scrolled to the end, it stays there as the content grows. It starts there.
+    /// Keeps the view scrolled to the end when content is added, unless the user scrolls away. The
+    /// initial position is the end.
     stick_to_end: bool = false,
     on_scroll: ?element.Handler(element.ScrollEvent) = null,
     key: Element.Key = .none,
@@ -44,8 +43,8 @@ pub const Options = struct {
     style: ?style.Style = null,
 };
 
-/// Lays `content`, one element or a tuple of them, in a column (a row when it scrolls only
-/// across) that scrolls inside the view.
+/// Creates a scroll view. `content` is an element or a tuple of elements, arranged in a column, or
+/// in a row if `axis` is `.horizontal`.
 pub fn scrollView(cx: *RenderCx, opts: Options, content: anytype) *Element {
     const l = kit.look(cx);
     const s = opts.scroll orelse cx.state(Scroll, opts.key);

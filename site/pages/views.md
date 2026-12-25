@@ -1,31 +1,45 @@
 # Views and state
 
-A view is a struct with `pub fn render(self, cx) *zui.Element`. It may also have:
+A view is a struct with a `render` function:
 
-- `mounted(self, cx: *zui.EventCx)`, called once before its first render, to start timers or load data
-- `deinit(self, app: *zui.App)`, called when it is released
+```zig
+pub fn render(self: *View, cx: *zui.RenderCx) *zui.Element
+```
 
-Handlers and `mounted` may return errors.
+Two further functions are optional:
 
-## Changing state
+| Function | Called |
+| --- | --- |
+| `mounted(self, cx: *zui.EventCx)` | Once, before the first render. Use it to start timers or load data. |
+| `deinit(self, app: *zui.App)` | When the view is released. Use it to free resources. |
 
-Change a field and call `cx.notify()`, and the view renders again. That is all there is to it for state only one view shows.
+`mounted` and event handlers can return errors.
+
+## Local state
+
+State used by a single view can be stored in plain fields. After changing a field, call `cx.notify()` to render the view again.
 
 ## Signals
 
-A `zui.Signal(T)` is a value that knows who reads it. `get(cx)` in `render` subscribes the view. `set(cx, value)` renders every view that read it, wherever they are. `peek()` reads without subscribing, for handlers.
+A `zui.Signal(T)` is an observable value. It can be shared between views.
 
-Here a cart is shared by several product views and the shop around them:
+| Method | Description |
+| --- | --- |
+| `get(cx)` | Returns the value and subscribes the view being rendered |
+| `set(cx, value)` | Changes the value and renders every subscribed view again |
+| `peek()` | Returns the value without subscribing |
+
+In this example, several product views and their parent share a cart:
 
 ```example
 views.zig shared
 ```
 
-`zui.Derived(T)` is computed from other signals, and changes only when its result does. See the [reference](api-signals.html).
+`zui.Derived(T)` is a value computed from other signals. Its subscribers render again only when the computed value changes. See [Signals](api-signals.html).
 
-## Views in views
+## Child views
 
-`cx.mount` puts a view in the tree. ZUI creates it the first time and keeps it as long as the parent renders it under the same key:
+`cx.mount` places a view in the element tree. The child is created on first use and released when the parent stops rendering it under the same key:
 
 ```example
 views.zig parent
@@ -35,25 +49,25 @@ views.zig parent
 views A clock, three products with Buy buttons, and a count of the cart
 ```
 
-A mounted view renders on its own. The clock below ticks each second, and the shop around it is not rendered for it:
+Child views render independently of their parent. This clock updates every second without rendering the shop that contains it:
 
 ```example
 views.zig clock
 ```
 
-A field named `props` is updated from the parent on every render, and the view renders again when it differs. Other fields keep the view's own state.
+A field named `props` receives its value from the parent on every render of the parent. The child renders again if the value changed. All other fields belong to the child.
 
-## State of the whole app
+## Global state
 
-`cx.global(T)` gives the app's one value of a type, made by `T.init(app)` when first asked for:
+`cx.global(T)` returns a single instance of `T` shared by the whole app. It is created with `T.init(app)` on first use:
 
 ```example
 snippets.zig settings
 ```
 
-## Components without state
+## Stateless components
 
-When a piece of the interface has no state of its own, write a function that returns an element. It can take the same `cx`, options and handlers as ZUI's own:
+A component without state is a function that returns an element:
 
 ```example
 snippets.zig card

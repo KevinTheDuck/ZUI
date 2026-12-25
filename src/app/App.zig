@@ -1,16 +1,14 @@
-//! The application: the reactive graph, the views, fonts and the text cache, the keymap and the
-//! theme, shared by its windows.
+//! The application. Owns the views, signals, fonts, key bindings and theme, which are shared by all
+//! windows.
 //!
-//! A view is a struct with `pub fn render(self: *T, cx: *RenderCx) *Element`. It renders into
-//! its own arena, and the signals it reads while rendering are recorded, so it renders again
-//! only when one of them changed (or `notify` asks); otherwise its tree from an earlier frame
-//! is reused. A parent places a child view with `child.element(cx)`, which the frame replaces
-//! by the child's current tree, so a child renders without its parent and the other way round.
-//! A view with a `props` field takes them from its parent with `child.withProps(cx, p)`, and
-//! renders again when they differ.
+//! A view is a struct with `pub fn render(self: *T, cx: *RenderCx) *Element`. It renders again when
+//! a signal it read changes or when `notify` is called. Otherwise its previous tree is reused.
+//! Views are usually created with `RenderCx.mount`. A view created with `App.view` is placed in a
+//! tree with `child.element(cx)`, or with `child.withProps(cx, p)` to pass a value to its `props`
+//! field.
 //!
-//! State of the whole app: `app.global(T)` makes the one `T` on first use.
-//! `app.watch(&signal, ctx, f)` calls `f` with the old and new value after each change.
+//! `app.global(T)` returns the shared instance of `T`. `app.watch(&signal, ctx, f)` calls `f` with
+//! the old and new value after each change.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -87,8 +85,8 @@ colors: struct { light: style.Colors, dark: style.Colors } = .{
 },
 /// `theme` with those colors, as they are now.
 shown: style.Theme = .{},
-/// How dates, times and numbers are written: `run` takes the system's order, clock and first
-/// day of the week, unless told not to. The names are English until set.
+/// The format of dates, times and numbers. `run` initializes the date order, clock and first day of
+/// the week from the system unless `system_locale` is false. Names are in English unless changed.
 locale: core.Locale = .{},
 /// The time where the user is, from the system while `run` runs the app. Without it `now` is
 /// always noon on 1 January 2026, so tests see the same day.
@@ -124,13 +122,13 @@ watchers: core.SlotMap(Watcher) = .empty,
 /// The system's while `run` runs the app, else its own.
 clipboard: ?Clipboard = null,
 own_clipboard: OwnClipboard,
-/// Shows the system's file dialogs; null where there are none, as in tests.
+/// The system's file dialogs, or null if they are not available, as in tests.
 dialogs: ?Dialogs = null,
 /// The app's name to the system, from `Options.id`.
 id: ?[:0]const u8 = null,
 /// The menus, tray icon and notifications, which the system shows while `run` runs the app.
 menus: Menus,
-/// Told the errors handlers return; they are logged when null.
+/// Called with errors returned by handlers. Errors are logged when null.
 on_error: ?*const fn (app: *App, err: anyerror) void = null,
 /// Asked to end, by `quit`.
 quitting: bool = false,
@@ -141,12 +139,13 @@ open_url: ?*const fn (url: [*:0]const u8) bool = null,
 
 pub const Clipboard = input.editing.Clipboard;
 
-/// What a file dialog asks for: files to open, a folder, or where to save a file.
+/// Options for `chooseFiles`.
 pub const FileDialog = struct {
     kind: platform.Platform.FileDialog.Kind = .open,
-    /// Named sets of extensions without dots: `.{ .name = "Archive", .extensions = "zip;tar" }`.
+    /// File type filters. Extensions are separated by semicolons and have no dot: `.{ .name =
+    /// "Archive", .extensions = "zip;tar" }`.
     filters: []const Filter = &.{},
-    /// The folder it starts in, or for `save` the path it suggests.
+    /// The initial folder or, for `save`, the suggested path.
     default: ?[]const u8 = null,
     many: bool = false,
 
@@ -179,19 +178,18 @@ pub const DefaultFont = union(enum) {
 
 pub const Options = struct {
     theme: *const style.Theme = &empty_theme,
-    /// The process's `Io` (`init.io` in `main`): background jobs run with it, and with its
-    /// environment for the processes they start. Without it they get an `Io` of the app's,
-    /// with no environment.
+    /// The `Io` used by background jobs, usually `init.io` from `main`. Child processes inherit its
+    /// environment. When null, the app creates an `Io` with an empty environment.
     io: ?std.Io = null,
-    /// The app's name to the system, as `com.example.notes`: it groups the app's windows, finds
-    /// its icon where one is installed, and names the folder of what it keeps between runs.
+    /// A reverse domain name such as `com.example.notes`. The system uses it to group windows and
+    /// find the installed icon. ZUI uses it to name the folder for persistent data.
     id: ?[:0]const u8 = null,
     default_font: DefaultFont = .system,
     text_cache: TextCache = .{},
 };
 
-/// How many shaped paragraphs the app keeps. Those drawn in the last two frames always stay;
-/// `idle` more are kept so a page shown again finds its text shaped, up to `max` in all.
+/// Limits of the cache of shaped paragraphs. Paragraphs drawn in the last two frames are always
+/// retained. `idle` is the number of unused paragraphs to retain, and `max` limits the total.
 pub const TextCache = struct {
     max: usize = text.Cache.default_max_entries,
     idle: usize = text.Cache.default_idle_entries,
@@ -199,7 +197,7 @@ pub const TextCache = struct {
 
 const empty_theme: style.Theme = .{};
 
-/// The app lives on the heap, as windows and views point at it.
+/// Creates an app on the heap. Release it with `destroy`.
 pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
     const app = try gpa.create(App);
     errdefer gpa.destroy(app);
@@ -274,7 +272,7 @@ fn releaseAll(app: *App) void {
 pub const Scheme = enum { system, light, dark };
 pub const Appearance = enum { light, dark };
 
-/// Follows the system's light or dark, as an app does from the start, or stays with one.
+/// Sets the color scheme. The default, `.system`, follows the system setting.
 pub fn setScheme(app: *App, to: Scheme) void {
     app.scheme.set(app, to);
     app.recolor();
@@ -286,14 +284,14 @@ pub fn setSystemTheme(app: *App, to: core.event.SystemTheme) void {
     app.recolor();
 }
 
-/// Sets the colors styles take by name, as `.color = .muted`, in light and in dark.
+/// Sets the values of the theme colors (such as `.color = .muted`) in light and in dark mode.
 pub fn setColors(app: *App, light: style.Colors, dark: style.Colors) void {
     app.colors = .{ .light = light, .dark = dark };
     app.recolor();
 }
 
-/// Whether the app is light or dark now; a view that asks renders again when it changes. An
-/// app that follows a system that does not say is light.
+/// Returns the current appearance and subscribes the calling view to changes. Returns `.light` if
+/// the system does not report a preference.
 pub fn appearance(app: *App, cx: anytype) Appearance {
     const scheme = app.scheme.get(cx);
     return appearanceOf(scheme, if (scheme == .system) app.system_theme.get(cx) else .unknown);
@@ -320,7 +318,7 @@ fn recolor(app: *App) void {
     app.wantFrame();
 }
 
-/// Opens a window showing `root`, and runs the app until its last window closes.
+/// Opens a window with `root` as its content. Returns after the last window is closed.
 pub fn run(app: *App, root: anytype, opts: @import("run.zig").Options) !void {
     return @import("run.zig").run(app, root, opts);
 }
@@ -343,12 +341,10 @@ const Timer = struct {
 /// A callback `after` scheduled, to `cancel` it.
 pub const TimerId = enum(u64) { _ };
 
-/// Calls `f(ctx)`, or `f(ctx, cx)` with an `*EventCx`, on the UI thread once `ms` have passed,
-/// then draws a frame: a toast that dismisses itself, a debounce, a step of a demo. Call
-/// `after` again from `f` to repeat. Scheduled with `EventCx.after`, `cx` acts for the same
-/// view and window, as in a handler: `cx.notify()` renders the view again.
-/// `ctx` must live until then: a view, or a field of one, whose timers are dropped when the
-/// view is released.
+/// Calls `f(ctx)` or `f(ctx, cx)`, where `cx` is an `*EventCx`, on the main thread after `ms`
+/// milliseconds, then renders a frame. To repeat, call `after` again from `f`. With
+/// `EventCx.after`, `cx` belongs to the same view and window as the caller. `ctx` must remain valid
+/// until the call. Timers bound to a view are cancelled when it is released.
 pub fn after(app: *App, ms: i64, ctx: anytype, comptime f: anytype) error{OutOfMemory}!TimerId {
     return app.afterFor(null, .none, ms, ctx, f);
 }
@@ -386,7 +382,7 @@ pub fn forgetWindow(app: *App, window: *Window) void {
     };
 }
 
-/// Drops a callback `after` scheduled, if it has not run.
+/// Cancels a callback scheduled with `after`. Has no effect if it was already called.
 pub fn cancel(app: *App, id: TimerId) void {
     for (app.timers.items, 0..) |t, i| if (t.id == id) {
         _ = app.timers.orderedRemove(i);
@@ -406,7 +402,7 @@ fn cancelWithin(app: *App, start: usize, len: usize) void {
     }
 }
 
-/// The date and time where the user is.
+/// Returns the current local date and time.
 pub fn now(app: *const App) core.DateTime {
     if (app.wall_clock) |f| return f(null);
     return .{ .date = .{ .year = 2026, .month = 1, .day = 1 }, .time = .{ .hour = 12 } };
@@ -430,8 +426,8 @@ pub fn nextTimer(app: *const App) ?i64 {
     return at;
 }
 
-/// Runs `job` on a worker thread, then, back on the UI thread, calls `land` with `owner`, the
-/// view with id `view_id`, and the job with its result. See `Tasks`.
+/// Runs `job` on a worker thread, then calls `land` on the main thread with `owner`, the view with
+/// id `view_id`, and the finished job. See `Tasks`.
 pub fn spawn(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
     _ = try app.spawnTask(window, view_id, owner, job, land);
 }
@@ -465,9 +461,9 @@ pub fn spawnTask(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, 
     return t.id;
 }
 
-/// Shows the system's file dialog over `window`, then, back on the UI thread, calls `land`
-/// with `owner`, the view with id `view_id`, and the paths chosen: none when cancelled or when
-/// the dialog failed. `error.Unsupported` where there are no dialogs, as in tests.
+/// Opens the system's file dialog above `window`, then calls `land` on the main thread with
+/// `owner`, the view with id `view_id`, and the selected paths. The list is empty if the dialog was
+/// cancelled or failed. Returns `error.Unsupported` if dialogs are not available, as in tests.
 pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, opts: FileDialog, comptime land: fn (@TypeOf(owner), *EventCx, []const []const u8) void) error{ OutOfMemory, Unsupported }!void {
     const dialogs = app.dialogs orelse return error.Unsupported;
     const O = @TypeOf(owner);
@@ -536,7 +532,7 @@ pub fn chooseFiles(app: *App, window: ?*Window, view_id: core.Id, owner: anytype
     };
 }
 
-/// Opens `url` with the system: a web page in the browser. Whether it did.
+/// Opens `url` with its default application. Returns whether it succeeded.
 pub fn openUrl(app: *App, url: []const u8) bool {
     const open = app.open_url orelse return false;
     const z = app.gpa.dupeSentinel(u8, url, 0) catch return false;
@@ -606,10 +602,8 @@ pub const Reveal = struct {
     ease: anim.Easing = .cubic(0.22, 1, 0.36, 1),
 };
 
-/// Shows the next frame's changes in a circle that grows from a point over the frame shown
-/// now, until it covers the window, as a view transition with an animated `clip-path:
-/// circle()` does. For a theme switch: `app.reveal(.{}); app.setTheme(t);`.
-/// With reduced motion the change shows at once.
+/// Reveals the changes of the next frame in an expanding circle: `app.reveal(.{});
+/// app.setTheme(t);`. With reduced motion, the changes are displayed immediately.
 pub fn reveal(app: *App, r: Reveal) void {
     app.last_reveal = r;
     app.reveals +%= 1;
@@ -626,9 +620,8 @@ pub const Opening = struct {
     title: [:0]u8,
 };
 
-/// Opens another window when the loop next runs, beside the others, showing a new view of
-/// type `T` made from `value`: closing it leaves them open, and the app ends with the last
-/// one. Windows that show the same data share it through signals, each with its own view.
+/// Opens a window with a new view of type `T`, initialized with `value`. The app exits when its
+/// last window is closed.
 pub fn openWindow(app: *App, comptime T: type, value: T, opts: WindowOptions) error{OutOfMemory}!View(T) {
     const v = try app.view(T, value);
     errdefer app.release(v);
@@ -639,28 +632,28 @@ pub fn openWindow(app: *App, comptime T: type, value: T, opts: WindowOptions) er
     return v;
 }
 
-/// Ends the app once the handler running is done, as closing every window would: one whose
-/// `on_close_requested` refuses keeps them all.
+/// Closes all windows and exits after the current handler returns. If the `on_close_requested`
+/// callback of any window returns false, all windows remain open.
 pub fn quit(app: *App) void {
     app.quitting = true;
     app.wantFrame();
 }
 
-/// The app's menus, in place of those it had: in the bar at the top of the screen on macOS, and
-/// where a view shows `kit.menuBar` elsewhere.
+/// Replaces the app's menus. On macOS they are displayed in the system menu bar. On other platforms
+/// they are displayed by `kit.menuBar`.
 pub fn setMenus(app: *App, menus: []const Menus.Menu) error{OutOfMemory}!void {
     try app.menus.setBar(menus);
     app.views_version +%= 1;
     app.wantFrame();
 }
 
-/// Shows an icon in the system's tray, in place of the app's last one, or none.
+/// Displays an icon in the system tray, replacing the current one. Null removes it.
 pub fn setTray(app: *App, tray: ?Menus.Tray) error{OutOfMemory}!void {
     try app.menus.setTray(tray);
     app.wantFrame();
 }
 
-/// Has the system show a notification.
+/// Displays a system notification.
 pub fn showNotification(app: *App, n: Menus.Notification) error{OutOfMemory}!void {
     try app.menus.notify(n);
     app.wantFrame();
@@ -717,8 +710,8 @@ pub fn releaseWindowViews(app: *App, wid: u64) void {
     }
 }
 
-/// Motion off, for people it makes unwell: transitions jump to their end, and animations
-/// play once instantly, ending where a forwards fill would hold them.
+/// Enables or disables reduced motion. When enabled, transitions and animations skip to their final
+/// state.
 pub fn setReducedMotion(app: *App, on: bool) void {
     app.reduced_motion = on;
     app.wantFrame();
@@ -775,9 +768,9 @@ fn GlobalError(comptime T: type) type {
     };
 }
 
-/// The app's one `T`, made on first use from `T.init(app)` if it has one (which may fail),
-/// else from its field defaults. It lives as long as the app, and its `Signal` and `Derived`
-/// fields are released with it, after its `deinit(self, app)` if it has one.
+/// Returns the app's shared instance of `T`. On first use it is created with `T.init(app)`, or from
+/// its field defaults if `T` has no `init`. It is released with the app: `deinit(self, app)` is
+/// called if present, then its `Signal` and `Derived` fields are released.
 pub fn global(app: *App, comptime T: type) GlobalError(T)!*T {
     const key = typeId(T);
     if (app.globals.get(key)) |g| return @ptrCast(@alignCast(g.ptr));
@@ -811,9 +804,9 @@ fn destroyer(comptime T: type) *const fn (*App, *anyopaque) void {
 /// A watcher made by `watch`; stop it with `unwatch`.
 pub const Watch = struct { id: core.Id };
 
-/// Calls `f(ctx, old, new)` whenever the value of `source` (a `*Signal(T)` or `*Derived(T)`)
-/// changes, as Vue's `watch` does: not at first, and after the events of a frame are handled,
-/// before it renders. Values are compared as signal writes compare them.
+/// Calls `f(ctx, old, new)` when the value of `source`, a `*Signal(T)` or `*Derived(T)`, changes.
+/// Calls are made after the events of a frame are handled and before it renders. `f` is not called
+/// with the initial value.
 pub fn watch(app: *App, source: anytype, ctx: anytype, comptime f: fn (@TypeOf(ctx), Value(@TypeOf(source)), Value(@TypeOf(source))) void) error{OutOfMemory}!Watch {
     const T = Value(@TypeOf(source));
     const W = struct {
@@ -876,26 +869,27 @@ fn unwatchWithin(app: *App, start: usize, len: usize) void {
     }
 }
 
-/// A handle to a view of type `T`; stale once the view is released.
+/// A handle to a view of type `T`. It becomes invalid when the view is released.
 pub fn View(comptime T: type) type {
     return struct {
         id: core.Id,
 
-        /// The view's state, or null once it is released.
+        /// Returns the view, or null if it was released.
         pub fn get(self: @This(), app: *App) ?*T {
             const n = app.views.get(self.id) orelse return null;
             if (n.*.gone) return null;
             return @ptrCast(@alignCast(n.*.ptr));
         }
 
-        /// Where the view goes in a parent's tree. A view is shown in one window at a time.
+        /// Returns an element that displays the view. A view can be displayed in one window at a
+        /// time.
         pub fn element(self: @This(), cx: *RenderCx) *Element {
             if (cx.app.active_window) |w| cx.app.claimView(self.id, w.id);
             return ui.viewElement(cx, .none, @backingInt(self.id));
         }
 
-        /// Where the view goes, with `props` from its parent: when they differ from the ones
-        /// it has (compared as signal writes compare), it takes them and renders again.
+        /// Returns an element that displays the view and sets its `props` field. The view renders
+        /// again if the value changed.
         pub fn withProps(self: @This(), cx: *RenderCx, props: @FieldType(T, "props")) *Element {
             const n = (cx.app.views.get(self.id) orelse return self.element(cx)).*;
             const v: *T = @ptrCast(@alignCast(n.ptr));
@@ -907,7 +901,7 @@ pub fn View(comptime T: type) type {
             return self.element(cx);
         }
 
-        /// Renders the view again on the next frame, after a change no signal records.
+        /// Schedules the view to render again on the next frame.
         pub fn notify(self: @This(), app: *App) void {
             const n = app.views.get(self.id) orelse return;
             n.*.dirty = true;
@@ -917,8 +911,8 @@ pub fn View(comptime T: type) type {
     };
 }
 
-/// What UI event and action handlers receive: access to `app`, reactive `graph`, the
-/// dispatching `window` (when present), and helpers to notify the owning view or change focus.
+/// The context passed to event and action handlers. Provides access to the app, the window that
+/// dispatched the event and the view the handler is bound to.
 pub const EventCx = struct {
     app: *App,
     graph: *reactive.Graph,
@@ -944,7 +938,7 @@ pub const EventCx = struct {
         self.focus(.none);
     }
 
-    /// Clears the window's text selection, as after acting on it.
+    /// Clears the text selection of the window.
     pub fn clearSelection(self: *const EventCx) void {
         if (self.window) |w| {
             w.input.clearSelection();
@@ -952,13 +946,14 @@ pub const EventCx = struct {
         }
     }
 
-    /// The window's selected text, owned by the caller; empty when nothing is selected.
+    /// Returns the selected text of the window, or an empty string. Caller owns the returned
+    /// memory.
     pub fn selectedText(self: *const EventCx, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
         const w = self.window orelse return gpa.alloc(u8, 0);
         return w.input.selectedText(&w.frame, gpa);
     }
 
-    /// Scrolls the currently focused element into view on the next frame.
+    /// Scrolls the focused element into view on the next frame.
     pub fn scrollToFocus(self: *const EventCx) void {
         if (self.window) |w| {
             w.input.reveal = true;
@@ -974,13 +969,13 @@ pub const EventCx = struct {
         }
     }
 
-    /// Scrolls the box with this key (or focus key) into view once laid out, the least it
-    /// can, without focusing it.
+    /// Scrolls the element with this key or focus key into view by the smallest possible distance.
+    /// Does not move focus.
     pub fn scrollTo(self: *const EventCx, key: Element.Key) void {
         self.scrollIntoView(key, .{});
     }
 
-    /// As `scrollTo`, saying where the box ends up and whether it scrolls there smoothly:
+    /// Scrolls the element with this key into view with the given alignment and animation:
     /// `cx.scrollIntoView(.of("check"), .{ .@"align" = .center, .smooth = true })`.
     pub fn scrollIntoView(self: *const EventCx, key: Element.Key, how: input.Input.Reveal) void {
         if (self.window) |w| {
@@ -990,8 +985,8 @@ pub const EventCx = struct {
         }
     }
 
-    /// Runs an action as its keys would: the handler nearest the focused box gets it.
-    /// Whether one did. A button can run what a shortcut runs: `cx.dispatch(.of(Save{}))`.
+    /// Dispatches an action to the nearest handler, starting from the focused element:
+    /// `cx.dispatch(.of(Save{}))`. Returns whether the action was handled.
     pub fn dispatch(self: *const EventCx, action: element.Action) bool {
         const w = self.window orelse return false;
         const ran = w.input.dispatch(&w.frame, action);
@@ -1000,12 +995,12 @@ pub const EventCx = struct {
         return ran;
     }
 
-    /// Starts a circular viewport reveal transition over the current frame.
+    /// Reveals the changes of the next frame in an expanding circle. See `App.reveal`.
     pub fn reveal(self: *const EventCx, r: Reveal) void {
         self.app.reveal(r);
     }
 
-    /// As `App.setScheme`: `cx.setScheme(.dark)`.
+    /// Sets the color scheme: `cx.setScheme(.dark)`. See `App.setScheme`.
     pub fn setScheme(self: *const EventCx, to: Scheme) void {
         self.app.setScheme(to);
     }
@@ -1014,27 +1009,27 @@ pub const EventCx = struct {
         self.app.setTheme(theme);
     }
 
-    /// Calls `f(ctx)`, or `f(ctx, cx)` to act for this view, once `ms` have passed:
-    /// `cx.after(700, self, Setup.poll)`. See `App.after`.
+    /// Calls `f(ctx)` or `f(ctx, cx)` after `ms` milliseconds: `cx.after(700, self, Setup.poll)`.
+    /// See `App.after`.
     pub fn after(self: *const EventCx, ms: i64, ctx: anytype, comptime f: anytype) error{OutOfMemory}!TimerId {
         return self.app.afterFor(self.window, self.view, ms, ctx, f);
     }
 
-    /// Opens `url` with the system, as a link does: a web page in the browser. Whether it did.
+    /// Opens `url` with its default application. Returns whether it succeeded.
     pub fn openUrl(self: *const EventCx, url: []const u8) bool {
         return self.app.openUrl(url);
     }
 
-    /// Asks for files to open, a folder, or where to save, in the system's dialog; `land`
-    /// gets the paths chosen, none when cancelled, back on the UI thread with `owner`, this
-    /// handler's view. See `App.chooseFiles`.
+    /// Opens the system's file dialog, then calls `land` on the main thread with `owner` and the
+    /// selected paths. The list is empty if the dialog was cancelled. `owner` must be the view of
+    /// this handler. See `App.chooseFiles`.
     pub fn chooseFiles(self: *const EventCx, owner: anytype, opts: FileDialog, comptime land: fn (@TypeOf(owner), *EventCx, []const []const u8) void) error{ OutOfMemory, Unsupported }!void {
         return self.app.chooseFiles(self.window, self.view, owner, opts, land);
     }
 
-    /// Runs `job` off the UI thread, then calls `land` with `owner`, this handler's view,
-    /// once it is done: `cx.spawn(self, Clone{ .url = url }, Library.cloned)`. See `Tasks`, and
-    /// `Job` for one to cancel or show the progress of.
+    /// Runs `job` on a worker thread, then calls `land` on the main thread: `cx.spawn(self, Clone{
+    /// .url = url }, Library.cloned)`. `owner` must be the view of this handler. Use `Job` to
+    /// cancel a job or display its progress.
     pub fn spawn(self: *const EventCx, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
         return self.app.spawn(self.window, self.view, owner, job, land);
     }
@@ -1043,7 +1038,7 @@ pub const EventCx = struct {
         return self.app.view(T, value);
     }
 
-    /// The image from `source`, loading it the first time.
+    /// Returns the image from `source` and starts loading it on first use.
     pub fn image(self: *const EventCx, source: image_mod.Source) *const image_mod.Entry {
         return self.app.images.get(source, self.app.now_ms);
     }
@@ -1068,7 +1063,7 @@ pub const EventCx = struct {
         if (self.window) |w| w.requestWindowAction(.toggle_maximize);
     }
 
-    /// Covers the whole display, or comes back from it.
+    /// Enters or leaves full screen.
     pub fn setFullScreen(self: *const EventCx, on: bool) void {
         if (self.window) |w| w.pending.full_screen = on;
     }
@@ -1077,12 +1072,12 @@ pub const EventCx = struct {
         if (self.window) |w| w.pending.full_screen = !(w.pending.full_screen orelse w.full_screen.peek());
     }
 
-    /// Keeps the window above others that are not. Wayland does not let an app.
+    /// Keeps the window above other windows. Has no effect on Wayland.
     pub fn setAlwaysOnTop(self: *const EventCx, on: bool) void {
         if (self.window) |w| w.pending.always_on_top = on;
     }
 
-    /// Moves the window, in the desktop's units. Wayland does not let an app.
+    /// Moves the window, in desktop coordinates. Has no effect on Wayland.
     pub fn moveWindow(self: *const EventCx, to: [2]i32) void {
         if (self.window) |w| w.pending.position = to;
     }
@@ -1092,34 +1087,35 @@ pub const EventCx = struct {
         if (self.window) |w| w.pending.size = size;
     }
 
-    /// Takes the window off the screen while the app goes on, until `raiseWindow`.
+    /// Hides the window. Use `raiseWindow` to display it again.
     pub fn hideWindow(self: *const EventCx) void {
         if (self.window) |w| w.pending.hide = true;
     }
 
-    /// Has the system show a notification: see `Menus.Notification`.
+    /// Displays a system notification. See `Menus.Notification`.
     pub fn showNotification(self: *const EventCx, n: Menus.Notification) error{OutOfMemory}!void {
         return self.app.showNotification(n);
     }
 
-    /// Brings the window to the front, also one that was hidden, or has the system mark it where an app may not.
+    /// Displays the window and brings it to the front. If the system prevents this, the window
+    /// requests attention instead.
     pub fn raiseWindow(self: *const EventCx) void {
         if (self.window) |w| w.pending.raise = true;
     }
 
-    /// Ends the app, as closing every window would. See `App.quit`.
+    /// Closes all windows and exits. See `App.quit`.
     pub fn quit(self: *const EventCx) void {
         self.app.quit();
     }
 
-    /// The window's clock in milliseconds, which smooth scrolls start from:
+    /// Returns the time of the window's clock in milliseconds, for scroll animations:
     /// `scroll.animateBy(.{ 0, 100 }, .keyboard, cx.now())`.
     pub fn now(self: *const EventCx) i64 {
         return if (self.window) |w| w.now_ms else 0;
     }
 
-    /// How long ago, in milliseconds, the user last pressed a key or a button or turned the
-    /// wheel in the window; null while it is not in use: before that, unfocused or hidden.
+    /// Returns the time in milliseconds since the last key, button or wheel input in the window.
+    /// Returns null if there was none, or if the window is unfocused or hidden.
     pub fn sinceInput(self: *const EventCx) ?i64 {
         const w = self.window orelse return null;
         return w.now_ms - (w.used_ms orelse return null);
@@ -1213,8 +1209,8 @@ fn Given(comptime f: anytype) ?type {
     return null;
 }
 
-/// What `render` gets: the app, its graph (so signals read here are recorded) and the view's
-/// arena (so `ui` builders allocate there).
+/// The context passed to `render`. Signals read with it subscribe the view, and elements created
+/// with it are allocated in the arena of the view.
 pub const RenderCx = struct {
     app: *App,
     graph: *reactive.Graph,
@@ -1299,10 +1295,10 @@ pub const RenderCx = struct {
         return n.*.mount_gen;
     }
 
-    /// Keyed child view mounting scoped to this parent view's renders: creates `T` on first
-    /// render, reuses and updates `.props` when reused with the same `(key, T)`, and releases
-    /// children absent from a subsequent render automatically. Mounted twice in a render, the
-    /// same `(key, T)` is two views, told apart by their order.
+    /// Returns a child view of type `T`, identified by `key`. The child is created from `value` on
+    /// first use. On later renders it is reused and its `props` field is updated. It is released
+    /// when a render does not mount it. Children mounted with the same key and type are
+    /// distinguished by order.
     pub fn mount(cx: *RenderCx, key: Element.Key, comptime T: type, value: T) *Element {
         const parent = (cx.app.views.get(cx.view) orelse {
             cx.build.failed = true;
@@ -1342,8 +1338,9 @@ pub const RenderCx = struct {
         return ui.viewElement(cx, mk.element(), @backingInt(v.id));
     }
 
-    /// The image from `source`, loading it the first time: `ui.image(cx, .{},
-    /// cx.image(.{ .path = "cover.jpg" }))`. Its `state` says whether it is ready.
+    /// Returns the image from `source` and starts loading it on first use: `ui.image(cx, .{},
+    /// cx.image(.{ .path = "cover.jpg" }))`. The `state` field of the result reports whether it is
+    /// loaded.
     pub fn image(cx: *RenderCx, source: image_mod.Source) *const image_mod.Entry {
         return cx.app.images.getFor(source, cx.view, cx.app.now_ms);
     }
@@ -1354,13 +1351,11 @@ pub const RenderCx = struct {
         return @fromBackingInt(std.hash.Wyhash.hash(cx.scope, std.mem.asBytes(&key)) & ~(@as(u64, 1) << 63) | 1);
     }
 
-    /// A `T` this view keeps across its renders, for a component's own state (whether its
-    /// menu is open): made from `T`'s field defaults on first use, and released, after its
-    /// `deinit(self, app)` if it has one, by a render that does not ask for it. `key` tells
-    /// apart those of one type, in a list's row those of the row; with `.none` they go by the
-    /// order they are asked for, so give one a key when another of its type before it is
-    /// conditional.
-    /// Handlers bound to it re-render this view on `cx.notify()`.
+    /// Returns an instance of `T` that is preserved between renders of this view, for the internal
+    /// state of a component. It is created from the field defaults of `T` on first use. It is
+    /// released when a render does not request it, after calling `deinit(self, app)` if present.
+    /// `key` distinguishes instances of the same type. With `.none`, instances are identified by
+    /// order, which requires every render to request them in the same order.
     pub fn state(cx: *RenderCx, comptime T: type, key: Element.Key) *T {
         const node = (cx.app.views.get(cx.view) orelse return cx.standIn(T)).*;
         const k: Element.Key = if (key != .none) cx.scoped(key) else blk: {
@@ -1403,14 +1398,13 @@ pub const RenderCx = struct {
         return &S.value;
     }
 
-    /// The size in logical pixels of the window rendering, for views that change with it
-    /// beyond what `@media` rules do.
+    /// Returns the size of the window in logical pixels and subscribes the view to changes.
     pub fn windowSize(cx: *RenderCx) [2]f32 {
         return if (cx.app.active_window) |w| w.size_signal.get(cx) else .{ 0, 0 };
     }
 
-    /// What is dragged in the window rendering, if it is a `T`; null otherwise and once the drag
-    /// ends. For a preview at the pointer, with the box's own copy off (`.drag_ghost = false`):
+    /// Returns the value being dragged in this window if its type is `T`, otherwise null. Use it to
+    /// display a custom preview at the pointer, with `.drag_ghost = false` on the dragged element:
     ///
     ///   if (cx.dragged(CardRef)) |c| ui.div(cx, .{ .overlay = .{ .anchor = .pointer, .gap = 8 } }).child(...)
     pub fn dragged(cx: *RenderCx, comptime T: type) ?*const T {
@@ -1419,8 +1413,7 @@ pub const RenderCx = struct {
         return if (w.input.dragging.item) |i| i.as(T) else null;
     }
 
-    /// Whether the window rendering is maximized, for a title bar that draws its own
-    /// restore button.
+    /// Returns whether the window is maximized, for custom title bars.
     pub fn isMaximized(cx: *RenderCx) bool {
         return if (cx.app.active_window) |w| w.maximized.get(cx) else false;
     }
@@ -1571,10 +1564,9 @@ const ViewNode = struct {
     }
 };
 
-/// Makes a view from `value`. Its `mounted(self, cx: *EventCx)`, if it has one, is called once,
-/// right before it first renders: the place to start loading what it shows. Its `Signal` and `Derived` fields are released with it, after
-/// its `deinit(self, app)` if it has one. `value` is the app's from the call on: on failure
-/// it is released the same way.
+/// Creates a view from `value`. `mounted(self, cx: *EventCx)`, if present, is called once before
+/// the first render. The app takes ownership of `value`: on release, or if creation fails,
+/// `deinit(self, app)` is called if present, and its `Signal` and `Derived` fields are released.
 pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     const gpa = app.gpa;
     var made = value;
@@ -1616,9 +1608,9 @@ pub fn view(app: *App, comptime T: type, value: T) error{OutOfMemory}!View(T) {
     return .{ .id = id };
 }
 
-/// Destroys a view and its state. A view placed in a tree is released by whoever made it,
-/// once no tree places it. What the last frame shows of it, or boxes that leave still do, is
-/// kept until they no longer show it, and its `deinit` runs then.
+/// Releases a view. Its `deinit` is called when the last frame that displays it, including exit
+/// animations, is no longer shown. Views created with `App.view` must be released by the caller
+/// after they are removed from the tree.
 pub fn release(app: *App, v: anytype) void {
     app.releaseId(v.id);
 }

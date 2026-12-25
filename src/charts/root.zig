@@ -1,6 +1,5 @@
-//! Charts drawn natively, in the kit's look: lines, areas, bars and pies, with the values at
-//! the pointer or the arrow keys, a legend that hides and shows series, and the same numbers as
-//! a table.
+//! Line, area, bar and pie charts, with tooltips, keyboard navigation, an interactive legend and an
+//! optional table of the data.
 //!
 //!   charts.line(cx, .{
 //!       .label = "Visits",
@@ -10,8 +9,8 @@
 //!   charts.bar(cx, .{ ..., .stacked = true })
 //!   charts.pie(cx, .{ .label = "Disk", .slices = &.{ .{ .name = "Photos", .value = 41.2 }, ... } })
 //!
-//! A chart is as wide as its box and 240 px tall unless its style says so. What the options
-//! point at is copied.
+//! A chart fills the width of its container and is 240 pixels tall by default. The data passed in
+//! the options is copied.
 
 const xy = @import("xy.zig");
 const pie_mod = @import("pie.zig");

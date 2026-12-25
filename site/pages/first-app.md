@@ -1,71 +1,70 @@
-# Your first app
+# Tutorial
 
-In this guide you build a task list. It takes text, keeps a list, and animates tasks in and out. It assumes the project from [Getting started](getting-started.html).
+This tutorial builds a task list. It covers text input, keyed lists, styles, animation and testing. Start from the project created in [Getting started](getting-started.html).
 
 ```picture
 tasks A task list with a field to add tasks and three tasks, one of them done
 ```
 
-## The state
+The complete program is [`tasks.zig`](https://github.com/KevinTheDuck/ZUI/blob/main/site/examples/tasks.zig).
 
-The view is a struct, and its fields are its state:
+## State
+
+The fields of a view hold its state:
 
 ```example
 tasks.zig state
 ```
 
-- `zui.TextField` holds the text, caret, selection and undo history of an input. The view owns it, so you can read or set the text at any time.
-- `deinit` runs when the view is released. `app.gpa` is the allocator you gave `App.create`.
-
-Each task has an `id` that never changes. The list needs it later, to follow tasks as they come and go.
+- `zui.TextField` stores the text, caret, selection and undo history of an input. The view owns it and can read or set its text at any time.
+- `deinit` is called when the view is released. `app.gpa` is the allocator passed to `App.create`.
+- Each task has a unique `id`, used below to identify its row.
 
 ## Rendering
 
-`render` returns a tree of elements made from that state:
+`render` builds the element tree from the state:
 
 ```example
 tasks.zig render
 ```
 
-- `ui.col` and `ui.row` are boxes that lay their children out down or across. `ui.div` is a plain box.
-- `.children` takes a tuple of elements, strings and nulls. An `if` that gives `null` shows nothing.
-- `kit.textField`, `kit.button` and `kit.checkbox` are [components](components.html) with their keyboard and accessibility behavior built in.
-- `.key` tells ZUI which row is which between renders, so a task keeps its focus and animations when others are removed.
+- `ui.col` and `ui.row` create flex containers. `ui.div` creates a block container.
+- `.children` accepts a tuple of elements, strings and optionals. A `null` child is skipped.
+- `kit.textField`, `kit.button` and `kit.checkbox` are [components](components.html). They include keyboard and accessibility support.
+- `.key` identifies an element across renders. Keyed rows keep their focus and animations when other rows are added or removed.
 
-Handlers are bound with `.on(cx, self, function, .{arguments})`. `.on0` is the same without arguments.
+`.on(cx, self, function, .{arguments})` binds an event handler. `.on0` binds a handler that takes no arguments.
 
-## Handling events
+## Event handlers
 
 ```example
 tasks.zig handlers
 ```
 
-A handler takes the view, an `*zui.EventCx`, the event if it wants it, and the arguments it was bound with. `cx.notify()` renders the view again. A handler may return an error, which goes to `app.on_error`, or to the log when there is none.
+A handler receives the view, an `*zui.EventCx`, optionally the event, and the bound arguments. `cx.notify()` schedules the view to render again.
 
-The view uses plain fields and `cx.notify()` here. The counter used a [signal](views.html#signals) instead, which does this by itself and can be shared between views.
+Handlers can return errors. They are passed to `app.on_error`, or logged if it is not set.
 
-## Styles and motion
+This view uses plain fields with `cx.notify()`. A [signal](views.html#signals) notifies its readers automatically and can be shared between views.
+
+## Styles and animation
 
 ```example
 tasks.zig styles
 ```
 
-Styles are constants of the type `zui.Style`, with the names and rules of CSS. `.surface`, `.border` and `.accent` are the look's colors, which differ in light and in dark.
+Styles are `zui.Style` constants whose fields correspond to CSS properties. `.surface`, `.border` and `.accent` are [theme colors](styles.html#colors) with a light and a dark value.
 
-The animation is all in the style:
+- `transition` animates changes of opacity and border over 150 ms.
+- `starting` sets the values a new row transitions from.
+- `.leave = &leaving` sets the style a removed row transitions to. The row stays on screen until the transition ends.
 
-- `transition` says that a change of opacity or border takes 150 ms.
-- `starting` is what a new row fades in from.
-- `.leave = &leaving` on the row is what it fades out to. ZUI keeps showing a removed row until that ends.
+## Testing
 
-## Testing it
-
-`Headless` drives the app as a user would, without a window:
+`Headless` runs the app without a window and simulates user input:
 
 ```example
 tasks.zig test
 ```
 
-`clickOn` and `fill` find controls by their accessible role and name, so the test also proves that a screen reader can tell them apart. See [Testing](testing.html).
-
-The whole program is [`tasks.zig`](https://github.com/KevinTheDuck/ZUI/blob/main/site/examples/tasks.zig) in the repository.
+`clickOn` and `fill` locate controls by accessible role and name. See [Testing](testing.html).

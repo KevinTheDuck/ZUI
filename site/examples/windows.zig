@@ -1,4 +1,4 @@
-//! More windows, the system's menus, an icon in the tray and a notification.
+//! Multiple windows, menus, a tray icon and notifications.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -69,8 +69,8 @@ pub fn main(init: std.process.Init) !void {
     try app.run(try app.view(Notes, .{}), .{
         .title = "Notes",
         .size = .{ 360, 220 },
-        .remember = "main", // opens where, and as large as, it was closed
-        .hide_on_close = true, // stays in the tray
+        .remember = "main", // restore the size and position
+        .hide_on_close = true, // keep running in the tray
     });
 }
 // [/main]

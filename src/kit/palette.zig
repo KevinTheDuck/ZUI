@@ -1,7 +1,6 @@
-//! A command palette: a search box over the app's commands, found by fuzzy matching. A
-//! command runs an action as its keys would, from where focus was before the palette opened,
-//! and shows the shortcut the keymap has for it there; commands that nothing there handles are
-//! left out. The ones run lately come first.
+//! A searchable list of commands with fuzzy matching. A command dispatches an action from the
+//! element that was focused before the palette opened, and displays the key bound to it. Commands
+//! whose action has no handler are omitted. Recently used commands are listed first.
 //!
 //!   if (self.palette) kit.commandPalette(cx, .{ .commands = &commands, .on_close = .on0(cx, self, closePalette) }) else null,
 //!
@@ -30,35 +29,35 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Command = struct {
-    /// What it does, as a menu item says it: "Toggle sidebar".
+    /// The name of the command, such as "Toggle sidebar".
     text: []const u8,
-    /// Its kind, shown before the text and matched with it: "View".
+    /// The category displayed before the name, such as "View". Included in the search.
     group: []const u8 = "",
-    /// Other words it is found by, not shown: "dark light appearance".
+    /// Additional search terms, such as "dark light appearance". Not displayed.
     keywords: []const u8 = "",
-    /// What it runs, as its keys would. Its shortcut shows from the keymap, and it is left out
-    /// where nothing handles it.
+    /// The action to dispatch. The command is omitted if no element handles it.
     action: ?element.Action = null,
-    /// What it runs, when it has no action.
+    /// Called when the command is selected, if `action` is null.
     on_run: ?Handler(Run) = null,
-    /// Shown at its end instead of the keymap's: "Ctrl+K Ctrl+T".
+    /// Replaces the displayed shortcut, such as "Ctrl+K Ctrl+T".
     shortcut: ?[]const u8 = null,
     icon: ?*const scene.Icon = null,
     disabled: bool = false,
 };
 
-/// A command was chosen.
+/// Sent when a command is selected.
 pub const Run = struct {
     command: *const Command,
 };
 
 pub const Options = struct {
-    /// Copied: they can be built as it renders, with handlers bound then.
+    /// The commands. Copied.
     commands: []const Command,
-    /// Called to close it: the app stops rendering it. After a command runs, with `.done`.
+    /// Called to close the palette. The app must stop rendering it. The reason is `.done` after a
+    /// command was selected.
     on_close: ?Handler(element.DismissEvent) = null,
     placeholder: []const u8 = "Type a command",
-    /// Shown when nothing matches.
+    /// The text displayed when nothing matches.
     empty: []const u8 = "No matching commands",
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

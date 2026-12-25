@@ -1,6 +1,5 @@
-//! Markdown as elements: headings, paragraphs with bold, italic, code and links, lists and
-//! task lists, quotes and GitHub's callouts, tables, images, rules, and code blocks with
-//! their tokens colored. The source is parsed again only when it changes.
+//! Renders Markdown: headings, text styles, links, lists, task lists, quotes, GitHub callouts,
+//! tables, images, rules and highlighted code blocks. The source is parsed only when it changes.
 //!
 //!   kit.markdown(cx, .{ .source = lesson.body, .base = lesson.dir, .on_link = .on(cx, self, open, .{}) })
 
@@ -20,32 +19,32 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 const Look = kit.Look;
 
-/// A link clicked in the text.
+/// Sent when a link is clicked.
 pub const Link = struct {
     href: []const u8,
     title: []const u8,
 };
 
 pub const Options = struct {
-    /// The Markdown. Parsed when it changes, and kept with the view between.
+    /// The Markdown source.
     source: []const u8 = "",
-    /// A document the app parsed and keeps alive, shown in place of `source`.
+    /// A parsed document to display instead of `source`. Must outlive the view.
     doc: ?*const md.Document = null,
     parse: md.Options = .{},
-    /// The folder relative image paths are in.
+    /// The folder used to resolve relative image paths.
     base: []const u8 = "",
-    /// A link clicked: open it, or go to the lesson it names. Links do nothing without it.
+    /// Called when a link is clicked. Links are inactive when null.
     on_link: ?element.Handler(Link) = null,
-    /// Shows fenced blocks its own way: a diagram for ```` ```mermaid ````, a runnable example.
+    /// Renders fenced code blocks in a custom way, for example diagrams for ```` ```mermaid ````.
     code: ?CodeHook = null,
-    /// Text selected in it, when the drag ends, or cleared: to act on, as "Ask about this".
+    /// Called when text is selected or the selection is cleared.
     on_select: ?element.Handler(element.SelectEvent) = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
 };
 
-/// What shows a fenced block: an element, or null for the usual block of code.
+/// Renders a fenced code block. Return null to use the default rendering.
 pub const CodeHook = struct {
     ctx: *anyopaque,
     f: *const fn (*anyopaque, *RenderCx, md.Code) ?*Element,

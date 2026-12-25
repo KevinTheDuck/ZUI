@@ -1,6 +1,6 @@
 # Styles and layout
 
-`zui.Style` has the properties of CSS as Zig fields. If you know CSS, you know most of it: names use underscores, lengths are `.px(8)`, `.pct(50)`, `.em(1.2)`, and keywords are enum literals.
+`zui.Style` is a struct whose fields correspond to CSS properties. Property names use underscores, keywords are enum literals, and lengths are written as `.px(8)`, `.pct(50)` or `.em(1.2)`.
 
 ```example
 styles.zig classes
@@ -10,45 +10,62 @@ styles.zig classes
 styles Three cards with gradients, the middle one chosen
 ```
 
-## Classes and inline styles
+## Applying styles
 
-`.class` takes pointers to constant styles, applied in order. `.style` takes a value, applied last. `ui.classes` picks classes by condition:
+Elements accept styles in two options:
+
+- `.class` takes a list of pointers to constant styles. Later classes override earlier ones.
+- `.style` takes a style value and overrides all classes. Use it for values computed in `render`.
+
+`ui.classes` selects classes by condition:
 
 ```example
 styles.zig use
 ```
 
-Use `.style` for what is computed in `render`, and classes for the rest.
-
 ## Layout
 
-`ui.row` and `ui.col` are flex containers, and `ui.spacer(cx)` takes the room left over. Set `.display` to `.grid`, `.block` or `.flex` for the others. Boxes measure to their border (`box-sizing: border-box`).
+`ui.row` and `ui.col` create flex containers. `ui.spacer(cx)` fills the remaining space. Set `.display` to `.flex`, `.grid` or `.block` to choose a layout mode for any box. All boxes use `box-sizing: border-box`.
 
-ZUI follows the CSS specifications for flexbox, grid, block layout, margins, `position` (with `sticky`), `aspect_ratio`, `z` and overflow. The layout engine is compared with a browser's on random trees as part of its development. The known differences are:
+Layout follows the CSS specifications for flexbox, grid, block layout, margin collapsing, positioning (including `sticky`), `aspect_ratio`, `z` and overflow.
 
-- A grid with an aspect-ratio item inside a flex container of a set height
-- `wrap_reverse` columns with aspect-ratio children or percentage padding
+### Differences from CSS
+
+The following cases do not match browser layout:
+
+- A grid with an aspect-ratio item, inside a flex container with a definite height
+- `wrap_reverse` columns whose children have an aspect ratio or percentage padding
 - Inline blocks with negative margins
-- Boxes are not mirrored by `.direction = .rtl`; text is
+- `.direction = .rtl` applies to text but does not mirror box layout
 
 ## States
 
-`hover`, `active`, `focus_visible`, `focus_within`, `selected` and `disabled` each hold the properties that change in that state. `group_hover` applies while the nearest box marked `.group = true` is hovered. `drag_over`, `can_drop` and `dragging` serve [drag and drop](drag-and-drop.html).
+Each of these fields holds the properties to apply in that state:
+
+| Field | Applies when |
+| --- | --- |
+| `hover`, `active` | The pointer is over the box, or pressed on it |
+| `focus_visible`, `focus_within` | The box, or an element inside it, has focus |
+| `selected`, `disabled` | The element has the option set |
+| `group_hover` | The nearest ancestor with `.group = true` is hovered |
+| `drag_over`, `can_drop`, `dragging` | During [drag and drop](drag-and-drop.html) |
 
 ## Colors
 
-Name a color of the look and it is right in light and in dark:
+Theme colors have a light and a dark value and can be used by name:
 
 `.background` `.text` `.muted` `.surface` `.border` `.accent` `.on_accent` `.danger` `.success` `.warning`
 
-Give one of your own with `.hex("#4f7fe0")`, or by a CSS name such as `.white`. `.linear` and `.radial` make gradients.
+Other colors are written as `.hex("#4f7fe0")` or by CSS name, such as `.white`. `.linear` and `.radial` create gradients. See [Theming](theming.html) to change the theme colors.
 
-## Fitting the window
+## Responsive layout
 
-`.media` applies properties by the window's size, as `@media` does. For a box's own size, `on_resize` tells a handler whenever it changes.
+`.media` applies properties based on the window size, like `@media` in CSS. The `on_resize` event reports changes to the size of an element.
 
-## From CSS
+## Converting CSS
 
-If you already have a stylesheet, `zig build csszig` in ZUI builds a compiler that turns CSS classes into Zig styles, and reports what it could not map.
+`zig build csszig` in the ZUI repository builds a tool that converts CSS classes to Zig styles and reports unsupported properties.
 
-Every property is in the reference: [Style](api-style.html) and [Style values](api-values.html).
+## Reference
+
+See [Style](api-style.html) for all properties and [Style values](api-values.html) for their types.

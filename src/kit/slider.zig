@@ -1,6 +1,6 @@
-//! A slider: a value from `min` to `max`, set by pressing or dragging along its track, or by
-//! keys on its thumb as the APG has them: arrows step, Page Up and Page Down step by a tenth,
-//! Home and End go to the ends.
+//! Selects a value from `min` to `max` by dragging or with the keyboard. Arrow keys change the
+//! value by one step, Page Up and Page Down by a tenth of the range, and Home and End set the
+//! limits.
 //!
 //!   kit.slider(cx, .{ .bind = &self.volume, .label = "Volume" })
 //!   kit.slider(cx, .{ .signal = &self.zoom, .min = 50, .max = 200, .step = 10, .label = "Zoom" })
@@ -22,20 +22,20 @@ pub const Options = struct {
     value: ?f32 = null,
     bind: ?*f32 = null,
     signal: ?*reactive.Signal(f32) = null,
-    /// Called as it changes, dragging included.
+    /// Called when the value changes, including while dragging.
     on_change: ?element.Handler(state.Change(f32)) = null,
     min: f32 = 0,
     max: f32 = 100,
-    /// Values snap to `min` plus a whole number of steps; any value goes when null, and keys
-    /// step a hundredth of the range.
+    /// The interval between values, starting at `min`. When null, any value can be selected and
+    /// arrow keys change it by a hundredth of the range.
     step: ?f32 = null,
-    /// What the track is painted with, in place of the look's track and its fill up to the
-    /// thumb: a hue's gradient. Copied.
+    /// A custom background for the track, such as a gradient. Replaces the track and fill of the
+    /// look. Copied.
     track: ?style.Background = null,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     disabled: bool = false,
-    /// The thumb's focus key; one is made when none is given.
+    /// The focus key of the thumb. Generated if not set.
     focus: Element.Key = .none,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

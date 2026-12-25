@@ -1,4 +1,4 @@
-//! Rows of small things over a page: a toolbar, and breadcrumbs to where the user is.
+//! A toolbar and breadcrumb navigation.
 //!
 //!   kit.toolbar(cx, .{ .label = "Text" }, .{
 //!       kit.button(cx, .{ .icon = &bold, .label = "Bold", .variant = .ghost, .pressed = self.bold, .on_click = ... }),
@@ -21,14 +21,14 @@ const Handler = element.Handler;
 const RenderCx = App.RenderCx;
 
 pub const ToolbarOptions = struct {
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
 };
 
-/// Buttons in a row, one stop for Tab: the arrow keys go between them.
+/// A row of buttons. It is a single tab stop, and arrow keys move between the buttons.
 pub fn toolbar(cx: *RenderCx, opts: ToolbarOptions, content: anytype) *Element {
     return ui.div(cx, .{
         .key = opts.key,
@@ -46,16 +46,16 @@ pub const Crumb = struct {
     text: []const u8,
     icon: ?*const scene.Icon = null,
     on_click: ?Handler(element.MouseEvent) = null,
-    /// What may be dropped on it: files moved to a folder above.
+    /// A drop handler, for example to move files to this folder.
     drop: ?element.dragging.DropHandler = null,
 };
 
 pub const BreadcrumbsOptions = struct {
-    /// From the top to where the user is, which is the last.
+    /// The path from the root to the current location, which is the last item.
     items: []const Crumb,
-    /// Past this many, the ones in the middle go in a menu.
+    /// The maximum number of items to display. Items in the middle are moved to a menu.
     max: usize = 5,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: []const u8 = "Path",
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

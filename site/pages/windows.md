@@ -2,25 +2,25 @@
 
 ## Windows
 
-`app.run` opens the first window. Handlers open more:
+`app.run` opens the first window. Event handlers can open more:
 
 ```example
 windows.zig window
 ```
 
-Every window has a view of its own. Windows of one app share its signals and globals.
+Each window has its own root view. All windows of an app share its signals and globals.
 
-`cx` also has `setFullScreen`, `toggleMaximize`, `resizeWindow`, `moveWindow`, `setAlwaysOnTop`, `raiseWindow` and `closeWindow`. Wayland does not let apps place their windows or keep them on top, so those two do nothing there.
+`cx` provides `setFullScreen`, `toggleMaximize`, `resizeWindow`, `moveWindow`, `setAlwaysOnTop`, `raiseWindow` and `closeWindow`. `moveWindow` and `setAlwaysOnTop` have no effect on Wayland.
 
-[`RunOptions`](api-app.html#RunOptions) lists what a window can open with: its smallest size, icon, state, and a name to remember its size and place by.
+[`RunOptions`](api-app.html#RunOptions) configures the initial size, position, state, icon and size limits of a window. Set `.remember` to restore its size and position on the next launch.
 
-## The tray and notifications
+## Tray and notifications
 
 ```example
 windows.zig main
 ```
 
-Items send [actions](events.html#actions-and-keys), which the views handle. So does a click on a notification:
+Tray items and notification clicks dispatch [actions](events.html#actions-and-keys):
 
 ```example
 windows.zig tray
@@ -28,24 +28,24 @@ windows.zig tray
 
 ## Menus
 
-`app.setMenus` sets the app's menus. macOS shows them in its menu bar. Elsewhere, `kit.menuBar(cx, .{})` shows them in the window. [Events and actions](events.html#actions-and-keys) has an example.
+`app.setMenus` sets the app's menus. On macOS they appear in the system menu bar. On Linux and Windows, `kit.menuBar(cx, .{})` displays them in the window. See [Events and actions](events.html#actions-and-keys) for an example.
 
-## Files
+## File dialogs
 
 ```example
 snippets.zig files
 ```
 
-`.kind = .folder` chooses a folder and `.save` a place to save. `cx.openUrl` opens a link in the browser.
+Set `.kind` to `.folder` to select a folder or `.save` to select a save location. `cx.openUrl` opens a URL in the default browser.
 
-## A title bar of your own
+## Custom title bars
 
-Open the window with `.decorated = false`, and mark which boxes move and control it:
+Open the window with `.decorated = false` and assign window regions to elements:
 
 ```example
 snippets.zig title-bar
 ```
 
-## One copy at a time
+## Single instance
 
-`zui.OnlyInstance.claim` lets one copy of the app run. A later one hands its arguments to the first and ends. See the [reference](api-system.html#OnlyInstance).
+`zui.OnlyInstance.claim` restricts the app to one running instance. Later instances pass their arguments to the first one and exit. See [OnlyInstance](api-system.html#OnlyInstance).

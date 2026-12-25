@@ -1,8 +1,8 @@
 # Events and actions
 
-## Handlers
+## Event handlers
 
-Bind a function to an event with `.on(cx, self, function, .{arguments})`, or `.on0` without arguments. The function may take the event, or leave it out:
+`.on(cx, self, function, .{arguments})` binds a function to an event. `.on0(cx, self, function)` binds a function without arguments. The event parameter is optional:
 
 ```zig
 fn clicked(self: *View, cx: *zui.EventCx) void
@@ -10,44 +10,43 @@ fn clicked(self: *View, cx: *zui.EventCx, e: *zui.MouseEvent) void
 fn clicked(self: *View, cx: *zui.EventCx, e: *zui.MouseEvent, id: u32) !void
 ```
 
-Events go from the innermost element outward. `e.stop()` ends that. `on_key_down_capture` and `on_mouse_down_capture` go the other way, first to the outermost.
+Events propagate from the innermost element outward. Call `e.stop()` to stop propagation. `on_key_down_capture` and `on_mouse_down_capture` are called before, from the outermost element inward.
 
-[Element options](api-ui.html#Options) lists every handler, and [Events](api-events.html) what each event carries.
+See [Element options](api-ui.html#Options) for all events and [Events](api-events.html) for their fields.
 
 ## Actions and keys
 
-An **action** is a thing the user can do, apart from how they ask for it. It is any struct:
+An **action** is a command that can be triggered by a key binding, a menu item or code. Any struct can be an action:
 
 ```example
 actions.zig actions
 ```
 
-A view handles actions, and names its part of the app with a `key_context`:
+A view declares the actions it handles, and a `key_context` that key bindings can refer to:
 
 ```example
 actions.zig handlers
 ```
 
-Keys and menus then send them:
+Bind keys and menu items to actions in `main`:
 
 ```example
 actions.zig bind
 ```
 
-- `primary` is Ctrl, and Command on macOS.
-- `"g g"` is a sequence of two keys.
-- The last argument is where the keys apply: `""` for everywhere, `"Reader"`, or `"Studio > Editor"` for an editor inside a studio. The innermost context wins.
-- `cx.dispatch(.of(Zoom{ .by = 2 }))` sends one from code.
+- `primary` is Ctrl on Linux and Windows, and Command on macOS.
+- `"g g"` is a sequence of keys.
+- The last argument is the context in which the binding is active. `""` is global, `"Reader"` matches that key context, and `"Studio > Editor"` matches an `Editor` inside a `Studio`. The innermost matching context takes precedence.
 
-An action goes to the innermost element around the focus that handles it.
+`cx.dispatch(.of(Zoom{ .by = 2 }))` dispatches an action from code. Actions are delivered to the focused element and propagate outward to the first handler.
 
 ## Focus
 
-Tab moves through controls in order. Give any element `.focus = .of("name")` to make it take focus, and move it there with `cx.focus(.of("name"))`. `focus_visible` styles show only for focus that came from the keyboard, and in inputs.
+Tab moves focus between controls. Set `.focus = .of("name")` to make any element focusable, and call `cx.focus(.of("name"))` to focus it. The `focus_visible` style applies when focus was moved with the keyboard, and always to inputs.
 
 ## Gestures
 
-A pan, a pinch and a long press work alike with a mouse, a touchpad and a touch screen:
+Pan, pinch and long-press events are supported with a mouse, a touchpad and a touch screen:
 
 ```example
 snippets.zig gestures
@@ -57,8 +56,8 @@ snippets.zig gestures
 snippets.zig pan
 ```
 
-A pan's `velocity` at its end says how hard it was thrown. `.touch_action` says which gestures a box leaves to scrolling.
+The final pan event contains the release `velocity`. `.touch_action` specifies which touch gestures an element leaves to scrolling.
 
-## The clipboard
+## Clipboard
 
-`cx.setClipboardText(text)` and `cx.clipboardText(gpa)` write and read it. Inputs and selected text copy by themselves.
+`cx.setClipboardText(text)` writes text to the clipboard and `cx.clipboardText(gpa)` reads it. Inputs and selected text support the system's copy and paste shortcuts.

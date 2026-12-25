@@ -1,6 +1,6 @@
-//! A tooltip: a short label over what it wraps, shown when the pointer rests on it or the
-//! keyboard brings focus to it, and hidden on leaving, a press or Escape. Once one has shown,
-//! the next shows at once for a moment, as the pointer runs along a toolbar.
+//! A label displayed when the pointer rests on an element or the element receives keyboard focus.
+//! It is hidden when the pointer leaves, on a press and on Escape. After one tooltip was displayed,
+//! others appear without delay for a short time.
 //!
 //!   kit.tooltip(cx, .{ .text = "Delete", .shortcut = "Del" }, kit.button(cx, .{ .icon = &icons.trash, .label = "Delete" }))
 
@@ -20,11 +20,11 @@ const EventCx = App.EventCx;
 pub const Options = struct {
     /// Copied.
     text: []const u8,
-    /// Shown after the text, as "Ctrl+S".
+    /// A shortcut displayed after the text, such as "Ctrl+S".
     shortcut: []const u8 = "",
     side: Overlay.Side = .top,
     @"align": Overlay.Align = .center,
-    /// How long the pointer rests before it shows.
+    /// The delay in milliseconds before the tooltip is displayed.
     delay_ms: i64 = 600,
     key: Element.Key = .none,
 };
@@ -103,7 +103,7 @@ const Tip = struct {
     }
 };
 
-/// Wraps `anchor` in a box that shows the tooltip, laid out as `inline-flex`.
+/// Wraps `anchor` in an `inline-flex` container that displays the tooltip.
 pub fn tooltip(cx: *RenderCx, opts: Options, anchor: anytype) *Element {
     const l = kit.look(cx);
     const t = cx.state(Tip, opts.key);

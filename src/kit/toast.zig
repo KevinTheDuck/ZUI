@@ -1,5 +1,5 @@
-//! Toasts: short notices that come and go at a corner of the window without taking focus.
-//! Push one from anywhere with `kit.toast`; render `kit.toaster` once, in the root view.
+//! Notifications displayed in a corner of the window for a limited time. They do not receive focus.
+//! Call `kit.toast` from any handler, and render `kit.toaster` once in the root view.
 //!
 //!   kit.toast(cx, .{ .text = "Saved", .kind = .success })
 //!   kit.toast(cx, .{ .text = "Moved to trash", .action = .{ .text = "Undo", .on_click = .of(self, View.undo) } })
@@ -22,15 +22,15 @@ pub const Kind = enum { info, success, warning, @"error" };
 pub const Toast = struct {
     /// Copied.
     text: []const u8,
-    /// A second, quieter line. Copied.
+    /// A second line of text. Copied.
     description: []const u8 = "",
     kind: Kind = .info,
-    /// How long it shows; 0 keeps it until closed.
+    /// The duration in milliseconds. 0 displays the toast until it is closed.
     ms: i64 = 4000,
     action: ?Action = null,
 
-    /// A button on the toast that closes it after running. Text and handler are copied; what
-    /// `.of(ptr, f)` points at must live as long as the toast.
+    /// A button that calls the handler and closes the toast. The text and the handler are copied. A
+    /// pointer bound with `.of(ptr, f)` must outlive the toast.
     pub const Action = struct { text: []const u8, on_click: Handler(MouseEvent) };
 };
 
@@ -130,7 +130,7 @@ pub const Toasts = struct {
     }
 };
 
-/// Shows `t` in the app's toaster. Takes any context: `*EventCx`, `*RenderCx` or `*App`.
+/// Displays a toast. `cx` is an `*EventCx`, a `*RenderCx` or an `*App`.
 pub fn toast(cx: anytype, t: Toast) void {
     const app: *App = if (@TypeOf(cx) == *App) cx else cx.app;
     const ts = app.global(Toasts) catch return;
@@ -139,11 +139,12 @@ pub fn toast(cx: anytype, t: Toast) void {
 }
 
 pub const ToasterOptions = struct {
-    /// Insets from the window's corner; bottom right by default.
+    /// Overrides the position, as insets from the window edges. Defaults to the bottom right
+    /// corner.
     style: ?@import("style").Style = null,
 };
 
-/// Where toasts show. Render it once, in the root view.
+/// Displays the toasts of the app. Render it once in the root view.
 pub fn toaster(cx: *RenderCx, opts: ToasterOptions) *Element {
     const l = kit.look(cx);
     const ts = cx.app.global(Toasts) catch return @constCast(ui.none);

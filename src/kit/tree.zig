@@ -1,7 +1,6 @@
-//! A tree: branches that open to show what is in them, to any depth, of which only the rows in
-//! view are built. The app names its nodes by ids and says what is in each; the tree keeps
-//! which are open. Right opens a branch or goes into it, Left closes it or goes out, and
-//! Enter or a double click opens or closes a branch, or activates a leaf.
+//! A virtualized tree. The app identifies nodes by id and provides the children of each node, and
+//! the tree stores which nodes are expanded. Keyboard: Right expands a node or moves to its first
+//! child, Left collapses it or moves to its parent, and Enter toggles a branch or activates a leaf.
 //!
 //!   files: kit.Tree = .{},   // released with `deinit`
 //!
@@ -12,8 +11,8 @@
 //!   fn isFolder(self: *Self, id: u64) bool { ... }                       // else: it has children
 //!   fn fileRow(self: *Self, cx: *RenderCx, n: kit.Node) *Element { ... } // after the arrow
 //!
-//! `.box` puts a row in a box of the app's, to drag or drop on:
-//! `fn (self, cx, n: kit.Node, row: *Element) *Element { return ui.div(cx, .{ .drops = ... }).child(row); }`.
+//! `.box` wraps a row in a custom element, for drag and drop: `fn (self, cx, n: kit.Node, row:
+//! *Element) *Element { return ui.div(cx, .{ .drops = ... }).child(row); }`.
 
 const std = @import("std");
 const style = @import("style");
@@ -32,30 +31,30 @@ const EventCx = App.EventCx;
 
 pub const Node = struct {
     id: u64,
-    /// The top's is 0.
+    /// The depth, starting at 0.
     depth: u16 = 0,
-    /// It can hold others, and they show.
+    /// Whether the node can have children.
     branch: bool = false,
     open: bool = false,
-    /// The id of what it is in; null at the top.
+    /// The id of the parent, or null for a root node.
     parent: ?u64 = null,
     active: bool = false,
     selected: bool = false,
 };
 
-/// A branch was opened or closed: the app may load what is in it.
+/// Sent when a node is expanded or collapsed. The app can load its children.
 pub const Toggle = struct { id: u64, open: bool };
 
 /// Deeper than this, nodes do not show: what is in itself would never end.
 const max_depth = 512;
 
-/// Which branches are open, and the tree's scroll and active row.
+/// The state of a tree: expanded nodes, scroll position and active node.
 pub const Tree = struct {
     list: list_mod.List = .{},
     open: std.AutoHashMapUnmanaged(u64, void) = .empty,
-    /// The node keys are on.
+    /// The id of the active node.
     active: ?u64 = null,
-    /// What shows, from top to bottom, as of the last render.
+    /// The visible nodes in display order, as of the last render.
     rows: std.ArrayList(Node) = .empty,
 
     pub fn deinit(self: *Tree, app: *App) void {
@@ -70,7 +69,7 @@ pub const Tree = struct {
         return self.open.contains(id);
     }
 
-    /// Opens or closes a branch: from a handler, then `cx.notify()`.
+    /// Expands or collapses a node. Call `cx.notify()` afterwards.
     pub fn setOpen(self: *Tree, gpa: std.mem.Allocator, id: u64, on: bool) error{OutOfMemory}!void {
         if (on) return self.open.put(gpa, id, {});
         _ = self.open.remove(id);
@@ -90,21 +89,22 @@ pub const Tree = struct {
 pub const Options = struct {
     tree: ?*Tree = null,
     row_height: f32 = 28,
-    /// How far each level is set in, and whether a line shows it.
+    /// The indentation of each level.
     indent: f32 = 14,
+    /// Displays indentation guides.
     lines: bool = true,
-    /// Lets nodes be picked, several at once, and keeps which are, by their ids.
+    /// Enables the selection of multiple nodes and stores the selected ids.
     selection: ?*Selection = null,
-    /// The active node changed, by a key or a click.
+    /// Called when the active node changes.
     on_select: ?Handler(Node) = null,
-    /// Enter or a double click on a leaf.
+    /// Called when a leaf is activated with Enter or a double click.
     on_activate: ?Handler(Node) = null,
     on_toggle: ?Handler(Toggle) = null,
-    /// A click anywhere on a branch opens or closes it, as in an editor's sidebar.
+    /// Toggles a branch when any part of its row is clicked.
     click_opens: bool = false,
-    /// Told of keys before the tree acts on them.
+    /// Called with key events before the tree handles them.
     on_key_down: ?Handler(element.KeyEvent) = null,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -251,8 +251,8 @@ const Bound = struct {
     }
 };
 
-/// The tree of what `methods.children(ctx, null)` gives and what is in it, building each row in
-/// view as `methods.row(ctx, cx, node)`.
+/// Creates a tree. `methods.children(ctx, id)` returns the ids of the children of a node, with null
+/// for the root nodes, and `methods.row(ctx, cx, node)` builds each visible row.
 pub fn tree(cx: *RenderCx, opts: Options, ctx: anytype, comptime methods: anytype) *Element {
     const Ctx = @TypeOf(ctx);
     if (@typeInfo(Ctx) != .pointer) @compileError("kit.tree takes a pointer, as the view's `self`, for its nodes");

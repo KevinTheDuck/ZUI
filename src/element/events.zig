@@ -1,24 +1,23 @@
-//! What element handlers receive, and typed actions. Handlers run between frames, against the
-//! tree last painted, so what they point at must live until the next frame is built.
+//! Events passed to handlers, and actions. Handlers are called between frames.
 
 const std = @import("std");
 const core = @import("core");
 const ev = core.event;
 const scene = @import("scene");
 
-/// A callback with its context: `.of(app, App.onSave)`.
+/// A callback with a context pointer: `.of(app, App.onSave)`.
 pub fn Handler(comptime E: type) type {
     return struct {
         ctx: *anyopaque,
         f: *const fn (ctx: *anyopaque, e: *E) void,
-        /// How many bytes at `ctx` are what `on` bound, in the render's memory; 0 for `of`.
+        /// The size of the arguments bound by `on`, in bytes. 0 for `of`.
         bound: u32 = 0,
 
-        /// What `on` binds starts at no stricter a multiple.
+        /// The maximum alignment of the arguments bound by `on`.
         pub const max_align = 16;
 
-        /// A copy that outlives the render that bound it, for what keeps a handler and calls
-        /// it later. Strings in its `args` are not copied. Free it with `drop`.
+        /// Returns a copy that remains valid after the render that created it, for storing a
+        /// handler. Strings in the arguments are not copied. Release it with `drop`.
         pub fn keep(self: @This(), gpa: std.mem.Allocator) error{OutOfMemory}!@This() {
             if (self.bound == 0) return self;
             const mem = try gpa.alignedAlloc(u8, .fromByteUnits(max_align), self.bound);
@@ -40,15 +39,14 @@ pub fn Handler(comptime E: type) type {
             }.call };
         }
 
-        /// A view's method bound for this event: `.on_click = .on(cx, self, View.save, .{})`.
-        /// `f` takes `ptr`, then `*EventCx` if it wants one, then the event if it wants it,
-        /// then `args`'s fields, which are copied. `ptr` must outlive the view, as its own
-        /// `self` does.
+        /// Binds a method of a view: `.on_click = .on(cx, self, View.save, .{})`. The parameters of
+        /// `f` are `ptr`, an optional `*EventCx`, the optional event, and the values in `args`,
+        /// which are copied. `ptr` must outlive the view.
         pub fn on(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) @This() {
             return cx.bindHandler(E, ptr, f, args);
         }
 
-        /// `on` with no `args`: `.on_dismiss = .on0(cx, self, View.close)`.
+        /// Binds a method without arguments: `.on_dismiss = .on0(cx, self, View.close)`.
         pub fn on0(cx: anytype, ptr: anytype, comptime f: anytype) @This() {
             return cx.bindHandler(E, ptr, f, .{});
         }
@@ -60,49 +58,48 @@ pub fn Handler(comptime E: type) type {
 }
 
 pub const MouseEvent = struct {
-    /// In window coordinates.
+    /// The pointer position in window coordinates.
     x: f32,
     y: f32,
-    /// From the top-left of the element the handler is on, before its transforms.
+    /// The pointer position relative to the top left corner of the element, before transforms.
     local: [2]f32 = .{ 0, 0 },
-    /// The size of the element the handler is on: `local[0] / size[0]` is how far across.
+    /// The size of the element.
     size: [2]f32 = .{ 0, 0 },
-    /// The part of a canvas the pointer is on, as its drawing numbered it: see `Canvas.region`.
+    /// The canvas region under the pointer. See `Canvas.region`.
     region: ?usize = null,
-    /// On a move, the button held down, as `buttons`: while it is, moves go to the box it
-    /// pressed, wherever the pointer is, which is how a slider's thumb is dragged.
+    /// The button held during a move. While a button is held, moves are sent to the element that
+    /// was pressed.
     held: ?ev.MouseButton = null,
     button: ev.MouseButton = .left,
-    /// 1 for a single click, 2 for a double click, and so on.
+    /// The number of consecutive clicks: 2 for a double click.
     clicks: u8 = 1,
     mods: ev.Mods = .{},
     propagate: bool = true,
-    /// On a press: it closed an overlay it was outside of, as a menu.
+    /// Whether this press closed an overlay by clicking outside of it.
     dismissed: bool = false,
-    /// A press leaves the window's text selection as it is: see `keepSelection`.
+    /// Whether the press preserves the text selection. See `keepSelection`.
     keeps_selection: bool = false,
 
-    /// Keeps the event from the element's ancestors.
+    /// Stops propagation to ancestors.
     pub fn stop(self: *MouseEvent) void {
         self.propagate = false;
     }
 
-    /// Keeps a press from starting or clearing a text selection, or the drag of a box with
-    /// `.drag`, as `preventDefault` on `mousedown` does in a browser: for a press that starts a
-    /// drag of its own.
+    /// Prevents a press from starting or clearing a text selection and from starting a drag.
+    /// Equivalent to `preventDefault` on `mousedown` in a browser.
     pub fn keepSelection(self: *MouseEvent) void {
         self.keeps_selection = true;
     }
 };
 
-/// The wheel turned over an element. It bubbles; `preventScroll` keeps boxes from scrolling,
-/// as `preventDefault` does.
+/// A wheel event. Propagates to ancestors. `preventScroll` prevents scroll containers from
+/// scrolling.
 pub const WheelEvent = struct {
     x: f32,
     y: f32,
     local: [2]f32 = .{ 0, 0 },
-    /// In pixels, 120 a notch, positive down and to the right; Shift turns a vertical wheel
-    /// sideways.
+    /// The distance in pixels, with 120 per notch. Positive values scroll right and down. Shift
+    /// converts vertical into horizontal scrolling.
     dx: f32,
     dy: f32,
     mods: ev.Mods = .{},
@@ -120,32 +117,32 @@ pub const WheelEvent = struct {
 
 pub const GesturePhase = enum { start, move, end, cancel };
 
-/// A drag of the pointer over an element with the primary button, from where it was pressed:
-/// what moves a map, a sheet or a divider. It starts once the pointer has moved a little, goes to
-/// the innermost element that asks wherever the pointer is, and no click follows. `cancel` ends
-/// it when the window loses focus.
+/// A drag gesture with the primary button. It starts when the pointer has moved a few pixels after
+/// a press and is sent to the innermost element with a handler, wherever the pointer moves. No
+/// click follows. The `cancel` phase is sent if the window loses focus.
 pub const PanEvent = struct {
     phase: GesturePhase,
-    /// In window coordinates.
+    /// The pointer position in window coordinates.
     x: f32,
     y: f32,
     local: [2]f32 = .{ 0, 0 },
     size: [2]f32 = .{ 0, 0 },
-    /// How far since the last event, and since the press.
+    /// The distance since the previous event.
     delta: [2]f32,
+    /// The distance since the press.
     total: [2]f32,
-    /// In pixels a second: at the end, how hard it was thrown.
+    /// The velocity in pixels per second.
     velocity: [2]f32,
     mods: ev.Mods = .{},
 };
 
-/// Two fingers spread or closed on a touchpad, or the wheel turned with Ctrl, over an element.
-/// It bubbles.
+/// A pinch gesture on a touchpad or touch screen, or a wheel event with Ctrl. Propagates to
+/// ancestors.
 pub const PinchEvent = struct {
     phase: GesturePhase,
-    /// How much larger since the last event: 1.1 is a tenth. Multiply a zoom by it.
+    /// The scale factor relative to the previous event.
     scale: f32 = 1,
-    /// Where the pointer is, which a zoom keeps in place, in window coordinates and `local` ones.
+    /// The pointer position in window coordinates. `local` is relative to the element.
     x: f32,
     y: f32,
     local: [2]f32 = .{ 0, 0 },
@@ -158,36 +155,34 @@ pub const PinchEvent = struct {
     }
 };
 
-/// Focus came to an element or left it. It does not bubble.
+/// Sent when an element gains or loses focus. Does not propagate.
 pub const FocusEvent = struct {
-    /// Whether it came from the keyboard, as `:focus-visible` shows it.
+    /// Whether focus was moved with the keyboard, as for `:focus-visible`.
     visible: bool = false,
 };
 
-/// A scroll container's position changed, from the user or from code.
+/// Sent when the position of a scroll container changes, by the user or by code.
 pub const ScrollEvent = struct {
     offset: [2]f32,
 };
 
-/// A box's content box changed size, or was laid out for the first time, as a
-/// `ResizeObserver` tells it: after the frame is painted, so a view that renders again to
-/// fit draws its next frame.
+/// Sent when the content box of an element is laid out for the first time or changes size. Sent
+/// after the frame is painted, so changes made by the handler appear in the next frame.
 pub const ResizeEvent = struct {
     size: [2]f32,
 };
 
-/// What closes an overlay: a press outside it and its anchor, or Escape that nothing inside
-/// handled, for the topmost one.
+/// Sent to the topmost overlay on a press outside of it and its anchor, or when Escape is pressed.
 pub const DismissEvent = struct {
     reason: Reason,
 
-    /// `done`: it did what it is for, as a command palette that ran a command.
+    /// `done` is used by components that close after completing, such as the command palette.
     pub const Reason = enum { outside_press, escape, done };
 };
 
-/// A transition or animation on the element ended, as `transitionend` and `animationend`.
+/// Sent when a transition or animation of the element ends.
 pub const MotionEvent = struct {
-    /// For an animation, which of the element's animations, in `animation` order.
+    /// The index of the animation in the style's `animation` list.
     index: u32 = 0,
 };
 
@@ -197,25 +192,25 @@ pub const KeyEvent = struct {
     repeat: bool,
     propagate: bool = true,
 
-    /// Keeps the key from the element's ancestors and from the keymap.
+    /// Stops propagation to ancestors and prevents key bindings from being matched.
     pub fn stop(self: *KeyEvent) void {
         self.propagate = false;
     }
 };
 
-/// Committed UTF-8 text from the keyboard or IME; `text` is only valid during the callback.
-/// An input's text changed; `text` is its value, valid during the callback.
+/// Sent when the text of an input changes. `text` is the new value and is valid during the
+/// callback.
 pub const ChangeEvent = struct {
     text: []const u8,
 };
 
-/// A click on a link span of rich text: the span's `link`, and where the pointer was.
+/// Sent when a link span of rich text is clicked.
 pub const LinkEvent = struct {
     link: u32,
-    /// In window coordinates.
+    /// The pointer position in window coordinates.
     x: f32 = 0,
     y: f32 = 0,
-    /// In the handler's box, before its transforms.
+    /// The pointer position relative to the element with the handler, before transforms.
     local: [2]f32 = .{ 0, 0 },
     propagate: bool = true,
 
@@ -224,13 +219,13 @@ pub const LinkEvent = struct {
     }
 };
 
-/// A text selection ended (the button came up, or all was selected) or was cleared. It goes
-/// to the text box the selection started in and up through what holds it.
+/// Sent when a text selection ends or is cleared. Propagates from the text element in which the
+/// selection started.
 pub const SelectEvent = struct {
-    /// What is selected, as copying it gives it; empty when it was cleared. Valid during the
+    /// The selected text, or an empty string if the selection was cleared. Valid during the
     /// callback.
     text: []const u8,
-    /// Around the highlight, in window coordinates; null when cleared.
+    /// The bounds of the selection in window coordinates, or null if it was cleared.
     bounds: ?scene.Bounds,
     propagate: bool = true,
 
@@ -239,22 +234,22 @@ pub const SelectEvent = struct {
     }
 };
 
-/// Enter in an input; `text` is its value, valid during the callback.
+/// Sent when Enter is pressed in an input. `text` is the value and is valid during the callback.
 pub const SubmitEvent = struct {
     text: []const u8,
 };
 
-/// The caret of an input moved, or its selection or text changed.
+/// Sent when the caret, selection or text of an input changes.
 pub const CaretEvent = struct {
-    /// The selection, in bytes; the same when nothing is selected.
+    /// The start of the selection, as a byte offset. Equal to `end` if nothing is selected.
     start: u32,
     end: u32,
-    /// The caret: one of them.
+    /// The position of the caret. Equal to `start` or `end`.
     head: u32,
-    /// Where it is, from 1, the column in characters.
+    /// The line and column of the caret, starting at 1. The column is counted in characters.
     line: u32,
     column: u32,
-    /// Its box in the window.
+    /// The bounds of the caret in window coordinates.
     bounds: scene.Bounds,
 };
 
@@ -267,7 +262,7 @@ pub const TextInputEvent = struct {
     }
 };
 
-/// Active IME composition string; `text` is only valid during the callback.
+/// Sent while text is being composed with an IME. `text` is valid during the callback.
 pub const TextEditingEvent = struct {
     text: []const u8,
     start: i32,
@@ -287,13 +282,13 @@ pub const ActionId = enum(u64) {
     }
 };
 
-/// A command, as keys are bound to: a value of any type, `Action.of(Save{})` or
-/// `Action.of(GoToChapter{ .n = 3 })`. Elements handle actions by type.
+/// A type-erased command: `Action.of(Save{})` or `Action.of(GoToChapter{ .n = 3 })`. Actions are
+/// matched to handlers by type.
 pub const Action = struct {
     id: ActionId,
     name: []const u8,
     data: *const anyopaque,
-    /// Compares two values of its type.
+    /// Compares two values of the action's type.
     same: *const fn (a: *const anyopaque, b: *const anyopaque) bool,
 
     pub fn of(comptime value: anytype) Action {
@@ -304,14 +299,14 @@ pub const Action = struct {
         return .{ .id = .of(T), .name = @typeName(T), .data = &Static.v, .same = Same(T).f };
     }
 
-    /// An action made at run time, whose value `ptr` points to: dispatched from a handler,
-    /// `cx.dispatch(.at(&OpenFile{ .id = id }))`, the value need only last the call.
+    /// Creates an action from a pointer to a value: `cx.dispatch(.at(&OpenFile{ .id = id }))`. The
+    /// value must remain valid while the action is dispatched.
     pub fn at(ptr: anytype) Action {
         const T = @typeInfo(@TypeOf(ptr)).pointer.child;
         return .{ .id = .of(T), .name = @typeName(T), .data = ptr, .same = Same(T).f };
     }
 
-    /// Whether both are the same type with the same value.
+    /// Returns whether both actions have the same type and value.
     pub fn eql(a: Action, b: Action) bool {
         return a.id == b.id and (a.data == b.data or a.same(a.data, b.data));
     }
@@ -324,13 +319,13 @@ pub const Action = struct {
         };
     }
 
-    /// The action's value, if it is a `T`.
+    /// Returns the value if its type is `T`, otherwise null.
     pub fn as(self: Action, comptime T: type) ?*const T {
         return if (self.id == ActionId.of(T)) @ptrCast(@alignCast(self.data)) else null;
     }
 };
 
-/// An element's handler for one action type: `.of(Save, app, App.save)`.
+/// A handler for one action type: `.of(Save, app, App.save)`.
 pub const ActionHandler = struct {
     id: ActionId,
     ctx: *anyopaque,
@@ -345,8 +340,8 @@ pub const ActionHandler = struct {
         }.call };
     }
 
-    /// A view's method bound for the action type it takes (`*const Save`), as `Handler.on`
-    /// binds: `.actions = &.{.on0(cx, self, View.save)}`.
+    /// Binds a method of a view that takes the action by pointer (`*const Save`): `.actions =
+    /// &.{.on0(cx, self, View.save)}`. See `Handler.on`.
     pub fn on(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) ActionHandler {
         return cx.bindAction(ptr, f, args);
     }

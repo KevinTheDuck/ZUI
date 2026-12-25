@@ -1,6 +1,6 @@
-//! A modal dialog over a backdrop. While it shows, Tab keeps focus inside it and nothing behind
-//! it scrolls; Escape, a press on the backdrop or its close button call `on_close`. Focus goes
-//! into it as it opens and back to where it was once it is gone, however it closed.
+//! A modal dialog with a backdrop. While it is open, focus stays inside it and content behind it
+//! does not scroll. Escape, a press on the backdrop and the close button call `on_close`. When the
+//! dialog closes, focus returns to the element that had it before.
 //!
 //!   if (self.confirming) kit.modal(cx, .{ .title = "Delete 3 files?", .on_close = .on0(cx, self, cancel) }, .{
 //!       "This cannot be undone.",
@@ -21,22 +21,22 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Options = struct {
-    /// Shown at its top, and its accessible name. Copied.
+    /// The title. Used as the accessible name. Copied.
     title: []const u8 = "",
-    /// Called to close it: the app stops rendering it.
+    /// Called to close the dialog. The app must stop rendering it.
     on_close: ?Handler(element.DismissEvent) = null,
-    /// An alert dialog asks for an answer: a press on the backdrop does not close it, and it
-    /// has no close button of its own. Escape does call `on_close`, as cancelling.
+    /// Creates an alert dialog, which requires a response. It has no close button and is not closed
+    /// by a press on the backdrop. Escape calls `on_close`.
     alert: bool = false,
-    /// A close button at its top corner; unless it is an alert, when null.
+    /// Whether to display a close button. When null, it is displayed unless `alert` is true.
     close_button: ?bool = null,
     size: Look.Size = .md,
-    /// What takes focus as it opens; the dialog itself when none.
+    /// The element to focus when the dialog opens. Defaults to the dialog.
     initial_focus: Element.Key = .none,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
     style: ?style.Style = null,
-    /// Over the look's backdrop: a blur of what is behind, another padding.
+    /// Overrides the style of the backdrop.
     backdrop: ?style.Style = null,
 };
 
@@ -109,20 +109,19 @@ pub fn modal(cx: *RenderCx, opts: Options, content: anytype) *Element {
 }
 
 pub const SheetOptions = struct {
-    /// The edge of the window it comes from.
+    /// The edge of the window to which the sheet is attached.
     side: Look.Structure.Side = .right,
     title: []const u8 = "",
     on_close: ?Handler(element.DismissEvent) = null,
-    /// What takes focus as it opens; the sheet itself when none.
+    /// The element to focus when the sheet opens. Defaults to the sheet.
     initial_focus: Element.Key = .none,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
-    /// Another width, or height at the top and bottom.
+    /// Overrides the style of the sheet, such as its width or height.
     style: ?style.Style = null,
 };
 
-/// A modal dialog along an edge of the window, for what stays in the way of the page less: its
-/// details, filters, a menu on a narrow window. It opens and closes as `modal` does.
+/// A modal dialog attached to an edge of the window. Behaves as `modal`.
 pub fn sheet(cx: *RenderCx, opts: SheetOptions, content: anytype) *Element {
     const l = kit.look(cx);
     const s = &l.structure;
@@ -182,7 +181,7 @@ fn stop(_: *const Close, e: *element.MouseEvent) void {
     e.stop();
 }
 
-/// A row of buttons at a dialog's end: `kit.actions(cx, .{ cancel, confirm })`.
+/// A row of buttons at the end of a dialog: `kit.actions(cx, .{ cancel, confirm })`.
 pub fn actions(cx: *RenderCx, buttons: anytype) *Element {
     return ui.div(cx, .{ .class = &.{&kit.look(cx).actions} }).children(buttons);
 }

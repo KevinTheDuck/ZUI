@@ -18,45 +18,44 @@ const outside_mod = @import("outside.zig");
 
 pub const Options = struct {
     title: [:0]const u8 = "zui",
-    /// Logical pixels.
+    /// In logical pixels.
     size: [2]u32 = .{ 960, 640 },
-    /// Shown where the root view paints nothing: the look's when null.
+    /// The window background. The background color of the current look when null.
     background: ?core.Color = null,
-    /// False draws no system title bar or borders: the app's own title bar moves the window
-    /// through its `drag` regions, and the edges resize it.
+    /// Whether the system draws the title bar and borders. When false, use `window_region` elements
+    /// to move and control the window.
     decorated: bool = true,
-    /// How far in from the edges an undecorated window resizes, in logical pixels.
+    /// The width of the resize area at the edges of an undecorated window, in logical pixels.
     resize_border: f32 = 6,
-    /// Hotkey that toggles the layout inspector (`null` disables the shortcut).
+    /// The key that toggles the inspector. Null disables it.
     inspector_hotkey: ?input.Keystroke = .{ .code = core.event.KeyCode.function(12) },
-    /// Minimum logical window size, or `null` for unconstrained.
+    /// The minimum size in logical pixels, or null for no limit.
     min_size: ?[2]u32 = null,
-    /// Maximum logical window size, or `null` for unconstrained.
+    /// The maximum size in logical pixels, or null for no limit.
     max_size: ?[2]u32 = null,
-    /// Called on window close requests; return `false` to prevent closing (e.g. unsaved changes).
+    /// Called when the user requests to close the window. Return false to keep it open.
     on_close_requested: ?*const fn (*App, *const Window) bool = null,
-    /// Closing the window hides it while the app has an icon in the tray, for an app that goes
-    /// on in the background: an item there shows it again with `cx.raiseWindow()`.
+    /// Hides the window instead of closing it while the app has a tray icon. Use `cx.raiseWindow()`
+    /// to display it again.
     hide_on_close: bool = false,
-    /// Called right after the window closes, before `release_on_close` frees its root view.
+    /// Called after the window is closed and before its root view is released.
     on_closed: ?*const fn (*App, core.Id) void = null,
-    /// Releases the window's root view when the window closes. Defaults to `true` for windows
-    /// opened via `App.openWindow` and `false` for the initial window passed to `run`.
+    /// Whether to release the root view when the window is closed. By default, true for windows
+    /// opened with `App.openWindow` and false for the window opened by `run`.
     release_on_close: ?bool = null,
-    /// Where it opens the first time, or always without `remember`.
+    /// The initial position. A position restored by `remember` takes precedence.
     position: platform.Window.Position = .auto,
     state: platform.Window.State = .normal,
     always_on_top: bool = false,
-    /// A picture file's bytes, as `@embedFile("icon.png")`, shown for the window by the system.
+    /// The encoded image to use as the window icon, such as `@embedFile("icon.png")`.
     icon: ?[]const u8 = null,
-    /// Opens the window with the size and place it closed with, kept between runs under this
-    /// name: `.remember = "main"`. The app needs an `App.Options.id`.
+    /// The name under which the size and position of the window are saved and restored: `.remember
+    /// = "main"`. Requires `App.Options.id`.
     remember: ?[]const u8 = null,
-    /// Which GPU draws on a machine with two: the one the desktop draws with unless the app
-    /// asks. All windows draw with the first window's.
+    /// The GPU to use on systems with more than one. By default, the GPU used by the desktop.
+    /// Applies to the first window; other windows use the same GPU.
     gpu: render.Device.Gpu = .auto,
-    /// Dates, times and numbers are written as the system has them. False keeps `app.locale`
-    /// as the app set it.
+    /// Whether to initialize `app.locale` from the system settings.
     system_locale: bool = true,
 };
 
@@ -89,7 +88,7 @@ const Hits = struct {
     }
 };
 
-/// Wakes a sleeping `run()` event loop from any background thread.
+/// Wakes the event loop. Can be called from any thread.
 pub fn wake() void {
     platform.Platform.wake();
 }

@@ -1,6 +1,6 @@
-//! A dock: panes of tabs, side by side and stacked, which the user puts where they like by
-//! dragging tabs: over a pane's middle to join it, to a side of it to split it, along a row of
-//! tabs to order them. The app names its tabs by values of a type of its own.
+//! Panes with tabs that can be rearranged by dragging. Dropping a tab in the middle of a pane adds
+//! it to that pane, and dropping it at an edge splits the pane. Tabs are identified by values of a
+//! type defined by the app.
 //!
 //!   dock: kit.Dock(Panel) = .{},   // released with `deinit`
 //!
@@ -14,11 +14,11 @@
 //!   fn tabOf(self: *Self, p: Panel) kit.DockTab { return .{ .text = @tagName(p) }; }
 //!   fn panelOf(self: *Self, cx: *RenderCx, p: Panel) *Element { ... }
 //!
-//! `dock.layout(arena)` gives the layout back as such a value, which `std.json` writes and
-//! reads. `.empty` in the functions builds what shows with no tab open.
+//! `dock.layout(arena)` returns the current layout, which can be saved and loaded with `std.json`.
+//! The optional function `.empty` builds the content displayed when no tab is open.
 //!
-//! From the keyboard, on a tab: Alt with Left and Right moves it along its row, Alt and Shift
-//! with an arrow splits it off to that side, or moves it to the pane there; Delete closes it.
+//! Keyboard: Alt+Left and Alt+Right move a tab within its row. Alt+Shift with an arrow key moves it
+//! to the pane in that direction, or splits its pane. Delete closes it.
 
 const std = @import("std");
 const scene = @import("scene");
@@ -34,11 +34,11 @@ const Element = element.Element;
 const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
-/// What a tab shows.
+/// The content of a tab.
 pub const Tab = struct {
     text: []const u8,
     icon: ?*const scene.Icon = null,
-    /// It has a close button, when the dock closes tabs.
+    /// Whether the tab can be closed.
     closes: bool = true,
 };
 
@@ -51,18 +51,18 @@ pub const Side = enum {
     bottom,
 };
 
-/// How a dock is laid out, as a value to write in code or to a file.
+/// A layout of panes and tabs. Can be serialized.
 pub fn Layout(comptime T: type) type {
     return union(enum) {
         pane: Pane,
         /// Side by side.
         row: Split,
-        /// One over the other.
+        /// Two layouts, one above the other.
         column: Split,
 
         pub const Pane = struct { tabs: []const T = &.{}, active: usize = 0 };
         pub const Split = struct {
-            /// The first's share of the space.
+            /// The fraction of the space used by the first part.
             share: f32 = 0.5,
             first: *const Layout(T),
             second: *const Layout(T),
@@ -70,13 +70,13 @@ pub fn Layout(comptime T: type) type {
     };
 }
 
-/// The panes and the tabs in them, each tab in one place. `T` is copied, and compared by value.
+/// The state of a dock. Each tab appears once. Tabs are copied and compared by value.
 pub fn Dock(comptime T: type) type {
     return struct {
         root: ?*Node = null,
-        /// The pane last used, where `open` puts a tab.
+        /// The most recently used pane. `open` adds tabs to it.
         current: ?*Node = null,
-        /// Where a dragged tab would go.
+        /// The current drop position of a dragged tab.
         drop: ?Drop = null,
 
         const Self = @This();
@@ -107,7 +107,7 @@ pub fn Dock(comptime T: type) type {
             gpa.destroy(n);
         }
 
-        /// Lays it out as `l` says, instead of what it had.
+        /// Replaces the layout.
         pub fn set(self: *Self, app: *App, l: Layout(T)) error{OutOfMemory}!void {
             const root = try make(app.gpa, l, null);
             self.deinit(app);
@@ -131,7 +131,7 @@ pub fn Dock(comptime T: type) type {
             return n;
         }
 
-        /// How it is laid out now, in memory of `arena`.
+        /// Returns the current layout, allocated in `arena`.
         pub fn layout(self: *const Self, arena: std.mem.Allocator) error{OutOfMemory}!Layout(T) {
             return if (self.root) |r| tell(arena, r) else .{ .pane = .{} };
         }
@@ -152,13 +152,13 @@ pub fn Dock(comptime T: type) type {
             return self.find(tab) != null;
         }
 
-        /// The tab shown in the pane last used.
+        /// Returns the selected tab of the most recently used pane.
         pub fn active(self: *const Self) ?T {
             const p = &(self.current orelse self.firstPane() orelse return null).is.pane;
             return if (p.active < p.tabs.items.len) p.tabs.items[p.active] else null;
         }
 
-        /// Shows `tab`, where it is, or new in the pane last used.
+        /// Selects `tab`. If it is not open, adds it to the most recently used pane.
         pub fn open(self: *Self, app: *App, tab: T) error{OutOfMemory}!void {
             if (self.show(tab)) return;
             const pane = try self.somePane(app.gpa);
@@ -169,13 +169,14 @@ pub fn Dock(comptime T: type) type {
             self.current = pane;
         }
 
-        /// Puts `tab`, new or not, at a side of the pane `other` is in, or among its tabs.
+        /// Moves or adds `tab` relative to the pane that contains `other`: at one of its sides or
+        /// among its tabs.
         pub fn openBeside(self: *Self, app: *App, tab: T, other: T, side: Side) error{OutOfMemory}!void {
             const to = self.find(other) orelse return self.open(app, tab);
             try self.put(app.gpa, tab, to.pane, side, to.at + 1);
         }
 
-        /// Shows `tab` over the others of its pane; whether it is open.
+        /// Selects `tab` in its pane. Returns whether it is open.
         pub fn show(self: *Self, tab: T) bool {
             const at = self.find(tab) orelse return false;
             at.pane.is.pane.active = at.at;
@@ -183,7 +184,7 @@ pub fn Dock(comptime T: type) type {
             return true;
         }
 
-        /// Takes `tab` out, and its pane when it was the last there.
+        /// Closes `tab`. Removes its pane if it was the last tab.
         pub fn close(self: *Self, app: *App, tab: T) void {
             const at = self.find(tab) orelse return;
             self.take(at);
@@ -325,8 +326,8 @@ pub fn Options(comptime T: type) type {
     };
 }
 
-/// The dock, each tab named by `methods.tab(ctx, tab)` and the picked one of each pane built
-/// by `methods.view(ctx, cx, tab)`.
+/// Displays a dock. `methods.tab(ctx, tab)` returns the label of a tab, and `methods.view(ctx, cx,
+/// tab)` builds the content of a selected tab.
 pub fn dock(cx: *RenderCx, comptime T: type, opts: Options(T), ctx: anytype, comptime methods: anytype) *Element {
     if (@typeInfo(@TypeOf(ctx)) != .pointer) @compileError("kit.dock takes a pointer, as the view's `self`, for its tabs");
     const B = Bound(T, @TypeOf(ctx), methods);

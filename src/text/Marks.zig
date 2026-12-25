@@ -12,23 +12,23 @@ const Marks = @This();
 layers: std.ArrayList(Layer) = .empty,
 
 pub const Mark = struct {
-    /// Bytes of the text, `end` left out.
+    /// The byte range. `end` is exclusive.
     start: u32,
     end: u32,
     color: ?Tint = null,
     background: ?Tint = null,
-    /// The background goes from edge to edge of the lines the range is on.
+    /// Extends the background to the full width of the lines in the range.
     whole_line: bool = false,
     underline: ?Underline = null,
 };
 
 pub const Underline = struct {
     shape: enum { line, dotted, dashed, wavy } = .line,
-    /// The text's own when null.
+    /// Defaults to the text color.
     color: ?Tint = null,
 };
 
-/// A color, the look's by its name, or a theme's by its token: `.hex("#c678dd")`, `.danger`,
+/// A color, a theme color name or a theme token: `.hex("#c678dd")`, `.danger`,
 /// `.tok(tokens.keyword)`.
 pub const Tint = union(enum) {
     color: Color,

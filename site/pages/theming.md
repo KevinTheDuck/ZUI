@@ -2,32 +2,32 @@
 
 ## Light and dark
 
-An app follows the system's light or dark setting, and changes with it. To let the user choose, call `cx.setScheme(.light)`, `.dark` or `.system` from a handler. In `render`, `cx.app.appearance(cx)` says which one shows.
+Apps follow the system's light or dark setting by default. Call `cx.setScheme` with `.light`, `.dark` or `.system` to change it. In `render`, `cx.app.appearance(cx)` returns the current appearance.
 
-Styles that use the [look's colors](styles.html#colors) need nothing more.
+[Theme colors](styles.html#colors) adapt to the appearance automatically.
 
-## Your own look
+## Custom themes
 
-A `kit.Look` is the style of every component. `kit.Look.make` builds one from a palette when your app compiles:
+A `kit.Look` contains the styles of all components. `kit.Look.make` creates one from a palette at compile time:
 
 ```example
 snippets.zig look
 ```
 
-`kit.usePair` installs a light and a dark one, and `kit.use` one for both. The named colors in your styles, the window's background and the charts follow it.
+`kit.usePair` installs a light and a dark look. `kit.use` installs one look for both. The theme colors, the window background and charts use the palette of the installed look.
 
-To change more than the palette, take a look and set its fields. Every part of every component is a `zui.Style` in it:
+Each part of each component is a `zui.Style` field of the look and can be changed individually:
 
 ```example
 snippets.zig square
 ```
 
-[Look](kit-look.html) lists them all.
+See [Look](kit-look.html) for all fields.
 
-## One component
+## Individual components
 
-For a single place, give a component a `.class` or a `.style`. They apply after the look's.
+`.class` and `.style` override the look for a single component.
 
 ## Reduced motion
 
-`app.setReducedMotion(true)` makes transitions and animations finish at once. ZUI does not read the system's setting for it yet, so offer the choice in your app's settings.
+`app.setReducedMotion(true)` makes transitions and animations complete immediately. The system's reduced-motion setting is not applied automatically.

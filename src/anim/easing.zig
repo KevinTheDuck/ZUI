@@ -26,7 +26,7 @@ pub const Easing = union(enum) {
     }
 };
 
-/// Solved like WebKit's UnitBezier (Newton, then bisection) so curves match browsers exactly.
+/// A cubic Bézier curve. Results match browsers.
 pub const CubicBezier = struct {
     ax: f64,
     bx: f64,
@@ -49,7 +49,7 @@ pub const CubicBezier = struct {
         return @floatCast(self.sampleY(self.solveT(x)));
     }
 
-    /// The curve's slope dy/dx at progress `x`, as Chromium's `CubicBezier::Slope`.
+    /// Returns the slope of the curve at progress `x`.
     pub fn slope(self: CubicBezier, x: f32) f32 {
         const t = self.solveT(std.math.clamp(@as(f64, x), 0, 1));
         const dx = self.sampleDerivX(t);
@@ -100,8 +100,8 @@ pub const Spring = struct {
     damping: f32 = 0.8,
     stiffness: f32 = 14.0,
 
-    /// Under 1, `damping` overshoots and settles; at 1 it arrives soonest without; over it,
-    /// slower. Neither goes below 0.
+    /// Returns the value at time `t`. A damping below 1 overshoots, 1 is critically damped, and
+    /// values above 1 are slower. Negative values are treated as 0.
     pub fn sample(self: Spring, t: f32) f32 {
         const z = @max(self.damping, 0);
         const w = @max(self.stiffness, 0);

@@ -1,4 +1,4 @@
-//! Work off the UI thread: started, followed, cancelled.
+//! A background job with progress and cancellation.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -6,7 +6,7 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 // [job]
-/// Runs on a worker. What it holds is handed back to the view when it is done.
+/// Runs on a worker thread and is returned to the view when finished.
 const Count = struct {
     to: u32,
     primes: u32 = 0,

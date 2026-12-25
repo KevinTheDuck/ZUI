@@ -1,5 +1,4 @@
-//! A chart's numbers as a table, for who reads them better so: beside the chart, or in its
-//! place behind a switch.
+//! Displays the data of a chart as a table, as an accessible alternative to the chart:
 //!
 //!   if (self.as_table) charts.table(cx, .{ .chart = visits }) else charts.line(cx, visits)
 
@@ -15,9 +14,9 @@ const Element = element.Element;
 const RenderCx = App.RenderCx;
 
 pub const Options = struct {
-    /// The options the chart is made with.
+    /// The options of the chart.
     chart: xy.Options,
-    /// The title over the names of the places.
+    /// The title of the first column, which contains the positions on the x axis.
     first: []const u8 = "",
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

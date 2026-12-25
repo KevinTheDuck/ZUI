@@ -1,6 +1,5 @@
-//! A text field: a label, a box with the input and what goes beside it (an icon, a clear
-//! button, the app's own), and a description or an error under it. The input's text lives in
-//! the app's `TextField`, as `ui.input`'s does.
+//! A text input with a label, an optional icon, a clear button and custom content, and a
+//! description or an error message. The text is stored in a `TextField`.
 //!
 //!   kit.textField(cx, .{ .label = "Email", .placeholder = "you@example.com", .@"error" = self.email_error }, &self.email)
 //!   kit.textField(cx, .{ .icon = &icons.search, .placeholder = "Search", .clearable = true }, &self.query)
@@ -22,41 +21,41 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Options = struct {
-    /// Shown above it, and the input's accessible name. Copied.
+    /// The label above the field. Used as the accessible name. Copied.
     label: ?[]const u8 = null,
     placeholder: []const u8 = "",
-    /// Shown under it, and the input's accessible description. Copied.
+    /// The text below the field. Used as the accessible description. Copied.
     description: ?[]const u8 = null,
-    /// What is wrong with the text: shown under it in place of the description, and the box
-    /// marked. Copied.
+    /// An error message. Displayed immediately, instead of the description. Copied.
     @"error": ?[]const u8 = null,
-    /// What the text must be: `&.{ .required, .email, .atLeast(8) }`. What it breaks is shown
-    /// once the user has left the field after a change, or tried to submit its form.
+    /// Validation rules: `&.{ .required, .email, .atLeast(8) }`. The error is displayed after the
+    /// user changes the field and leaves it, or attempts to submit the form.
     rules: []const form_mod.Rule = &.{},
-    /// What else is wrong with it, as the app finds: said as `rules` are, after them.
+    /// An error message computed by the app, or null if the value is valid. Displayed under the
+    /// same conditions as `rules`, which take precedence.
     check: ?[]const u8 = null,
-    /// Does not submit while something is wrong; Enter in the field submits it.
+    /// The form that contains the field. It cannot be submitted while the field is invalid. Enter
+    /// submits it.
     form: ?*form_mod.Form = null,
-    /// A 16-unit icon at its start.
+    /// An icon at the start of the field, in 16 units.
     icon: ?*const scene.Icon = null,
-    /// A button that clears it, while it has text.
+    /// Displays a button that clears the field.
     clearable: bool = false,
-    /// What goes at its end, inside the box: a unit, a button.
+    /// An element at the end of the field, such as a unit or a button.
     end: ?*Element = null,
-    /// Lines that wrap and grow, as `ui.textArea`; the primary modifier with Enter submits.
+    /// Allows multiple lines, as in `ui.textArea`. Ctrl+Enter (Command+Enter on macOS) submits.
     multiline: bool = false,
-    /// Shows dots for its characters, as a password field, and keeps them out of the
-    /// clipboard.
+    /// Displays bullets instead of the text and disables copying.
     secret: bool = false,
     size: Look.Size = .md,
     disabled: bool = false,
     on_change: ?Handler(element.ChangeEvent) = null,
     on_submit: ?Handler(element.SubmitEvent) = null,
-    /// The input's: as it takes and loses focus, and the keys pressed in it.
+    /// Focus and key events of the input.
     on_focus: ?Handler(element.FocusEvent) = null,
     on_blur: ?Handler(element.FocusEvent) = null,
     on_key_down: ?Handler(element.KeyEvent) = null,
-    /// The input's focus key; one is made when none is given.
+    /// The focus key of the input. Generated if not set.
     focus: Element.Key = .none,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

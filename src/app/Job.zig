@@ -1,5 +1,5 @@
-//! Work off the UI thread that a view follows: kept in its state, to start, cancel and show how
-//! far it is.
+//! A handle to a job that runs on a worker thread. Store it in a view to start, track and cancel
+//! the job.
 //!
 //!     clone: zui.Job = .{},
 //!
@@ -8,10 +8,10 @@
 //!     }
 //!     fn cloned(self: *Library, cx: *zui.EventCx, job: *Clone) void { ... }
 //!
-//! In `render`, `self.clone.running(cx)` says whether it is under way and
-//! `self.clone.progress(cx)` how far its `run` last reported. A `Job` holds no memory: there is
-//! nothing to release, and a view that goes away leaves its own behind. See `Tasks` for what a
-//! job is; `cx.spawn` runs one without a `Job`.
+//! In `render`, `self.clone.running(cx)` returns whether the job is running and
+//! `self.clone.progress(cx)` returns its last reported progress. A `Job` does not need to be
+//! released. Jobs are cancelled when their view is released. Use `cx.spawn` to run a job without a
+//! handle.
 
 const App = @import("App.zig");
 const Tasks = @import("Tasks.zig");
@@ -20,16 +20,16 @@ const Job = @This();
 
 id: u64 = 0,
 
-/// Runs `job`, then calls `land` with `owner`, this handler's view. One already under way is
-/// cancelled first, so that the last started is the one that lands.
+/// Runs `job` on a worker thread, then calls `land` with `owner`, which must be the view of this
+/// handler. If a job is already running, it is cancelled first.
 pub fn start(self: *Job, cx: *const App.EventCx, owner: anytype, job: anytype, comptime land: fn (@TypeOf(owner), *App.EventCx, *@TypeOf(job)) void) error{OutOfMemory}!void {
     self.cancel(cx);
     self.id = try cx.app.spawnTask(cx.window, cx.view, owner, job, land);
     cx.notify();
 }
 
-/// Drops it: it does not land, and does not run if it had yet to. One that runs goes on until
-/// it asks its `Progress`.
+/// Cancels the job. Its result is discarded. A job that is already running continues until it
+/// checks `Progress.cancelled`.
 pub fn cancel(self: *Job, cx: *const App.EventCx) void {
     const t = cx.app.tasks.find(self.id) orelse return;
     t.stopped.store(true, .release);
@@ -37,12 +37,12 @@ pub fn cancel(self: *Job, cx: *const App.EventCx) void {
     cx.notify();
 }
 
-/// Whether it is under way, waiting for its turn included. From a render or a handler.
+/// Returns whether the job is queued or running. Can be called from `render` and from handlers.
 pub fn running(self: Job, cx: anytype) bool {
     return cx.app.tasks.find(self.id) != null;
 }
 
-/// How far it is, from 0 to 1, as it last reported; 0 when it is not under way.
+/// Returns the last reported progress, from 0 to 1. Returns 0 if the job is not running.
 pub fn progress(self: Job, cx: anytype) f32 {
     const t: *Tasks.Task = cx.app.tasks.find(self.id) orelse return 0;
     return @bitCast(t.far.load(.acquire));

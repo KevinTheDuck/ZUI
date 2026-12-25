@@ -1,13 +1,13 @@
-//! Keeps one copy of an app running: a second hands the first what it was started with, and
-//! ends.
+//! Restricts an app to one running instance. Later instances pass their arguments to the first one
+//! and exit.
 //!
 //!   const only = try zui.OnlyInstance.claim(gpa, init.io, "com.example.notes", args) orelse return;
 //!   defer only.release();
 //!   ...
 //!   only.onOpen(app, view, Notes.open); // fn open(self: *Notes, cx: *EventCx, from: Opened) void
 //!
-//! A locked file says which copy is first, so one that crashed leaves nothing behind; a
-//! socket beside it brings what the others were started with.
+//! The first instance holds a lock on a file, which is released if the process crashes. Arguments
+//! are passed over a local socket.
 
 const std = @import("std");
 const core = @import("core");
@@ -18,10 +18,10 @@ const Window = @import("Window.zig");
 const OnlyInstance = @This();
 const net = std.Io.net;
 
-/// What a later copy was started with.
+/// The arguments of a later instance.
 pub const Opened = struct {
     args: []const []const u8,
-    /// The folder it was started in, which paths in `args` may start from.
+    /// The working directory of the later instance, for resolving relative paths in `args`.
     cwd: []const u8,
 };
 
@@ -43,7 +43,7 @@ app: ?*App = null,
 view: core.Id = .none,
 call: ?*const fn (app: *App, view: core.Id, cx: *App.EventCx, from: Opened) void = null,
 
-/// The claim, for the first copy of app `id`; null in a later one, once the first has `args`.
+/// Claims the app `id`. Returns null if another instance is running, after passing `args` to it.
 pub fn claim(gpa: std.mem.Allocator, io: std.Io, id: [:0]const u8, args: []const []const u8) !?*OnlyInstance {
     const dir = try platform.Platform.runtimeDir(gpa, id) orelse return error.NoFolder;
     defer gpa.free(dir);
@@ -91,8 +91,9 @@ pub fn release(self: *OnlyInstance) void {
     self.gpa.destroy(self);
 }
 
-/// Calls `f` with `view`'s state, on the UI thread, each time another copy is started; the
-/// view's window comes to the front first. Copies started earlier are waiting for it.
+/// Calls `f` on the main thread with `view` when another instance is started. The window of the
+/// view is brought to the front first. Instances that were started before this call are also
+/// reported.
 pub fn onOpen(self: *OnlyInstance, app: *App, view: anytype, comptime f: anytype) void {
     const V = @TypeOf(view);
     self.app = app;

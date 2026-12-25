@@ -1,4 +1,4 @@
-//! Lines, areas and bars: values of one or more series over the same places.
+//! Line, area and bar charts for one or more series that share an x axis.
 
 const std = @import("std");
 const scene = @import("scene");
@@ -19,50 +19,51 @@ const Writer = std.Io.Writer;
 
 pub const Series = struct {
     name: []const u8,
-    /// One for each place along the chart; `nan` where there is none.
+    /// One value for each position on the x axis. `nan` leaves a gap.
     values: []const f64,
-    /// The look's next unless given.
+    /// Defaults to the next series color of the look.
     color: ?ColorRef = null,
 };
 
-/// What is along the chart, a place for each value.
+/// The positions on the x axis.
 pub const X = union(enum) {
     /// 1, 2, 3.
     index,
     names: []const []const u8,
-    /// Numbers from low to high, as far apart as they are, for lines and areas: written by
-    /// `write_x`, as for times.
+    /// Numeric positions in ascending order, for line and area charts. Labels are formatted by
+    /// `write_x`.
     numbers: []const f64,
 };
 
-/// A value to compare with, as a limit or a target, as a dashed line with its name.
+/// A labeled reference line, such as a limit or a target.
 pub const Mark = struct { value: f64, name: []const u8 };
 
-/// The values of a place were clicked, or picked with Enter.
+/// Sent when a position on the x axis is clicked or selected with Enter.
 pub const Pick = struct { index: usize };
 
 pub const Options = struct {
     series: []const Series,
     x: X = .index,
-    /// The least and most on the axis of values; round numbers around them when null.
+    /// The lower limit of the y axis. Determined from the data when null.
     min: ?f64 = null,
+    /// The upper limit of the y axis. Determined from the data when null.
     max: ?f64 = null,
-    /// Series sit on one another, for areas and bars.
+    /// Stacks the series of area and bar charts.
     stacked: bool = false,
-    /// Bars go from the left, their names beside them: for long names.
+    /// Displays horizontal bars.
     across: bool = false,
-    /// Bars have their value written at their end, where it fits.
+    /// Displays the value at the end of each bar if it fits.
     values: bool = false,
     marks: []const Mark = &.{},
-    /// How a value is written, as with a unit.
+    /// Formats the values of the y axis.
     write: ?*const fn (w: *Writer, v: f64) Writer.Error!void = null,
     write_x: ?*const fn (w: *Writer, v: f64) Writer.Error!void = null,
-    /// The numbers and lines around it; without, a small chart in a line of text or a tile.
+    /// Displays the axes and grid lines. Set it to false for sparklines.
     axes: bool = true,
-    /// With two series or more, when null.
+    /// Whether to display the legend. When null, it is displayed for two or more series.
     legend: ?bool = null,
     on_pick: ?element.Handler(Pick) = null,
-    /// What it shows, its accessible name.
+    /// The accessible name.
     label: []const u8,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},

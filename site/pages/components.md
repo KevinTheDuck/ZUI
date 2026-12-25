@@ -1,28 +1,34 @@
 # Components
 
-`zui.kit` has the controls most apps need. Each comes with its keyboard behavior, its accessible role and name, a light and a dark look, and right focus handling. They are ordinary functions over `zui.ui`, so what they do you can do too.
+`zui.kit` provides controls with keyboard navigation, focus management, accessibility roles, and light and dark themes.
 
 ```example
 snippets.zig buttons
 ```
 
-All take `.class` and `.style` to adjust them, `.key` to tell them apart, and `.disabled`.
+Most components accept `.key`, `.class` and `.style`. Interactive components also accept `.disabled`.
 
-## Where values live
+## Binding values
 
-A control never owns your data. Say where its value is in one of three ways:
+The value of a control is stored in the app. There are three ways to connect it:
+
+| Option | Behavior |
+| --- | --- |
+| `.bind` | A pointer to a field. The control writes the field and renders the view again. |
+| `.signal` | A pointer to a signal. The control reads and sets it. |
+| `.value` with `.on_change` | The control calls the handler, which updates the state. |
 
 ```example
 snippets.zig values
 ```
 
-The handler gets a `kit.Change` of the value's type:
+The handler receives a `kit.Change` of the value's type:
 
 ```example
 snippets.zig change
 ```
 
-An enum's fields become the choices by themselves: `day` shows as "Day". Give `.options` to write them yourself.
+Controls that offer a choice between enum values derive the options from the enum's fields. The field `day` is displayed as "Day". Set `.options` to provide them explicitly.
 
 ## Menus and tooltips
 
@@ -30,11 +36,11 @@ An enum's fields become the choices by themselves: `day` shows as "Day". Give `.
 snippets.zig menus
 ```
 
-Menus, selects and tooltips open past the window's edge where the system allows it.
+Menus, selects and tooltips can extend beyond the window on platforms that support popup windows.
 
 ## Dialogs and toasts
 
-Show a dialog by rendering it while your state says so:
+A dialog is open while it is rendered:
 
 ```example
 snippets.zig dialog
@@ -44,7 +50,7 @@ snippets.zig dialog
 snippets.zig toast
 ```
 
-Focus stays inside a modal while it is open, and returns to where it was.
+A modal dialog traps focus. When it closes, focus returns to the element that had it before.
 
 ## Command palette
 
@@ -52,19 +58,19 @@ Focus stays inside a modal while it is open, and returns to where it was.
 snippets.zig palette
 ```
 
-A command with an `.action` shows the shortcut bound to it. See [Events and actions](events.html).
+Commands with an `.action` display the key bound to that action. See [Events and actions](events.html).
 
-## Structure
+## Tabs and panes
 
 ```example
 snippets.zig structure
 ```
 
-`kit.dock` has tabbed panels that the user drags apart and rearranges. `kit.sheet`, `kit.disclosure`, `kit.accordion`, `kit.toolbar` and `kit.breadcrumbs` cover the rest.
+`kit.dock` provides tabbed panels that can be rearranged by dragging.
 
-## Popups of your own
+## Custom popups
 
-An `.overlay` puts any element in the window's top layer, beside its parent:
+Set `.overlay` to display an element in the top layer of the window, positioned relative to its parent:
 
 ```example
 snippets.zig popup
@@ -72,12 +78,12 @@ snippets.zig popup
 
 ## All components
 
-| | |
+| Category | Components |
 | --- | --- |
 | Actions | [Button](kit-button.html), [Menu](kit-menu.html), [Menu bar](kit-menu_bar.html), [Command palette](kit-palette.html), [Toolbar and breadcrumbs](kit-bars.html) |
 | Choices | [Checkbox and switch](kit-check.html), [Radio group and segmented](kit-choice.html), [Select](kit-select.html), [Combo box and multi-select](kit-combo.html) |
 | Input | [Text field](kit-field.html), [Number field](kit-number.html), [Slider](kit-slider.html), [Dates and times](kit-dates.html), [Color picker](kit-color.html), [Form](kit-form.html) |
 | Data | [List](kit-list.html), [Table](kit-table.html), [Tree](kit-tree.html), [Pager](kit-pager.html), [Selection](kit-selection.html) |
 | Layout | [Tabs](kit-tabs.html), [Split pane](kit-split.html), [Dock](kit-dock.html), [Scroll view](kit-scroll.html), [Disclosure and accordion](kit-disclosure.html) |
-| Over the page | [Modal and sheet](kit-modal.html), [Tooltip](kit-tooltip.html), [Toast](kit-toast.html) |
+| Overlays | [Modal and sheet](kit-modal.html), [Tooltip](kit-tooltip.html), [Toast](kit-toast.html) |
 | Content | [Image and avatar](kit-image.html), [Code block](kit-code.html), [Markdown](kit-markdown.html), [SVG view](kit-svg_view.html), [Progress, badge, banner](kit-feedback.html), [Icons](kit-icons.html) |

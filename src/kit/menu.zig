@@ -1,5 +1,5 @@
-//! Menus: under a button (`menuButton`), or at the pointer over a region (`contextMenu`). Items
-//! are data, with submenus to any depth up to four:
+//! Menus opened by a button (`menuButton`) or by right-clicking an area (`contextMenu`). Submenus
+//! can be nested up to four levels.
 //!
 //!   kit.menuButton(cx, .{ .button = .{ .text = "Sort" }, .items = &.{
 //!       .{ .text = "Newest", .on_click = .on(cx, self, sort, .{.newest}) },
@@ -31,12 +31,13 @@ const Popup = popup_mod.Popup;
 pub const Item = struct {
     text: []const u8 = "",
     icon: ?*const scene.Icon = null,
-    /// Shown at the end, as "Ctrl+S"; the keymap's for `action` when empty.
+    /// The shortcut displayed at the end of the item, such as "Ctrl+S". Defaults to the key bound
+    /// to `action`.
     shortcut: []const u8 = "",
     on_click: ?Handler(MouseEvent) = null,
-    /// What it runs, as a key bound to it would where the menu is.
+    /// The action to dispatch, starting from the element that contains the menu.
     action: ?element.Action = null,
-    /// Makes it a checkable item, checked or not.
+    /// Makes the item checkable and sets its state.
     checked: ?bool = null,
     danger: bool = false,
     disabled: bool = false,
@@ -46,7 +47,7 @@ pub const Item = struct {
     pub const Kind = enum { item, separator, heading };
     pub const separator: Item = .{ .kind = .separator };
 
-    /// A label over the items after it.
+    /// A label for the items that follow.
     pub fn heading(text: []const u8) Item {
         return .{ .kind = .heading, .text = text };
     }
@@ -57,7 +58,7 @@ pub const Item = struct {
 };
 
 pub const ButtonOptions = struct {
-    /// The button that opens it; its `on_click` is the menu's.
+    /// The button that opens the menu. Its `on_click` is ignored.
     button: kit.ButtonOptions = .{},
     items: []const Item,
     side: element.Overlay.Side = .bottom,
@@ -85,7 +86,7 @@ pub const ContextOptions = struct {
     style: ?style.Style = null,
 };
 
-/// A box that opens the menu where it is right-clicked; add its content as to a `ui.div`.
+/// A container that opens a menu when it is right-clicked. Add content as with `ui.div`.
 pub fn contextMenu(cx: *RenderCx, opts: ContextOptions) *Element {
     const p = cx.state(Popup, opts.key);
     p.button = .none;

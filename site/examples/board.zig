@@ -1,4 +1,4 @@
-//! Drag and drop between lists, from other apps too.
+//! Drag and drop between lists and from other apps.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -25,7 +25,7 @@ const column: zui.Style = .{
 const card: zui.Style = .{ .padding = .px(10), .radius = .px(6), .background = .surface, .border = .all(1, .border), .cursor = .grab, .dragging = &.{ .opacity = 0.4 } };
 
 pub const Board = struct {
-    /// The column each card is in.
+    /// The column of each card.
     in: [names.len]u8 = .{ 0, 0, 0, 1 },
     files: usize = 0,
 

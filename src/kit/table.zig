@@ -1,6 +1,5 @@
-//! A table: columns with titles that stay in view, sorted by a click on one, made wider by
-//! dragging the edge between two, put in another order by dragging one; and rows built as they
-//! come into view, for any number of them, picked as a list's are.
+//! A virtualized table with sticky column titles. Columns can be sorted by clicking their title,
+//! resized by dragging their edge and reordered by dragging their title.
 //!
 //!   files: kit.Table = .{},   // released with `deinit`
 //!
@@ -11,11 +10,11 @@
 //!
 //!   fn fileCell(self: *Self, cx: *RenderCx, c: kit.Cell) *Element { ... c.row, c.column ... }
 //!
-//! Beside `.cell`, `.box` puts a row's cells in a box of the app's, to drag or drop on:
-//! `fn (self, cx, row: usize, cells: *Element) *Element { return ui.div(cx, .{ .drag = ... }).child(cells); }`.
+//! `.box` wraps the cells of a row in a custom element, for drag and drop: `fn (self, cx, row:
+//! usize, cells: *Element) *Element { return ui.div(cx, .{ .drag = ... }).child(cells); }`.
 //!
-//! The app sorts its own rows when told to. From the keyboard, Tab goes to the titles, arrows
-//! between them, Enter sorts, Shift with Left and Right sets the width, Alt moves the column.
+//! The app sorts its data when `on_sort` is called. Keyboard: arrow keys move between the column
+//! titles, Enter sorts, Shift+Left and Shift+Right resize, and Alt+Left and Alt+Right reorder.
 
 const std = @import("std");
 const style = @import("style");
@@ -34,14 +33,14 @@ const EventCx = App.EventCx;
 
 pub const Column = struct {
     text: []const u8,
-    /// Until the user sets another.
+    /// The initial width.
     width: f32 = 120,
     min: f32 = 40,
     max: f32 = 2000,
-    /// Its share of the width the columns leave, until the user sets its own.
+    /// The share of the remaining width assigned to this column, until it is resized by the user.
     grow: f32 = 0,
     @"align": Align = .start,
-    /// A click on its title sorts, when the table has `on_sort`.
+    /// Whether the table can be sorted by this column. Requires `on_sort`.
     sorts: bool = true,
     resizes: bool = true,
     moves: bool = true,
@@ -50,27 +49,26 @@ pub const Column = struct {
     pub const Align = enum { start, center, end };
 };
 
-/// A column to sort by was picked, by its index in `columns`.
+/// The column to sort by, as an index in `columns`.
 pub const Sort = struct { column: usize, descending: bool = false };
 
-/// What the cell function gets.
+/// The argument of the cell function.
 pub const Cell = struct {
     row: usize,
-    /// The column's index in `columns`, wherever the user moved it.
+    /// The index of the column in `columns`, independent of its display order.
     column: usize,
     active: bool = false,
     selected: bool = false,
 };
 
-/// What a table keeps: which column it is sorted by, the widths the user set and the order they
-/// put the columns in, and its scroll and active row.
+/// The state of a table: sorting, column widths and order, scroll position and active row.
 pub const Table = struct {
     list: list_mod.List = .{},
-    /// What the app last sorted by; it may set the first.
+    /// The current sorting. Can be set by the app.
     sort: ?Sort = null,
-    /// By column, where the user set one.
+    /// The column widths set by the user.
     widths: std.ArrayList(?f32) = .empty,
-    /// The columns' indices from the start of the table to its end.
+    /// The display order of the columns, as indices in `columns`.
     order: std.ArrayList(u16) = .empty,
     grab: ?Grab = null,
     drop: ?Drop = null,
@@ -119,22 +117,22 @@ pub const Table = struct {
 
 pub const Options = struct {
     columns: []const Column,
-    /// How many rows.
+    /// The number of rows.
     count: usize,
     table: ?*Table = null,
     row_height: f32 = 32,
-    /// Lets rows be picked, several at once, and keeps which are.
+    /// Enables the selection of multiple rows and stores the selected ids.
     selection: ?*Selection = null,
-    /// Gives rows ids for `selection` that stay theirs as rows are sorted.
+    /// Provides row ids for `selection`. Required to preserve the selection when rows are sorted.
     id: ?list_mod.RowId = null,
     on_sort: ?Handler(Sort) = null,
     on_select: ?Handler(list_mod.Event) = null,
     on_activate: ?Handler(list_mod.Event) = null,
-    /// Told of keys on the rows before the table acts on them.
+    /// Called with key events before the table handles them.
     on_key_down: ?Handler(element.KeyEvent) = null,
-    /// Every other row on a tint.
+    /// Displays alternate rows with a tinted background.
     striped: bool = false,
-    /// Its accessible name. Copied.
+    /// The accessible name. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
     class: []const *const style.Style = &.{},
@@ -336,7 +334,7 @@ const Bound = struct {
     }
 };
 
-/// The table, building each cell in view as `methods.cell(ctx, cx, .{ .row, .column, ... })`.
+/// Creates a table. `methods.cell(ctx, cx, c)` builds each visible cell, where `c` is a `kit.Cell`.
 pub fn table(cx: *RenderCx, opts: Options, ctx: anytype, comptime methods: anytype) *Element {
     const Ctx = @TypeOf(ctx);
     if (@typeInfo(Ctx) != .pointer) @compileError("kit.table takes a pointer, as the view's `self`, for its cells");

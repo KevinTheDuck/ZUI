@@ -14,24 +14,23 @@ const Color = core.Color;
 const Env = Frame.Env;
 const Error = Frame.Error;
 
-/// A piece of a paragraph. Unset fields take the box's own style; `size` is in its ems.
+/// A styled range of text in a paragraph. Null fields inherit the style of the element.
 pub const Span = struct {
     text: []const u8,
     weight: ?u16 = null,
     font_style: ?style.FontStyle = null,
-    /// A family stack or theme font: `.{ .stack = &.{"monospace"} }` for code.
+    /// The font family, such as `.{ .stack = &.{"monospace"} }`.
     font: ?style.FontRef = null,
-    /// A multiple of the box's font size.
+    /// The font size as a multiple of the element's font size.
     size: ?f32 = null,
     color: ?style.ColorRef = null,
-    /// Painted behind its glyphs with rounded ends, as inline code and highlights are.
+    /// The background behind the text, with rounded ends.
     background: ?style.ColorRef = null,
-    /// Boxes it as a CSS inline element with padding and a border: `background` fills the box,
-    /// and the line makes room for it.
+    /// Padding, border and corner radius around the text. The background fills the box.
     box: ?Box = null,
     decoration: ?style.TextDecoration = null,
-    /// Makes it a link: clicking it sends this to the nearest `on_link` around the box,
-    /// and the pointer shows a hand over it.
+    /// Makes the span a link. The value is passed to the nearest `on_link` handler when it is
+    /// clicked.
     link: ?u32 = null,
 };
 

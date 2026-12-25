@@ -1,6 +1,6 @@
-//! How dates, times and numbers are written where the user is. `zui.app.run` takes the order,
-//! the clock and the first day of the week from the system; the names are English until the app
-//! gives its own (`app.locale.months = ...`).
+//! The format of dates, times and numbers. `App.run` sets the date order, clock and first day of
+//! the week from the system. Month and day names are in English unless changed (`app.locale.months
+//! = ...`).
 
 const std = @import("std");
 const Date = @import("Date.zig");
@@ -27,8 +27,8 @@ dotted: bool = false,
 
 pub const Order = enum { ymd, dmy, mdy };
 
-/// What a country, by its two letters, has: the first day of the week, how dates are
-/// separated, and the decimal mark.
+/// Sets the first day of the week, the date separator and the decimal separator for a two-letter
+/// country code.
 pub fn setCountry(l: *Locale, country: []const u8) void {
     l.first_weekday = firstWeekday(country);
     l.dotted = has("AT AZ BG BY CH CZ DE DK EE FI HR HU IS KZ LV MK NO PL RO RS RU SI SK TR UA ", country);
@@ -36,13 +36,13 @@ pub fn setCountry(l: *Locale, country: []const u8) void {
     l.setOrder(l.order);
 }
 
-/// The order of a date's parts, with the separator that goes with it.
+/// Sets the order of date components and the corresponding separator.
 pub fn setOrder(l: *Locale, order: Order) void {
     l.order = order;
     l.separator = if (order == .ymd) '-' else if (l.dotted) '.' else '/';
 }
 
-/// The first day of the week in a country, by its two letters.
+/// Returns the first day of the week for a two-letter country code.
 pub fn firstWeekday(country: []const u8) Date.Weekday {
     if (country.len != 2) return .monday;
     const sunday = "AG AS BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN JM JP KE KH KR LA MH MM MO MT MX MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US VE VI WS YE ZA ZW ";
@@ -58,12 +58,13 @@ fn has(list: []const u8, country: []const u8) bool {
     return false;
 }
 
-/// For `{f}`, the date as it is written here: `ui.fmt(cx, "Due {f}", .{cx.app.locale.date(d)})`.
+/// Returns a formatter for a date, for use with `{f}`: `ui.fmt(cx, "Due {f}",
+/// .{cx.app.locale.date(d)})`.
 pub fn date(l: *const Locale, d: Date) std.fmt.Alt(DateText, DateText.format) {
     return .{ .data = .{ .l = l, .d = d } };
 }
 
-/// For `{f}`, the time, without seconds.
+/// Returns a formatter for a time without seconds, for use with `{f}`.
 pub fn time(l: *const Locale, t: Time) std.fmt.Alt(TimeText, TimeText.format) {
     return .{ .data = .{ .l = l, .t = t } };
 }
@@ -96,9 +97,9 @@ pub fn writeDate(l: *const Locale, w: *std.Io.Writer, d: Date) std.Io.Writer.Err
     }
 }
 
-/// The date `text` says, in this order with any separator, or null: "24/12/2026", "24.12.26".
-/// ISO 8601's order is taken too, as a year of four digits comes first in no other. A year of
-/// two digits is within 50 years of `today`'s.
+/// Parses a date in the order of this locale with any separator, such as "24/12/2026" or
+/// "24.12.26". ISO 8601 dates are always accepted. Two-digit years are resolved to within 50 years
+/// of `today`. Returns null if the text is not a date.
 pub fn parseDate(l: *const Locale, text: []const u8, today: Date) ?Date {
     var parts: [3]i32 = undefined;
     var wide: [3]bool = undefined;
@@ -135,7 +136,8 @@ pub fn writeTime(l: *const Locale, w: *std.Io.Writer, t: Time, seconds: bool) st
     if (!l.hour24) try w.print(" {s}", .{if (t.hour < 12) l.am else l.pm});
 }
 
-/// The time `text` says, or null: "14:30", "2:30 pm", "9", "0930".
+/// Parses a time, such as "14:30", "2:30 pm", "9" or "0930". Returns null if the text is not a
+/// time.
 pub fn parseTime(l: *const Locale, text: []const u8) ?Time {
     var s = std.mem.trim(u8, text, " \t");
     var half: enum { none, am, pm } = .none;

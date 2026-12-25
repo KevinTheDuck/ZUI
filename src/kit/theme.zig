@@ -1,5 +1,4 @@
-//! The look the app's components take, one for the whole app: a light and a dark one, by what
-//! the app shows.
+//! Installs the look used by all components of the app, in light and in dark mode.
 
 const App = @import("app").App;
 const Signal = @import("reactive").Signal;
@@ -11,8 +10,7 @@ pub const Installed = struct {
     dark: Signal(*const Look) = .init(&Look.dark),
 };
 
-/// Makes `to` the look of the kit's components, in light and dark alike; views showing them
-/// render again.
+/// Installs `to` for both light and dark mode. Views that display components render again.
 pub fn use(app: *App, to: *const Look) void {
     usePair(app, to, to);
 }
@@ -25,7 +23,7 @@ pub fn usePair(app: *App, light: *const Look, dark: *const Look) void {
     app.setColors(light.colors, dark.colors);
 }
 
-/// The app's look now, as `use` or `usePair` set it.
+/// Returns the current look.
 pub fn look(cx: *App.RenderCx) *const Look {
     const in = cx.app.global(Installed) catch return &Look.light;
     return switch (cx.app.appearance(cx)) {

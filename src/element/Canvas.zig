@@ -1,7 +1,6 @@
-//! What a `ui.canvas` draws with: paths, boxes, lines, text, images and icons in the box's own
-//! coordinates, CSS pixels from the top left of its content box. The drawing is cut to its
-//! padding box, so padding leaves room for what reaches past the edge. Nothing here fails: what
-//! memory or the atlas has no room for is left out, as in `ui`.
+//! The drawing context of `ui.canvas`. Coordinates are logical pixels relative to the top left
+//! corner of the content box. Drawing is clipped to the padding box. Drawing functions do not
+//! return errors. Content that cannot be allocated is omitted.
 //!
 //! ```zig
 //! fn draw(self: *const Chart, c: *zui.Canvas) void {
@@ -53,7 +52,7 @@ failed: bool = false,
 
 const Pushed = union(enum) { transform: scene.Transform, clip, opacity };
 
-/// A path being drawn: `moveTo`, `lineTo` and the rest, as on a canvas in a browser.
+/// A path under construction.
 pub const Path = struct {
     path: scene.Path = .{},
     canvas: *Canvas,
@@ -62,7 +61,7 @@ pub const Path = struct {
         p.canvas.check(p.path.moveTo(p.canvas.arena, x, y));
     }
 
-    /// A line from where the path is, or its start when it is empty.
+    /// Adds a line from the current point. If the path is empty, starts it at this point.
     pub fn lineTo(p: *Path, x: f32, y: f32) void {
         if (p.path.verbs.items.len == 0) return p.moveTo(x, y);
         p.canvas.check(p.path.lineTo(p.canvas.arena, x, y));
@@ -78,8 +77,8 @@ pub const Path = struct {
         p.canvas.check(p.path.cubicTo(p.canvas.arena, c1x, c1y, c2x, c2y, x, y));
     }
 
-    /// An arc about (cx, cy), angles in radians clockwise from the right, joined to where the
-    /// path is.
+    /// Adds an arc around (cx, cy), connected to the current point. Angles are in radians,
+    /// clockwise from the positive x axis.
     pub fn arc(p: *Path, cx: f32, cy: f32, r: f32, from: f32, to: f32) void {
         p.canvas.check(p.path.arc(p.canvas.arena, cx, cy, r, from, to));
     }
@@ -92,7 +91,7 @@ pub const Path = struct {
         p.canvas.check(p.path.rect(p.canvas.arena, b));
     }
 
-    /// SVG path data; what does not parse adds nothing.
+    /// Adds SVG path data. Invalid data is ignored.
     pub fn svg(p: *Path, d: []const u8) void {
         var more: scene.Path = .{};
         scene.svg.parse(p.canvas.arena, d, &more) catch |err| return switch (err) {
@@ -103,7 +102,7 @@ pub const Path = struct {
         p.canvas.check(p.path.verbs.appendSlice(p.canvas.arena, more.verbs.items));
     }
 
-    /// A path of its own that starts as this one: the area under a line from the line.
+    /// Returns an independent copy of the path.
     pub fn copy(p: *const Path) Path {
         var out: Path = .{ .canvas = p.canvas };
         p.canvas.check(out.path.points.appendSlice(p.canvas.arena, p.path.points.items));
@@ -118,12 +117,13 @@ pub const Path = struct {
 
 pub const Stop = struct { ColorRef, f32 };
 
-/// A gradient in the canvas's coordinates.
+/// A gradient in canvas coordinates.
 pub const Gradient = union(enum) {
     linear: struct { from: [2]f32, to: [2]f32, stops: []const Stop },
     radial: struct { center: [2]f32, radius: f32, stops: []const Stop },
 
-    /// `.gradient = .down(0, c.height, &.{ .{ .hex("#6db5ff"), 0 }, .{ .transparent, 1 } })`.
+    /// Creates a vertical gradient: `.gradient = .down(0, c.height, &.{ .{ .hex("#6db5ff"), 0 }, .{
+    /// .transparent, 1 } })`.
     pub fn down(from: f32, to: f32, stops: []const Stop) Gradient {
         return .{ .linear = .{ .from = .{ 0, from }, .to = .{ 0, to }, .stops = stops } };
     }
@@ -134,9 +134,9 @@ pub const Gradient = union(enum) {
 };
 
 pub const Fill = struct {
-    /// The box's text color unless given.
+    /// Defaults to the text color of the element.
     color: ColorRef = .current,
-    /// In place of `color`.
+    /// Overrides `color`.
     gradient: ?Gradient = null,
     rule: scene.Path.FillRule = .nonzero,
 };
@@ -147,7 +147,7 @@ pub const Stroke = struct {
     width: f32 = 1,
     cap: scene.stroke.Cap = .butt,
     join: scene.stroke.Join = .miter,
-    /// Lengths on and off, repeated.
+    /// Alternating lengths of dashes and gaps.
     dash: []const f32 = &.{},
     dash_offset: f32 = 0,
 };
@@ -156,23 +156,23 @@ pub const Rect = struct {
     color: ColorRef = .transparent,
     gradient: ?Gradient = null,
     radius: f32 = 0,
-    /// In place of `radius`, each corner its own.
+    /// A separate radius for each corner. Overrides `radius`.
     corners: ?scene.Corners = null,
     border: f32 = 0,
     border_color: ColorRef = .current,
 };
 
-/// Text in the box's own font, size and color except where given.
+/// Text options. Null fields use the style of the element.
 pub const Text = struct {
     size: ?f32 = null,
     weight: ?u16 = null,
     color: ColorRef = .current,
     font: ?style.FontRef = null,
-    /// What of the text is at the point it is drawn at: its start, middle or end across, and
-    /// down the same or its first baseline.
+    /// The horizontal alignment relative to the given point.
     x: enum { start, center, end } = .start,
+    /// The vertical alignment relative to the given point.
     y: enum { top, center, bottom, baseline } = .top,
-    /// Wraps past it.
+    /// The maximum line width. Text wraps when it is exceeded.
     width: ?f32 = null,
 };
 
@@ -182,7 +182,7 @@ pub const Image = struct {
     opacity: f32 = 1,
 };
 
-/// A path to draw in: `var p = c.path();`.
+/// Creates an empty path: `var p = c.path();`.
 pub fn path(c: *Canvas) Path {
     return .{ .canvas = c };
 }
@@ -203,8 +203,7 @@ pub fn stroke(c: *Canvas, p: *const Path, opts: Stroke) void {
     } }));
 }
 
-/// A line; one straight across or down lands on whole device pixels, so that it is sharp, and
-/// as wide wherever it is.
+/// Draws a line. Horizontal and vertical lines are aligned to device pixels.
 pub fn line(c: *Canvas, from: [2]f32, to: [2]f32, opts: Stroke) void {
     const flat = from[1] == to[1];
     const upright = from[0] == to[0];
@@ -267,13 +266,13 @@ pub fn text(c: *Canvas, s: []const u8, at: [2]f32, opts: Text) void {
     };
 }
 
-/// The size `text` draws `s` at.
+/// Returns the size of `s` when drawn with `text`.
 pub fn measure(c: *Canvas, s: []const u8, opts: Text) [2]f32 {
     const lines = c.linesOf(s, opts) orelse return .{ 0, 0 };
     return .{ lines.width, lines.height };
 }
 
-/// Text for this drawing: `c.text(c.fmt("{d}%", .{pct}), at, .{})`.
+/// Formats a string that is valid during the drawing: `c.text(c.fmt("{d}%", .{pct}), at, .{})`.
 pub fn fmt(c: *Canvas, comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(c.arena, f, args) catch {
         c.failed = true;
@@ -281,7 +280,7 @@ pub fn fmt(c: *Canvas, comptime f: []const u8, args: anytype) []const u8 {
     };
 }
 
-/// An image `render` got from `cx.image`; nothing until it is loaded.
+/// Draws an image returned by `cx.image`. Draws nothing until it is loaded.
 pub fn image(c: *Canvas, entry: *const image_mod.Entry, b: Bounds, opts: Image) void {
     entry.touch(c.now_ms);
     const n = entry.size() orelse return;
@@ -306,8 +305,8 @@ pub fn svg(c: *Canvas, doc: *const scene.Svg, b: Bounds) void {
     c.checkMask(c.sc.addSvg(c.env.gpa, c.atlas, doc, b));
 }
 
-/// Numbers part of the canvas for the pointer: a mouse event on it has `.region = id`. Of those
-/// that overlap, the last has it.
+/// Associates a shape with an id. Mouse events inside the shape report the id as `region`. If
+/// shapes overlap, the last one is reported.
 pub fn region(c: *Canvas, id: usize, shape: union(enum) {
     rect: Bounds,
     path: *const Path,
@@ -339,7 +338,7 @@ pub fn region(c: *Canvas, id: usize, shape: union(enum) {
     c.check(c.frame.regions.append(gpa, .{ .el = c.el, .id = id, .first = @intCast(first), .count = @intCast(count) }));
 }
 
-/// Keeps what is set next (`translate`, `scaleBy`, `rotate`, `clip`, `opacity`) until
+/// Saves the state set by `translate`, `scaleBy`, `rotate`, `clip` and `opacity`. Restore it with
 /// `restore`: `c.save(); defer c.restore();`.
 pub fn save(c: *Canvas) void {
     c.check(c.saved.append(c.arena, c.pushed.items.len));
@@ -357,7 +356,7 @@ pub fn scaleBy(c: *Canvas, x: f32, y: f32) void {
     c.transform(.scale(x, y));
 }
 
-/// Turns what is drawn next about where (0, 0) is, clockwise.
+/// Rotates subsequent drawing clockwise around the origin.
 pub fn rotate(c: *Canvas, radians: f32) void {
     c.transform(.rotate(radians));
 }
@@ -367,28 +366,28 @@ pub fn transform(c: *Canvas, t: scene.Transform) void {
     c.to_box = c.to_box.mul(t);
 }
 
-/// Cuts what is drawn next to a box, rounded by `radius`.
+/// Clips subsequent drawing to a rectangle with an optional corner radius.
 pub fn clip(c: *Canvas, b: Bounds, radius: f32) void {
     c.push(.clip, c.sc.pushClip(c.env.gpa, b, .all(radius)));
 }
 
-/// Fades each thing drawn next.
+/// Multiplies the opacity of subsequent drawing by `v`.
 pub fn opacity(c: *Canvas, v: f32) void {
     c.push(.opacity, c.sc.pushOpacity(c.env.gpa, v));
 }
 
-/// Asks for another frame after this one, while something drawn moves with `now_ms`. Frames
-/// stop while the canvas is out of sight.
+/// Requests another frame. Call it while the drawing is animated with `now_ms`. No frames are
+/// requested while the canvas is out of view.
 pub fn animate(c: *Canvas) void {
     if (!c.sc.visibleArea().isEmpty()) c.frame.animating = true;
 }
 
-/// A color as the drawing functions take it, against the theme.
+/// Resolves a color reference with the current theme.
 pub fn color(c: *const Canvas, ref: ColorRef) core.Color {
     return style.Computed.resolveColor(ref, c.el.computed.color, c.env.theme);
 }
 
-/// `b` with its edges on whole device pixels, for sharp bars and lines.
+/// Returns `b` with its edges aligned to device pixels.
 pub fn snap(c: *const Canvas, b: Bounds) Bounds {
     const at = c.sc.deviceOrigin() orelse return b;
     const s = c.scale;

@@ -1,8 +1,8 @@
 # Third-party software
 
-An app built with ZUI contains the libraries below, whose licenses ask for a notice in what you ship.
+Apps built with ZUI include the following libraries. Their licenses require a notice in distributed apps.
 
-| What | License | Used for |
+| Library | License | Used for |
 | --- | --- | --- |
 | [SDL](https://github.com/libsdl-org/SDL) | Zlib | Windows, input and the GPU |
 | [FreeType](https://freetype.org) | FreeType License | Rasterizing glyphs |
@@ -12,10 +12,10 @@ An app built with ZUI contains the libraries below, whose licenses ask for a not
 | [stb_image](https://github.com/nothings/stb) | MIT or public domain | PNG, JPEG, GIF, BMP and TGA images |
 | [Unicode data](https://www.unicode.org/license.txt) | Unicode License | Line breaks, directions and emoji |
 
-[Tracy](https://github.com/wolfpld/tracy) (BSD 3-Clause) is added only by `-Dtracy=true`.
+[Tracy](https://github.com/wolfpld/tracy) (BSD 3-Clause) is included only with `-Dtracy=true`.
 
-Bundled fonts are in an app only if it uses them. Outfit, JetBrains Mono, Noto Sans and Noto Sans Symbols 2 are under the SIL Open Font License, which is beside each in `assets/fonts`.
+The repository contains the fonts Outfit, JetBrains Mono, Noto Sans and Noto Sans Symbols 2 under the SIL Open Font License. The license texts are in `assets/fonts`. Fonts are included in an app only if it embeds them.
 
-Some icons of `zui.kit.icons` follow the shapes of [Feather](https://github.com/feathericons/feather), under the MIT License, copyright (c) 2013-2023 Cole Bemis.
+Some icons in `zui.kit.icons` are based on [Feather](https://github.com/feathericons/feather), under the MIT License, copyright (c) 2013-2023 Cole Bemis.
 
 Portions of this software are copyright (c) The FreeType Project (https://freetype.org). All rights reserved.

@@ -6,7 +6,7 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 // [styles]
-/// The width is plain state; the style says that a change of it takes a while.
+/// Animates changes of `width`.
 const panel: zui.Style = .{
     .height = .px(120),
     .radius = .px(10),
@@ -26,7 +26,7 @@ const dot: zui.Style = .{
     .animation = &.{.{ .keyframes = &pulse, .ms = 700, .direction = .alternate, .iterations = zui.Animation.infinite }},
 };
 
-/// Fades in when it first shows, and out while it is on its way.
+/// Fades in when added and out when removed.
 const note: zui.Style = .{
     .padding = .px(12),
     .radius = .px(8),

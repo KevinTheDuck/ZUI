@@ -1,6 +1,6 @@
-//! An editable string: its UTF-8 value, the selection, text an IME is composing, and undo
-//! history. `ui.input` shows one and edits it; the app keeps it in its view:
-//! `name: zui.TextField = .{}`, read with `name.text()`, freed with `name.deinit(gpa)`.
+//! An editable string with a selection, IME composition and undo history. Used by `ui.input` and
+//! `ui.textArea`. Declare it as a field of the view, `name: zui.TextField = .{}`, read it with
+//! `name.text()` and release it with `name.deinit(gpa)`.
 
 const std = @import("std");
 const utf8 = @import("core").utf8;
@@ -39,37 +39,35 @@ marks: Marks = .{},
 view: View = .{},
 
 pub const View = struct {
-    /// How far the text is scrolled in its box.
+    /// The scroll offset of the text.
     scroll: [2]f32 = .{ 0, 0 },
-    /// The text's top-left in window coordinates, scrolled: for the pointer and the IME.
+    /// The position of the text in window coordinates, including the scroll offset.
     origin: [2]f32 = .{ 0, 0 },
-    /// The text's size and the box it shows in, for scrolling.
+    /// The size of the text and of its box.
     extent: [2]f32 = .{ 0, 0 },
     size: [2]f32 = .{ 0, 0 },
-    /// The caret moved or the text changed: the next paint scrolls the caret into view.
+    /// Whether to scroll the caret into view on the next paint.
     reveal: bool = false,
-    /// Where Up and Down keep the caret across lines, from where a run of them started.
+    /// The horizontal position that Up and Down preserve across lines.
     goal_x: ?f32 = null,
-    /// The version its box was last measured at, for one sized by its content.
+    /// The text version at which the content size was last measured.
     measured: u32 = 0,
-    /// Its text laid out: as it shows, and for a box sized by its content, on lines as long as
-    /// they come and as short as they go.
+    /// The laid out text, for display and for measuring the content size.
     lines: std.EnumArray(Fit, Paragraphs) = .initFill(.{}),
-    /// Which of them it last painted; null while it is empty.
+    /// The layout painted last, or null if the text is empty.
     painted: ?Fit = null,
-    /// How wide a text area's lines may be; null when they do not wrap.
+    /// The wrapping width, or null if lines do not wrap.
     wrap: ?f32 = null,
-    /// How wide its gutter is.
+    /// The width of the gutter.
     gutter: f32 = 0,
-    /// How many lines the value has, at version `counted`.
+    /// The number of lines at version `counted`.
     count: u32 = 1,
     counted: u32 = 0,
-    /// The version its scroll bars were last settled for; null when its text turned out to be
-    /// another size than taken.
+    /// The text version for which the scrollbars were last computed.
     settled: ?u32 = null,
-    /// The caret's box in the window, as last painted.
+    /// The bounds of the caret in window coordinates, as last painted.
     caret: ?Bounds = null,
-    /// The anchor, head and version `on_caret` last heard of.
+    /// The anchor, head and version last reported to `on_caret`.
     told: ?[3]u32 = null,
 
     pub const Fit = enum { box, widest, narrowest };
@@ -89,11 +87,11 @@ const Step = struct {
     anchor: u32,
     head: u32,
 };
-/// What an edit was, for joining typing or deleting runs into one undo step.
+/// The kind of an edit. Consecutive edits of the same kind are combined into one undo step.
 pub const Edit = enum { none, insert, delete, other };
 const max_undos = 1000;
 
-/// How far a caret moves or a deletion reaches.
+/// The distance of a caret movement or deletion.
 pub const Unit = enum {
     char,
     word,
@@ -123,8 +121,7 @@ pub fn text(self: *const Field) []const u8 {
     return self.value.items;
 }
 
-/// Replaces the value from code, with the caret at its end. Undo history is cleared, as a
-/// browser does when a script sets an input's value.
+/// Replaces the text, moves the caret to the end and clears the undo history.
 pub fn set(self: *Field, gpa: std.mem.Allocator, value: []const u8) error{OutOfMemory}!void {
     var held: ?[]u8 = null;
     const s = try clean(gpa, value, &held);
@@ -142,11 +139,10 @@ pub fn set(self: *Field, gpa: std.mem.Allocator, value: []const u8) error{OutOfM
     self.moved();
 }
 
-/// Draws `marks`, in any order, on the text: colors, highlights and underlines over ranges of
-/// bytes. They replace the ones set before under the same name; names set later draw over
-/// earlier ones: `field.setMarks(gpa, "problems", &.{.{ .start = 4, .end = 9, .underline = .{ .shape
-/// = .wavy, .color = .hex("#e5534b") } }})`. Edits move them with the text they are on, and
-/// `set` clears them.
+/// Sets the marks of the layer `name`, replacing its previous marks: `field.setMarks(gpa,
+/// "problems", &.{.{ .start = 4, .end = 9, .underline = .{ .shape = .wavy, .color = .hex("#e5534b")
+/// } }})`. Marks can be in any order. Layers added later are drawn above earlier ones. Marks move
+/// with the text when it is edited and are removed by `set`.
 pub fn setMarks(self: *Field, gpa: std.mem.Allocator, name: []const u8, marks: []const Marks.Mark) error{OutOfMemory}!void {
     try self.marks.set(gpa, name, marks, @intCast(self.value.items.len));
 }
@@ -158,7 +154,7 @@ fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
     self.last = .none;
 }
 
-/// Zeroes `mem` if it may hold a secret.
+/// Overwrites `mem` with zeros if the field is secret.
 pub fn wiped(self: *const Field, mem: []u8) void {
     if (self.secret or self.wipe) std.crypto.secureZero(u8, mem);
 }
@@ -200,7 +196,7 @@ fn room(self: *const Field, gpa: std.mem.Allocator, list: *std.ArrayList(u8), n:
     list.* = next;
 }
 
-/// Drops what an IME is composing, as when the caret goes elsewhere.
+/// Discards the current IME composition.
 pub fn endComposition(self: *Field) void {
     if (self.composing.items.len == 0) return;
     self.wiped(self.composing.items);
@@ -209,7 +205,7 @@ pub fn endComposition(self: *Field) void {
     self.version +%= 1;
 }
 
-/// The selection, start before end.
+/// Returns the start and end of the selection.
 pub fn selection(self: *const Field) [2]u32 {
     return .{ @min(self.anchor, self.head), @max(self.anchor, self.head) };
 }
@@ -219,7 +215,7 @@ pub fn selected(self: *const Field) []const u8 {
     return self.value.items[r[0]..r[1]];
 }
 
-/// Selects `[a, b)`, the caret at `b`.
+/// Selects the range `[a, b)` and places the caret at `b`.
 pub fn select(self: *Field, a: u32, b: u32) void {
     self.endComposition();
     self.anchor = self.within(a);
@@ -228,18 +224,18 @@ pub fn select(self: *Field, a: u32, b: u32) void {
     self.moved();
 }
 
-/// The word, run of spaces or punctuation mark around byte `index`.
+/// Returns the word, whitespace or punctuation at byte `index`.
 pub fn wordAt(self: *const Field, index: u32) [2]u32 {
     return boundaries.wordAt(self.value.items, index);
 }
 
-/// The line around byte `index`, its newline too.
+/// Returns the line at byte `index`, including its line break.
 pub fn lineAt(self: *const Field, index: u32) [2]u32 {
     const end = self.step(index, .line, true);
     return .{ self.step(index, .line, false), @min(end + 1, @as(u32, @intCast(self.value.items.len))) };
 }
 
-/// The caret's line and column, from 1, in characters.
+/// Returns the line and column of the caret, starting at 1. The column is counted in characters.
 pub fn place(self: *Field) struct { line: u32, column: u32 } {
     const start = self.step(self.head, .line, false);
     const before = self.value.items[0..start];
@@ -249,7 +245,7 @@ pub fn place(self: *Field) struct { line: u32, column: u32 } {
     };
 }
 
-/// How many characters `[from, to)` has, as the caret steps over them.
+/// Returns the number of characters in `[from, to)`.
 pub fn characters(self: *const Field, from: u32, to: u32) u32 {
     var n: u32 = 0;
     var i = from;
@@ -257,7 +253,7 @@ pub fn characters(self: *const Field, from: u32, to: u32) u32 {
     return n;
 }
 
-/// How many lines the value has.
+/// Returns the number of lines.
 pub fn lineCount(self: *Field) u32 {
     const v = &self.view;
     if (v.counted != self.version) {
@@ -271,7 +267,7 @@ pub fn selectAll(self: *Field) void {
     self.select(0, @intCast(self.value.items.len));
 }
 
-/// Puts the caret at `index`, keeping the anchor when `extend` grows the selection.
+/// Moves the caret to `index`. If `extend` is true, extends the selection.
 pub fn moveTo(self: *Field, index: u32, extend: bool) void {
     self.endComposition();
     self.head = self.within(index);
@@ -282,7 +278,7 @@ pub fn moveTo(self: *Field, index: u32, extend: bool) void {
 
 pub const nextChar = boundaries.nextChar;
 
-/// Where the caret goes moving `by` from `from`, back or forward.
+/// Returns the position reached by moving from `from` by the unit `by`.
 pub fn step(self: *const Field, from: u32, by: Unit, forward: bool) u32 {
     const s = self.value.items;
     return switch (by) {
@@ -295,8 +291,8 @@ pub fn step(self: *const Field, from: u32, by: Unit, forward: bool) u32 {
     };
 }
 
-/// Moves the caret by `by`. Without `extend`, a selection collapses to the side moved
-/// toward first, as browsers do for a character step.
+/// Moves the caret by the unit `by`. If `extend` is false and text is selected, moving by a
+/// character collapses the selection.
 pub fn move(self: *Field, by: Unit, forward: bool, extend: bool) void {
     if (!extend and self.anchor != self.head and by == .char) {
         const r = self.selection();
@@ -305,13 +301,13 @@ pub fn move(self: *Field, by: Unit, forward: bool, extend: bool) void {
     self.moveTo(self.step(self.head, by, forward), extend);
 }
 
-/// Types `s` over the selection.
+/// Replaces the selection with `s`.
 pub fn insert(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
     const r = self.selection();
     try self.replace(gpa, r[0], r[1], s, if (r[0] == r[1]) .insert else .other);
 }
 
-/// Deletes the selection, or from the caret by `by`.
+/// Deletes the selection or, if it is empty, the text from the caret by the unit `by`.
 pub fn delete(self: *Field, gpa: std.mem.Allocator, by: Unit, forward: bool) error{OutOfMemory}!void {
     var r = self.selection();
     if (r[0] == r[1]) {
@@ -322,7 +318,7 @@ pub fn delete(self: *Field, gpa: std.mem.Allocator, by: Unit, forward: bool) err
     try self.replace(gpa, r[0], r[1], "", .delete);
 }
 
-/// Deletes the selection, or from the caret to `index`.
+/// Deletes the selection or, if it is empty, the text from the caret to `index`.
 pub fn deleteTo(self: *Field, gpa: std.mem.Allocator, index: u32) error{OutOfMemory}!void {
     var r = self.selection();
     if (r[0] == r[1]) r = .{ @min(self.head, index), @max(self.head, index) };
@@ -330,8 +326,8 @@ pub fn deleteTo(self: *Field, gpa: std.mem.Allocator, index: u32) error{OutOfMem
     try self.replace(gpa, r[0], r[1], "", .delete);
 }
 
-/// Replaces `[from, to)` with `new`, the caret after it, as one undo step unless it goes on
-/// typing or deleting from where the last edit ended.
+/// Replaces `[from, to)` with `new` and places the caret after it. Adds an undo step, or extends
+/// the last one if the edit continues it.
 pub fn replace(self: *Field, gpa: std.mem.Allocator, from: u32, to: u32, new: []const u8, edit: Edit) error{OutOfMemory}!void {
     const a = self.within(from);
     const b = @max(a, self.within(to));
@@ -387,7 +383,7 @@ fn clearRedos(self: *Field, gpa: std.mem.Allocator) void {
     self.redos.clearRetainingCapacity();
 }
 
-/// Goes back to before the last edit; false when there is none.
+/// Undoes the last edit. Returns false if there is none.
 pub fn undo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
     const s = try self.play(gpa, &self.undos, &self.redos) orelse return false;
     self.put(s.at, s.at + @as(u32, @intCast(s.added.items.len)), s.removed.items);
@@ -396,7 +392,7 @@ pub fn undo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
     return true;
 }
 
-/// Does again the last edit undone; false when there is none.
+/// Restores the last undone edit. Returns false if there is none.
 pub fn redo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
     const s = try self.play(gpa, &self.redos, &self.undos) orelse return false;
     self.put(s.at, s.at + @as(u32, @intCast(s.removed.items.len)), s.added.items);
@@ -416,8 +412,8 @@ fn play(self: *Field, gpa: std.mem.Allocator, from: *std.ArrayList(Step), to: *s
     return s;
 }
 
-/// Shows `s` as being composed at the caret, replacing the selection when composing
-/// starts; empty ends it.
+/// Sets the IME composition at the caret. The first composition replaces the selection. An empty
+/// string ends it.
 pub fn compose(self: *Field, gpa: std.mem.Allocator, composed: []const u8, cursor: u32) error{OutOfMemory}!void {
     var held: ?[]u8 = null;
     const s = try clean(gpa, composed, &held);
@@ -432,16 +428,17 @@ pub fn compose(self: *Field, gpa: std.mem.Allocator, composed: []const u8, curso
     self.moved();
 }
 
-/// Commits `s`, which the IME or the keyboard typed, ending any composition.
+/// Inserts text from the keyboard or IME and ends the composition.
 pub fn commit(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
     self.endComposition();
     try self.insert(gpa, s);
 }
 
-/// A secret field's character, as browsers show them.
+/// The character displayed for each character of a secret field.
 pub const bullet = "\u{2022}";
 
-/// What shows: the value with the composition at the caret, masked when `secret`.
+/// Returns the displayed text: the value with the IME composition, or bullets if the field is
+/// secret.
 pub fn display(self: *const Field, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const plain = if (self.composing.items.len == 0)
         self.value.items
@@ -454,19 +451,19 @@ pub fn display(self: *const Field, arena: std.mem.Allocator) error{OutOfMemory}!
     return out.items;
 }
 
-/// Where byte `index` of the value is in `display`.
+/// Converts a byte offset in the value to an offset in `display`.
 pub fn displayIndex(self: *const Field, index: u32) u32 {
     const plain = if (index > self.head) index + @as(u32, @intCast(self.composing.items.len)) else index;
     return self.masked(plain);
 }
 
-/// The caret's byte in `display`: within the composition while there is one.
+/// Returns the byte offset of the caret in `display`.
 pub fn displayCaret(self: *const Field) u32 {
     return self.masked(self.head + if (self.composing.items.len > 0) self.composing_cursor else 0);
 }
 
-/// Where byte `index` of `display` is in the value; inside the composition counts as the
-/// caret.
+/// Converts a byte offset in `display` to an offset in the value. Offsets inside the composition
+/// return the caret position.
 pub fn valueIndex(self: *const Field, index: u32) u32 {
     const plain = self.unmasked(index);
     const n: u32 = @intCast(self.composing.items.len);
@@ -474,7 +471,7 @@ pub fn valueIndex(self: *const Field, index: u32) u32 {
     return if (plain < self.head + n) self.head else plain - n;
 }
 
-/// The byte in `display` of byte `plain` of the unmasked display.
+/// Converts a byte offset in the unmasked text to an offset in `display`.
 pub fn masked(self: *const Field, plain: u32) u32 {
     if (!self.secret) return plain;
     var at: u32 = 0;

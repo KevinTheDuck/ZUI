@@ -1,6 +1,6 @@
-//! Drives a window without a platform or GPU, for tests: pointer moves, clicks and keys go
-//! through the same input as a real window, each followed by the frames they cause, and
-//! `dump` writes the laid-out tree as text to compare against an expected snapshot.
+//! Runs an app without a window or a GPU, for tests. Simulated input is processed in the same way
+//! as in a real window, and each input is followed by the frames it causes. `dump` writes the
+//! layout tree as text for snapshot tests.
 
 const std = @import("std");
 const core = @import("core");
@@ -34,7 +34,7 @@ pub fn deinit(self: *Headless) void {
     self.window.deinit();
 }
 
-/// Draws frames until nothing changes (a still pointer over a moved tree takes a second).
+/// Renders frames until nothing changes.
 pub fn settle(self: *Headless) Error!void {
     try self.window.app.graph.flush();
     _ = self.window.app.landImages(false);
@@ -56,18 +56,18 @@ pub fn click(self: *Headless, x: f32, y: f32) Error!void {
     try self.settle();
 }
 
-/// Two clicks in a row at a point.
+/// Double-clicks at a point.
 pub fn doubleClick(self: *Headless, x: f32, y: f32) Error!void {
     try self.click(x, y);
     try self.pointer(x, y, 2, .{}, .{ x, y });
 }
 
-/// Clicks the secondary button at a point, as a context menu opens.
+/// Clicks the secondary button at a point.
 pub fn rightClick(self: *Headless, x: f32, y: f32) Error!void {
     try self.clickWith(.right, x, y);
 }
 
-/// Clicks the middle button at a point, which pastes in an input what was last selected.
+/// Clicks the middle button at a point. On Linux, this pastes the primary selection into an input.
 pub fn middleClick(self: *Headless, x: f32, y: f32) Error!void {
     try self.clickWith(.middle, x, y);
 }
@@ -80,8 +80,8 @@ fn clickWith(self: *Headless, button: core.event.MouseButton, x: f32, y: f32) Er
     try self.settle();
 }
 
-/// Presses the primary button at a point, as the `clicks`th click in a row, and moves to `to`
-/// with it held before releasing: a drag, or a click when `to` is the same point.
+/// Presses the primary button at a point, moves to `to` and releases it. `clicks` is the number of
+/// consecutive clicks.
 pub fn pointer(self: *Headless, x: f32, y: f32, clicks: u8, mods: core.event.Mods, to: [2]f32) Error!void {
     const down: core.event.Button = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = clicks, .mods = mods };
     _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = mods } }, self.now_ms);
@@ -94,28 +94,28 @@ pub fn pointer(self: *Headless, x: f32, y: f32, clicks: u8, mods: core.event.Mod
     try self.settle();
 }
 
-/// Turns the wheel at a point by `notches` (positive scrolls down); `advance` lets the smooth
-/// scroll run.
+/// Turns the wheel at a point. Positive values scroll down. Call `advance` to complete smooth
+/// scrolling.
 pub fn wheel(self: *Headless, x: f32, y: f32, notches: f32) Error!void {
     _ = try self.window.handle(.{ .mouse_wheel = .{ .window = 0, .x = x, .y = y, .dx = 0, .dy = notches * 120, .mods = .{} } }, self.now_ms);
     try self.settle();
 }
 
-/// Taps a point with a finger on a touch screen, which clicks what is there.
+/// Taps a point on a touch screen.
 pub fn tap(self: *Headless, x: f32, y: f32) Error!void {
     try self.touch(.start, x, y);
     try self.touch(.end, x, y);
 }
 
-/// Holds a finger on a point until it does what that does there, and lifts it.
+/// Performs a long press on a touch screen.
 pub fn longPress(self: *Headless, x: f32, y: f32) Error!void {
     try self.touch(.start, x, y);
     try self.advance(600);
     try self.touch(.end, x, y);
 }
 
-/// Moves a finger from one point to another over `ms`, at a steady speed, and lifts it there;
-/// `advance` lets what it scrolled go on.
+/// Moves a finger from one point to another over `ms` milliseconds and lifts it. Call `advance` to
+/// continue momentum scrolling.
 pub fn swipe(self: *Headless, from: [2]f32, to: [2]f32, ms: u32) Error!void {
     try self.touch(.start, from[0], from[1]);
     const steps = @max(1, ms / 16);
@@ -127,13 +127,13 @@ pub fn swipe(self: *Headless, from: [2]f32, to: [2]f32, ms: u32) Error!void {
     try self.touch(.end, to[0], to[1]);
 }
 
-/// One step of a finger on a touch screen.
+/// Sends a single touch event.
 pub fn touch(self: *Headless, phase: core.event.Touch.Phase, x: f32, y: f32) Error!void {
     _ = try self.window.handle(.{ .touch = .{ .window = 0, .finger = 1, .x = x, .y = y, .phase = phase } }, self.now_ms);
     try self.settle();
 }
 
-/// Spreads two fingers on a touchpad with the pointer at a point, to `scale` times as far.
+/// Performs a pinch gesture on a touchpad with the given scale factor.
 pub fn pinch(self: *Headless, x: f32, y: f32, scale: f32) Error!void {
     for ([_]core.event.Pinch.Phase{ .start, .move, .end }) |phase| {
         _ = try self.window.handle(.{ .pinch = .{ .window = 0, .x = x, .y = y, .phase = phase, .scale = if (phase == .move) scale else 1, .mods = .{} } }, self.now_ms);
@@ -141,7 +141,7 @@ pub fn pinch(self: *Headless, x: f32, y: f32, scale: f32) Error!void {
     try self.settle();
 }
 
-/// Presses keystrokes separated by spaces: "tab", "ctrl-s", "g g".
+/// Presses keys separated by spaces, such as "tab", "ctrl-s" or "g g".
 pub fn press(self: *Headless, keys: []const u8) Error!void {
     var it = std.mem.tokenizeScalar(u8, keys, ' ');
     while (it.next()) |name| {
@@ -151,26 +151,26 @@ pub fn press(self: *Headless, keys: []const u8) Error!void {
     }
 }
 
-/// Releases a single keystroke name (e.g. "a", "ctrl-s").
+/// Releases a key, such as "a" or "ctrl-s".
 pub fn keyUp(self: *Headless, name: []const u8) Error!void {
     const ks = try input.Keystroke.parse(name);
     _ = try self.window.handle(.{ .key_up = .{ .window = 0, .code = ks.code, .mods = ks.mods, .repeat = false } }, self.now_ms);
     try self.settle();
 }
 
-/// Sends a committed UTF-8 text input event to the focused element.
+/// Sends text input to the focused element.
 pub fn textInput(self: *Headless, s: []const u8) Error!void {
     _ = try self.window.handle(.{ .text_input = .{ .window = 0, .text = s } }, self.now_ms);
     try self.settle();
 }
 
-/// Sends an IME composition editing event to the focused element.
+/// Sends an IME composition event to the focused element.
 pub fn textEditing(self: *Headless, s: []const u8, start: i32, length: i32) Error!void {
     _ = try self.window.handle(.{ .text_editing = .{ .window = 0, .text = s, .start = start, .length = length } }, self.now_ms);
     try self.settle();
 }
 
-/// Presses the primary button at a point and holds it: `move` then drags, until `release`.
+/// Presses and holds the primary button at a point. Use `move` to drag and `release` to release it.
 pub fn hold(self: *Headless, x: f32, y: f32) Error!void {
     _ = try self.window.handle(.{ .mouse_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
     _ = try self.window.handle(.{ .mouse_down = .{ .window = 0, .x = x, .y = y, .button = .left, .clicks = 1, .mods = .{} } }, self.now_ms);
@@ -182,7 +182,7 @@ pub fn release(self: *Headless, x: f32, y: f32) Error!void {
     try self.settle();
 }
 
-/// Drags files from another app to a point and drops them.
+/// Drops files from another app at a point.
 pub fn dropFiles(self: *Headless, x: f32, y: f32, paths: []const []const u8) Error!void {
     _ = try self.window.handle(.{ .drop_moved = .{ .window = 0, .x = x, .y = y, .mods = .{} } }, self.now_ms);
     try self.settle();
@@ -196,39 +196,39 @@ pub fn dropText(self: *Headless, x: f32, y: f32, s: []const u8) Error!void {
     try self.settle();
 }
 
-/// What a box dragged out of the window (`hold`, then `move` past its edge) offers other apps;
-/// null when none is out.
+/// Returns the data offered to other apps by an element that was dragged out of the window, or
+/// null.
 pub fn draggedOut(self: *const Headless) ?core.event.DragOut {
     return if (self.window.input.dragging.isOut()) self.window.input.dragging.out else null;
 }
 
-/// Lets go of what is dragged out over another app, which takes it or does not.
+/// Drops the dragged data outside of the window. `taken` is whether another app accepted it.
 pub fn dropOutside(self: *Headless, taken: bool) Error!void {
     _ = try self.window.handle(.{ .drag_out_done = .{ .window = 0, .dropped = taken } }, self.now_ms);
     try self.settle();
 }
 
-/// Waits for the images asked for to load, and draws with them.
+/// Waits for pending images to load, then renders.
 pub fn loadImages(self: *Headless) Error!void {
     _ = self.window.app.landImages(true);
     try self.settle();
 }
 
-/// Waits for the jobs running off the UI thread, lands them, and draws.
+/// Waits for running jobs to finish, calls their handlers, then renders.
 pub fn finishTasks(self: *Headless) Error!void {
     _ = self.window.app.landTasks(true);
     try self.settle();
 }
 
-/// Lets time pass, for key sequences that time out and smooth scrolls.
+/// Advances the clock by `ms` milliseconds.
 pub fn advance(self: *Headless, ms: i64) Error!void {
     self.now_ms += ms;
     try self.window.tick(self.now_ms);
     try self.settle();
 }
 
-/// The laid-out tree, one box per line, indented by depth: kind, text, role and accessible
-/// name in brackets, then x, y, width and height in logical pixels.
+/// Writes the layout tree, one element per line: kind, text, role and accessible name in brackets,
+/// followed by position and size in logical pixels.
 pub fn dump(self: *Headless, w: *std.Io.Writer) (Error || std.Io.Writer.Error)!void {
     const shown = try self.window.app.shownRoot(self.window.root) orelse return;
     try dumpElement(shown.root, 0, w);
@@ -241,15 +241,15 @@ pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) (Error || std.Io.Write
     return out.toOwnedSlice();
 }
 
-/// The window as a screen reader has it: what is there by role, name and value. Good until the
-/// next call that changes something.
+/// Returns the accessibility tree. Valid until the next call that changes the window.
 pub fn access(self: *Headless) error{OutOfMemory}!*const a11y.Tree {
     if (self.tree == null) self.tree = .init(self.window.app.gpa);
     try self.window.access(&self.tree.?, "");
     return &self.tree.?;
 }
 
-/// `access` as text, a line for each: `button "Save" focused`. The caller frees it.
+/// Returns the accessibility tree as text, one element per line, such as `button "Save" focused`.
+/// Caller owns the returned memory.
 pub fn accessText(self: *Headless, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -257,18 +257,18 @@ pub fn accessText(self: *Headless, gpa: std.mem.Allocator) error{OutOfMemory}![]
     return out.toOwnedSlice();
 }
 
-/// Clicks what has the role and name, wherever it is: `try h.clickOn(.button, "Save")`.
+/// Clicks the element with this role and name: `try h.clickOn(.button, "Save")`.
 pub fn clickOn(self: *Headless, role: Role, name: []const u8) (Error || error{NotThere})!void {
     try self.act(role, name, .click);
 }
 
-/// Types `s` in place of what the input named `name` holds, and leaves focus in it.
+/// Replaces the text of the input named `name` with `s` and leaves it focused.
 pub fn fill(self: *Headless, role: Role, name: []const u8, s: []const u8) (Error || error{NotThere})!void {
     try self.act(role, name, .focus);
     try self.act(role, name, .{ .set_text = s });
 }
 
-/// Does to what has the role and name what a screen reader can.
+/// Performs an accessibility action on the element with this role and name.
 pub fn act(self: *Headless, role: Role, name: []const u8, what: input.Act) (Error || error{NotThere})!void {
     const n = (try self.access()).find(role, name) orelse return error.NotThere;
     const did = if (n.link) |l| try self.window.act(l[0], .{ .link = l[1] }, self.now_ms) else try self.window.act(n.id, what, self.now_ms);
@@ -276,8 +276,7 @@ pub fn act(self: *Headless, role: Role, name: []const u8, what: input.Act) (Erro
     try self.settle();
 }
 
-/// Picks the item named `text` in the app's tray icon's menu or its menu bar, as the system
-/// tells of one.
+/// Selects the item named `text` in the tray menu or the app's menus.
 pub fn pickMenu(self: *Headless, text: []const u8) (Error || error{NotThere})!void {
     const m = &self.window.app.menus;
     const it = named(if (m.tray) |t| t.menu else &.{}, text) orelse for (m.bar) |menu| {
@@ -296,7 +295,7 @@ fn named(items: []const App.Menus.Menu.Item, text: []const u8) ?App.Menus.Menu.I
     return null;
 }
 
-/// Clicks the notification the app showed with this title; it is gone then.
+/// Clicks the notification with this title and removes it.
 pub fn clickNotification(self: *Headless, title: []const u8) (Error || error{NotThere})!void {
     const m = &self.window.app.menus;
     const i = for (m.notices.items, 0..) |n, i| {
@@ -309,14 +308,14 @@ pub fn clickNotification(self: *Headless, title: []const u8) (Error || error{Not
 }
 
 pub const Picture = struct {
-    /// Pixels for each logical one.
+    /// The number of device pixels per logical pixel.
     scale: f32 = 1,
-    /// Behind what the view paints: the look's when null.
+    /// The background color. The background color of the current look when null.
     background: ?Color = null,
 };
 
-/// Draws the window as it is now and writes it to `path` as a PNG: `try h.savePicture(io,
-/// "settings.png", .{ .scale = 2 })`. Needs a GPU, or a software Vulkan driver.
+/// Renders the window and saves it to `path` as a PNG file: `try h.savePicture(io, "settings.png",
+/// .{ .scale = 2 })`. Requires a GPU or a software Vulkan driver.
 pub fn savePicture(self: *Headless, io: std.Io, path: []const u8, opts: Picture) !void {
     const gpa = self.window.app.gpa;
     var platform = try Platform.init();

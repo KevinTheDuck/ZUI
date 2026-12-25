@@ -1,19 +1,20 @@
-//! Textures the app fills itself, drawn in a scene as images are.
+//! Textures provided by the app.
 
-/// Pixels the app writes: a video's frame, an emulator's screen, a picture being painted. After
-/// changing them raise `version` and draw the window again.
+/// A pixel buffer written by the app. After changing it, increment `version` and render the view
+/// again.
 pub const Pixels = struct {
     width: u32 = 0,
     height: u32 = 0,
-    /// `width * height * 4` bytes, row by row: RGBA, colors multiplied by their alpha.
+    /// Pixels in row order, `width * height * 4` bytes, in RGBA with premultiplied alpha.
     rgba: []const u8 = &.{},
     version: u64 = 0,
 };
 
-/// What an app draws on with the GPU: SDL's own handles, to cast to `*SDL_GPUDevice`,
-/// `*SDL_GPUCommandBuffer` and `*SDL_GPUTexture` (`zui.render.sdl` has them). The texture is a
-/// color target in `SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM`, colors multiplied by their alpha, and
-/// keeps what was last drawn on it. End every pass begun on `commands`, and do not submit it.
+/// The GPU resources passed to a draw function: SDL handles to cast to `*SDL_GPUDevice`,
+/// `*SDL_GPUCommandBuffer` and `*SDL_GPUTexture`, which are declared in `zui.render.sdl`. The
+/// texture is a color target with the format `SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM` and
+/// premultiplied alpha. Its content is preserved between draws. End every render pass started on
+/// `commands`. Do not submit the command buffer.
 pub const Gpu = struct {
     device: *anyopaque,
     commands: *anyopaque,
@@ -25,7 +26,7 @@ pub const Gpu = struct {
     now_ms: i64,
 };
 
-/// A shader that colors a box, compiled for every GPU from one HLSL file, whose entry is
+/// A fragment shader. All formats are compiled from one HLSL file with this interface:
 ///
 ///   cbuffer Box : register(b0, space3) {
 ///       float2 size;     // in device pixels
@@ -35,19 +36,20 @@ pub const Gpu = struct {
 ///   };
 ///   float4 ps_main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 ///
-/// `uv` is 0 to 1 from the top left; the color is multiplied by its alpha. Compile it with
+/// `uv` ranges from 0 to 1, starting at the top left. The returned color must have premultiplied
+/// alpha. Compile the shader with:
 ///
 ///   glslc -x hlsl -O -fshader-stage=frag -fentry-point=ps_main waves.hlsl -o waves.spv
 ///   spirv-cross --msl --msl-version 20100 waves.spv --output waves.msl
 ///   dxc -T ps_6_0 -E ps_main waves.hlsl -Fo waves.dxil
 pub const Shader = struct {
-    /// For Vulkan, Metal and Direct3D, as `@embedFile("waves.spv")`; one may be left out where
-    /// the app does not run.
+    /// The SPIR-V, MSL and DXIL code, for Vulkan, Metal and Direct3D, such as
+    /// `@embedFile("waves.spv")`. A format can be omitted if the app does not run on that platform.
     spv: []const u8 = "",
     msl: []const u8 = "",
     dxil: []const u8 = "",
 
-    /// How many numbers an app may give one.
+    /// The maximum number of parameters.
     pub const max_params = 16;
 };
 

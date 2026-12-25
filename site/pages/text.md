@@ -6,15 +6,15 @@
 snippets.zig texts
 ```
 
-A link span's number comes to the handler:
+`ui.rich` combines spans with different styles in one paragraph. The handler of a link span receives the number assigned to it:
 
 ```example
 snippets.zig link
 ```
 
-Text is shaped with HarfBuzz and rasterized with FreeType. Characters the font lacks come from the system's fonts, emoji in color. Arabic, Hebrew and mixed text run in the right direction and can be edited. `.font_features` turns on OpenType features, such as `.on("tnum")` for figures that line up.
+Text is shaped with HarfBuzz and rasterized with FreeType. Missing glyphs and color emoji are taken from system fonts. Bidirectional text is supported, including Arabic and Hebrew. `.font_features` enables OpenType features, such as `.on("tnum")` for tabular figures.
 
-The default font is the system's. To ship your own, give its bytes when you make the app:
+The default font is the system UI font. To bundle a font, pass it to `App.create`:
 
 ```zig
 const app = try zui.App.create(gpa, .{
@@ -23,13 +23,13 @@ const app = try zui.App.create(gpa, .{
 });
 ```
 
-## Selecting
+## Selection
 
-Text can be selected and copied across elements, as on a web page. Controls turn it off for themselves, and `.user_select = false` does for a box of yours.
+Text can be selected and copied across elements. Set `.user_select = false` to disable selection in a box. Controls disable it by default.
 
 ## Inputs
 
-An input edits a `zui.TextField` that you keep in the view and release with `deinit`:
+An input edits a `zui.TextField` owned by the view. Release it with `deinit`:
 
 ```example
 snippets.zig inputs
@@ -39,17 +39,19 @@ snippets.zig inputs
 snippets.zig typed
 ```
 
-Read it with `text()` and change it with `set(gpa, value)`. `kit.textField` adds a label, an icon, a clear button and [validation](forms.html). Inputs support undo, word and line movement as each system does it, IME composition, `.secret` for passwords, `.read_only` and `.max_length`.
+`text()` returns the content and `set(gpa, value)` replaces it. Inputs support undo and redo, platform-specific word and line navigation, and IME composition. The options `.secret`, `.read_only` and `.max_length` configure password, read-only and limited inputs.
 
-## Editors
+`kit.textField` adds a label, an icon, a clear button and [validation](forms.html).
 
-`ui.textArea` takes many lines, and lays them out as they come into view, so files of many megabytes open at once:
+## Text areas
+
+`ui.textArea` edits multiple lines. Lines are laid out as they scroll into view, which allows files of several megabytes to be edited:
 
 ```example
 snippets.zig editor
 ```
 
-Colors, highlights and underlines go on ranges of bytes, in named layers that move with the text as it is edited:
+Marks add colors, highlights and underlines to byte ranges. They are grouped in named layers and move with the text as it is edited:
 
 ```example
 snippets.zig marks
@@ -61,4 +63,4 @@ snippets.zig marks
 snippets.zig markdown
 ```
 
-`kit.markdown` shows CommonMark with GitHub's tables, task lists and callouts. It parses again only when the source changes.
+`kit.markdown` renders CommonMark with GitHub tables, task lists and callouts. `kit.codeBlock` renders highlighted source code.

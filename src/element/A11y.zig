@@ -1,47 +1,46 @@
-//! What an element is to assistive technology: its role, name and state, as ARIA gives them
-//! (`.a11y = .{ .role = .checkbox, .toggled = .on }`). The accessibility tree is built from
-//! these. Input already acts on roles as the ARIA authoring practices describe: controls take
-//! focus by themselves, Enter and Space activate them, arrow keys move between the items of a
-//! group, and Tab stops once in a group.
+//! The accessible role, name and state of an element, based on ARIA: `.a11y = .{ .role = .checkbox,
+//! .toggled = .on }`. The role also determines keyboard behavior, as described by the ARIA
+//! Authoring Practices: controls are focusable, Enter and Space activate them, arrow keys move
+//! between the items of a group, and a group is a single tab stop.
 
 const std = @import("std");
 
 const A11y = @This();
 
 role: Role = .generic,
-/// The accessible name, as `aria-label`, for one its text does not give (an icon button).
+/// The accessible name, for elements whose text does not provide one. Equivalent to `aria-label`.
 label: ?[]const u8 = null,
 description: ?[]const u8 = null,
-/// Checked, on or pressed: a checkbox, switch, radio, toggle button or checkable menu item.
+/// The state of a checkbox, switch, radio button, toggle button or checkable menu item.
 toggled: ?Toggled = null,
-/// Whether what it opens (a menu, a disclosure, a combo box's list) is open.
+/// Whether the content controlled by this element, such as a menu or a list, is expanded.
 expanded: ?bool = null,
-/// The option or row the arrow keys are on while focus stays on its list or its input, as
-/// `aria-activedescendant` names it.
+/// Whether this is the active item of a list or input that retains focus. Equivalent to
+/// `aria-activedescendant`.
 active: bool = false,
-/// Which way a column header sorts its column, when it does.
+/// The sort direction of a column header.
 sorted: ?Sorted = null,
-/// Its text can be read and copied but not changed.
+/// Whether the text can be selected but not edited.
 read_only: bool = false,
-/// A slider's or progress bar's value in its range.
+/// The value and limits of a slider or progress bar.
 range: ?Range = null,
-/// A field that must be filled, and one whose value will not do.
+/// Whether a value is required.
 required: bool = false,
+/// Whether the value is invalid.
 invalid: bool = false,
-/// Announced when it changes, as `aria-live`: toasts and status lines.
+/// Whether changes are announced. Equivalent to `aria-live`.
 live: Live = .off,
-/// A heading's level, 1 to 6, or a tree item's, from 1.
+/// The level of a heading, from 1 to 6, or of a tree item, starting at 1.
 level: u8 = 0,
-/// Where it is among the items of a list that builds only those that show, from 1, and how many
-/// there are.
+/// The position of the item in a virtualized list, starting at 1.
 position: u32 = 0,
+/// The total number of items in a virtualized list.
 count: u32 = 0,
-/// Shuts out the rest of the window, as `aria-modal` with a backdrop: Tab keeps focus in the
-/// topmost such box, and the wheel scrolls nothing behind it.
+/// Whether content outside the element is inert. Focus stays inside the topmost modal element, and
+/// content behind it does not scroll.
 modal: bool = false,
-/// False for the options of a list that focus stays outside of, as `aria-activedescendant`
-/// has them: the input that filters a command palette's list keeps focus, and the active
-/// option is marked by `toggled`.
+/// Whether an element with a focusable role can receive focus. Set it to false for options of a
+/// list whose input retains focus.
 focusable: bool = true,
 
 pub const Toggled = enum { off, on, mixed };
@@ -49,9 +48,9 @@ pub const Sorted = enum { up, down };
 pub const Range = struct { value: f32, min: f32 = 0, max: f32 = 100, step: ?f32 = null };
 pub const Live = enum { off, polite, assertive };
 
-/// AccessKit's roles that components need, named as ARIA names them.
+/// Roles use ARIA names.
 pub const Role = enum {
-    /// A box with no meaning of its own, left out of the tree.
+    /// An element without semantics. Not included in the accessibility tree.
     generic,
     button,
     link,
@@ -78,7 +77,7 @@ pub const Role = enum {
     text_input,
     multiline_text_input,
     search_input,
-    /// A number typed or stepped.
+    /// An input for a number that can be incremented and decremented.
     spin_button,
     slider,
     progress_indicator,
@@ -88,7 +87,7 @@ pub const Role = enum {
     toolbar,
     list,
     list_item,
-    /// Rows of cells: `grid` when its cells are moved between and picked.
+    /// A table for reading. Use `grid` for tables with cells that can be navigated and selected.
     table,
     grid,
     row,
@@ -100,8 +99,7 @@ pub const Role = enum {
     image,
     label,
 
-    /// Whether an element with the role takes focus without a focus key, as native
-    /// controls do.
+    /// Returns whether elements with this role are focusable by default.
     pub fn focusable(r: Role) bool {
         return switch (r) {
             .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .text_input, .multiline_text_input, .search_input, .spin_button, .slider, .tree_item => true,
@@ -109,8 +107,7 @@ pub const Role = enum {
         };
     }
 
-    /// Whether a key activates it as a click: Space for what toggles or picks, Enter for
-    /// what acts.
+    /// Returns whether a key activates elements with this role.
     pub fn activatedBy(r: Role, key: enum { enter, space }) bool {
         return switch (r) {
             .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio, .combo_box, .column_header => true,
@@ -120,7 +117,7 @@ pub const Role = enum {
         };
     }
 
-    /// Whether its text is its name, as a button's is, rather than something in it.
+    /// Returns whether elements with this role are named by their text content.
     pub fn namedByContent(r: Role) bool {
         return switch (r) {
             .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .heading, .tooltip, .column_header, .cell, .tree_item => true,
@@ -128,7 +125,7 @@ pub const Role = enum {
         };
     }
 
-    /// Whether text is typed in it.
+    /// Returns whether elements with this role accept text input.
     pub fn typed(r: Role) bool {
         return switch (r) {
             .text_input, .multiline_text_input, .search_input, .combo_box, .spin_button => true,
@@ -136,7 +133,7 @@ pub const Role = enum {
         };
     }
 
-    /// The group an item moves within by arrow keys, and whether picking follows focus.
+    /// Returns the group in which arrow keys move focus from an item with this role.
     pub fn itemsIn(r: Role) ?Group {
         return switch (r) {
             .radio => .{ .roles = &.{.radio_group}, .axis = .both, .select = true },
@@ -153,7 +150,7 @@ pub const Role = enum {
     pub const Group = struct {
         roles: []const Role,
         axis: enum { horizontal, vertical, both },
-        /// Moving to an item picks it, as tabs and radio buttons do.
+        /// Whether moving focus to an item also selects it.
         select: bool,
 
         pub fn holds(g: Group, r: Role) bool {

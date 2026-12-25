@@ -1,8 +1,7 @@
-//! The column beside a text area's lines, for their numbers: `ui.textArea(cx, .{ .gutter =
-//! .{} }, &self.code)`. It stays put while the lines scroll sideways. With `draw`, the app draws
-//! each line's part itself, as a breakpoint or a changed line. Mouse events on it have the line's
-//! number as their `region`; a press on it selects the line, unless `on_mouse_down` stops the
-//! event.
+//! A column beside the lines of a text area that displays line numbers: `ui.textArea(cx, .{ .gutter
+//! = .{} }, &self.code)`. It does not scroll horizontally. Set `draw` to draw custom content, such
+//! as breakpoints. Mouse events in the gutter report the line number as `region`. A press selects
+//! the line unless `on_mouse_down` stops the event.
 
 const std = @import("std");
 const scene = @import("scene");
@@ -12,30 +11,30 @@ const Canvas = @import("Canvas.zig");
 
 const Gutter = @This();
 
-/// As wide as the highest number needs, unless given.
+/// The width. Determined by the number of lines when null.
 width: ?f32 = null,
-/// The numbers' color: the text's at half strength unless given.
+/// The color of the line numbers. The text color at half opacity when null.
 color: ?style.ColorRef = null,
-/// The number of the line the caret is on: the text's color unless given.
+/// The color of the current line number. The text color when null.
 current_color: ?style.ColorRef = null,
-/// Draws a line's part in place of its number: `.on0(cx, self, Editor.drawGutter)`, where `fn
+/// Draws a line of the gutter instead of its number: `.on0(cx, self, Editor.drawGutter)`, where `fn
 /// drawGutter(self: *Editor, line: *zui.GutterLine) void`.
 draw: ?events.Handler(Line) = null,
 
 /// Room on either side of the numbers, in ems.
 pub const pad = 0.75;
 
-/// One line of the gutter, to draw in.
+/// The line passed to the `draw` handler.
 pub const Line = struct {
-    /// Its part of the gutter, as tall as the line's first row.
+    /// A canvas that covers the first row of the line.
     canvas: *Canvas,
     /// From 1.
     number: u32,
-    /// The caret is on it.
+    /// Whether the line contains the caret.
     current: bool,
     gutter: *const Gutter,
 
-    /// Draws its number, as a gutter without `draw` does.
+    /// Draws the line number in the default style.
     pub fn drawNumber(self: *const Line) void {
         const c = self.canvas;
         const g = self.gutter;

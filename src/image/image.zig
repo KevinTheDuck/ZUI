@@ -252,18 +252,17 @@ pub const Image = struct {
     }
 };
 
-/// Where an image comes from.
+/// The source of an image.
 pub const Source = union(enum) {
-    /// A file, read and decoded on a thread.
+    /// A file path. The file is loaded and decoded on a worker thread.
     path: []const u8,
-    /// An encoded image the app keeps alive while it shows, as `@embedFile` gives one;
-    /// decoded on a thread, from a copy.
+    /// Encoded image data, such as the result of `@embedFile`. Decoded on a worker thread. Must
+    /// remain valid while the image is displayed.
     bytes: []const u8,
-    /// One the app decoded or made, which it keeps alive while it shows.
+    /// A decoded image. Must remain valid while it is displayed.
     image: *const Image,
 
-    /// Names it in the app's images: a file by its path, bytes by where they are and a
-    /// sample of them, as other bytes may come to be there, and images by where they are.
+    /// Returns the cache key of the source.
     pub fn key(self: Source) u64 {
         return switch (self) {
             .path => |p| std.hash.Wyhash.hash(1, p),
