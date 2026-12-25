@@ -41,7 +41,7 @@ pub const PopupWindows = struct {
         self.open.deinit(gpa);
     }
 
-    fn closeFrom(self: *PopupWindows, n: usize) void {
+    pub fn closeFrom(self: *PopupWindows, n: usize) void {
         while (self.open.items.len > n) {
             var s = self.open.pop().?;
             s.close();

@@ -55,7 +55,7 @@ pub fn fill(self: *Surfaces, on: *Device, cmd: *c.SDL_GPUCommandBuffer, list: []
             },
             .draw => |d| {
                 e.version = null;
-                var gpu: scene.Gpu = .{ .device = device, .commands = cmd, .texture = e.texture, .width = s.size[0], .height = s.size[1], .scale = scale, .now_ms = d.now_ms };
+                var gpu: scene.Gpu = .{ .device = device, .commands = cmd, .texture = e.texture, .width = s.size[0], .height = s.size[1], .scale = scale, .now_ms = d.now_ms, .restarts = on.restarts };
                 d.f(d.ctx, &gpu);
             },
             .shader => |sh| {

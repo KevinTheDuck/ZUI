@@ -25,6 +25,8 @@ The table lists the system interfaces ZUI uses on each platform:
 
 A driver for Vulkan, Direct3D 12 or Metal is required. Software renderers are supported. They use reduced versions of expensive effects such as blur. `RunOptions.gpu` selects the GPU on systems with more than one.
 
+When the GPU is lost, for example during a driver update, the app restarts it and redraws its windows. `App.run` returns an error if no GPU is available after 10 seconds.
+
 ## Cross-compiling
 
 Windows apps can be built on Linux:

@@ -10,9 +10,11 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - `value_text` on `.a11y`, `kit.slider` and `kit.progress`: the value as screen readers say it
 - `.columns` on `.a11y` for tables whose cells have no row elements
 - Screen readers move through tables by row and column on Linux
+- `restarts` on `Gpu`, which changes when the GPU was lost and its objects must be created again
 
 ### Fixed
 
+- Apps closed when the GPU was lost, such as during a driver update. They now restart it and continue
 - Screen readers read tables in `kit.markdown` as a list of cells
 - Results of `cx.chooseFiles` and `cx.spawn` were dropped when called from an `App.after` callback
 - Windows: file dialogs opened the parent of the `default` folder

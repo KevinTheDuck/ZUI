@@ -109,8 +109,9 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
     if (app.id) |id| platform.Platform.setApp(opts.title, id);
     var p = try platform.Platform.init();
     defer p.deinit();
-    const device = try render.Device.create(app.gpa, .{ .gpu = opts.gpu });
-    defer device.destroy();
+    var gpu: Gpu = .{ .gpa = app.gpa, .which = opts.gpu };
+    defer gpu.stop(&.{});
+    try gpu.start(&.{});
     const own_clipboard = app.clipboard;
     app.clipboard = platformClipboard(&p);
     defer app.clipboard = own_clipboard;
@@ -139,7 +140,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         while (hosts.pop()) |h| h.close();
     }
     try hosts.ensureUnusedCapacity(app.gpa, 1);
-    hosts.appendAssumeCapacity(try Host.open(app, &p, device, &readers, root.id, opts, opts.title, false));
+    hosts.appendAssumeCapacity(try Host.open(app, &p, gpu.device.?, &readers, root.id, opts, opts.title, false));
 
     while (hosts.items.len > 0) {
         while (app.opening.items.len > 0) {
@@ -147,7 +148,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             defer app.gpa.free(o.title);
             if (app.views.get(o.root) == null) continue;
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            const h = Host.open(app, &p, device, &readers, o.root, o.opts, o.title, true) catch |err| {
+            const h = Host.open(app, &p, gpu.device.?, &readers, o.root, o.opts, o.title, true) catch |err| {
                 // The windows there are go on without it.
                 std.log.err("a window could not open ({s})", .{@errorName(err)});
                 finishClose(app, o.root, o.opts, true);
@@ -167,6 +168,10 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
         };
 
         try outside.sync(app, &p);
+        for (hosts.items) |h| if (h.failures.wantsGpu()) {
+            try gpu.restart(hosts.items);
+            break;
+        };
         readers.serve();
         while (readers.take()) |r| {
             defer readers.done(r);
@@ -319,6 +324,56 @@ fn platformClipboard(p: *platform.Platform) App.Clipboard {
     };
 }
 
+/// The GPU all windows draw with. It can be lost while the app runs: its driver is updated or
+/// stops responding, or the computer sleeps. Nothing made on it works then, so it is started
+/// again and every window gets a new renderer.
+const Gpu = struct {
+    gpa: std.mem.Allocator,
+    which: render.Device.Gpu,
+    device: ?*render.Device = null,
+    restarts: u32 = 0,
+
+    /// Tries in a row, `wait_ms` apart: a driver being updated is away for some seconds.
+    const tries = 20;
+    const wait_ms = 500;
+
+    fn restart(self: *Gpu, hosts: []const *Host) !void {
+        std.log.warn("the GPU does not draw; starting it again", .{});
+        self.restarts += 1;
+        for (0..tries) |n| {
+            if (n > 0) platform.Platform.sleepNs(wait_ms * std.time.ns_per_ms);
+            // All of the old goes first: some systems give the lost device again while it is held.
+            self.stop(hosts);
+            if (self.start(hosts)) return else |err| std.log.err("the GPU did not start ({s})", .{@errorName(err)});
+        }
+        return error.GpuDevice;
+    }
+
+    fn start(self: *Gpu, hosts: []const *Host) !void {
+        const device = try render.Device.create(self.gpa, .{ .gpu = self.which });
+        device.restarts = self.restarts;
+        self.device = device;
+        for (hosts) |h| {
+            h.renderer = try render.Renderer.initShared(device, h.pw);
+            h.device = device;
+            h.window.scene.reduced_effects = device.isSoftware();
+            h.window.dirty = true;
+            h.failures.wants_gpu = false;
+        }
+    }
+
+    fn stop(self: *Gpu, hosts: []const *Host) void {
+        for (hosts) |h| {
+            h.turn.forget();
+            h.popups.closeFrom(0);
+            if (h.renderer) |*old| old.deinit();
+            h.renderer = null;
+        }
+        if (self.device) |d| d.destroy();
+        self.device = null;
+    }
+};
+
 /// A window the loop runs: the system's window, its renderer on the shared device and the
 /// app's window.
 const Host = struct {
@@ -327,7 +382,8 @@ const Host = struct {
     pw: platform.Window,
     device: *render.Device,
     readers: *a11y.Readers,
-    renderer: render.Renderer,
+    /// Null only while the GPU is started again.
+    renderer: ?render.Renderer,
     window: Window,
     popups: PopupWindows = .{},
     /// The pointer left the window or a popup of it, and has not come to another yet.
@@ -394,7 +450,7 @@ const Host = struct {
         const w = &h.window;
         w.inspector_hotkey = opts.inspector_hotkey;
         w.setVisible(!pw.isMinimized() and !pw.isOccluded());
-        w.scene.reduced_effects = h.renderer.isSoftware();
+        w.scene.reduced_effects = device.isSoftware();
         w.clock = platform.Platform.ticksNs;
         w.setMaximized(pw.isMaximized());
         w.setFullScreen(pw.isFullscreen());
@@ -420,7 +476,7 @@ const Host = struct {
         h.readers.closed(h.pw.id());
         h.popups.deinit(app.gpa);
         h.window.deinit();
-        h.renderer.deinit();
+        if (h.renderer) |*r| r.deinit();
         h.turn.deinit();
         h.pw.close();
         app.gpa.destroy(h);
@@ -608,13 +664,14 @@ const Host = struct {
         const hz = h.pw.refreshHz();
         if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return true;
         platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
-        if (w.wantsFreeze()) h.renderer.freeze(&w.scene, h.pw.sizePx(), h.background()) catch |err| {
-            try h.failures.note("a freeze", err);
+        const renderer = &h.renderer.?;
+        if (w.wantsFreeze()) renderer.freeze(&w.scene, h.pw.sizePx(), h.background()) catch |err| {
+            try h.failures.undrawn("a freeze", err);
             return true;
         };
         h.popups.look(w, h.pw);
-        const fx = w.draw(h.renderer.atlas()) catch |err| {
-            try h.failures.note("a frame", err);
+        const fx = w.draw(renderer.atlas()) catch |err| {
+            try h.failures.undrawn("a frame", err);
             return true;
         };
         const start = platform.Platform.ticksNs();
@@ -622,20 +679,20 @@ const Host = struct {
             const z = trace.zone(@src(), "render");
             defer z.end();
             h.turn.take();
-            const presented = h.renderer.draw(&w.scene, h.background()) catch |err| {
+            const presented = renderer.draw(&w.scene, h.background()) catch |err| {
                 h.turn.forget();
                 w.dirty = true;
-                try h.failures.note("rendering", err);
+                try h.failures.undrawn("rendering", err);
                 return true;
             };
             if (!presented) h.turn.forget();
             h.popups.show(w, h.pw, h.device) catch |err| {
                 w.dirty = true;
-                try h.failures.note("a popup", err);
+                try h.failures.undrawn("a popup", err);
                 return true;
             };
         }
-        h.failures.n = 0;
+        h.failures.drew();
         h.unread = true;
         w.stats.render_ns = platform.Platform.ticksNs() - start;
         h.pacer.last_ns = platform.Platform.ticksNs();
@@ -682,6 +739,9 @@ const Failures = struct {
     /// Failures since the last frame that drew.
     n: u32 = 0,
     retrying: bool = false,
+    /// Frames in a row that failed.
+    frames: u32 = 0,
+    wants_gpu: bool = false,
 
     /// Failures in a row past which the app gives up: by then it is not passing.
     const limit = 50;
@@ -693,6 +753,24 @@ const Failures = struct {
         self.retrying = true;
         if (!@import("builtin").is_test) std.log.err("{s} failed ({s}); trying again", .{ what, @errorName(err) });
         if (self.n >= limit) return err;
+    }
+
+    /// A frame failed. After a few in a row the GPU may be lost, and again some after that.
+    fn undrawn(self: *Failures, what: []const u8, err: anyerror) anyerror!void {
+        self.frames += 1;
+        self.wants_gpu = err != error.OutOfMemory and self.frames % 10 == 3;
+        try self.note(what, err);
+    }
+
+    fn drew(self: *Failures) void {
+        self.n = 0;
+        self.frames = 0;
+    }
+
+    /// Whether to start the GPU again, once.
+    fn wantsGpu(self: *Failures) bool {
+        defer self.wants_gpu = false;
+        return self.wants_gpu;
     }
 
     /// Whether to wait before the next try, once.
@@ -815,6 +893,22 @@ test "frames after a pause are spaced a refresh apart, not drawn back to back" {
     try std.testing.expectEqual(@as(u64, 0), pacer.left(12_000_000, hz));
     // A display that does not say its rate: the swapchain alone paces.
     try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_001, 0));
+}
+
+test "the GPU is started again after three frames in a row fail, not for one or for want of memory" {
+    var f: Failures = .{};
+    for (0..2) |_| try f.undrawn("rendering", error.Frame);
+    try std.testing.expect(!f.wantsGpu());
+    f.drew();
+    for (0..3) |_| {
+        try std.testing.expect(!f.wantsGpu());
+        try f.undrawn("rendering", error.Frame);
+    }
+    try std.testing.expect(f.wantsGpu());
+    try std.testing.expect(!f.wantsGpu());
+    f.drew();
+    for (0..3) |_| try f.undrawn("a frame", error.OutOfMemory);
+    try std.testing.expect(!f.wantsGpu());
 }
 
 test "Failures backs off and only fails after reaching limit" {

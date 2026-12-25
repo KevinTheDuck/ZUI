@@ -42,4 +42,6 @@ Supported formats are PNG, JPEG, WebP, GIF, BMP and TGA, including animated GIF 
 | `.shader` | A fragment shader |
 | `.gpu` | A function that records SDL GPU commands, such as a 3D scene |
 
+A `.gpu` function that keeps its own GPU objects must create them again when `gpu.restarts` changes. The previous objects are released with the lost device.
+
 See [Surfaces](api-surface.html) for how to compile shaders for Vulkan, Direct3D and Metal.

@@ -24,6 +24,9 @@ pub const Gpu = struct {
     height: u32,
     scale: f32,
     now_ms: i64,
+    /// The number of times the GPU was lost and started again. When it changes, objects created on
+    /// the previous device no longer exist: create them again without releasing the old ones.
+    restarts: u32 = 0,
 };
 
 /// A fragment shader. All formats are compiled from one HLSL file with this interface:

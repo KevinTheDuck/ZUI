@@ -28,6 +28,8 @@ atlas_pages: Atlas,
 sets: std.ArrayList(*Pipelines) = .empty,
 /// The apps' own shaders, by where they are kept.
 custom: std.AutoHashMapUnmanaged(*const scene_mod.Shader, *c.SDL_GPUGraphicsPipeline) = .empty,
+/// How many devices the app lost before this one.
+restarts: u32 = 0,
 
 /// Which GPU draws on a machine with two.
 pub const Gpu = enum {
