@@ -180,6 +180,7 @@ const Site = struct {
             \\<title>{s}</title>
             \\<link rel="icon" href="mark.svg" type="image/svg+xml">
             \\<link rel="stylesheet" href="style.css">
+            \\<script src="theme.js"></script>
             \\<script src="search.js" defer></script>
             \\</head>
             \\<body class="{s}">
@@ -187,6 +188,7 @@ const Site = struct {
             \\<a class="home" href="index.html"><svg viewBox="0 0 6 6" width="22" height="22" aria-hidden="true">{s}</svg>ZUI <span class="version">{s}</span></a>
             \\<nav><a href="getting-started.html">Guide</a><a href="components.html">Components</a><a href="api-ui.html">Reference</a><a href="{s}">GitHub</a></nav>
             \\<div class="search"><input type="search" placeholder="Search" aria-label="Search the documentation" autocomplete="off"><ul hidden></ul></div>
+            \\<button type="button" class="theme"><svg class="sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
             \\</header>
             \\
         , .{ title, class, try s.mark(), s.version, contents.repository });
