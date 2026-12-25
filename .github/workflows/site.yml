@@ -29,6 +29,7 @@ jobs:
         with:
           path: .zig-cache/p
           key: packages-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+          restore-keys: packages-${{ runner.os }}-
 
       # Listing the steps fetches what this system needs, which --fetch leaves out. Retried: the
       # packages come from several hosts, and one of them may drop a connection.
