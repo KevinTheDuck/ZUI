@@ -141,6 +141,16 @@ pub extern "uiautomationcore" fn UiaRaiseAutomationEvent(*Face, i32) callconv(.w
 pub extern "uiautomationcore" fn UiaRaiseAutomationPropertyChangedEvent(*Face, i32, Variant, Variant) callconv(.winapi) i32;
 pub extern "uiautomationcore" fn UiaRaiseStructureChangedEvent(*Face, i32, ?[*]const i32, i32) callconv(.winapi) i32;
 
+pub const Notify = *const fn (*Face, i32, i32, Bstr, Bstr) callconv(.winapi) i32;
+
+pub fn notification() ?Notify {
+    const dll = GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("uiautomationcore.dll")) orelse return null;
+    return @ptrCast(@alignCast(GetProcAddress(dll, "UiaRaiseNotificationEvent") orelse return null));
+}
+
+extern "kernel32" fn GetModuleHandleW([*:0]const u16) callconv(.winapi) ?Handle;
+extern "kernel32" fn GetProcAddress(Handle, [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+
 pub extern "user32" fn SetWindowLongPtrW(Handle, i32, isize) callconv(.winapi) isize;
 pub extern "user32" fn GetWindowLongPtrW(Handle, i32) callconv(.winapi) isize;
 pub extern "user32" fn CallWindowProcW(?Proc, Handle, u32, usize, isize) callconv(.winapi) isize;

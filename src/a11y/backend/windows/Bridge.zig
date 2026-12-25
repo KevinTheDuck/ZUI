@@ -198,9 +198,23 @@ fn tell(self: *Bridge, w: *const Window, e: changes.Event) error{OutOfMemory}!vo
         .selected => com.UiaRaiseAutomationEvent(at, 20012),
         .text => com.UiaRaiseAutomationEvent(at, 20015),
         .caret => com.UiaRaiseAutomationEvent(at, 20014),
-        .live => com.UiaRaiseAutomationEvent(at, 20024),
+        .live => try announce(at, &w.tree, w.tree.get(e.node).?),
         .focus => com.UiaRaiseAutomationEvent(at, 20005),
     };
+}
+
+/// Has readers say what is in `n`, once. Windows before 1709 can only be told that it changed, for
+/// which some read its name and then all that is in it.
+pub fn announce(at: *com.Face, tree: *const Tree, n: *const Tree.Node) error{OutOfMemory}!i32 {
+    const notify = com.notification() orelse return com.UiaRaiseAutomationEvent(at, 20024);
+    var arena: std.heap.ArenaAllocator = .init(com.gpa);
+    defer arena.deinit();
+    const words = try com.bstr(try tree.said(arena.allocator(), n));
+    defer com.SysFreeString(words);
+    const id = try com.bstr("zui");
+    defer com.SysFreeString(id);
+    // NotificationKind_Other; ImportantAll is said first, All in its turn.
+    return notify(at, 4, if (n.live == .assertive) 0 else 2, words, id);
 }
 
 /// The oldest thing a reader asked for that is not done yet; `done` with it after.

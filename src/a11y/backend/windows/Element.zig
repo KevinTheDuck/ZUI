@@ -747,3 +747,13 @@ test "an input's text is read, moved through, selected and set" {
     defer b.done(set);
     try testing.expectEqualStrings("né", set.what.set_text);
 }
+
+test "a message is handed to the system to be said" {
+    var here: u8 = 0;
+    var b: Bridge = try .open(testing.allocator, "", .{ .ctx = &here, .show = same });
+    defer b.deinit();
+    const w = try nodes(&b);
+    const el = try create(&b, 7, 2);
+    defer el.release();
+    try testing.expectEqual(com.ok, try Bridge.announce(el.face(.simple), &w.tree, w.tree.get(2).?));
+}
