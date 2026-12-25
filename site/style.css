@@ -88,9 +88,12 @@ aside p { margin: 4px 0 0; }
 .page footer .next { margin-left: auto; text-align: right; }
 
 /* The front page. */
-.front main { max-width: 1120px; margin: 0 auto; padding: 0 24px 72px; }
-.hero { display: block; width: 100%; height: clamp(150px, 25vw, 320px); object-fit: cover; }
-.intro { padding: 52px 0 8px; max-width: 760px; }
+/* All of the first screen under the bar: the picture has what the words leave. */
+.hero { display: flex; flex-direction: column; min-height: calc(100vh - 56px); min-height: calc(100svh - 56px); }
+.hero img { display: block; flex: 1 1 150px; width: 100%; min-height: 150px; object-fit: cover; }
+.intro, .rest { width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 24px 72px; }
+.intro { padding: 44px 24px 20px; }
+.intro > * { max-width: 760px; }
 .front h1 { font-size: clamp(36px, 5.4vw, 58px); line-height: 1.05; letter-spacing: -0.025em; }
 .lead { font-size: 21px; line-height: 1.5; color: var(--quiet); }
 .go { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0; }
