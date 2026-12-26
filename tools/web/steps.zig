@@ -247,8 +247,6 @@ fn forms(s: *Script) !void {
     // What is wrong shows as the field is left, and moves the button from under the pointer.
     try s.click(.button, "Save");
     try s.check("wrong");
-    try s.click(.button, "Save");
-    try s.check("goes to what is wrong");
     try s.click(.text_input, "Email");
     try s.press("primary-a backspace");
     try s.write("ada@example.com");

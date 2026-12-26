@@ -35,6 +35,8 @@ hovered: std.ArrayList(u64) = .empty,
 /// The hovered path when a button went down, until it comes up.
 active: std.ArrayList(u64) = .empty,
 pressed: ?ev.MouseButton = null,
+/// The box a press was on, and where on it.
+press_spot: ?Spot = null,
 focused: Element.Key = .none,
 /// What had focus before the last press moved it.
 focused_before: Element.Key = .none,
@@ -264,6 +266,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.pressed = b.button;
             fx.redraw = true;
             const hit = frame.hitTest(b.x, b.y);
+            self.press_spot = if (hit) |t| .of(frame, t, b.x, b.y) else null;
             var me = mouseEvent(b);
             me.dismissed = dismissed;
             if (hit) |t| {
@@ -318,22 +321,27 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (frame.hitTest(b.x, b.y)) |hit| {
                 var me = mouseEvent(b);
                 _ = bubble(frame, hit, "on_mouse_up", &me);
-                // A click is the primary button's, and goes to the innermost box both the
-                // press and the release were in.
+            }
+            // A click is the primary button's, and goes to the innermost box both the press and
+            // the release were in.
+            const at = if (self.press_spot) |s| s.follow(frame, b.x, b.y) else .{ b.x, b.y };
+            if (frame.hitTest(at[0], at[1])) |hit| {
                 if (self.pressed == b.button and b.button == .left and !lifted.gesture) {
+                    var on = b;
+                    on.x, on.y = at;
                     var i = hit;
                     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
                         if (has(self.active.items, frame.hits.items[i].el.gid)) {
                             const el = frame.hits.items[i].el;
-                            const p = frame.hits.items[i].local(b.x, b.y);
+                            const p = frame.hits.items[i].local(on.x, on.y);
                             if (element.rich_text.linkAt(el, self.gpa, p[0], p[1])) |id| {
-                                var link: element.LinkEvent = .{ .link = id, .x = b.x, .y = b.y };
+                                var link: element.LinkEvent = .{ .link = id, .x = on.x, .y = on.y };
                                 _ = bubble(frame, i, "on_link", &link);
                             }
-                            var click = mouseEvent(b);
+                            var click = mouseEvent(on);
                             _ = bubble(frame, i, "on_click", &click);
                             if (b.clicks == 2) {
-                                var twice = mouseEvent(b);
+                                var twice = mouseEvent(on);
                                 _ = bubble(frame, i, "on_double_click", &twice);
                             }
                             fx.window = windowButton(frame, i);
@@ -345,6 +353,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.active.items.len > 0) self.states_version +%= 1;
             self.active.clearRetainingCapacity();
             self.pressed = null;
+            self.press_spot = null;
             if (self.selecting != null) {
                 self.text_scrolled_ms = 0;
                 self.selected = true;
@@ -519,6 +528,32 @@ fn follow(self: *Input, frame: *Frame, hit: ?u32, d: [2]f32, now_ms: i64) bool {
     k.trail.add(k.at, now_ms);
     return scrollAt(frame, gid).?.by(d[0], d[1]);
 }
+
+/// Where on a box a press was, in the box's own coordinates.
+const Spot = struct {
+    gid: u64,
+    from: [2]f32,
+    on: [2]f32,
+
+    /// How far a pointer kept still may go.
+    const slop = 4;
+
+    fn of(frame: *const Frame, i: u32, x: f32, y: f32) Spot {
+        const h = frame.hits.items[i];
+        const p = h.local(x, y);
+        return .{ .gid = h.el.gid, .from = .{ x, y }, .on = .{ p[0] - h.bounds.x, p[1] - h.bounds.y } };
+    }
+
+    /// Where a release at the point counts as: on the box, when the layout moved it from under
+    /// a pointer kept still, as the message of the field a press leaves does to what is below.
+    fn follow(self: Spot, frame: *const Frame, x: f32, y: f32) [2]f32 {
+        if (std.math.hypot(x - self.from[0], y - self.from[1]) >= slop) return .{ x, y };
+        const h = frame.hits.items[hitOf(frame, self.gid) orelse return .{ x, y }];
+        if (frame.onHit(h, x, y)) return .{ x, y };
+        const out = h.inverse.invert() orelse return .{ x, y };
+        return out.apply(h.bounds.x + self.on[0], h.bounds.y + self.on[1]);
+    }
+};
 
 fn point(self: *Input, x: f32, y: f32) void {
     self.pointer = .{ x, y };

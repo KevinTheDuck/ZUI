@@ -1707,3 +1707,61 @@ test "markdown nested thousands deep shows" {
     defer testing.allocator.free(shown);
     try testing.expect(std.mem.indexOf(u8, shown, "end") != null);
 }
+
+test "a click counts when what the press changed moves the button from under it" {
+    const testing = std.testing;
+    const element = @import("element");
+    const ui = element.ui;
+    const Page = struct {
+        email: @import("text").Field = .{},
+        form: kit.Form = .{},
+        sent: u32 = 0,
+
+        fn send(self: *@This()) void {
+            self.sent += 1;
+        }
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.col(cx, .{ .style = .{ .align_items = .start } }).children(.{
+                kit.textField(cx, .{ .label = "Email", .form = &self.form, .rules = &.{.email}, .focus = .of("email") }, &self.email),
+                kit.button(cx, .{ .text = "Send", .focus = .of("send"), .on_click = self.form.submit(cx, .on(cx, self, send, .{})) }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    defer p.email.deinit(testing.allocator);
+    var h: @import("app").Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const email: element.Element.Key = .of("email");
+    const send: element.Element.Key = .of("send");
+    const sendAt = struct {
+        fn f(hh: *@import("app").Headless) ![2]f32 {
+            const b = (try hh.access()).find(.button, "Send").?.bounds;
+            return .{ b.x + b.w / 2, b.y + 2 };
+        }
+    }.f;
+
+    // Leaving the field shows its message, above the button. The click still finds the button,
+    // and the form goes back to what is wrong.
+    try h.act(.text_input, "Email", .focus);
+    try h.textInput("ada");
+    const at = try sendAt(&h);
+    try h.hold(at[0], at[1]);
+    try testing.expect((try sendAt(&h))[1] > at[1] + 4);
+    try testing.expectEqual(send, h.window.input.focused);
+    try h.release(at[0], at[1]);
+    try testing.expectEqual(email, h.window.input.focused);
+
+    // Let go of elsewhere, it is no click.
+    h.window.input.focus(.none);
+    const now = try sendAt(&h);
+    try h.hold(now[0], now[1]);
+    try h.move(now[0], now[1] - 30);
+    try h.release(now[0], now[1] - 30);
+    try testing.expectEqual(send, h.window.input.focused);
+    try testing.expectEqual(0, p.sent);
+}
