@@ -670,6 +670,7 @@ const Host = struct {
             return true;
         };
         h.popups.look(w, h.pw);
+        const begun = platform.Platform.ticksNs();
         const fx = w.draw(renderer.atlas()) catch |err| {
             try h.failures.undrawn("a frame", err);
             return true;
@@ -695,7 +696,8 @@ const Host = struct {
         h.failures.drew();
         h.unread = true;
         w.stats.render_ns = platform.Platform.ticksNs() - start;
-        h.pacer.last_ns = platform.Platform.ticksNs();
+        const done = platform.Platform.ticksNs();
+        h.pacer.drew(done, done - begun -| renderer.waited_ns);
         trace.frame();
         p.setCursor(fx.cursor);
         return h.applyPending();
@@ -706,10 +708,17 @@ const Host = struct {
 /// the swapchain holds nothing back: frames drawn back to back would wait in its queue and
 /// reach the screen a refresh apart each, showing motion sampled a moment apart (a stall, then
 /// a jump). Paced, each frame samples motion when it will show; the swapchain's wait keeps
-/// them on the refresh.
+/// them on the refresh. A frame starts as much earlier as the ones before it took to draw.
 const Pacer = struct {
     /// When the last frame was handed to the swapchain; 0 before the first.
     last_ns: u64 = 0,
+    /// The work of a frame, waiting left out: the last one's, or a longer one's a little before.
+    work_ns: u64 = 0,
+
+    fn drew(self: *Pacer, now_ns: u64, work_ns: u64) void {
+        self.last_ns = now_ns;
+        self.work_ns = @max(work_ns, self.work_ns - self.work_ns / 8);
+    }
 
     /// A refresh, less a little, so the swapchain and not this sets the rhythm while it waits.
     fn spacing(hz: f32) u64 {
@@ -720,7 +729,7 @@ const Pacer = struct {
     /// Nanoseconds until the next frame may start.
     fn left(self: *const Pacer, now_ns: u64, hz: f32) u64 {
         if (self.last_ns == 0) return 0;
-        const due = self.last_ns + spacing(hz);
+        const due = self.last_ns + (spacing(hz) -| self.work_ns);
         return if (now_ns >= due) 0 else due - now_ns;
     }
 
@@ -894,6 +903,24 @@ test "frames after a pause are spaced a refresh apart, not drawn back to back" {
     try std.testing.expectEqual(@as(u64, 0), pacer.left(12_000_000, hz));
     // A display that does not say its rate: the swapchain alone paces.
     try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_001, 0));
+}
+
+test "frames that take a while to draw still make every refresh" {
+    const hz: f32 = 144;
+    const refresh: u64 = 6_944_444;
+    var pacer: Pacer = .{};
+    var now: u64 = 0;
+    var shown: u64 = 0;
+    for (0..200) |i| {
+        now += pacer.left(now, hz);
+        const work: u64 = if (i % 3 == 0) 3_000_000 else 2_500_000;
+        // Drawn, it waits for the refresh after the last one it was shown at.
+        now = @max(now + work, shown * refresh);
+        const at = now / refresh + 1;
+        if (i > 1) try std.testing.expect(at <= shown + 1);
+        shown = at;
+        pacer.drew(now, work);
+    }
 }
 
 test "the GPU is started again when lost or after three frames in a row fail, not for one or for want of memory" {

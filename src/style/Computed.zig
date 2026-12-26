@@ -640,15 +640,6 @@ fn normF32(v_in: f32) f32 {
     return if (v_in == 0) 0 else v_in;
 }
 
-fn hashColor(h: *std.hash.Wyhash, c: Color) void {
-    h.update(std.mem.asBytes(&[_]f32{ normF32(c.r), normF32(c.g), normF32(c.b), normF32(c.a) }));
-}
-
-fn hashOptColor(h: *std.hash.Wyhash, c: ?Color) void {
-    h.update(&.{@intFromBool(c != null)});
-    if (c) |col| hashColor(h, col);
-}
-
 /// Whether two computed styles produce the exact same layout (and containing-block behavior).
 pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
     return a.display == b.display and
@@ -755,24 +746,14 @@ pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
 
 /// Hash of all CSS-inherited properties for invalidating cached descendant styles.
 pub fn inheritedHash(c: *const Computed) u64 {
-    var h = std.hash.Wyhash.init(0x1a4e_9001);
-    h.update(std.mem.asBytes(&@as(u64, c.font.len)));
-    for (c.font) |f| {
-        h.update(std.mem.asBytes(&@as(u64, f.len)));
-        h.update(f);
-    }
-    const lh_tag: u8 = @backingInt(c.line_height);
-    const lh_val: f32 = switch (c.line_height) {
+    const bar = &c.scrollbar;
+    const line_height: f32 = switch (c.line_height) {
         .normal => 0,
-        .px => |x| normF32(x),
-        .factor => |x| normF32(x),
+        .px => |x| x,
+        .factor => |x| x,
     };
-    h.update(std.mem.asBytes(&[_]f32{ normF32(c.font_size), lh_val, normF32(c.letter_spacing), normF32(c.tab_size) }));
-    h.update(std.mem.asBytes(&[_]u16{c.weight}));
-    h.update(std.mem.asBytes(&@as(u64, c.font_features.len)));
-    for (c.font_features) |f| h.update(std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
-    h.update(&.{
-        lh_tag,
+    const tags = [_]u8{
+        @backingInt(c.line_height),
         @backingInt(c.font_style),
         @backingInt(c.text_align),
         @backingInt(c.direction),
@@ -784,27 +765,39 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @intFromBool(c.pointer_events),
         @intFromBool(c.user_select),
         @backingInt(c.visibility),
-    });
-    hashColor(&h, c.color);
-    h.update(std.mem.asBytes(&@as(u64, c.text_shadows.len)));
-    for (c.text_shadows) |s| {
-        h.update(std.mem.asBytes(&[_]f32{ normF32(s.x), normF32(s.y), normF32(s.blur) }));
-        hashColor(&h, s.color);
-    }
-    hashOptColor(&h, c.caret_color);
-    hashOptColor(&h, c.placeholder_color);
-    hashOptColor(&h, c.selection_color);
-    h.update(std.mem.asBytes(&@as(u64, c.stroke_dasharray.len)));
-    for (c.stroke_dasharray) |d| h.update(std.mem.asBytes(&normF32(d)));
-    h.update(std.mem.asBytes(&normF32(c.stroke_dashoffset)));
-    h.update(std.mem.asBytes(&[_]f32{ normF32(c.scrollbar.size), normF32(c.scrollbar.thumb_inset), normF32(c.scrollbar.thumb_radius), normF32(c.scrollbar.buttons) }));
-    h.update(&.{ @intFromBool(c.scrollbar.overlay), @intFromBool(c.scrollbar.auto_hide) });
-    hashColor(&h, c.scrollbar.track);
-    hashColor(&h, c.scrollbar.thumb);
-    hashColor(&h, c.scrollbar.arrow);
-    hashOptColor(&h, c.scrollbar.thumb_pressed);
-    hashOptColor(&h, c.scrollbar.arrow_pressed);
-    return h.final();
+        @intFromBool(bar.overlay),
+        @intFromBool(bar.auto_hide),
+        @truncate(c.weight),
+        @truncate(c.weight >> 8),
+    };
+    const lens = [_]u32{ @intCast(c.font.len), @intCast(c.font_features.len), @intCast(c.text_shadows.len), @intCast(c.stroke_dasharray.len) };
+    // In one go: a hash call for each field costs several times as much.
+    const fixed = lens ++ @as([4]u32, @bitCast(tags)) ++
+        floatWords(.{ c.font_size, line_height, c.letter_spacing, c.tab_size, c.stroke_dashoffset, bar.size, bar.thumb_inset, bar.thumb_radius, bar.buttons }) ++
+        colorWords(c.color) ++ colorWords(bar.track) ++ colorWords(bar.thumb) ++ colorWords(bar.arrow) ++
+        optColorWords(c.caret_color) ++ optColorWords(c.placeholder_color) ++ optColorWords(c.selection_color) ++
+        optColorWords(bar.thumb_pressed) ++ optColorWords(bar.arrow_pressed);
+    var h = std.hash.Wyhash.hash(0x1a4e_9001, std.mem.asBytes(&fixed));
+    for (c.font) |f| h = std.hash.Wyhash.hash(h, f);
+    for (c.font_features) |f| h = std.hash.Wyhash.hash(h, std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
+    for (c.text_shadows) |s| h = std.hash.Wyhash.hash(h, std.mem.asBytes(&(floatWords(.{ s.x, s.y, s.blur }) ++ colorWords(s.color))));
+    for (c.stroke_dasharray) |d| h = std.hash.Wyhash.hash(h, std.mem.asBytes(&floatWords(.{d})));
+    return h;
+}
+
+/// The bits of `values`, with one zero.
+fn floatWords(values: anytype) [values.len]u32 {
+    var out: [values.len]u32 = undefined;
+    inline for (values, &out) |x, *o| o.* = @bitCast(normF32(x));
+    return out;
+}
+
+fn colorWords(c: Color) [4]u32 {
+    return floatWords(.{ c.r, c.g, c.b, c.a });
+}
+
+fn optColorWords(c: ?Color) [5]u32 {
+    return if (c) |col| [1]u32{1} ++ colorWords(col) else @splat(0);
 }
 
 const testing = std.testing;

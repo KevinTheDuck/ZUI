@@ -9,6 +9,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - Rendering skips what opaque boxes hide and the empty middle of borders and shadows
 - Blurred shadows are more exact and take less GPU time
 - Text, layout and lists take less CPU time
+- Frames that take longer to draw start earlier, so that they miss fewer refreshes
 
 ### Fixed
 

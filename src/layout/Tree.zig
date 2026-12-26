@@ -953,6 +953,9 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
             if (sizeAt(cs, ma, basis[ma], it.pb)) |spec| {
                 // No more than its size, so it only matters once the item has to shrink.
                 if (it.base >= spec) it.min_on_shrink = spec else it.main_mm[0] = @min(spec, it.main_mm[1], try t.minAlong(it.id, ma, cross_size, basis, probe_avail));
+            } else if (content_avail == .max_content and cs.flex_basis.auto and cs.aspect_ratio == 0 and sizeOf(cs, ma).content == .none and t.nodes.items(.measure)[it.id] != null and t.nodes.items(.count)[it.id] == 0) {
+                // What is measured, as text, starts from its most, which its least is within.
+                it.min_on_shrink = inf;
             } else it.main_mm[0] = @min(it.main_mm[1], (try t.layout(it.id, cross_size, basis, probe_avail, .size))[ma]);
         }
         it.main_mm[0] = @max(it.main_mm[0], along(it.pb, ma));
@@ -1047,8 +1050,8 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
                     av[ca] = .max_content;
                     const max_c = (try t.layout(it.id, k, basis, av, .size))[ca];
                     av[ca] = .min_content;
-                    const min_c = (try t.layout(it.id, k, basis, av, .size))[ca];
-                    it.cross = clamp(@min(max_c, @max(min_c, room.definite)), it.cross_mm);
+                    const fitted = if (max_c <= room.definite) max_c else @min(max_c, @max(room.definite, (try t.layout(it.id, k, basis, av, .size))[ca]));
+                    it.cross = clamp(fitted, it.cross_mm);
                 }
             }
             line.cross = @max(line.cross, it.cross + marginsAlong(it.margin, ca));
