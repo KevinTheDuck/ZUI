@@ -114,7 +114,7 @@ pub fn avatar(cx: *RenderCx, opts: AvatarOptions) *Element {
     const fading = ready and seen.waited and !seen.landed;
     if (!ready or fading) {
         var buf: [8]u8 = undefined;
-        const tint = &l.avatar_tints[std.hash.Wyhash.hash(0, opts.name) % l.avatar_tints.len];
+        const tint = &l.avatar_tints[@intCast(std.hash.Wyhash.hash(0, opts.name) % l.avatar_tints.len)];
         box.add(ui.div(cx, .{ .class = &.{ &l.avatar_initials, tint } }).child(ui.fmt(cx, "{s}", .{initials(opts.name, &buf)})));
     }
     if (picture != null and picture.?.state != .failed) box.add(build(cx, .{ .key = .of("picture"), .src = opts.src.?, .class = &.{&l.avatar_image} }, seen, if (fading) .on(cx, seen, Seen.land, .{}) else null));

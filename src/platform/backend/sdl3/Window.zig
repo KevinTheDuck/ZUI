@@ -1,56 +1,18 @@
 const std = @import("std");
 const c = @import("sdl3");
 const WindowId = @import("core").event.WindowId;
+const window = @import("../../window.zig");
 
 const Window = @This();
 
 handle: *c.SDL_Window,
 
-pub const Options = struct {
-    title: [:0]const u8,
-    width: u32,
-    height: u32,
-    resizable: bool = true,
-    /// False for a window without the system's title bar and borders, which the app draws.
-    decorated: bool = true,
-    position: Position = .auto,
-    state: State = .normal,
-    always_on_top: bool = false,
-};
-
-/// Where a window opens. Wayland leaves it to the desktop, whatever is asked.
-pub const Position = union(enum) {
-    /// Where the system puts it.
-    auto,
-    center,
-    /// The desktop's units, which run over all its displays; a place on none of them is as
-    /// `auto`.
-    at: [2]i32,
-};
-
-pub const State = enum { normal, maximized, full_screen };
-
-/// What a point of the window is to the system, in SDL's order.
-pub const HitRegion = enum(c_int) {
-    normal,
-    drag,
-    resize_top_left,
-    resize_top,
-    resize_top_right,
-    resize_right,
-    resize_bottom_right,
-    resize_bottom,
-    resize_bottom_left,
-    resize_left,
-};
-
-/// Asked for the region at a point in logical pixels, whenever the system wants to know.
-/// It must be quick and must not allocate.
-pub const HitTest = struct {
-    ctx: *anyopaque,
-    f: *const fn (ctx: *anyopaque, x: f32, y: f32) HitRegion,
-};
-
+pub const Options = window.Options;
+pub const Position = window.Position;
+pub const State = window.State;
+pub const HitRegion = window.HitRegion;
+pub const HitTest = window.HitTest;
+pub const Rect = window.Rect;
 pub const Error = error{WindowCreate};
 
 fn scaleToWindowPoints(v: u32, display_scale: f32, pixel_density: f32) c_int {
@@ -214,9 +176,6 @@ pub fn present(self: Window, pixels: []u8, size: [2]u32) Error!void {
     _ = c.SDL_SetSurfaceBlendMode(from, c.SDL_BLENDMODE_NONE);
     if (!c.SDL_BlitSurface(from, null, to, null) or !c.SDL_UpdateWindowSurface(self.handle)) return error.WindowCreate;
 }
-
-/// Logical pixels.
-pub const Rect = struct { x: f32, y: f32, w: f32, h: f32 };
 
 fn points(self: Window, r: Rect) [4]c_int {
     const k = 1 / logicalPerPoint(self.handle);

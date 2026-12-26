@@ -46,61 +46,20 @@ const surface_shaders = [_]struct { src: []const u8, out: []const u8 }{
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const sdl = b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3");
-    const fonts = addFontLibraries(b, target, optimize);
-    const codecs = addCodecs(b, target, optimize);
-    const md4c = addMd4c(b, target, optimize);
-    const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
     const tracy = b.option(bool, "tracy", "Profile with Tracy (fetches its client)") orelse false;
     const tsan = b.option(bool, "tsan", "Check for data races with ThreadSanitizer");
-    const trace_options = b.addOptions();
-    trace_options.addOption(bool, "tracy", tracy);
     const test_step = b.step("test", "Run every feature's tests");
-
-    var modules: [features.len]*std.Build.Module = undefined;
-    for (features, 0..) |f, i| {
-        const mod = b.createModule(.{
-            .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{f.name})),
-            .target = target,
-            .optimize = optimize,
-            .sanitize_thread = tsan,
-        });
-        for (f.deps) |dep| mod.addImport(dep, modules[indexOf(dep, i)]);
-        if (f.sdl) mod.addImport("sdl3", sdl);
-        if (std.mem.eql(u8, f.name, "trace")) {
-            mod.addImport("trace_options", trace_options.createModule());
-            if (tracy) if (b.lazyDependency("tracy", .{})) |dep| {
-                mod.addCSourceFile(.{ .file = dep.path("public/TracyClient.cpp"), .flags = &.{ "-DTRACY_ENABLE=1", "-fno-sanitize=undefined" } });
-                mod.link_libcpp = true;
-                if (target.result.os.tag == .windows) {
-                    mod.linkSystemLibrary("ws2_32", .{});
-                    mod.linkSystemLibrary("dbghelp", .{});
-                }
-            };
-        }
-        if (f.codecs) mod.linkLibrary(codecs);
-        if (f.md4c) mod.linkLibrary(md4c);
-        if (f.fonts) {
-            mod.addImport("fonts", fonts);
-            mod.addImport("bundled_fonts", bundled_fonts);
-        }
-        modules[i] = mod;
-        const tests = b.addTest(.{ .name = f.name, .root_module = mod });
-        const run_tests = &b.addRunArtifact(tests).step;
+    const zui = b.addModule("zui", .{ .root_source_file = b.path("src/zui.zig"), .target = target, .optimize = optimize });
+    const modules = addFeatures(b, zui, .{ .tracy = tracy, .tsan = tsan });
+    for (features, modules) |f, mod| {
+        const run_tests = &b.addRunArtifact(b.addTest(.{ .name = f.name, .root_module = mod })).step;
         test_step.dependOn(run_tests);
         b.step(b.fmt("test-{s}", .{f.name}), b.fmt("Run the {s} feature's tests", .{f.name})).dependOn(run_tests);
     }
-
-    const zui = b.addModule("zui", .{
-        .root_source_file = b.path("src/zui.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    for (features, modules) |f, mod| zui.addImport(f.name, mod);
-    zui.addImport("bundled_fonts", bundled_fonts);
     // The public API as an app uses it: examples are kept out of the repository, so this is
     // what catches a change that breaks them.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "zui", .root_module = zui })).step);
+    addWeb(b, optimize);
 
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);
@@ -128,6 +87,95 @@ pub fn build(b: *std.Build) void {
     addFuzz(b, zui, target, optimize);
     const csszig = addCsszig(b, zui, target, optimize, test_step);
     addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });
+}
+
+/// Gives `zui` the features it is made of, built for its target.
+fn addFeatures(b: *std.Build, zui: *std.Build.Module, opts: struct { tracy: bool = false, tsan: ?bool = null }) [features.len]*std.Build.Module {
+    const target = zui.resolved_target.?;
+    const optimize = zui.optimize.?;
+    const fonts = addFontLibraries(b, target, optimize);
+    const codecs = addCodecs(b, target, optimize);
+    const md4c = addMd4c(b, target, optimize);
+    const bundled_fonts = b.createModule(.{ .root_source_file = b.path("assets/fonts/fonts.zig") });
+    const trace_options = b.addOptions();
+    trace_options.addOption(bool, "tracy", opts.tracy);
+
+    var modules: [features.len]*std.Build.Module = undefined;
+    for (features, 0..) |f, i| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{f.name})),
+            .target = target,
+            .optimize = optimize,
+            .sanitize_thread = opts.tsan,
+        });
+        for (f.deps) |dep| mod.addImport(dep, modules[indexOf(dep, i)]);
+        // The page is the window and the GPU there.
+        if (f.sdl and !isWeb(target)) mod.addImport("sdl3", b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3"));
+        if (std.mem.eql(u8, f.name, "trace")) {
+            mod.addImport("trace_options", trace_options.createModule());
+            if (opts.tracy) if (b.lazyDependency("tracy", .{})) |dep| {
+                mod.addCSourceFile(.{ .file = dep.path("public/TracyClient.cpp"), .flags = &.{ "-DTRACY_ENABLE=1", "-fno-sanitize=undefined" } });
+                mod.link_libcpp = true;
+                if (target.result.os.tag == .windows) {
+                    mod.linkSystemLibrary("ws2_32", .{});
+                    mod.linkSystemLibrary("dbghelp", .{});
+                }
+            };
+        }
+        if (f.codecs) mod.linkLibrary(codecs);
+        if (f.md4c) mod.linkLibrary(md4c);
+        if (f.fonts) {
+            mod.addImport("fonts", fonts);
+            mod.addImport("bundled_fonts", bundled_fonts);
+        }
+        modules[i] = mod;
+        zui.addImport(f.name, mod);
+    }
+    zui.addImport("bundled_fonts", bundled_fonts);
+    return modules;
+}
+
+fn isWeb(target: std.Build.ResolvedTarget) bool {
+    return target.result.cpu.arch.isWasm();
+}
+
+/// `zig build web`, the examples as WebAssembly, and `zig build test-web`, the tests that need no
+/// window, run by Node.
+fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
+    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
+    const zui = b.createModule(.{ .root_source_file = b.path("src/zui.zig"), .target = target, .optimize = optimize });
+    const modules = addFeatures(b, zui, .{});
+    const step = b.step("web", "Build the examples for the browser, in zig-out/web");
+    const test_step = b.step("test-web", "Run the features' tests as WebAssembly and start the examples, with Node");
+    const starts = b.addSystemCommand(&.{ "node", "--no-warnings" });
+    starts.setName("start the examples (web)");
+    starts.addFileArg(b.path("tools/web/start.mjs"));
+    starts.expectExitCode(0);
+    for (site_examples) |name| {
+        const path = b.fmt("site/examples/{s}.zig", .{name});
+        if (std.mem.eql(u8, name, "snippets") or !exists(b, path)) continue;
+        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{
+            .root_source_file = b.path(path),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }) });
+        // What the page calls.
+        exe.rdynamic = true;
+        step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
+        starts.addArtifactArg(exe);
+    }
+    test_step.dependOn(&starts.step);
+
+    for (features, modules) |f, mod| {
+        const run = b.addSystemCommand(&.{ "node", "--no-warnings" });
+        run.setName(b.fmt("run test {s} (web)", .{f.name}));
+        run.addFileArg(b.path("tools/web/test.mjs"));
+        run.addArtifactArg(b.addTest(.{ .name = f.name, .root_module = mod }));
+        run.expectExitCode(0);
+        test_step.dependOn(&run.step);
+        b.step(b.fmt("test-web-{s}", .{f.name}), b.fmt("Run the {s} feature's tests as WebAssembly", .{f.name})).dependOn(&run.step);
+    }
 }
 
 /// `tools/layouts`, which compares random layouts with a browser's.
@@ -276,29 +324,36 @@ fn addFontLibraries(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const ft = b.dependency("freetype", .{}).path("");
     const hb = b.dependency("harfbuzz", .{}).path("src");
     const config = b.path("src/text/c");
-    const lib_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    // FreeType leaves a damaged table by longjmp, which WebAssembly does with exceptions.
+    const jumps: []const []const u8 = if (isWeb(target)) &.{ "-mllvm", "-wasm-enable-sjlj" } else &.{};
+    var query = target.query;
+    if (isWeb(target)) query.cpu_features_add.addFeature(@backingInt(std.Target.wasm.Feature.exception_handling));
+    const lib_target = if (isWeb(target)) b.resolveTargetQuery(query) else target;
+    const lib_mod = b.createModule(.{ .target = lib_target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    if (isWeb(target)) lib_mod.addCSourceFile(.{ .file = config.path(b, "longjmp_wasm.c") });
     lib_mod.addIncludePath(config);
     lib_mod.addIncludePath(ft.path(b, "include"));
     lib_mod.addCSourceFiles(.{
         .root = ft,
         .files = &freetype_sources,
-        .flags = &.{ "-DFT2_BUILD_LIBRARY", "-DFT_CONFIG_MODULES_H=<zui_ftmodule.h>", "-fno-sanitize=undefined" },
+        .flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-DFT2_BUILD_LIBRARY", "-DFT_CONFIG_MODULES_H=<zui_ftmodule.h>", "-fno-sanitize=undefined" }, jumps }) catch @panic("OOM"),
     });
     lib_mod.addCSourceFiles(.{
         .root = hb,
         // hb-raster paints COLRv1 glyphs.
         .files = &.{ "harfbuzz.cc", "hb-raster-image.cc", "hb-raster-draw.cc", "hb-raster-paint.cc" },
-        .flags = &.{
+        .flags = std.mem.concat(b.allocator, []const u8, &.{ &.{
             "-DHAVE_FREETYPE=1",       "-DHAVE_FT_GET_VAR_BLEND_COORDINATES=1", "-DHAVE_FT_SET_VAR_BLEND_COORDINATES=1",
             "-DHAVE_FT_DONE_MM_VAR=1", "-DHAVE_FT_GET_TRANSFORM=1",             "-fno-exceptions",
             "-fno-rtti",               "-fno-sanitize=undefined",
-        },
+        }, jumps, if (isWeb(target)) &.{"-DHB_NO_MT"} else &.{} }) catch @panic("OOM"),
     });
     const lib = b.addLibrary(.{ .name = "zui_fonts", .linkage = .static, .root_module = lib_mod });
 
     const tc = b.addTranslateC(.{ .root_source_file = config.path(b, "fonts.h"), .target = target, .optimize = optimize, .link_libc = true });
     tc.addIncludePath(ft.path(b, "include"));
     tc.addIncludePath(hb);
+    if (isWeb(target)) tc.defineCMacro("__wasm_exception_handling__", "1");
     const mod = tc.createModule();
     mod.linkLibrary(lib);
     return mod;

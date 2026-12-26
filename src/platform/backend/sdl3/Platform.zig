@@ -8,7 +8,10 @@ const Event = event.Event;
 const Window = @import("Window.zig");
 const DragSource = @import("DragSource.zig");
 const Desktop = @import("Desktop.zig");
+const asked = @import("../../desktop.zig");
 const Platform = @This();
+pub const FileDialog = asked.FileDialog;
+pub const FileDialogDone = asked.FileDialogDone;
 
 cursors: [@typeInfo(event.Cursor).@"enum".field_names.len]?*c.SDL_Cursor = @splat(null),
 cursor: event.Cursor = .default,
@@ -233,24 +236,6 @@ pub fn sleepNs(ns: u64) void {
 pub fn openUrl(url: [*:0]const u8) bool {
     return c.SDL_OpenURL(url);
 }
-
-/// What a system file dialog asks for: files to open, a folder, or where to save.
-pub const FileDialog = struct {
-    kind: Kind = .open,
-    /// Named sets of extensions without dots, `zip;tar`. They and `default` must last until
-    /// `done` is called.
-    filters: []const Filter = &.{},
-    /// The folder it starts in, or for `save` the path it suggests.
-    default: ?[*:0]const u8 = null,
-    many: bool = false,
-
-    pub const Kind = enum { open, folder, save };
-    pub const Filter = struct { name: [*:0]const u8, pattern: [*:0]const u8 };
-};
-
-/// Gets the paths chosen, none when cancelled, null when the dialog failed; it may be called
-/// on another thread, and the paths last only as long as the call.
-pub const FileDialogDone = *const fn (ctx: *anyopaque, paths: ?[]const [*:0]const u8) void;
 
 /// Shows a system file dialog over `parent`, without waiting for it. `gpa` is used again as
 /// it answers, maybe on another thread.

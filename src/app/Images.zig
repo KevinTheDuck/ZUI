@@ -5,9 +5,11 @@
 //! size meanwhile.
 //!
 //! The worker allocates with the app's allocator, which must be safe to use from another
-//! thread, as the standard general-purpose ones are.
+//! thread, as the standard general-purpose ones are. Without threads, as in a browser, images load
+//! on the UI thread, one after each frame (`loadHere`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 const image = @import("image");
 
@@ -171,6 +173,10 @@ fn enqueue(self: *Images, s: *Slot) void {
     s.busy = true;
     self.hold();
     self.queue.push(s);
+    if (builtin.single_threaded) {
+        self.release();
+        return self.wakeLoop();
+    }
     const start = !self.working;
     if (start) self.working = true;
     self.release();
@@ -241,7 +247,18 @@ pub fn finish(self: *Images) bool {
     return self.collect();
 }
 
+/// Loads the image that has waited longest on this thread, for want of others; whether one did.
+pub fn loadHere(self: *Images) bool {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    self.loadOne(threaded.io(), self.queue.pop() orelse return false);
+    return true;
+}
+
 fn join(self: *Images) void {
+    if (builtin.single_threaded) {
+        while (self.loadHere()) {}
+        return;
+    }
     while (true) {
         self.hold();
         const busy = self.working;
@@ -273,12 +290,20 @@ fn work(self: *Images) void {
             return;
         };
         self.release();
-        if (load(self.gpa, io, s)) |im| s.made = im else |err| s.failure = err;
-        self.hold();
-        self.done.push(s);
-        self.release();
-        if (self.wake.load(.acquire)) |f| f();
+        self.loadOne(io, s);
     }
+}
+
+fn loadOne(self: *Images, io: std.Io, s: *Slot) void {
+    if (load(self.gpa, io, s)) |im| s.made = im else |err| s.failure = err;
+    self.hold();
+    self.done.push(s);
+    self.release();
+    self.wakeLoop();
+}
+
+fn wakeLoop(self: *Images) void {
+    if (self.wake.load(.acquire)) |f| f();
 }
 
 fn load(gpa: std.mem.Allocator, io: std.Io, s: *Slot) !*image.Image {

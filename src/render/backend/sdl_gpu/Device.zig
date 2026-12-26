@@ -11,10 +11,13 @@ const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
 const shaders = @import("shaders.zig");
 const Atlas = @import("Atlas.zig");
+const options = @import("../../options.zig");
 
 const Device = @This();
 
-pub const Error = error{ GpuDevice, ClaimWindow, Shader, Pipeline, Buffer, Texture, Frame, OutOfMemory };
+pub const Gpu = options.Gpu;
+pub const Options = options.Options;
+pub const Error = options.Error;
 
 gpa: std.mem.Allocator,
 handle: *c.SDL_GPUDevice,
@@ -33,26 +36,6 @@ fences: Fences,
 lost: bool = false,
 /// How many devices the app lost before this one.
 restarts: u32 = 0,
-
-/// Which GPU draws on a machine with two.
-pub const Gpu = enum {
-    /// The one the desktop draws with: frames reach the screen without a copy between GPUs,
-    /// and a compositor that cannot read another GPU's images still shows them. On Linux, Mesa's
-    /// device-select layer says which; without it, the discrete one.
-    auto,
-    /// The integrated one: a discrete GPU stays asleep. Windows may show nothing where the
-    /// desktop draws with the other GPU and cannot read this one's images.
-    low_power,
-    /// The discrete one, for apps whose scenes need it.
-    high_performance,
-};
-
-pub const Options = struct {
-    gpu: Gpu = .auto,
-    /// Enable SDL GPU assertions and backend validation layers (Vulkan validation, D3D12 debug
-    /// layer, Metal validation). Defaults to true in debug builds.
-    debug: bool = builtin.mode == .debug,
-};
 
 /// The scene's storage buffers, one per primitive kind and table.
 pub const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops, covers };

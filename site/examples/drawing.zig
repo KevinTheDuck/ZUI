@@ -9,7 +9,7 @@ const days = [_][]const u8{ "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
 const steps = [_]f64{ 6200, 8100, 5400, 9800, 7600, 12100, 4300 };
 
 pub const Week = struct {
-    over: ?u64 = null,
+    over: ?usize = null,
 
     // [canvas]
     fn rings(self: *const Week, c: *zui.Canvas) void {

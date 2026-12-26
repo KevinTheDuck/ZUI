@@ -59,6 +59,11 @@ jobs:
         if: runner.os == 'Linux'
         run: zig build test-app test-text -Dtsan=true --summary all
 
+      # With the Node the runner has.
+      - name: Build for the browser and run the tests as WebAssembly
+        if: runner.os == 'Linux'
+        run: zig build web test-web --summary all
+
       # Another seed each time; a failure prints the command that repeats it.
       - name: Fuzz for a minute
         if: runner.os == 'Linux'

@@ -42,3 +42,21 @@ pub const Told = struct {
     menu: *const fn (id: u32) void,
     notification: *const fn (id: u32) void,
 };
+
+/// What a system file dialog asks for: files to open, a folder, or where to save.
+pub const FileDialog = struct {
+    kind: Kind = .open,
+    /// Named sets of extensions without dots, `zip;tar`. They and `default` must last until
+    /// `done` is called.
+    filters: []const Filter = &.{},
+    /// The folder it starts in, or for `save` the path it suggests.
+    default: ?[*:0]const u8 = null,
+    many: bool = false,
+
+    pub const Kind = enum { open, folder, save };
+    pub const Filter = struct { name: [*:0]const u8, pattern: [*:0]const u8 };
+};
+
+/// Gets the paths chosen, none when cancelled, null when the dialog failed; it may be called
+/// on another thread, and the paths last only as long as the call.
+pub const FileDialogDone = *const fn (ctx: *anyopaque, paths: ?[]const [*:0]const u8) void;

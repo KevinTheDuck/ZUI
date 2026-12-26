@@ -15,8 +15,12 @@
 //! What a system dialog answers lands the same way (`begin`, then `answer` from any thread).
 //! A dialog still open when the app goes away answers into nothing: the hub they share
 //! outlives the app until the last of them answers.
+//!
+//! Where a program has no threads, as in a browser, jobs run on the UI thread between frames,
+//! one after each (`runHere`): one that takes long holds the app up.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 
 const Tasks = @This();
@@ -173,7 +177,7 @@ pub fn init(gpa: std.mem.Allocator, io: ?std.Io) error{OutOfMemory}!Tasks {
 pub fn deinit(self: *Tasks) void {
     self.finish();
     const hub = self.hub;
-    for (&hub.workers) |*w| if (w.thread) |th| {
+    if (!builtin.single_threaded) for (&hub.workers) |*w| if (w.thread) |th| {
         th.join();
         w.* = .{};
     };
@@ -227,7 +231,7 @@ fn ioOf(self: *Tasks) error{OutOfMemory}!std.Io {
     return self.fallback.?.io();
 }
 
-/// Runs `t` on a worker once one is free.
+/// Runs `t` on a worker once one is free, or here after the next frame when there are no threads.
 pub fn start(self: *Tasks, t: *Task) error{OutOfMemory}!void {
     const io = try self.ioOf();
     const hub = self.hub;
@@ -242,6 +246,7 @@ pub fn start(self: *Tasks, t: *Task) error{OutOfMemory}!void {
         hub.running += 1;
         if (hub.queue_tail) |tail| tail.queue_next = t else hub.queue_head = t;
         hub.queue_tail = t;
+        if (builtin.single_threaded) return hub.wakeLoop();
         for (&hub.workers) |*w| {
             if (w.state == .busy) busy += 1 else if (free == null) free = w;
         }
@@ -369,8 +374,18 @@ pub fn finish(self: *Tasks) void {
         const busy = hub.running;
         hub.release();
         if (busy == 0) return;
-        std.Thread.yield() catch {};
+        if (builtin.single_threaded) _ = self.runHere() else std.Thread.yield() catch {};
     }
+}
+
+/// Runs the job that has waited longest on this thread, for want of others; whether one did.
+pub fn runHere(self: *Tasks) bool {
+    const t = self.hub.queue_head orelse return false;
+    self.hub.queue_head = t.queue_next;
+    if (self.hub.queue_head == null) self.hub.queue_tail = null;
+    // `start` made sure of it.
+    runTask(self.hub, t, self.ioOf() catch unreachable);
+    return true;
 }
 
 /// Frees a task taken with `collect`.
@@ -390,14 +405,16 @@ fn dropTask(gpa: std.mem.Allocator, t: *Task) void {
 }
 
 fn work(hub: *Hub, worker: *Worker, io: std.Io) void {
-    while (hub.next(worker)) |t| {
-        if (!t.stopped.load(.acquire)) t.run(t.job, io, .{ .hub = hub, .task = t });
-        hub.hold();
-        defer hub.release();
-        hub.pushDone(t);
-        hub.running -= 1;
-        hub.wakeLoop();
-    }
+    while (hub.next(worker)) |t| runTask(hub, t, io);
+}
+
+fn runTask(hub: *Hub, t: *Task, io: std.Io) void {
+    if (!t.stopped.load(.acquire)) t.run(t.job, io, .{ .hub = hub, .task = t });
+    hub.hold();
+    defer hub.release();
+    hub.pushDone(t);
+    hub.running -= 1;
+    hub.wakeLoop();
 }
 
 test "a dialog that answers after the app is gone frees itself and the hub" {

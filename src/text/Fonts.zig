@@ -4,6 +4,7 @@
 //! Characters a font lacks come from the fallback families, then from the system.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("fonts");
 const Atlas = @import("scene").Atlas;
 const gamma = @import("gamma.zig");
@@ -405,6 +406,7 @@ pub fn emojiFont(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
 
 /// Joins the background system-font startup thread if running.
 pub fn finishOpening(self: *Fonts) void {
+    if (builtin.single_threaded) return;
     if (self.opening) |t| {
         t.join();
         self.opening = null;
@@ -413,8 +415,9 @@ pub fn finishOpening(self: *Fonts) void {
 
 /// Starts opening the system's font lookup on a thread, as setting it up (fontconfig loads its
 /// configuration and font list) takes longer than a frame: the first text to need a system font
-/// then finds it ready. `self` must not move until then.
+/// then finds it ready. `self` must not move until then. Without threads it opens when first needed.
 pub fn openSystemSoon(self: *Fonts) void {
+    if (builtin.single_threaded) return;
     if (!self.use_system or self.lookup_tried or self.opening != null) return;
     self.lookup_tried = true;
     self.opening = std.Thread.spawn(.{}, openInto, .{ self.gpa, &self.lookup, &self.prepared }) catch blk: {
@@ -1545,7 +1548,7 @@ test "files registered under one name are faces of one family" {
 }
 
 test "an installed family's bold and italic are its own faces" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var fonts = try Fonts.init(gpa);
     defer fonts.deinit();
@@ -1687,6 +1690,30 @@ test "a system lookup opened early finds what one opened when needed does" {
     // A second call starts nothing.
     early.openSystemSoon();
     try std.testing.expectEqual(@as(?std.Thread, null), early.opening);
+}
+
+test "a font whose character tables are damaged has no characters, and does no harm" {
+    // ThreadSanitizer sees the longjmp but not the setjmp, and gives up.
+    if (builtin.sanitize_thread) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const bytes = try gpa.dupe(u8, @import("bundled_fonts").outfit);
+    defer gpa.free(bytes);
+    const tables = std.mem.readInt(u16, bytes[4..6], .big);
+    const cmap = for (0..tables) |i| {
+        const entry = bytes[12 + 16 * i ..][0..16];
+        if (std.mem.eql(u8, entry[0..4], "cmap")) break std.mem.readInt(u32, entry[8..12], .big);
+    } else return error.NoTable;
+    // Every subtable says it holds more than the file does. FreeType leaves each by longjmp.
+    for (0..std.mem.readInt(u16, bytes[cmap + 2 ..][0..2], .big)) |i| {
+        const at = cmap + std.mem.readInt(u32, bytes[cmap + 4 + 8 * i + 4 ..][0..4], .big);
+        const wide = std.mem.readInt(u16, bytes[at..][0..2], .big) >= 8;
+        @memset(bytes[at + @as(u32, if (wide) 12 else 6) ..][0..2], 0xff);
+    }
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    fonts.use_system = false;
+    const f = try fonts.font(try fonts.addFamily("Damaged", bytes), 400);
+    try std.testing.expect(!fonts.has(f, 'a'));
 }
 
 test "a glyph's outline as path data, scaled, placed and y down" {

@@ -172,6 +172,7 @@ const Watcher = struct {
 pub const Error = error{OutOfMemory} || text.Fonts.Error;
 
 pub const DefaultFont = union(enum) {
+    /// The desktop's own. A browser tells of none: the bundled Outfit there.
     system,
     bytes: struct { name: []const u8 = "Default", data: []const u8 },
 };
@@ -204,7 +205,10 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
     var fonts = try text.Fonts.init(gpa);
     errdefer fonts.deinit();
     const default_family = switch (opts.default_font) {
-        .system => try fonts.addSystemDefault() orelse return error.FontLoad,
+        .system => try fonts.addSystemDefault() orelse if (platform.web)
+            try fonts.addFamily("Outfit", @import("bundled_fonts").outfit)
+        else
+            return error.FontLoad,
         .bytes => |b| try fonts.addFamily(b.name, b.data),
     };
     var tasks: Tasks = try .init(gpa, opts.io);
@@ -569,6 +573,12 @@ pub fn landTasks(app: *App, wait: bool) bool {
         app.tasks.drop(t);
     }
     return any;
+}
+
+/// Runs one job or image load that waits, where the program has no threads to run it: for the
+/// loop, after a frame.
+pub fn workHere(app: *App) void {
+    if (builtin.single_threaded and !app.tasks.runHere()) _ = app.images.loadHere();
 }
 
 /// Runs the callbacks due at `now_ms`, in the order they fall due, after landing the jobs
@@ -2863,7 +2873,7 @@ const Counting = struct {
         ui: std.Thread.Id,
 
         pub fn run(job: *Sum, _: std.Io) void {
-            for (1..job.upto + 1) |i| job.result += i;
+            for (1..@intCast(job.upto + 1)) |i| job.result += i;
             job.on_worker = std.Thread.getCurrentId() != job.ui;
         }
     };
@@ -2873,7 +2883,7 @@ const Counting = struct {
     }
 
     fn summed(self: *Counting, cx: *EventCx, job: *Sum) void {
-        self.total = if (job.on_worker) job.result else 0;
+        self.total = if (job.on_worker != builtin.single_threaded) job.result else 0;
         self.landed += 1;
         cx.notify();
     }

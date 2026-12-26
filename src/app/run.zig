@@ -104,51 +104,113 @@ fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) v
 
 /// Opens a window showing `root` and runs until the last window closes: events are handled as
 /// they come, then each window draws a frame if anything it shows changed, and the loop
-/// sleeps while nothing does. `App.openWindow` opens more.
+/// sleeps while nothing does. `App.openWindow` opens more. In a browser it does not return: the
+/// page calls for each step.
 pub fn run(app: *App, root: anytype, opts: Options) !void {
-    if (app.id) |id| platform.Platform.setApp(opts.title, id);
-    var p = try platform.Platform.init();
-    defer p.deinit();
-    var gpu: Gpu = .{ .gpa = app.gpa, .which = opts.gpu };
-    defer gpu.stop(&.{});
-    try gpu.start(&.{});
-    const own_clipboard = app.clipboard;
-    app.clipboard = platformClipboard(&p);
-    defer app.clipboard = own_clipboard;
-    app.images.wake.store(wake, .release);
-    defer app.images.wake.store(null, .release);
-    app.tasks.setWake(wake);
-    defer app.tasks.setWake(null);
-    var hosts: std.ArrayList(*Host) = .empty;
-    defer hosts.deinit(app.gpa);
-    var outside: outside_mod.Outside = .{};
-    defer outside.deinit(app.gpa);
-    var readers: a11y.Readers = try .open(app.gpa, opts.title, .{ .ctx = &hosts, .show = showReaders });
-    defer readers.deinit();
-    // The window used last: menus and notifications act there.
-    var front: core.event.WindowId = 0;
-    app.dialogs = .{ .ctx = &hosts, .show = showDialog };
-    app.open_url = platform.Platform.openUrl;
-    app.setSystemTheme(platform.Platform.systemTheme());
-    defer app.open_url = null;
-    app.wall_clock = platform.Platform.dateTime;
-    defer app.wall_clock = null;
-    if (opts.system_locale) platform.Platform.readLocale(&app.locale);
-    defer {
+    const loop = try Loop.open(app, root.id, opts);
+    if (platform.web) platform.Platform.hold(loop, Loop.turn);
+    defer loop.close();
+    while (try loop.step()) {}
+}
+
+const Loop = struct {
+    app: *App,
+    opts: Options,
+    p: platform.Platform,
+    gpu: Gpu,
+    readers: a11y.Readers,
+    hosts: std.ArrayList(*Host) = .empty,
+    outside: outside_mod.Outside = .{},
+    /// The window used last: menus and notifications act there.
+    front: core.event.WindowId = 0,
+    /// The app's clipboard before the system's took its place.
+    own_clipboard: @FieldType(App, "clipboard"),
+
+    fn open(app: *App, root: core.Id, opts: Options) !*Loop {
+        if (app.id) |id| platform.Platform.setApp(opts.title, id);
+        const self = try app.gpa.create(Loop);
+        errdefer app.gpa.destroy(self);
+        self.* = .{
+            .app = app,
+            .opts = opts,
+            .p = try .init(),
+            .gpu = .{ .gpa = app.gpa, .which = opts.gpu },
+            .readers = undefined,
+            .own_clipboard = app.clipboard,
+        };
+        errdefer self.p.deinit();
+        errdefer self.gpu.stop(&.{});
+        try self.gpu.start(&.{});
+        self.readers = try .open(app.gpa, opts.title, .{ .ctx = &self.hosts, .show = showReaders });
+        errdefer self.readers.deinit();
+        self.hook();
+        errdefer self.unhook();
+        try self.hosts.ensureUnusedCapacity(app.gpa, 1);
+        errdefer self.hosts.deinit(app.gpa);
+        self.hosts.appendAssumeCapacity(try Host.open(app, &self.p, self.gpu.device.?, &self.readers, root, opts, opts.title, false));
+        return self;
+    }
+
+    fn close(self: *Loop) void {
+        const app = self.app;
         // No dialog opens over a window on its way out.
         app.dialogs = null;
-        while (hosts.pop()) |h| h.close();
+        while (self.hosts.pop()) |h| h.close();
+        self.hosts.deinit(app.gpa);
+        self.unhook();
+        self.readers.deinit();
+        self.outside.deinit(app.gpa);
+        self.gpu.stop(&.{});
+        self.p.deinit();
+        app.gpa.destroy(self);
     }
-    try hosts.ensureUnusedCapacity(app.gpa, 1);
-    hosts.appendAssumeCapacity(try Host.open(app, &p, gpu.device.?, &readers, root.id, opts, opts.title, false));
 
-    while (hosts.items.len > 0) {
+    /// Gives the app what the system does for it.
+    fn hook(self: *Loop) void {
+        const app = self.app;
+        app.clipboard = platformClipboard(&self.p);
+        app.images.wake.store(wake, .release);
+        app.tasks.setWake(wake);
+        app.dialogs = .{ .ctx = &self.hosts, .show = showDialog };
+        app.open_url = platform.Platform.openUrl;
+        app.wall_clock = platform.Platform.dateTime;
+        app.setSystemTheme(platform.Platform.systemTheme());
+        if (self.opts.system_locale) platform.Platform.readLocale(&app.locale);
+    }
+
+    fn unhook(self: *Loop) void {
+        const app = self.app;
+        app.dialogs = null;
+        app.wall_clock = null;
+        app.open_url = null;
+        app.tasks.setWake(null);
+        app.images.wake.store(null, .release);
+        app.clipboard = self.own_clipboard;
+    }
+
+    /// A step a web page asked for; false once the app ended.
+    fn turn(ctx: *anyopaque) bool {
+        const self: *Loop = @ptrCast(@alignCast(ctx));
+        const on = self.step() catch |err| on: {
+            std.log.err("the app stopped ({s})", .{@errorName(err)});
+            break :on false;
+        };
+        if (!on) self.close();
+        return on;
+    }
+
+    /// Waits for what happens next, handles it and draws what it changed; false once the last
+    /// window closed.
+    fn step(self: *Loop) !bool {
+        const app = self.app;
+        const p = &self.p;
+        const hosts = &self.hosts;
         while (app.opening.items.len > 0) {
             const o = app.opening.orderedRemove(0);
             defer app.gpa.free(o.title);
             if (app.views.get(o.root) == null) continue;
             try hosts.ensureUnusedCapacity(app.gpa, 1);
-            const h = Host.open(app, &p, gpu.device.?, &readers, o.root, o.opts, o.title, true) catch |err| {
+            const h = Host.open(app, p, self.gpu.device.?, &self.readers, o.root, o.opts, o.title, true) catch |err| {
                 // The windows there are go on without it.
                 std.log.err("a window could not open ({s})", .{@errorName(err)});
                 finishClose(app, o.root, o.opts, true);
@@ -159,7 +221,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
 
         if (app.quitting) {
             app.quitting = false;
-            if (allowQuit(app, hosts.items)) return;
+            if (allowQuit(app, hosts.items)) return false;
         }
         if (app.only) |only| if (only.pending()) {
             const h = shows(app, hosts.items, only.view);
@@ -167,14 +229,14 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             try only.land(&h.window);
         };
 
-        try outside.sync(app, &p);
+        try self.outside.sync(app, p);
         for (hosts.items) |h| if (h.failures.wantsGpu()) {
-            try gpu.restart(hosts.items);
+            try self.gpu.restart(hosts.items);
             break;
         };
-        readers.serve();
-        while (readers.take()) |r| {
-            defer readers.done(r);
+        self.readers.serve();
+        while (self.readers.take()) |r| {
+            defer self.readers.done(r);
             const at = for (hosts.items, 0..) |h, n| {
                 if (h.pw.id() == r.window) break n;
             } else continue;
@@ -182,7 +244,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             _ = h.window.act(r.node, r.what, p.now()) catch |err| try h.failures.note("a screen reader's action", err);
             if (!h.applyPending()) hosts.orderedRemove(at).close();
         }
-        if (hosts.items.len == 0) return;
+        if (hosts.items.len == 0) return false;
         _ = app.landImages(false);
         app.advanceClock(p.now());
         _ = app.landTasks(false);
@@ -203,7 +265,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             p.waitEvent();
         while (next) |e| : (next = p.pollEvent()) {
             if (e == .quit) {
-                if (allowQuit(app, hosts.items)) return;
+                if (allowQuit(app, hosts.items)) return false;
                 continue;
             }
             if (e == .system_theme) {
@@ -212,7 +274,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             }
             if (e == .menu_picked or e == .notification_clicked) {
                 const at = for (hosts.items, 0..) |h, n| {
-                    if (h.pw.id() == front) break n;
+                    if (h.pw.id() == self.front) break n;
                 } else 0;
                 const h = hosts.items[at];
                 if (e == .notification_clicked) h.bringUp();
@@ -224,7 +286,7 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
             const id = e.window() orelse {
                 var hi: usize = 0;
                 while (hi < hosts.items.len) {
-                    if (!try hosts.items[hi].handle(&p, e)) {
+                    if (!try hosts.items[hi].handle(p, e)) {
                         hosts.orderedRemove(hi).close();
                     } else {
                         hi += 1;
@@ -236,21 +298,23 @@ pub fn run(app: *App, root: anytype, opts: Options) !void {
                 if (h.pw.id() == id or h.popups.find(id) != null) break n;
             } else continue;
             const host = hosts.items[at];
-            if (e == .mouse_down or e == .key_down) front = host.pw.id();
+            if (e == .mouse_down or e == .key_down) self.front = host.pw.id();
             const mine = if (host.popups.find(id)) |s| host.fromPopup(s, e) orelse continue else e;
-            if (!try host.handle(&p, mine)) hosts.orderedRemove(at).close();
+            if (!try host.handle(p, mine)) hosts.orderedRemove(at).close();
         }
         var hi: usize = 0;
         while (hi < hosts.items.len) {
-            if (!try hosts.items[hi].frame(&p)) {
+            if (!try hosts.items[hi].frame(p)) {
                 hosts.orderedRemove(hi).close();
             } else {
                 hi += 1;
             }
         }
-        if (readers.on()) for (hosts.items) |h| try h.read();
+        if (self.readers.on()) for (hosts.items) |h| try h.read();
+        app.workHere();
+        return hosts.items.len > 0;
     }
-}
+};
 
 /// As closing each would: a window that refuses keeps them all.
 fn allowQuit(app: *App, hosts: []const *Host) bool {

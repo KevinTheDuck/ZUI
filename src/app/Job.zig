@@ -49,6 +49,7 @@ pub fn progress(self: Job, cx: anytype) f32 {
 }
 
 const std = @import("std");
+const builtin = @import("builtin");
 const element = @import("element");
 const Headless = @import("Headless.zig");
 const testing = std.testing;
@@ -87,6 +88,7 @@ const Follows = struct {
 };
 
 test "a job is followed: its progress renders its view again, cancelled it never lands" {
+    if (builtin.single_threaded) return error.SkipZigTest;
     const app: *App = try .create(testing.allocator, .{});
     defer app.destroy();
     const v = try app.view(Follows, .{});
@@ -122,6 +124,7 @@ test "a job is followed: its progress renders its view again, cancelled it never
 }
 
 test "more jobs than workers wait their turn, and every one lands" {
+    if (builtin.single_threaded) return error.SkipZigTest;
     const app: *App = try .create(testing.allocator, .{});
     defer app.destroy();
     app.tasks.limit = 3;
@@ -140,4 +143,25 @@ test "more jobs than workers wait their turn, and every one lands" {
     open.store(true, .release);
     try h.finishTasks();
     try testing.expectEqual(@as(u32, 200), f.landed);
+}
+
+test "without threads, a job runs after a frame and not as it starts" {
+    if (!builtin.single_threaded) return error.SkipZigTest;
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Follows, .{});
+    const f = v.get(app).?;
+    var open: std.atomic.Value(bool) = .init(true);
+    var begun: std.atomic.Value(u32) = .init(0);
+    var cx: App.EventCx = .{ .app = app, .graph = &app.graph, .window = null, .view = v.id };
+    for (0..2) |_| try cx.spawn(f, Gate{ .open = &open, .begun = &begun }, Follows.done);
+    try testing.expectEqual(0, begun.load(.acquire));
+    app.workHere();
+    try testing.expectEqual(1, begun.load(.acquire));
+    try testing.expect(app.landTasks(false));
+    try testing.expectEqual(1, f.landed);
+    app.workHere();
+    app.workHere();
+    try testing.expect(app.landTasks(false));
+    try testing.expectEqual(2, f.landed);
 }

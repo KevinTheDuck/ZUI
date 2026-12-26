@@ -34,7 +34,7 @@ pub const Image = struct {
     /// Names its atlas tiles.
     id: u64,
 
-    var next_id = std.atomic.Value(u64).init(1);
+    var next_id = std.atomic.Value(usize).init(1);
 
     pub const Frame = struct {
         /// Premultiplied RGBA8.
