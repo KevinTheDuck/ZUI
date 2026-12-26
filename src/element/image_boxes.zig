@@ -55,7 +55,7 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, env: *const Fra
     const n = entry.size() orelse return;
     const gpa = env.gpa;
     const c = el.computed;
-    const content = paint_box.contentBox(c, b, cb_width, env.scale);
+    const content = paint_box.contentBox(c, b, cb_width);
     if (content.w <= 0 or content.h <= 0) return;
     const at = placed(n, content, c.object_fit, c.object_position);
     if (at.w <= 0 or at.h <= 0) return;
@@ -73,7 +73,7 @@ pub fn paint(el: *const Element, b: scene.Bounds, cb_width: f32, env: *const Fra
 pub fn paintSurface(frame: *Frame, el: *const Element, b: scene.Bounds, cb_width: f32, env: *const Frame.Env, sc: *scene.Scene) error{OutOfMemory}!void {
     const from = el.data.surface;
     const c = el.computed;
-    const content = paint_box.contentBox(c, b, cb_width, env.scale);
+    const content = paint_box.contentBox(c, b, cb_width);
     if (content.w <= 0 or content.h <= 0) return;
     var at = content;
     var s: scene.Surface = .{ .id = el.gid, .size = undefined, .source = undefined, .smooth = from.smooth };

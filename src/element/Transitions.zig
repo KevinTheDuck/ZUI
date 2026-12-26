@@ -21,6 +21,7 @@ const Entry = struct {
     /// same style again changes nothing.
     target: ?*const Computed = null,
     epoch: u64 = 0,
+    scale: f32 = 1,
     /// Its running transitions, held only while one runs.
     run: ?*Run = null,
 
@@ -91,7 +92,7 @@ pub fn show(
     if (!got.found_existing) {
         // No before-change style: the first style an element has does not transition, but
         // from its starting style if it has one.
-        e.* = .{ .to = after, .seen = gen, .target = target, .epoch = self.epoch };
+        e.* = .{ .to = after, .seen = gen, .target = target, .epoch = self.epoch, .scale = target.scale };
         const from = target.starting orelse return .{ .computed = target };
         // Not there yet, it starts when it shows.
         if (after.display == .none) return .{ .computed = target };
@@ -104,6 +105,9 @@ pub fn show(
     e.seen = gen;
     e.target = target;
     e.epoch = self.epoch;
+    // Rounded to other device pixels, a border is still the same one.
+    const rescaled = e.scale != target.scale;
+    e.scale = target.scale;
     const was_layout = layoutRunning(e.running());
 
     var now = e.to;
@@ -114,7 +118,7 @@ pub fn show(
 
     for (std.enums.values(Prop)) |p| {
         const i = @backingInt(p);
-        const timing = if (reduced) null else timingOf(target, p, index, theme, now_ms);
+        const timing = if (reduced or (rescaled and p == .border)) null else timingOf(target, p, index, theme, now_ms);
         if (Animated.eql(p, &e.to, &after)) {
             if (e.run) |r| if (timing == null) r.props.remove(p);
             continue;
@@ -287,6 +291,22 @@ test "a changed target moves from the shown value; the first style does not move
     // Not covered any more: it jumps.
     var s3 = styled(50, 0);
     try testing.expectEqual(&s3, (try tr.show(testing.allocator, a, 1, &s3, 0, &theme, 1200, 7, false)).computed);
+}
+
+test "a border rounded to another scale's pixels does not move" {
+    var tr: Transitions = .{};
+    defer tr.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const theme: style.Theme = .{};
+    const t: []const style.Transition = &.{.{ .props = .all, .ms = 100 }};
+    var before: Computed = .{ .border = .all(1), .transitions = t };
+    var after: Computed = .{ .border = .all(0.8), .scale = 1.25, .transitions = t };
+    var thick: Computed = .{ .border = .all(4), .scale = 1.25, .transitions = t };
+    _ = try tr.show(testing.allocator, arena.allocator(), 1, &before, 0, &theme, 0, 1, false);
+    try testing.expectEqual(&after, (try tr.show(testing.allocator, arena.allocator(), 1, &after, 0, &theme, 0, 2, false)).computed);
+    _ = try tr.show(testing.allocator, arena.allocator(), 1, &thick, 0, &theme, 0, 3, false);
+    try testing.expectEqual(@as(u32, 1), tr.running);
 }
 
 test "going back mid-way takes as long as it took to get there, as Chromium does" {

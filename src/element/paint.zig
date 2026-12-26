@@ -1,6 +1,6 @@
 //! A box's own paint, as Chromium paints it: outer shadows, background layers bottom to top,
-//! the border, then inset shadows. Edges snap to device pixels and border widths floor to
-//! them, never below one device pixel.
+//! the border, then inset shadows. Edges snap to device pixels, which border widths are whole
+//! numbers of (`Computed.borderWidth`).
 
 const std = @import("std");
 const core = @import("core");
@@ -11,24 +11,24 @@ const Computed = style.Computed;
 
 /// The rect with its edges rounded to device pixels, as Chromium's pixel-snapped rects.
 pub fn snap(b: scene.Bounds, scale: f32) scene.Bounds {
-    const x0 = @round(b.x * scale) / scale;
-    const y0 = @round(b.y * scale) / scale;
-    return .{ .x = x0, .y = y0, .w = @round((b.x + b.w) * scale) / scale - x0, .h = @round((b.y + b.h) * scale) / scale - y0 };
+    const x0 = nearest(b.x * scale) / scale;
+    const y0 = nearest(b.y * scale) / scale;
+    return .{ .x = x0, .y = y0, .w = nearest((b.x + b.w) * scale) / scale - x0, .h = nearest((b.y + b.h) * scale) / scale - y0 };
 }
 
-pub fn borderWidths(c: *const Computed, scale: f32) scene.Edges {
-    const f = struct {
-        fn f(w: f32, s: f32) f32 {
-            if (w <= 0) return 0;
-            return @max(1, @floor(w * s)) / s;
-        }
-    }.f;
-    return .{ .top = f(c.border.top, scale), .right = f(c.border.right, scale), .bottom = f(c.border.bottom, scale), .left = f(c.border.left, scale) };
+/// The device pixel edge nearest `v`, the later of two as near. At fractional scales many edges
+/// lie halfway, but for float error, which must not send two that meet different ways.
+pub fn nearest(v: f32) f32 {
+    return @floor(v + 0.5 + 1.0 / 128.0);
+}
+
+pub fn borderWidths(c: *const Computed) scene.Edges {
+    return .{ .top = c.border.top, .right = c.border.right, .bottom = c.border.bottom, .left = c.border.left };
 }
 
 /// The box's content box when it paints at `b`, in a containing block `cb_width` wide.
-pub fn contentBox(c: *const Computed, b: scene.Bounds, cb_width: f32, scale: f32) scene.Bounds {
-    const border = borderWidths(c, scale);
+pub fn contentBox(c: *const Computed, b: scene.Bounds, cb_width: f32) scene.Bounds {
+    const border = borderWidths(c);
     const left = c.padding.left.of(cb_width) + border.left;
     const top = c.padding.top.of(cb_width) + border.top;
     return .{
@@ -69,8 +69,8 @@ pub fn radii(c: *const Computed, w: f32, h: f32) scene.Corners {
     };
 }
 
-pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, atlas: scene.Atlas, c: *const Computed, b: scene.Bounds, scale: f32) error{OutOfMemory}!void {
-    const border = borderWidths(c, scale);
+pub fn box(sc: *Scene, gpa: std.mem.Allocator, arena: std.mem.Allocator, atlas: scene.Atlas, c: *const Computed, b: scene.Bounds) error{OutOfMemory}!void {
+    const border = borderWidths(c);
     const corners = radii(c, b.w, b.h);
     const shape: Scene.Box = .{ .bounds = b, .radii = corners, .border = border };
     var i = c.shadows.len;
@@ -276,14 +276,16 @@ test "stop positions are fixed up as CSS does" {
     for (got, want) |g, w| try std.testing.expectApproxEqAbs(w, g.offset, 1e-6);
 }
 
-test "snapping rounds edges; borders floor to device pixels" {
+test "edges halfway between pixels round one way" {
+    try std.testing.expectEqual(@as(f32, 157), nearest(156.5));
+    try std.testing.expectEqual(@as(f32, 157), nearest(156.49998));
+    try std.testing.expectEqual(@as(f32, 156), nearest(156.48));
+    try std.testing.expectEqual(@as(f32, -156), nearest(-156.5));
+}
+
+test "snapping rounds edges" {
     const b = snap(.{ .x = 10.4, .y = 3.5, .w = 20.3, .h = 7.2 }, 1);
     try std.testing.expectEqual(scene.Bounds{ .x = 10, .y = 4, .w = 21, .h = 7 }, b);
-    const c: Computed = .{ .border = .{ .top = 0.5, .right = 1.6, .bottom = 0, .left = 1 } };
-    const e = borderWidths(&c, 2);
-    try std.testing.expectEqual(@as(f32, 0.5), e.top);
-    try std.testing.expectEqual(@as(f32, 1.5), e.right);
-    try std.testing.expectEqual(@as(f32, 0), e.bottom);
 }
 
 /// The corners of an `inset()` clip path that comes to `r`.

@@ -14,6 +14,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 ### Fixed
 
 - Right-to-left text without a strong direction of its own ignored `.direction`
+- At fractional display scales, content ended a pixel short of the border around it: border widths are now whole device pixels in layout as well
+- At fractional display scales, edges halfway between two pixels could round apart
 
 ## 0.1.3 - 2026-12-25
 

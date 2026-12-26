@@ -33,7 +33,9 @@ max_height: Length = .auto_,
 aspect_ratio: f32 = 0,
 padding: Sides(Length) = .all(.zero),
 margin: Sides(Length) = .all(.zero),
+/// Whole device pixels at `scale`.
 border: Sides(f32) = .all(0),
+scale: f32 = 1,
 border_style: Sides(v.BorderStyle) = .all(.solid),
 
 flex_direction: v.FlexDirection = .row,
@@ -233,10 +235,20 @@ pub const Context = struct {
     viewport: [2]f32,
     /// Root element's computed font size in px, for `rem` units.
     root_font_size: f32 = 16,
+    /// Device pixels per logical pixel, which border widths are whole numbers of.
+    scale: f32 = 1,
 };
 
+/// A border's width as browsers use it, in layout as in paint: down to whole device pixels, and
+/// at least one if it has any.
+pub fn borderWidth(w: f32, scale: f32) f32 {
+    if (!(w > 0)) return 0;
+    // One already whole stays as it is.
+    return @max(1, @floor(w * scale + 1e-3)) / scale;
+}
+
 pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{OutOfMemory}!Computed {
-    var c: Computed = .{};
+    var c: Computed = .{ .scale = cx.scale };
     if (parent) |p| {
         c.font = p.font;
         c.font_size = p.font_size;
@@ -315,7 +327,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     c.padding = sides(s.padding, c.padding, em, cx);
     c.margin = sides(s.margin, c.margin, em, cx);
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
-        if (@field(s.border.width, side)) |w| @field(c.border, side) = @max(0, w);
+        if (@field(s.border.width, side)) |w| @field(c.border, side) = borderWidth(w, cx.scale);
     }
 
     set(&c.flex_direction, s.flex_direction);
@@ -816,6 +828,19 @@ const test_theme: Theme = .{
     .fonts = &.{&.{ "Outfit", "sans-serif" }},
     .density = 0.78,
 };
+
+test "border widths are whole device pixels, and one at least" {
+    try testing.expectEqual(@as(f32, 0.5), borderWidth(0.3, 2));
+    try testing.expectEqual(@as(f32, 1.5), borderWidth(1.6, 2));
+    try testing.expectEqual(@as(f32, 0.8), borderWidth(1, 1.25));
+    try testing.expectEqual(@as(f32, 0), borderWidth(0, 2));
+    try testing.expectEqual(@as(f32, 0), borderWidth(-1, 2));
+    // Rounded again, as when it is animated, it stays.
+    for ([_]f32{ 1, 1.1, 1.25, 1.5, 1.75, 2.25, 3 }) |scale| for (1..20) |w| {
+        const once = borderWidth(@floatFromInt(w), scale);
+        try testing.expectEqual(once, borderWidth(once, scale));
+    };
+}
 
 test "lengths resolve tokens, density, em and keep percentages" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

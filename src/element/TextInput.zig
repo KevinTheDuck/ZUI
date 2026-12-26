@@ -229,10 +229,10 @@ fn into(from: f32, at: f32, len: f32, room: f32) f32 {
 }
 
 /// The content box less scroll bars and the gutter.
-fn textBox(el: *const Element, cb_width: f32, scale: f32) scene.Bounds {
+fn textBox(el: *const Element, cb_width: f32) scene.Bounds {
     const c = el.computed;
     const beside = if (el.data.input.gutter != null) el.data.input.field.view.gutter else 0;
-    const b = paint_box.contentBox(c, el.bounds, cb_width, scale);
+    const b = paint_box.contentBox(c, el.bounds, cb_width);
     return .{ .x = b.x + beside, .y = b.y, .w = @max(0, b.w - beside - c.gutter[0]), .h = @max(0, b.h - c.gutter[1]) };
 }
 
@@ -244,7 +244,7 @@ pub fn paint(frame: *Frame, el: *Element, env: *const Env, sc: *scene.Scene, atl
     const v = &f.view;
     const c = el.computed;
     const gpa = env.gpa;
-    const box = textBox(el, cb_width, env.scale);
+    const box = textBox(el, cb_width);
     const caret_w = 1 / env.scale;
     const fit: Fit = if (self.multiline) .box else .widest;
     const scrolls = self.multiline and scrolling.isScroller(c);
@@ -287,7 +287,7 @@ pub fn paint(frame: *Frame, el: *Element, env: *const Env, sc: *scene.Scene, atl
 
     // A text area scrolls its lines through its padding, as a browser's does.
     const clip = if (self.multiline) blk: {
-        const border = paint_box.borderWidths(c, env.scale);
+        const border = paint_box.borderWidths(c);
         const b = el.bounds;
         break :blk scene.Bounds{ .x = b.x + border.left, .y = b.y + border.top, .w = @max(0, b.w - border.left - border.right - c.gutter[0]), .h = @max(0, b.h - border.top - border.bottom - c.gutter[1]) };
     } else box;

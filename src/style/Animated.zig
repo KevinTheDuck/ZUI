@@ -178,7 +178,7 @@ pub fn apply(p: Prop, a: *const Animated, c: *Computed, arena: std.mem.Allocator
         },
         .border => {
             c.border = a.border.width;
-            inline for (.{ "top", "right", "bottom", "left" }) |side| @field(c.border, side) = @max(0, @field(c.border, side));
+            inline for (.{ "top", "right", "bottom", "left" }) |side| @field(c.border, side) = Computed.borderWidth(@field(c.border, side), c.scale);
             c.border_color = a.border.color;
         },
         .color => c.color = a.color,

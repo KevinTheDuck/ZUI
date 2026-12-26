@@ -96,7 +96,7 @@ scrollers: std.ArrayList(Scroller) = .empty,
 /// global id.
 observed: std.ArrayList(scrolling.Observed) = .empty,
 sizes: std.AutoHashMapUnmanaged(u64, [2]f32) = .empty,
-/// Computed styles and text measures, kept across frames until the theme or viewport changes
+/// Computed styles and text measures, kept across frames until the theme, viewport or scale changes
 /// or `style_allocs` reaches its limit.
 style_arena: std.heap.ArenaAllocator,
 cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
@@ -540,8 +540,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
     self.transitions.epoch = self.animations.epoch;
 
-    const same_viewport = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1];
-    const can_retain = was_valid and self.last_root == root and root.styled and same_viewport and self.last_scale == env.scale and self.style_allocs < style_alloc_limit;
+    const same_context = self.last_theme == env.theme and self.last_theme_version == env.theme_version and self.last_viewport[0] == env.viewport[0] and self.last_viewport[1] == env.viewport[1] and self.last_scale == env.scale;
+    const can_retain = was_valid and self.last_root == root and root.styled and same_context and self.style_allocs < style_alloc_limit;
     const same_versions = env.states_version != null and env.states_version == self.last_states_version and env.views_version != null and env.views_version == self.last_views_version;
 
     var did_layout = false;
@@ -576,7 +576,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.moving.clearRetainingCapacity();
         self.moving_sites.clearRetainingCapacity();
         self.moving_layout = false;
-        if (!same_viewport or self.style_allocs >= style_alloc_limit) {
+        if (!same_context or self.style_allocs >= style_alloc_limit) {
             _ = self.style_arena.reset(.retain_capacity);
             self.style_resets +%= 1;
             self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
@@ -1107,6 +1107,40 @@ test "view elements preserve their wrapper key in gid across reorders" {
     try testing.expectEqual(gid_a1, va.gid);
     try testing.expectEqual(gid_b1, vb.gid);
     try testing.expect(gid_a1 != gid_b1);
+}
+
+test "a child reaches the border around it at every display scale" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var fonts = try text.Fonts.init(gpa);
+    defer fonts.deinit();
+    var texts: text.Cache = .{};
+    defer texts.deinit(gpa);
+    const theme: style.Theme = .{};
+    const ui = @import("ui.zig");
+    const snap = @import("paint.zig").snap;
+    var b: ui.Build = .{ .arena = arena.allocator() };
+    // Each starts at another part of a pixel: anywhere, then at halves.
+    const root = ui.div(&b, .{ .style = .{ .display = .flex } });
+    for (0..40) |i| _ = root.child(ui.div(&b, .{ .style = .{ .width = .px(if (i < 20) 40.3 else 126), .flex_shrink = 0, .height = .px(72), .border = .all(1, .hex("#dddddd")) } })
+        .child(ui.div(&b, .{ .style = .{ .height = .px(28) } })));
+    var frame: Frame = .init(gpa);
+    defer frame.deinit();
+    var env: Env = .{ .gpa = gpa, .arena = arena.allocator(), .theme = &theme, .fonts = &fonts, .texts = &texts, .default_family = undefined, .viewport = .{ 400, 300 } };
+    for ([_]f32{ 1, 1.25, 1.5, 1.75, 2, 1.25 }) |scale| {
+        env.scale = scale;
+        try frame.layoutTree(root, &env);
+        var next = root.first;
+        while (next) |card| : (next = card.next) {
+            const outer = snap(card.bounds, scale);
+            const inner = snap(card.first.?.bounds, scale);
+            const edge = @floor(scale);
+            try testing.expectApproxEqAbs(edge, (inner.x - outer.x) * scale, 1e-3);
+            try testing.expectApproxEqAbs(edge, (inner.y - outer.y) * scale, 1e-3);
+            try testing.expectApproxEqAbs(edge, (outer.x + outer.w - inner.x - inner.w) * scale, 1e-3);
+        }
+    }
 }
 
 test "display none prunes child views and layout nodes" {

@@ -279,6 +279,7 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
         .arena = style_alloc,
         .viewport = env.viewport,
         .root_font_size = rfs,
+        .scale = env.scale,
     });
     self.style_allocs += 1;
     if (style.Style.cascadeStarting(class_slice, el.style, states, env.viewport)) |st| {
@@ -288,6 +289,7 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
             .arena = style_alloc,
             .viewport = env.viewport,
             .root_font_size = rfs,
+            .scale = env.scale,
         });
         comp.starting = start;
     }

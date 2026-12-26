@@ -154,13 +154,9 @@ fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @im
     const len: u32 = @intCast(lines.text.items.len);
     var rects: std.ArrayList(scene.Bounds) = .empty;
     try lines.selectionRectsAligned(@min(r.start, len), @min(r.end, len), r.continues, width, @"align", &rects, env.arena);
-    const s = env.scale;
     for (rects.items) |b| {
-        const x0 = @round((origin[0] + b.x) * s) / s;
-        const y0 = @round((origin[1] + b.y) * s) / s;
-        const x1 = @round((origin[0] + b.x + b.w) * s) / s;
-        const y1 = @round((origin[1] + b.y + b.h) * s) / s;
-        try sc.addQuad(env.gpa, .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 }, .{ .background = color });
+        const at: scene.Bounds = .{ .x = origin[0] + b.x, .y = origin[1] + b.y, .w = b.w, .h = b.h };
+        try sc.addQuad(env.gpa, paint_box.snap(at, env.scale), .{ .background = color });
     }
 }
 
@@ -190,9 +186,9 @@ pub fn paintBounds(el: *const Element, scale: f32) scene.Bounds {
 }
 
 /// What a box clips its content to: its padding box beside the scrollbars.
-pub fn clipOf(c: *const style.Computed, b: scene.Bounds, scale: f32) ?Clip {
+pub fn clipOf(c: *const style.Computed, b: scene.Bounds) ?Clip {
     if (c.overflow_x == .visible and c.overflow_y == .visible) return null;
-    var border = paint_box.borderWidths(c, scale);
+    var border = paint_box.borderWidths(c);
     const radii = paint_box.radii(c, b.w, b.h).fit(b.w, b.h).inner(border);
     border.right += c.gutter[0];
     border.bottom += c.gutter[1];
@@ -238,7 +234,7 @@ pub fn collectLayers(
     scale: f32,
 ) Error!void {
     var flow = clips.flow;
-    if (clipOf(el.computed, paintBounds(el, scale), scale)) |cl| {
+    if (clipOf(el.computed, paintBounds(el, scale))) |cl| {
         const more = try arena.alloc(Clip, flow.len + 1);
         @memcpy(more[0..flow.len], flow);
         more[flow.len] = cl;
@@ -479,7 +475,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     }
 
     if (shown and c.backdrop_blur > 0) try sc.addBackdropBlur(gpa, b, paint_box.radii(c, b.w, b.h), c.backdrop_blur);
-    if (shown) try paint_box.box(sc, gpa, env.arena, atlas, try svgTextIn(self, c, env), b, env.scale);
+    if (shown) try paint_box.box(sc, gpa, env.arena, atlas, try svgTextIn(self, c, env), b);
 
     const has_text = switch (el.kind) {
         .text => el.data.text.len > 0,
@@ -563,7 +559,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
 
     if (shown and el.kind == .icon) {
         const ic = el.data.icon.what;
-        const content = paint_box.contentBox(c, b, at.cb_width, env.scale);
+        const content = paint_box.contentBox(c, b, at.cb_width);
         // An icon the atlas cannot take is left out, as text glyphs are.
         sc.addIconDashed(gpa, atlas, ic, content, c.color, .{ .array = c.stroke_dasharray, .offset = c.stroke_dashoffset }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -593,7 +589,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     while (next < layers.items.len and layers.items[next].level < 0) : (next += 1)
         try paintLayered(self, layers.items[next], env, sc, atlas, base);
 
-    const clip = clipOf(c, b, env.scale);
+    const clip = clipOf(c, b);
     if (clip) |cl| {
         try sc.pushClip(gpa, cl.bounds, cl.radii);
         try clipHits(self, &here, cl);
@@ -609,7 +605,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     }
     if (clip != null) sc.popClip();
     for (layers.items[next..]) |l| try paintLayered(self, l, env, sc, atlas, base);
-    if (shown and isScroller(c)) try paintBars(scrollOf(self, el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c, env.scale), env.scale, env.now_ms);
+    if (shown and isScroller(c)) try paintBars(scrollOf(self, el), c.scrollbar, sc, atlas, gpa, b, paint_box.borderWidths(c), env.scale, env.now_ms);
     if (shown) try paint_box.outline(sc, gpa, c, b, env.scale);
     if (layered) try sc.popLayer(gpa);
 }

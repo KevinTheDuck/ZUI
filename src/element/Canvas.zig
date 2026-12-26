@@ -391,10 +391,10 @@ pub fn color(c: *const Canvas, ref: ColorRef) core.Color {
 pub fn snap(c: *const Canvas, b: Bounds) Bounds {
     const at = c.sc.deviceOrigin() orelse return b;
     const s = c.scale;
-    const x0 = (@round(b.x * s + at[0]) - at[0]) / s;
-    const y0 = (@round(b.y * s + at[1]) - at[1]) / s;
-    const x1 = (@round((b.x + b.w) * s + at[0]) - at[0]) / s;
-    const y1 = (@round((b.y + b.h) * s + at[1]) - at[1]) / s;
+    const x0 = (paint_box.nearest(b.x * s + at[0]) - at[0]) / s;
+    const y0 = (paint_box.nearest(b.y * s + at[1]) - at[1]) / s;
+    const x1 = (paint_box.nearest((b.x + b.w) * s + at[0]) - at[0]) / s;
+    const y1 = (paint_box.nearest((b.y + b.h) * s + at[1]) - at[1]) / s;
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 
@@ -485,8 +485,8 @@ fn layout(c: *Canvas, s: []const u8, opts: Text) Frame.Error!*const text_mod.Lay
 /// Runs the drawing of canvas `el`, painted at `b`.
 pub fn paint(frame: *Frame, el: *const Element, b: Bounds, cb_width: f32, env: *const Frame.Env, sc: *scene.Scene, atlas: scene.Atlas) Frame.Error!void {
     const cp = el.computed;
-    const border = paint_box.borderWidths(cp, env.scale);
-    const content = paint_box.contentBox(cp, b, cb_width, env.scale);
+    const border = paint_box.borderWidths(cp);
+    const content = paint_box.contentBox(cp, b, cb_width);
     if (content.w <= 0 or content.h <= 0) return;
     const inside: Bounds = .{ .x = b.x + border.left, .y = b.y + border.top, .w = b.w - border.left - border.right, .h = b.h - border.top - border.bottom };
     try sc.pushClip(env.gpa, inside, paint_box.radii(cp, b.w, b.h).fit(b.w, b.h).inner(border));

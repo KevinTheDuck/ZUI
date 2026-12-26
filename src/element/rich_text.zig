@@ -9,6 +9,7 @@ const scene = @import("scene");
 const Element = @import("Element.zig");
 const Frame = @import("Frame.zig");
 const text_boxes = @import("text_boxes.zig");
+const snap = @import("paint.zig").snap;
 
 const Color = core.Color;
 const Env = Frame.Env;
@@ -192,14 +193,6 @@ pub fn paintDecorations(el: *const Element, env: *const Env, sc: *scene.Scene, l
 fn lineAt(lines: *const text.Layout, top: f32) ?text.Layout.Line {
     for (lines.lines.items) |l| if (l.top == top) return l;
     return null;
-}
-
-fn snap(b: scene.Bounds, scale: f32) scene.Bounds {
-    const x0 = @round(b.x * scale) / scale;
-    const y0 = @round(b.y * scale) / scale;
-    const x1 = @round((b.x + b.w) * scale) / scale;
-    const y1 = @round((b.y + b.h) * scale) / scale;
-    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 
 /// The box around span `i`, in the box's own coordinates, as the element last painted.

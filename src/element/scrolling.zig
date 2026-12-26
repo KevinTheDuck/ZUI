@@ -171,7 +171,7 @@ pub fn scrollToShow(self: *Frame, i: u32, part: scene.Bounds, how: Align, kind: 
     while (j != no_parent) : (j = self.hits.items[j].parent) {
         const h = self.hits.items[j];
         if (isScroller(h.el.computed)) {
-            const border = paint_box.borderWidths(h.el.computed, self.scale);
+            const border = paint_box.borderWidths(h.el.computed);
             const s = scrollOf(self, h.el);
             moved = reveal(s, &r, .{ h.bounds.x + border.left, h.bounds.y + border.top }, how, kind, now_ms) or moved;
         }

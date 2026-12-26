@@ -1037,7 +1037,8 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
             var at: [2]f32 = undefined;
             if (device) |d| {
                 const x = d[0] + lx * s;
-                at = .{ @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps, @round(d[1] + ly * s) };
+                // Halfway between pixels it goes down, as the boxes around it do, float error or not.
+                at = .{ @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps, @floor(d[1] + ly * s + 0.5 + 1.0 / 128.0) };
                 if (!std.math.isFinite(at[0]) or !std.math.isFinite(at[1])) continue;
                 const ix = @floor(at[0]);
                 sub = @intFromFloat((at[0] - ix) * Fonts.subpixel_steps);
