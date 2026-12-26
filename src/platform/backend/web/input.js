@@ -18,14 +18,25 @@ export const on_mac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform 
 
 const one = (text) => [...text].length === 1;
 
+// Where an event is in the app, and what is held with it.
+export function about(origin) {
+  const altgr = (e) => e.getModifierState?.("AltGraph") ?? false;
+  return {
+    place: (e) => [e.offsetX - origin()[0], e.offsetY - origin()[1]],
+    // Windows has AltGr hold Control and Alt as well.
+    mods: (e) => e.shiftKey | ((e.ctrlKey && !altgr(e)) << 1) | ((e.altKey && !altgr(e)) << 2) | (e.metaKey << 3),
+  };
+}
+
 // `tell` calls a function of the app and returns what it says; `origin` returns where the app starts
-// in the canvas, in CSS pixels. Listens until `signal`.
-export function listen(canvas, { tell, origin, signal }) {
+// in the canvas, in CSS pixels; `text` is what `typing` gives, `clipboard` what `board` does. `turn` has
+// the app draw at once. Listens until `signal`.
+export function listen(canvas, { tell, turn, origin, text, clipboard, signal }) {
   const on = (target, type, f, options) => target.addEventListener(type, f, { signal, ...options });
+  // The canvas, and the fields that have the focus for it.
+  const on_focused = (type, f) => text.all.forEach((el) => on(el, type, f));
   const altgr = (e) => e.getModifierState("AltGraph");
-  // Windows has AltGr hold Control and Alt as well.
-  const mods = (e) => e.shiftKey | ((e.ctrlKey && !altgr(e)) << 1) | ((e.altKey && !altgr(e)) << 2) | (e.metaKey << 3);
-  const place = (e) => [e.offsetX - origin()[0], e.offsetY - origin()[1]];
+  const { mods, place } = about(origin);
 
   // Presses come as mouse events, which count clicks, and moves as pointer events, which are finer.
   let at = [0, 0];
@@ -47,20 +58,27 @@ export function listen(canvas, { tell, origin, signal }) {
     if (e.pointerType === "touch") {
       // No mouse events besides.
       e.preventDefault();
-      canvas.focus({ preventScroll: true });
+      text.settle();
+      text.focus();
       return fingers(start)(e);
     }
     canvas.setPointerCapture(e.pointerId);
     point(e);
   });
-  on(canvas, "pointerup", (e) => (e.pointerType === "touch" ? fingers(end)(e) : point(e)));
+  on(canvas, "pointerup", (e) => {
+    if (e.pointerType !== "touch") return void point(e);
+    fingers(end)(e);
+    // A phone shows its keyboard only for a field that gets the focus while it tells of the finger.
+    turn();
+  });
   on(canvas, "pointercancel", fingers(cancel));
   // Back and forward are the browser's.
   const sides = 3;
   on(canvas, "mousedown", (e) => {
     if (e.button >= sides) return;
     e.preventDefault();
-    canvas.focus({ preventScroll: true });
+    text.settle();
+    text.focus();
     tell("zui_button", true, ...at, e.button, e.detail, mods(e));
   });
   on(canvas, "mouseup", (e) => {
@@ -128,17 +146,25 @@ export function listen(canvas, { tell, origin, signal }) {
     return alone(e).codePointAt(0) ?? 0;
   }
   const held = new Map();
-  on(canvas, "keydown", (e) => {
+  // Those that would move the caret of the field nobody sees.
+  const moves = /^(Arrow|Home|End|Page)/;
+  on_focused("keydown", (e) => {
     // An input method has it.
     if (e.isComposing || e.keyCode === 229) return;
     const code = code_of(e);
     if (code === 0) return;
     const typed = one(e.key) && (altgr(e) || (on_mac && e.altKey)) && e.key.toLowerCase() !== alone(e);
     held.set(e.code, code);
-    let took = tell("zui_key", true, code, mods(e), e.repeat, typed);
+    const press = () => tell("zui_key", true, code, mods(e), e.repeat, typed);
+    // What to paste comes with an event of its own, right after.
+    const main = on_mac ? e.metaKey : e.ctrlKey;
+    if ((main && !e.altKey && code === "v".charCodeAt(0)) || (e.shiftKey && e.key === "Insert")) return clipboard.await_paste(press);
+    let took = press();
+    clipboard.pressed();
     const types = one(e.key) && (typed || !(e.ctrlKey || e.altKey || e.metaKey));
-    if (!took && types) took = tell("zui_char", e.key.codePointAt(0));
-    if (took) e.preventDefault();
+    // A field gets text of itself.
+    if (!took && types && !text.active()) took = tell("zui_text", e.key, 0, 0);
+    if (took || (text.active() && moves.test(e.key))) e.preventDefault();
   });
   const lift = (e, name) => {
     const code = held.get(name);
@@ -146,12 +172,13 @@ export function listen(canvas, { tell, origin, signal }) {
     held.delete(name);
     tell("zui_key", false, code, mods(e), false, false);
   };
-  on(canvas, "keyup", (e) => {
+  on_focused("keyup", (e) => {
     lift(e, e.code);
     // macOS does not tell of keys let go while Command was down.
     if (e.key === "Meta") for (const name of [...held.keys()]) lift(e, name);
   });
-  on(canvas, "blur", () => {
+  on_focused("blur", (e) => {
+    if (text.all.includes(e.relatedTarget) || text.has_focus()) return;
     held.clear();
     tell("zui_event", focus_lost);
   });
@@ -159,17 +186,21 @@ export function listen(canvas, { tell, origin, signal }) {
   let tabbed = null;
   on(window, "keydown", (e) => {
     ctrl_held = e.ctrlKey;
-    if (e.key !== "Tab" || document.activeElement === canvas) return;
+    if (e.key !== "Tab" || text.has_focus()) return;
     tabbed = e.shiftKey;
     setTimeout(() => (tabbed = null));
   }, { capture: true });
   on(window, "keyup", (e) => (ctrl_held = e.ctrlKey), { capture: true });
   on(window, "blur", () => (ctrl_held = false));
-  on(canvas, "focus", () => {
+  on_focused("focus", (e) => {
+    if (text.all.includes(e.relatedTarget)) return;
+    tell("zui_event", focus_gained);
+    // Focused by the page while a field is in its place.
+    if (e.target === canvas && text.active()) text.focus();
     if (tabbed !== null) tell("zui_key", true, named.Tab, tabbed ? 1 : 0, false, false);
   });
 }
 
 // `Told` in `Platform.zig`.
 export const close = 0, resized = 1, scale_changed = 2, exposed = 3, seen = 4, unseen = 5, focus_lost = 6, mouse_left = 7,
-  theme = 8, motion = 9;
+  theme = 8, motion = 9, focus_gained = 10;

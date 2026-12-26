@@ -121,6 +121,8 @@ pub const Options = struct {
     read_only: bool = false,
     /// Inputs: the maximum number of characters. Additional typed or pasted text is discarded.
     max_length: ?u32 = null,
+    /// Inputs: the on-screen keyboard shown where there is one, as on a phone.
+    keyboard: TextInput.Keyboard = .text,
     /// Text areas: displays line numbers or custom content beside the lines.
     gutter: ?Gutter = null,
     /// Text areas: the background of the line that contains the caret.
@@ -519,6 +521,7 @@ fn makeInput(cx: anytype, opts: Options, field: *text_mod.Field, multiline: bool
         .multiline = multiline,
         .read_only = opts.read_only,
         .max_length = opts.max_length,
+        .keyboard = opts.keyboard,
         .gutter = if (multiline) opts.gutter else null,
         .current_line = if (multiline) opts.current_line else null,
         .placeholder = b.arena.dupe(u8, opts.placeholder) catch {

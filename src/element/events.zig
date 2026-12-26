@@ -255,6 +255,10 @@ pub const CaretEvent = struct {
 
 pub const TextInputEvent = struct {
     text: []const u8,
+    /// How many characters before and after the selection the text also replaces, as when a phone's
+    /// keyboard corrects a word. Always 0 on desktops.
+    before: u32 = 0,
+    after: u32 = 0,
     propagate: bool = true,
 
     pub fn stop(self: *TextInputEvent) void {

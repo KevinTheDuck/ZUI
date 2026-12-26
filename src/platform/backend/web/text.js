@@ -1,0 +1,159 @@
+// What the user types on a canvas. A browser gives text only to a field, so while the app takes text
+// one has the focus that nobody sees. It is at the app's caret and holds the text around it, so that
+// input methods, corrections and the keyboards of phones work as in any field; what they change in it
+// is told to the app.
+
+// As `element.TextInput.Keyboard` counts.
+const keyboards = ["text", "decimal", "numeric", "tel", "email", "url", "search"];
+const multiline = 1, secret = 2, keyboard_shift = 2;
+
+const count = (text) => [...text].length;
+const joined = (text, at) => at > 0 && /^[\udc00-\udfff]/.test(text.slice(at)) && /[\ud800-\udbff]$/.test(text.slice(0, at));
+
+function make(canvas, name, type) {
+  const field = document.createElement(name);
+  if (type) field.type = type;
+  field.tabIndex = -1;
+  field.spellcheck = false;
+  field.autocomplete = "off";
+  field.dataset.zui = "text";
+  // Phones zoom in on text smaller than 16 px.
+  field.style.cssText = `position: absolute; left: 0; top: 0; width: 1px; height: 1em; margin: 0; border: 0; padding: 0;
+    opacity: 0; outline: none; resize: none; overflow: hidden; white-space: pre; font: 16px sans-serif; pointer-events: none`;
+  canvas.after(field);
+  return field;
+}
+
+// `tell` calls a function of the app; `origin` returns where the app starts in the canvas. Until `signal`.
+export function typing(canvas, { tell, origin, signal }) {
+  const plain = make(canvas, "textarea");
+  const hidden = make(canvas, "input", "password");
+  const all = [canvas, plain, hidden];
+  const tab_index = canvas.tabIndex;
+  // The one in use while the app takes text.
+  let field = null;
+  // What the app has: `field` differs from it only while something is being changed.
+  let had = { id: 0, text: "", start: 0, end: 0 };
+  let composing = false;
+  // The app went on to other text, which what is composed does not belong to.
+  let dropping = false;
+
+  const active = () => canvas.getRootNode().activeElement;
+  const has_focus = () => all.includes(active());
+  const focus = () => (field ?? canvas).focus({ preventScroll: true });
+
+  // What was changed around the caret, which is after it.
+  function change() {
+    const now = field.value;
+    const was = had.text;
+    let same_after = 0;
+    const after = Math.min(was.length - had.end, now.length - field.selectionEnd);
+    while (same_after < after && now.at(-1 - same_after) === was.at(-1 - same_after)) same_after++;
+    let start = 0;
+    const before = Math.min(had.start, now.length - same_after);
+    while (start < before && now[start] === was[start]) start++;
+    // Not within a character.
+    if (joined(now, start) || joined(was, start)) start--;
+    if (joined(now, now.length - same_after) || joined(was, was.length - same_after)) same_after--;
+    return {
+      text: now.slice(start, now.length - same_after),
+      before: count(was.slice(start, had.start)),
+      after: count(was.slice(had.end, was.length - same_after)),
+      cursor: count(now.slice(start, field.selectionEnd)),
+    };
+  }
+  function commit({ text, before, after }) {
+    had = { ...had, text: field.value, start: field.selectionEnd, end: field.selectionEnd };
+    // From a keyboard that sends no key for it.
+    if (text === "\n" && before === 0 && after === 0) {
+      for (const down of [true, false]) tell("zui_key", down, 0x0d, 0, false, false);
+      return;
+    }
+    tell("zui_text", text, before, after);
+  }
+  function changed() {
+    if (field.value === had.text && had.start === had.end) return false;
+    const c = change();
+    if (composing && c.before === 0 && c.after === 0) tell("zui_composing", c.text, c.cursor);
+    else commit(c);
+    return true;
+  }
+
+  for (const f of [plain, hidden]) {
+    const on = (type, g) => f.addEventListener(type, g, { signal });
+    // The app has its own.
+    on("beforeinput", (e) => {
+      if (/^(history|format)/.test(e.inputType)) e.preventDefault();
+    });
+    on("input", () => {
+      if (f === field && !dropping) changed();
+    });
+    on("compositionstart", () => (composing = true));
+    on("compositionend", () => {
+      composing = false;
+      if (f === field && !dropping && !changed()) tell("zui_composing", "", 0);
+    });
+  }
+  signal.addEventListener("abort", () => {
+    canvas.tabIndex = tab_index;
+    plain.remove();
+    hidden.remove();
+  });
+
+  function use(to) {
+    if (field === to) return;
+    const moves = has_focus();
+    const from = field;
+    dropping = true;
+    field = to;
+    // The page's order of focus has one of them.
+    canvas.tabIndex = to ? -1 : tab_index;
+    for (const f of [plain, hidden]) f.tabIndex = f === to ? tab_index : -1;
+    if (moves) focus();
+    if (from) from.value = "";
+    composing = dropping = false;
+  }
+
+  return {
+    all,
+    has_focus,
+    focus,
+    active: () => field !== null,
+    // A press elsewhere takes what is composed as it is.
+    settle() {
+      if (!composing) return;
+      field.blur();
+      focus();
+    },
+    // Asked for again, the user wants a keyboard they put away.
+    input(on) {
+      if (on && field) navigator.virtualKeyboard?.show();
+      use(on ? (field ?? plain) : null);
+    },
+    area(x, y, height) {
+      const [left, top] = [canvas.offsetLeft + canvas.clientLeft + origin()[0] + x, canvas.offsetTop + canvas.clientTop + origin()[1] + y];
+      for (const f of [plain, hidden]) Object.assign(f.style, { left: `${left}px`, top: `${top}px`, height: `${height}px` });
+    },
+    // The text the app has around the caret, with `start` to `end` selected.
+    show(id, text, start, end, how) {
+      if (!field) return;
+      if (composing) {
+        if (id === had.id) return;
+        dropping = true;
+        field.blur();
+        focus();
+        composing = dropping = false;
+      }
+      use(how & secret ? hidden : plain);
+      if (how & secret) [text, start, end] = ["•".repeat(count(text)), count(text.slice(0, start)), count(text.slice(0, end))];
+      const mode = keyboards[how >> keyboard_shift];
+      if (field.inputMode !== mode) field.inputMode = mode;
+      const go = how & multiline ? "enter" : "done";
+      if (field.enterKeyHint !== go) field.enterKeyHint = go;
+      had = { id, text, start, end };
+      // Setting what is there already would have a keyboard start over.
+      if (field.value !== text) field.value = text;
+      if (field.selectionStart !== start || field.selectionEnd !== end) field.setSelectionRange(start, end);
+    },
+  };
+}

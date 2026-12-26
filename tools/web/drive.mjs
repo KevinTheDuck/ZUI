@@ -4,25 +4,25 @@
 //   node drive.mjs [--software] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
 //
 // Pictures that differ go to `--out`.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { open } from "./chromium.mjs";
+import { scripts } from "./scripts.mjs";
 
 const { values: opts, positionals: programs } = parseArgs({
   allowPositionals: true,
   options: { only: { type: "string" }, software: { type: "boolean", default: false }, out: { type: "string" } },
 });
 const here = dirname(fileURLToPath(import.meta.url));
-const src = join(here, "../../src");
 const files = {
   "/": [join(here, "drive.html"), "text/html"],
-  "/zui.js": [join(src, "platform/backend/web/zui.js"), "text/javascript"],
-  "/input.js": [join(src, "platform/backend/web/input.js"), "text/javascript"],
-  "/webgl.js": [join(src, "render/backend/web/webgl.js"), "text/javascript"],
+  "/font.ttf": [join(here, "../../assets/fonts/noto-sans/NotoSans[wdth,wght].ttf"), "font/ttf"],
+  ...Object.fromEntries((await scripts()).map((p) => [`/${basename(p)}`, [p, "text/javascript"]])),
   ...Object.fromEntries(programs.map((p) => [`/${basename(p).replace("example-", "")}`, [p, "application/wasm"]])),
 };
 const server = createServer(async (request, response) => {
@@ -33,6 +33,9 @@ const server = createServer(async (request, response) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
 const problems = [];
+// What apps said on the console.
+const told = [];
+let chooser = null;
 const browser = await open("about:blank", {
   software: opts.software,
   driven: true,
@@ -58,6 +61,8 @@ from.setEncoding("utf8").on("data", (data) => {
     const m = JSON.parse(part);
     if (m.method === "Runtime.exceptionThrown") problems.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") problems.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
+    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "log") told.push(m.params.args.map((a) => a.value).join(" "));
+    if (m.method === "Page.fileChooserOpened") chooser?.(m.params);
     if (!m.id) continue;
     const { resolve, reject } = asked.get(m.id);
     asked.delete(m.id);
@@ -80,6 +85,7 @@ const bits = { shift: ["Shift", "ShiftLeft", 16], ctrl: ["Control", "ControlLeft
 bits.primary = bits.ctrl;
 const keys = {
   enter: ["Enter", "Enter", 13, "\r"], tab: ["Tab", "Tab", 9], backspace: ["Backspace", "Backspace", 8], delete: ["Delete", "Delete", 46],
+  left: ["ArrowLeft", "ArrowLeft", 37], end: ["End", "End", 35], f6: ["F6", "F6", 117], z: ["z", "KeyZ", 90],
   home: ["Home", "Home", 36], up: ["ArrowUp", "ArrowUp", 38], down: ["ArrowDown", "ArrowDown", 40], right: ["ArrowRight", "ArrowRight", 39],
   f5: ["F5", "F5", 116], "=": ["=", "Equal", 187], "-": ["-", "Minus", 189], "/": ["/", "Slash", 191], ".": [".", "Period", 190],
   "@": ["@", "Digit2", 50], "!": ["!", "Digit1", 49], " ": [" ", "Space", 32],
@@ -93,7 +99,10 @@ function key_of(name) {
 async function strike([key, code, vk, text], held = 0) {
   const e = { key, code, windowsVirtualKeyCode: vk, modifiers: held };
   if (!text && [...key].length === 1 && (held & ~mods.shift) === 0) text = key;
-  await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...e });
+  // What the browser itself does with a key, which the protocol leaves out.
+  const main = process.platform === "darwin" ? mods.super : mods.ctrl;
+  const commands = held === main ? { v: ["paste"], c: ["copy"], x: ["cut"] }[key] : undefined;
+  await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, commands, ...e });
   await send("Input.dispatchKeyEvent", { type: "keyUp", ...e });
 }
 async function press(combo) {
@@ -170,6 +179,8 @@ const steps = {
   async type(text) {
     for (const c of text) await strike([c, ...key_of(c.toLowerCase()).slice(1)], /[A-Z@]/.test(c) ? mods.shift : 0);
   },
+  compose: ({ text, cursor }) => send("Input.imeSetComposition", { text, selectionStart: cursor, selectionEnd: cursor }),
+  commit: (text) => send("Input.insertText", { text }),
   async resize({ size, scale: s }) {
     scale = s;
     await metrics();
@@ -235,6 +246,7 @@ async function around(names) {
 
   await page(`window.opened = []; window.open = (...how) => (opened.push(how.join(" ")), null)`);
   await show("heard");
+  await page(`${canvas("heard")}.focus()`);
   await strike(keys.tab);
   await strike(keys.enter);
   await until("a link opens in a tab of its own", `opened.join() === "https://example.com/?a=b _blank noopener"`);
@@ -242,12 +254,12 @@ async function around(names) {
   // From the button before the apps through the first to the next, and back.
   await page("scrollTo(0, 0); document.querySelector('#before').focus()");
   await strike(keys.tab);
-  await expect("Tab comes into an app", `document.activeElement === ${canvas(names[0])}`);
-  for (let i = 0; i < 20 && (await page("document.activeElement.id")) === names[0]; i++) await strike(keys.tab);
-  await expect("and goes out of it", `document.activeElement === ${canvas(names[1])}`);
+  await expect("Tab comes into an app", `driven.focused() === "${names[0]}"`);
+  for (let i = 0; i < 20 && (await page("driven.focused()")) === names[0]; i++) await strike(keys.tab);
+  await expect("and goes out of it", `driven.focused() === "${names[1]}"`);
   await strike(keys.tab, mods.shift);
-  await expect("and back in", `document.activeElement === ${canvas(names[0])}`);
-  for (let i = 0; i < 20 && (await page("document.activeElement.id")) === names[0]; i++) await strike(keys.tab, mods.shift);
+  await expect("and back in", `driven.focused() === "${names[0]}"`);
+  for (let i = 0; i < 20 && (await page("driven.focused()")) === names[0]; i++) await strike(keys.tab, mods.shift);
   await expect("and out before it", `document.activeElement.id === "before"`);
 
   // The clock and the dot go on by themselves.
@@ -284,6 +296,139 @@ async function around(names) {
   await steps.check("deleted");
 }
 
+async function says(what, line, more = false) {
+  for (let i = 0; i < 60 && !told.includes(line); i++) await sleep(50);
+  const ok = told.includes(line);
+  say(ok, ok ? what : `${what}: not ${line} but ${JSON.stringify(told.slice(-3))}`);
+  if (!more) told.length = 0;
+}
+
+// Typing as input methods, corrections and phones do it, the clipboard, and files.
+async function writing() {
+  const folder = await mkdtemp(join(tmpdir(), "zui-driven-"));
+  const origins = { origin: `http://127.0.0.1:${server.address().port}` };
+  await send("Browser.grantPermissions", { ...origins, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+  await show("typed");
+  const name = [240, 45], notes = [240, 110], pin = [240, 215];
+  const click = async (p) => (await steps.down({ at: p, button: 0, clicks: 1 }), await steps.up({ at: p, button: 0, clicks: 1 }), await page("driven.frame()"));
+  const field = "document.activeElement";
+  const clear = async () => (await press("primary-a"), await press("backspace"), await page("driven.frame()"), (told.length = 0));
+
+  await click(name);
+  await clear();
+  await steps.type("teh");
+  await says("keys type", 'name: "teh"');
+  await page("driven.frame()");
+  // As a phone's keyboard does.
+  await page(`${field}.setSelectionRange(0, 3); document.execCommand("insertText", false, "the ")`);
+  await says("a word is corrected", 'name: "the "');
+  await page("driven.frame()");
+  await page(`document.execCommand("delete")`);
+  await says("a character is taken back without a key", 'name: "the"');
+  await page("driven.frame()");
+  await steps.compose({ text: "日", cursor: 1 });
+  await click(notes);
+  await says("a press elsewhere keeps what is composed", 'name: "the日"');
+  await clear();
+  await steps.type("one");
+  await page("driven.frame()");
+  await page(`document.execCommand("insertText", false, "\\n")`);
+  await says("a phone's Enter starts a line", 'notes: "one\\n"');
+  await steps.type("two");
+  await page("driven.frame()");
+  await expect("the field holds what is typed", `${field}.value === "one\\ntwo" && ${field}.selectionStart === 7`);
+  const at = await page(`{ const r = ${field}.getBoundingClientRect(), c = driven.apps.get("typed").canvas.getBoundingClientRect(); [r.x - c.x, r.y - c.y, r.height] }`);
+  say(at[0] > 30 && at[0] < 80 && at[1] > notes[1] && at[1] < notes[1] + 40 && at[2] > 10, `it is at the caret: ${at.map(Math.round)}`);
+  told.length = 0;
+  await press("primary-z");
+  await says("the app undoes, not the browser", 'notes: "one\\n"');
+
+  await press("primary-a");
+  await press("primary-x");
+  await says("cut", 'notes: ""');
+  await until("to the clipboard", `navigator.clipboard.readText().then((t) => t === "one\\n")`);
+  await press("primary-v");
+  await press("primary-v");
+  await says("and pasted twice", 'notes: "one\\none\\n"');
+  await press("primary-a");
+  await press("primary-c");
+  await until("copied", `navigator.clipboard.readText().then((t) => t === "one\\none\\n")`);
+  await page(`navigator.clipboard.writeText("asked")`);
+  await click(name);
+  await clear();
+  await press("f6");
+  await says("pasted by the app's own command", 'name: "asked"');
+
+  // On a page that did not come by HTTPS there is none.
+  await page(`Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined })`);
+  await steps.type("!");
+  await press("primary-a");
+  await press("primary-c");
+  await press("end");
+  await page("delete navigator.clipboard");
+  await until("copied without HTTPS", `navigator.clipboard.readText().then((t) => t === "asked!")`);
+  await press("backspace");
+
+  await click(pin);
+  await steps.type("12");
+  await says("a secret is typed", 'pin: "12"');
+  await page("driven.frame()");
+  await expect("the page does not get it", `${field}.type === "password" && ${field}.value === "••" && ${field}.inputMode === "numeric"`);
+  await click(name);
+  await expect("and gets the next text", `${field}.type === "textarea" && ${field}.value === "asked"`);
+
+  const files = [join(folder, "a.txt"), join(folder, "b c.md")];
+  await writeFile(files[0], "first");
+  await writeFile(files[1], "zweité");
+  await send("Page.setInterceptFileChooserDialog", { enabled: true });
+  const button = async (x) => {
+    const [y, asked] = [252, new Promise((resolve) => (chooser = resolve))];
+    await click([x, y]);
+    const got = await Promise.race([asked, sleep(5000)]);
+    if (!got && opts.out) await writeFile(join(opts.out, "unasked.png"), await shot(), "base64");
+    if (!got) throw new Error("the browser did not ask for files");
+    return got;
+  };
+  const open = await button(45);
+  say(open.mode === "selectMultiple", `the browser asks for files: ${open.mode}`);
+  await send("DOM.setFileInputFiles", { files, backendNodeId: open.backendNodeId });
+  await says("they are opened", 'opened b c.md: "zweité"');
+  const again = await button(45);
+  const { object } = await send("DOM.resolveNode", { backendNodeId: again.backendNodeId });
+  const accept = await send("Runtime.callFunctionOn", { objectId: object.objectId, returnByValue: true,
+    functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); return this.accept }" });
+  say(accept.result.value === ".txt,.md", `of the kinds named: ${accept.result.value}`);
+  await says("or none", "opened nothing");
+
+  await click(notes);
+  await clear();
+  await steps.type("kept");
+  await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: folder });
+  await click([112, 252]);
+  let got = "";
+  for (let i = 0; i < 60 && got === ""; i++) (await sleep(50), (got = await readFile(join(folder, "notes.txt"), "utf8").catch(() => "")));
+  say(got === "kept", `what is saved is downloaded: ${JSON.stringify(got)}`);
+
+  await find();
+  const drag = async (data, p) => {
+    for (const type of ["dragEnter", "dragOver", "drop"]) await send("Input.dispatchDragEvent", { type, ...at_app(p), data: { items: [], dragOperationsMask: 1, ...data } });
+  };
+  const at_app = ([x, y]) => ({ x: x + origin.x, y: y + origin.y });
+  told.length = 0;
+  await drag({ files: [files[0]] }, [240, 350]);
+  await says("a file is dropped", 'dropped a.txt: "first"');
+  await click(name);
+  await clear();
+  await drag({ items: [{ mimeType: "text/plain", data: "dragged" }] }, name);
+  await says("text is dropped in a field", 'name: "dragged"');
+
+  told.length = 0;
+  await click([180, 252]);
+  await click([180, 252]);
+  await says("a setting is kept", "count 2");
+  await rm(folder, { recursive: true });
+}
+
 // Command does on a Mac what Control does elsewhere.
 async function mac(load, follow) {
   await send("Emulation.setUserAgentOverride", { userAgent: "Macintosh", platform: "MacIntel", userAgentMetadata: {
@@ -291,7 +436,13 @@ async function mac(load, follow) {
   mods.primary = mods.super;
   bits.primary = ["Meta", "MetaLeft", 91];
   console.error("as on a Mac");
-  await follow(await load(), ["actions", "forms"]);
+  await follow(await load(), ["actions", "forms", "typed"]);
+  await says("a file of the page's is there from the start", "given hello", true);
+  await says("files work as on any system", "files work");
+  await show("typed");
+  await steps.down({ at: [180, 252], button: 0, clicks: 1 });
+  await steps.up({ at: [180, 252], button: 0, clicks: 1 });
+  await says("a setting is there on the next visit", "count 3");
 }
 
 try {
@@ -318,6 +469,7 @@ try {
   };
   await follow(plan, opts.only && [opts.only]);
   if (!opts.only) await around(names);
+  if (!opts.only || opts.only === "typed") await writing();
   if (!opts.only || opts.only === "mac") await mac(load, follow);
   for (const p of problems) say(false, p);
 } catch (e) {

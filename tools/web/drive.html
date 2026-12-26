@@ -15,6 +15,7 @@
 // The page `drive.mjs` drives: all the apps on it at once.
 import { start, wasi } from "./zui.js";
 import { on_mac } from "./input.js";
+import { fonts } from "./fonts.js";
 import { webgl } from "./webgl.js";
 
 // Frames asked for, to see that apps at rest ask for none.
@@ -32,6 +33,7 @@ async function plan() {
   let app;
   const zui = {
     ...webgl(document.querySelector("#own"), memory),
+    ...fonts(memory),
     step(ptr, len) {
       const step = JSON.parse(new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len)));
       if (step.app) app = step.app.name;
@@ -57,7 +59,7 @@ async function run(name) {
   const canvas = apps.get(name)?.canvas ?? document.createElement("canvas");
   canvas.id = name;
   if (!canvas.isConnected) document.querySelector("main").append(canvas);
-  apps.set(name, { canvas, app: await start(`${name}.wasm`, { canvas }) });
+  apps.set(name, { canvas, app: await start(`${name}.wasm`, { canvas, files: { "given/hello.txt": "data:,hello", "given/font.ttf": "font.ttf" } }) });
 }
 
 // How a screenshot of the app differs from its picture: null when it does not.
@@ -94,5 +96,12 @@ function hide(on) {
 // Two, as the first may be under way.
 const frame = () => new Promise((resolve) => ask(() => ask(() => resolve())));
 
-window.driven = { hide, frame, plan, run, differs, png, apps, frames: () => frames };
+// The app that has the focus, itself or by its field.
+function focused() {
+  let at = document.activeElement;
+  while (at && at.dataset.zui) at = at.previousElementSibling;
+  return at?.id;
+}
+
+window.driven = { focused, hide, frame, plan, run, differs, png, apps, frames: () => frames };
 </script>

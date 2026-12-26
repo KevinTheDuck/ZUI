@@ -25,6 +25,9 @@ const Step = union(enum) {
     /// What a key types with AltGr, and its place.
     altgr: [2][]const u8,
     type: []const u8,
+    /// What an input method shows, with its caret after so many characters.
+    compose: struct { text: []const u8, cursor: i32 },
+    commit: []const u8,
     resize: struct { size: [2]f32, scale: f32 },
     system: struct { dark: bool, still: bool },
     wait: u32,
@@ -96,6 +99,16 @@ const Script = struct {
             if (c != ' ') try s.h.press(&.{std.ascii.toLower(c)}) else try s.h.press("space");
             try s.h.textInput(text[i..][0..1]);
         }
+    }
+
+    fn compose(s: *Script, text: []const u8, cursor: i32) !void {
+        try s.note(.{ .compose = .{ .text = text, .cursor = cursor } });
+        try s.h.textEditing(text, cursor, 0);
+    }
+
+    fn commit(s: *Script, text: []const u8) !void {
+        try s.note(.{ .commit = text });
+        try s.h.textInput(text);
     }
 
     fn wheel(s: *Script, at: [2]f32, by: f32) !void {
@@ -170,6 +183,7 @@ pub fn main(init: std.process.Init) !void {
         .{ "jobs", @import("jobs"), "Primes", .{ 360, 160 }, jobs },
         .{ "drawing", @import("drawing"), "Week", .{ 640, 220 }, drawing },
         .{ "heard", @import("heard"), "Heard", .{ 480, 200 }, heard },
+        .{ "typed", @import("typed"), "Typed", .{ 480, 420 }, typed },
     }) |x| {
         const name, const example, const View, const size, const steps = x;
         const app = try zui.App.create(init.gpa, .{ .io = init.io });
@@ -294,6 +308,21 @@ fn jobs(s: *Script) !void {
 
 fn drawing(s: *Script) !void {
     try s.check("drawn");
+}
+
+fn typed(s: *Script) !void {
+    try s.check("in the browser's fonts");
+    try s.click(.text_input, "Name");
+    try s.write("a b");
+    try s.press("left");
+    try s.compose("に", 1);
+    try s.compose("にほん", 2);
+    try s.check("composing");
+    try s.commit("日本");
+    try s.check("composed");
+    try s.compose("か", 1);
+    try s.compose("", 0);
+    try s.check("given up");
 }
 
 fn heard(s: *Script) !void {

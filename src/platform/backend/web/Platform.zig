@@ -17,6 +17,14 @@ const page = struct {
     /// Leaves `main` where it is, with all on its stack, and calls `zui_turn` from then on.
     extern "zui" fn hold() noreturn;
     extern "zui" fn set_cursor(name: [*]const u8, len: usize) void;
+    extern "zui" fn copy(text: [*]const u8, len: usize) bool;
+    /// Puts what the user is pasting in `zui_room`; false when they are not.
+    extern "zui" fn pasting() bool;
+    extern "zui" fn ask_clipboard() void;
+    /// Has the user choose files of the kinds in `accept`, as `.zip,.tar`: see `zui_chosen`.
+    extern "zui" fn choose_files(id: u32, accept: ?[*]const u8, len: usize, many: bool) void;
+    /// Puts the path of a file to be downloaded as `name` in `zui_room`.
+    extern "zui" fn save_as(name: ?[*]const u8, len: usize) void;
     extern "zui" fn open_url(url: [*]const u8, len: usize) bool;
     extern "zui" fn prefers_dark() bool;
     extern "zui" fn prefers_less_motion() bool;
@@ -75,7 +83,7 @@ export fn zui_mac() void {
     event.browser_on_mac = true;
 }
 
-const Told = enum(u32) { close, resized, scale_changed, exposed, seen, unseen, focus_lost, mouse_left, theme, motion };
+const Told = enum(u32) { close, resized, scale_changed, exposed, seen, unseen, focus_lost, mouse_left, theme, motion, focus_gained };
 
 export fn zui_event(what: Told) void {
     _ = take(switch (what) {
@@ -86,6 +94,7 @@ export fn zui_event(what: Told) void {
         .seen => .{ .restored = Window.only },
         .unseen => .{ .occluded = Window.only },
         .focus_lost => .{ .focus_lost = Window.only },
+        .focus_gained => .{ .focus_gained = Window.only },
         .mouse_left => .{ .mouse_left = Window.only },
         .theme => .{ .system_theme = systemTheme() },
         .motion => .{ .reduced_motion = reducedMotion() },
@@ -145,11 +154,29 @@ export fn zui_key(down: bool, code: u32, mods: u32, repeat: bool, typed: bool) b
     return take(if (down) .{ .key_down = k } else .{ .key_up = k });
 }
 
-/// A character typed.
-export fn zui_char(char: u32) bool {
-    var buf: [4]u8 = undefined;
-    const n = std.unicode.utf8Encode(std.math.cast(u21, char) orelse return false, &buf) catch return false;
-    return take(.{ .text_input = .{ .window = Window.only, .text = buf[0..n] } });
+/// Where the page puts `len` bytes for its next call, or what it was asked for.
+export fn zui_room(len: usize) ?[*]u8 {
+    room.clearRetainingCapacity();
+    room.resize(room_gpa, len) catch return null;
+    // Never null for no bytes.
+    return if (len == 0) @ptrFromInt(1) else room.items.ptr;
+}
+
+var room: std.ArrayList(u8) = .empty;
+const room_gpa = if (@import("builtin").link_libc) std.heap.c_allocator else std.heap.page_allocator;
+
+/// Text typed, which also replaces `before` characters before the selection and `after` after it.
+export fn zui_text(text: [*]const u8, len: usize, before: u32, after: u32) bool {
+    return take(.{ .text_input = .{ .window = Window.only, .text = text[0..len], .before = before, .after = after } });
+}
+
+/// What an input method is composing, with its caret after `cursor` characters.
+export fn zui_composing(text: [*]const u8, len: usize, cursor: i32) void {
+    _ = take(.{ .text_editing = .{ .window = Window.only, .text = text[0..len], .start = cursor, .length = 0 } });
+}
+
+export fn zui_paste(text: [*]const u8, len: usize) void {
+    _ = take(.{ .pasted = .{ .window = Window.only, .text = text[0..len] } });
 }
 
 pub fn init() Error!Platform {
@@ -161,9 +188,12 @@ pub fn deinit(_: *Platform) void {}
 /// The page has its own name.
 pub fn setApp(_: [:0]const u8, _: [:0]const u8) void {}
 
-/// A page has no folders.
-pub fn dataDir(_: std.mem.Allocator, _: [:0]const u8) error{OutOfMemory}!?[]u8 {
-    return null;
+/// The page's own files, which the browser keeps between visits: see `disk.js`.
+pub fn dataDir(gpa: std.mem.Allocator, id: [:0]const u8) error{OutOfMemory}!?[]u8 {
+    const dir = try std.fmt.allocPrint(gpa, "/data/{s}/", .{id});
+    const cwd = 3;
+    _ = std.os.wasi.path_create_directory(cwd, dir.ptr, dir.len);
+    return dir;
 }
 
 pub fn runtimeDir(_: std.mem.Allocator, _: [:0]const u8) error{OutOfMemory}!?[]u8 {
@@ -194,8 +224,8 @@ pub fn setCursor(self: *Platform, to: event.Cursor) void {
     }
 }
 
-pub fn setClipboardText(_: *Platform, _: std.mem.Allocator, _: []const u8) Error!void {
-    return error.Clipboard;
+pub fn setClipboardText(_: *Platform, _: std.mem.Allocator, text: []const u8) Error!void {
+    if (!page.copy(text.ptr, text.len)) return error.Clipboard;
 }
 
 pub fn setPrimarySelection(_: *Platform, _: std.mem.Allocator, _: []const u8) Error!void {
@@ -206,8 +236,16 @@ pub fn primarySelection(_: *Platform, _: std.mem.Allocator) Error![]u8 {
     return error.Clipboard;
 }
 
-pub fn clipboardText(_: *Platform, _: std.mem.Allocator) Error![]u8 {
-    return error.Clipboard;
+/// Only while the user pastes: at other times a browser gives it after asking them, if at all. See
+/// `askClipboard`.
+pub fn clipboardText(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
+    if (!page.pasting()) return error.Clipboard;
+    return gpa.dupe(u8, room.items);
+}
+
+/// Has the clipboard's text come as a `pasted` event.
+pub fn askClipboard() void {
+    page.ask_clipboard();
 }
 
 /// They are handled as they come, not here.
@@ -275,8 +313,98 @@ pub fn openUrl(url: [*:0]const u8) bool {
     return page.open_url(s.ptr, s.len);
 }
 
-pub fn showFileDialog(_: std.mem.Allocator, _: ?*const Window, _: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
-    done(ctx, null);
+/// Files chosen are read into the page's own, and answered by their paths there. Where to save is
+/// answered at once: what is written there is downloaded.
+pub fn showFileDialog(gpa: std.mem.Allocator, _: ?*const Window, d: FileDialog, done: FileDialogDone, ctx: *anyopaque) error{OutOfMemory}!void {
+    switch (d.kind) {
+        .folder => {
+            std.log.warn("a page cannot choose folders", .{});
+            done(ctx, null);
+        },
+        .save => {
+            const name = if (d.default) |p| std.fs.path.basenamePosix(std.mem.span(p)) else "";
+            page.save_as(name.ptr, name.len);
+            const path = try gpa.dupeSentinel(u8, room.items, 0);
+            defer gpa.free(path);
+            done(ctx, &.{path.ptr});
+        },
+        .open => {
+            var accept: std.ArrayList(u8) = .empty;
+            defer accept.deinit(gpa);
+            for (d.filters) |f| {
+                var it = std.mem.tokenizeScalar(u8, std.mem.span(f.pattern), ';');
+                while (it.next()) |ext| if (std.mem.eql(u8, ext, "*")) {
+                    accept.clearRetainingCapacity();
+                    break;
+                } else {
+                    try accept.appendSlice(gpa, if (accept.items.len > 0) ",." else ".");
+                    try accept.appendSlice(gpa, ext);
+                };
+            }
+            const slot = for (&dialogs) |*s| {
+                if (s.done == null) break s;
+            } else return done(ctx, null);
+            slot.* = .{ .done = done, .ctx = ctx };
+            page.choose_files(@intCast(slot - &dialogs), accept.items.ptr, accept.items.len, d.many);
+        },
+    }
+}
+
+/// The dialogs that have not answered: a browser may not say that one closed.
+var dialogs: [16]struct { done: ?FileDialogDone = null, ctx: *anyopaque = undefined } = @splat(.{});
+
+/// The user chose `paths`, a zero between each two.
+export fn zui_chosen(id: u32, paths: [*]const u8, len: usize, failed: bool) void {
+    const d = dialogs[id];
+    dialogs[id] = .{};
+    const done = d.done orelse return;
+    if (failed) return done(d.ctx, null);
+    var list: Paths = .{};
+    defer list.deinit();
+    list.split(paths[0..len]) catch return done(d.ctx, null);
+    done(d.ctx, list.each.items);
+}
+
+/// The paths in a list with zeros between them.
+const Paths = struct {
+    copy: []u8 = &.{},
+    each: std.ArrayList([*:0]const u8) = .empty,
+
+    fn split(self: *Paths, list: []const u8) error{OutOfMemory}!void {
+        if (list.len == 0) return;
+        self.copy = try room_gpa.alloc(u8, list.len + 1);
+        @memcpy(self.copy[0..list.len], list);
+        self.copy[list.len] = 0;
+        var start: usize = 0;
+        for (self.copy, 0..) |c, i| if (c == 0) {
+            try self.each.append(room_gpa, self.copy[start..i :0].ptr);
+            start = i + 1;
+        };
+    }
+
+    fn deinit(self: *Paths) void {
+        self.each.deinit(room_gpa);
+        room_gpa.free(self.copy);
+    }
+};
+
+/// Something dragged over the canvas from outside, or gone again; whether it can be dropped there.
+export fn zui_drag(phase: enum(u32) { move, leave }, x: f32, y: f32, mods: u32) bool {
+    return take(switch (phase) {
+        .move => .{ .drop_moved = .{ .window = Window.only, .x = x, .y = y, .mods = modsOf(mods) } },
+        .leave => .{ .drop_left = Window.only },
+    });
+}
+
+/// `paths` as for `zui_chosen`.
+export fn zui_drop(x: f32, y: f32, mods: u32, paths: [*]const u8, paths_len: usize, text: [*]const u8, len: usize) void {
+    var list: Paths = .{};
+    defer list.deinit();
+    list.split(paths[0..paths_len]) catch {};
+    var each: std.ArrayList([]const u8) = .empty;
+    defer each.deinit(room_gpa);
+    for (list.each.items) |p| each.append(room_gpa, std.mem.span(p)) catch break;
+    _ = take(.{ .dropped = .{ .window = Window.only, .x = x, .y = y, .mods = modsOf(mods), .paths = each.items, .text = text[0..len] } });
 }
 
 pub fn startDragOut(_: *Platform, _: Window, _: event.DragOut) bool {

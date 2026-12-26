@@ -213,7 +213,7 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
             if (!k.repeat and k.code == hk.code and std.meta.eql(k.mods, hk.mods)) {
                 self.inspector.on = !self.inspector.on;
                 self.dirty = true;
-                return .{ .redraw = true, .taken = true };
+                return .{ .redraw = true, .taken = true, .cursor = self.input.cursor(&self.frame) };
             }
         },
         .mouse_moved, .mouse_left => if (self.inspector.on) {
@@ -221,16 +221,16 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
         },
         .minimized, .occluded => {
             self.setVisible(false);
-            return .{};
+            return .{ .cursor = self.input.cursor(&self.frame) };
         },
         .restored, .exposed => {
             self.setVisible(true);
             self.dirty = true;
-            return .{};
+            return .{ .cursor = self.input.cursor(&self.frame) };
         },
         .wake => {
             self.dirty = true;
-            return .{ .redraw = true };
+            return .{ .redraw = true, .cursor = self.input.cursor(&self.frame) };
         },
         else => {},
     }
@@ -451,11 +451,12 @@ fn pixel(v: f32) i32 {
 /// its caret, and off after.
 fn syncIme(self: *Window) void {
     const rect = self.input.caretRect(&self.frame);
+    const pressed = self.input.takeInputPressed();
     if ((rect != null) != self.ime_on) {
         self.ime_on = rect != null;
         self.pending.text_input = self.ime_on;
         self.ime_area = null;
-    }
+    } else if (pressed and self.ime_on) self.pending.text_input = true;
     const r = rect orelse return;
     const area: TextInputArea = .{ .x = pixel(@floor(r.x)), .y = pixel(@floor(r.y)), .w = @max(1, pixel(@ceil(r.w))), .h = pixel(@ceil(r.h)) };
     if (self.ime_area == null or !std.meta.eql(self.ime_area.?, area)) {

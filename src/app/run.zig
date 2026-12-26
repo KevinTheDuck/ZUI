@@ -200,6 +200,7 @@ const Loop = struct {
             break :on false;
         };
         if (!on) self.close();
+        if (on and platform.web) for (self.hosts.items) |h| h.pw.setTextInputField(editedIn(&h.window));
         return on;
     }
 
@@ -354,6 +355,22 @@ fn shows(app: *App, hosts: []const *Host, id: core.Id) *Host {
     return hosts[0];
 }
 
+/// The text the user edits, for a page's keyboards, which correct words; null where it is not an
+/// input's.
+fn editedIn(w: *const Window) ?platform.Window.TextInputField {
+    const el = w.input.typedIn(&w.frame) orelse return null;
+    const in = el.data.input;
+    const at = in.field.selection();
+    return .{
+        .id = el.gid,
+        .text = in.field.text(),
+        .selection = at,
+        .multiline = in.multiline,
+        .secret = in.field.secret,
+        .keyboard = @backingInt(in.keyboard),
+    };
+}
+
 /// Shows a system file dialog over the host of `window`.
 fn showDialog(ctx: *anyopaque, gpa: std.mem.Allocator, window: ?*Window, d: platform.Platform.FileDialog, done: platform.Platform.FileDialogDone, done_ctx: *anyopaque) error{OutOfMemory}!void {
     const hosts: *std.ArrayList(*Host) = @ptrCast(@alignCast(ctx));
@@ -386,6 +403,9 @@ fn platformClipboard(p: *platform.Platform) App.Clipboard {
                 else => return error.Clipboard,
             };
         }
+        fn ask(_: *anyopaque) void {
+            platform.Platform.askClipboard();
+        }
         fn getPrimary(ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
             const plat: *platform.Platform = @ptrCast(@alignCast(ctx));
             return plat.primarySelection(gpa) catch |err| switch (err) {
@@ -402,12 +422,12 @@ fn platformClipboard(p: *platform.Platform) App.Clipboard {
         }
     };
     // Only X11 and Wayland have a primary selection.
-    const os = @import("builtin").os.tag;
-    const primary = os != .windows and os != .macos;
+    const primary = @import("builtin").os.tag == .linux;
     return .{
         .ctx = p,
         .get = Wrap.get,
         .set = Wrap.set,
+        .ask = if (platform.web) Wrap.ask else null,
         .get_primary = if (primary) Wrap.getPrimary else null,
         .set_primary = if (primary) Wrap.setPrimary else null,
     };
@@ -558,7 +578,8 @@ const Host = struct {
         const root = h.window.root;
         const opts = h.opts;
         const default_release = h.default_release;
-        if (opts.remember) |name| if (app.id) |id| {
+        // A page has the place of its canvas.
+        if (!platform.web) if (opts.remember) |name| if (app.id) |id| {
             h.notePlace();
             const kept = placing.save(app.gpa, id, name, h.place) catch false;
             if (!kept) std.log.warn("the window's place was not kept", .{});
@@ -624,7 +645,7 @@ const Host = struct {
             },
             // The system closed it.
             .close_requested => |id| return .{ .moved = id },
-            .resized, .scale_changed, .moved, .minimized, .restored, .occluded, .focus_lost => return null,
+            .resized, .scale_changed, .moved, .minimized, .restored, .occluded, .focus_lost, .focus_gained => return null,
             else => {},
         }
         return out;

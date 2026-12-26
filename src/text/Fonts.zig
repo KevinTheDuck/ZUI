@@ -12,6 +12,9 @@ const Color = @import("core").Color;
 const png = @import("core").png;
 const environ = @import("core").environ;
 const system = @import("system.zig");
+/// What draws characters no font has: the browser, on a page.
+const Drawn = if (builtin.os.tag == .wasi) @import("backend/web/Drawn.zig") else struct {};
+const has_drawn = builtin.os.tag == .wasi;
 const unicode_data = @import("unicode_data.zig");
 
 const Fonts = @This();
@@ -45,6 +48,8 @@ prepared: [prepare_names.len * prepare_weights.len]?Prepared = @splat(null),
 system_found: std.AutoHashMapUnmanaged(u64, ?FamilyId) = .empty,
 /// Tried first for emoji, before the system's color emoji font.
 emoji_family: ?FamilyId = null,
+drawn: Drawn = .{},
+drawn_family: ?FamilyId = null,
 /// Paints COLRv1 glyphs, made on first use.
 painter: ?*c.hb_raster_paint_t = null,
 
@@ -128,6 +133,8 @@ pub const Font = struct {
     embolden: bool = false,
     /// Synthetic oblique: outlines are sheared horizontally for faces without italic/slant axes.
     oblique: bool = false,
+    /// The page draws its glyphs: there is no face.
+    drawn: bool = false,
     /// Which ASCII characters it has, bit `cp` for `cp`, so most text asks no further.
     ascii: u128 = 0,
 };
@@ -172,6 +179,7 @@ pub fn deinit(self: *Fonts) void {
     };
     if (self.lookup) |*l| l.close();
     if (self.painter) |p| c.hb_raster_paint_destroy(p);
+    if (has_drawn) self.drawn.deinit(self.gpa);
     self.blank.deinit(self.gpa);
     self.system_found.deinit(self.gpa);
     self.system_named.deinit(self.gpa);
@@ -325,6 +333,7 @@ fn freeFallbacks(gpa: std.mem.Allocator, list: []Fallback) void {
 pub fn has(self: *const Fonts, id: FontId, cp: u21) bool {
     const f = self.get(id);
     if (cp < 128) return f.ascii >> @intCast(cp) & 1 != 0;
+    if (has_drawn and f.drawn) return !f.color and Drawn.has(cp);
     var gid: c.hb_codepoint_t = 0;
     return c.hb_font_get_nominal_glyph(f.hb, cp, &gid) != 0;
 }
@@ -374,7 +383,50 @@ pub fn fallback(self: *Fonts, id: FontId, cp: u21, found: *Found) Error!?FontId 
         const f = try self.font(fam, weight);
         if (self.has(f, cp)) return f;
     }
-    return null;
+    return if (has_drawn and Drawn.has(cp)) self.drawnFont(weight, false) else null;
+}
+
+/// The font whose glyphs the page draws, at `weight`; null where nothing draws them.
+fn drawnFont(self: *Fonts, weight: u16, color: bool) Error!?FontId {
+    const how: Drawn.How = .{ .weight = weight, .color = color };
+    for (self.fonts.items, 0..) |f, i| if (f.drawn and f.weight == weight and f.color == color) return @fromBackingInt(@intCast(i));
+    _, const ascent, const descent = Drawn.measure("\u{56fd}", how) orelse return null;
+    const fam = self.drawn_family orelse fam: {
+        // Nothing asks more of these than to be there.
+        const name = try self.gpa.dupe(u8, "");
+        errdefer self.gpa.free(name);
+        try self.families.append(self.gpa, .{
+            .name = name,
+            .data = "",
+            .index = 0,
+            .path = null,
+            .asked = try self.gpa.dupe(u8, ""),
+            .blob = c.hb_blob_get_empty().?,
+            .face = c.hb_face_get_empty().?,
+            .weight = 400,
+            .wght = null,
+        });
+        break :fam @as(FamilyId, @fromBackingInt(@intCast(self.families.items.len - 1)));
+    };
+    self.drawn_family = fam;
+    try self.fonts.append(self.gpa, .{
+        .family = fam,
+        .weight = weight,
+        .ft = null,
+        .hb = c.hb_font_get_empty().?,
+        .upem = Drawn.upem,
+        .ascent = ascent,
+        .descent = descent,
+        .line_gap = 0,
+        .space = 0,
+        .color = color,
+        .drawn = true,
+    });
+    return @fromBackingInt(@intCast(self.fonts.items.len - 1));
+}
+
+fn howDrawn(f: *const Font) Drawn.How {
+    return .{ .weight = f.weight, .italic = f.slant != .normal, .color = f.color };
 }
 
 /// The system's pick for `cp` at `weight`. fontconfig picks per character without regard to
@@ -399,7 +451,7 @@ pub fn emojiFont(self: *Fonts, id: FontId, cp: u21) Error!?FontId {
         const f = try self.font(fam, weight);
         if (self.has(f, cp)) return f;
     }
-    const fam = try self.systemFamily(cp, .emoji, weight) orelse return null;
+    const fam = try self.systemFamily(cp, .emoji, weight) orelse return if (has_drawn) self.drawnFont(weight, true) else null;
     const f = try self.font(fam, weight);
     return if (self.has(f, cp)) f else null;
 }
@@ -813,6 +865,7 @@ pub fn shape(self: *Fonts, id: FontId, text: []const u8, features: []const Featu
 /// with clusters from the start of `text`.
 pub fn shapePart(self: *Fonts, id: FontId, text: []const u8, part: [2]u32, rtl: bool, features: []const Feature, out: *std.ArrayList(Shaped)) Error!void {
     const f = self.get(id);
+    if (has_drawn and f.drawn) return self.shapeDrawn(f, text, part, out);
     const buf = self.buffer;
     c.hb_buffer_clear_contents(buf);
     c.hb_buffer_add_utf8(buf, text.ptr, @intCast(text.len), part[0], @intCast(part[1] - part[0]));
@@ -841,6 +894,22 @@ pub fn shapePart(self: *Fonts, id: FontId, text: []const u8, part: [2]u32, rtl: 
         });
     }
     if (rtl) std.mem.reverse(Shaped, out.items[out.items.len - n ..]);
+}
+
+fn shapeDrawn(self: *Fonts, f: *const Font, text: []const u8, part: [2]u32, out: *std.ArrayList(Shaped)) Error!void {
+    var at = part[0];
+    while (at < part[1]) {
+        const end = Drawn.glyphEnd(text, at, part[1]);
+        const advance = if (Drawn.measure(text[at..end], howDrawn(f))) |m| m[0] else 0;
+        try out.append(self.gpa, .{
+            .id = try self.drawn.idOf(self.gpa, text[at..end]),
+            .cluster = at,
+            .advance = advance,
+            .nominal = advance,
+            .offset = .{ 0, 0 },
+        });
+        at = end;
+    }
 }
 
 const load_no_scale = 1 << 0;
@@ -1002,6 +1071,10 @@ const Coverage = struct { width: u32, height: u32, pixels: []u8, origin: [2]i32 
 
 /// A glyph's outline rendered to coverage, in `gpa`'s memory; null for one with no ink.
 fn coverage(self: *Fonts, f: *Font, gid: u32, px: f32, sub: u8) Error!?Coverage {
+    if (has_drawn and f.drawn) {
+        const p = try self.drawn.draw(self.gpa, gid, howDrawn(f), px, @as(f32, @floatFromInt(sub)) / subpixel_steps) orelse return null;
+        return .{ .width = p.width, .height = p.height, .pixels = p.pixels, .origin = p.origin };
+    }
     const size: c.FT_F26Dot6 = @intFromFloat(@round(px * 64));
     if (f.char_size != size) {
         if (c.FT_Set_Char_Size(f.ft, 0, size, 72, 72) != 0) return error.FontLoad;
@@ -1094,6 +1167,7 @@ fn gaussian(gpa: std.mem.Allocator, bm: Coverage, sigma: f32) error{OutOfMemory}
 /// strike at least as big, else the biggest, as Skia chooses; null for scalable fonts.
 pub fn strikeFor(self: *const Fonts, id: FontId, px: f32) ?f32 {
     const ft = self.get(id).ft;
+    if (ft == null) return null;
     if (ft.*.face_flags & c.FT_FACE_FLAG_SCALABLE != 0 or ft.*.num_fixed_sizes <= 0) return null;
     const sizes = ft.*.available_sizes[0..@intCast(ft.*.num_fixed_sizes)];
     var fit: ?usize = null;
@@ -1118,6 +1192,11 @@ fn colorGlyph(self: *Fonts, atlas: Atlas, f: *Font, id: FontId, gid: u32, px: f3
     const key: Atlas.Key = .{ .kind = .poly, .id = h.final() };
     if (atlas.get(key)) |tile| return tile;
 
+    if (has_drawn and f.drawn) {
+        const p = try self.drawn.draw(self.gpa, gid, howDrawn(f), px, @as(f32, @floatFromInt(sub)) / subpixel_steps) orelse return null;
+        defer self.gpa.free(p.pixels);
+        return insertColor(atlas, key, p.width, p.height, p.pixels, p.origin);
+    }
     if (painted_font) {
         const painted = (try self.paintGlyph(f, gid, px)) orelse return null;
         defer self.gpa.free(painted.pixels);
@@ -1373,6 +1452,10 @@ fn bilinear(src: []const u8, w: usize, h: usize, x: f32, y: f32) [4]u8 {
         out[ch] = @intFromFloat(@round(top_row + (bottom - top_row) * ty));
     }
     return out;
+}
+
+test {
+    if (has_drawn) _ = Drawn;
 }
 
 test "a variable font shapes and gets heavier with weight" {

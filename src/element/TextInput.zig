@@ -35,9 +35,13 @@ multiline: bool = false,
 read_only: bool = false,
 /// In characters.
 max_length: ?u32 = null,
+keyboard: Keyboard = .text,
 gutter: ?Gutter = null,
 /// Behind the line the caret is on.
 current_line: ?style.ColorRef = null,
+
+/// What an on-screen keyboard has keys for.
+pub const Keyboard = enum { text, decimal, digits, phone, email, url, search };
 
 const Env = Frame.Env;
 const Error = Frame.Error;

@@ -8,9 +8,9 @@ import { createServer } from "node:http";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { open } from "./chromium.mjs";
+import { scripts } from "./scripts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const src = join(here, "../../src");
 const args = process.argv.slice(2);
 const software = take("--software") !== -1;
 const out_at = take("--out");
@@ -25,9 +25,7 @@ function take(flag) {
 
 const files = {
   "/": [join(here, "run.html"), "text/html"],
-  "/zui.js": [join(src, "platform/backend/web/zui.js"), "text/javascript"],
-  "/input.js": [join(src, "platform/backend/web/input.js"), "text/javascript"],
-  "/webgl.js": [join(src, "render/backend/web/webgl.js"), "text/javascript"],
+  ...Object.fromEntries((await scripts()).map((p) => [`/${basename(p)}`, [p, "text/javascript"]])),
   ...Object.fromEntries(programs.map((p, i) => [`/${i}.wasm`, [p, "application/wasm"]])),
 };
 

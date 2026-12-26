@@ -47,6 +47,8 @@ pub const Options = struct {
     multiline: bool = false,
     /// Displays bullets instead of the text and disables copying.
     secret: bool = false,
+    /// The on-screen keyboard shown where there is one, as on a phone.
+    keyboard: element.TextInput.Keyboard = .text,
     size: Look.Size = .md,
     disabled: bool = false,
     on_change: ?Handler(element.ChangeEvent) = null,
@@ -183,6 +185,7 @@ pub fn build(cx: *RenderCx, opts: Options, field: *text.Field, extra: Extra) *El
         .on_blur = .on(cx, f, Field.blurred, .{}),
         .on_key_down = opts.on_key_down,
         .secret = opts.secret,
+        .keyboard = opts.keyboard,
     };
     const input = if (opts.multiline) ui.textArea(cx, input_opts, field) else ui.input(cx, input_opts, field);
     form_mod.addText(cx, opts.form, input, field, opts.rules, opts.check);

@@ -31,6 +31,8 @@ pub const Event = union(enum) {
     key_up: Key,
     /// Committed UTF-8 text from the keyboard or IME; `text` is valid until the next poll/wait.
     text_input: TextInput,
+    /// Text the system pastes of itself, or gives after `Clipboard.ask`.
+    pasted: TextInput,
     /// Active IME composition string; `text` is valid until the next poll/wait.
     text_editing: TextEditing,
     /// Something dragged from another app is over the window, which tells what only on the drop.
@@ -44,6 +46,7 @@ pub const Event = union(enum) {
     wake,
     /// The window lost keyboard focus: held keys and buttons are let go.
     focus_lost: WindowId,
+    focus_gained: WindowId,
     /// The system changed between light and dark.
     system_theme: SystemTheme,
     /// The system now asks for less motion, or no longer does.
@@ -68,6 +71,10 @@ pub const SystemTheme = enum { unknown, light, dark };
 pub const TextInput = struct {
     window: WindowId,
     text: []const u8,
+    /// How many characters before and after the selection it replaces besides, as when a phone's
+    /// keyboard corrects a word.
+    before: u32 = 0,
+    after: u32 = 0,
 };
 
 /// `text` points into the platform event scratch buffer and is valid until the next poll/wait.

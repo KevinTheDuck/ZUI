@@ -85,6 +85,9 @@ caret_gid: u64 = 0,
 caret_since: i64 = 0,
 /// Whether the caret showed in the last frame drawn.
 caret_drawn: bool = false,
+/// The window does not have the system's focus, and shows no caret.
+away: bool = false,
+input_pressed: bool = false,
 /// A press in an input, whose drag selects: by words after a double click.
 selecting: ?Selecting = null,
 /// Tab past the last box leaves the window rather than going around: a page goes on after it.
@@ -284,6 +287,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 if (b.button == .left) if (inputOf(frame, t) != null) {
                     // Handled there, a press on the gutter leaves the text alone.
                     const line = frame.regionAt(t, b.x, b.y);
+                    self.input_pressed = true;
                     if (line == null or me.propagate) self.pressInput(frame.hits.items[t], b, line);
                     try self.clearText(frame);
                     self.gestures.pressed(frame, t, null, .{ b.x, b.y }, now_ms);
@@ -428,17 +432,25 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         },
         .text_input => |t| {
             if (self.focusTarget(frame)) |target| {
-                var te: element.TextInputEvent = .{ .text = t.text };
+                var te: element.TextInputEvent = .{ .text = t.text, .before = t.before, .after = t.after };
                 fx.redraw = bubbleFocused(frame, target, "on_text_input", &te);
                 if (te.propagate) if (inputOf(frame, target)) |el| {
                     const f = el.data.input.field;
                     const v = f.version;
+                    if (!el.data.input.read_only) editing.widen(f, t.before, t.after);
                     try editing.insertText(f, self.gpa, t.text, .insert, .of(el.data.input));
                     self.edited(el, .{ .handled = true, .changed = f.version != v });
                     fx.redraw = true;
                 };
                 fx.taken = fx.redraw;
             }
+        },
+        .pasted => |t| if (self.typedIn(frame)) |el| {
+            const f = el.data.input.field;
+            const v = f.version;
+            try editing.insertText(f, self.gpa, t.text, .other, .of(el.data.input));
+            self.edited(el, .{ .handled = true, .changed = f.version != v });
+            fx.redraw = true;
         },
         .text_editing => |t| {
             if (self.focusTarget(frame)) |target| {
@@ -457,6 +469,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             if (self.dragging.isOut()) self.dragging.trip = .visiting;
             try self.dragTo(frame, p, now_ms);
             fx.redraw = true;
+            fx.taken = self.dragging.target != 0 or if (frame.hitTest(p.x, p.y)) |i| inputOf(frame, i) != null else false;
         },
         .drop_left => if (self.dragging.isOut()) {
             self.dragging.gone(frame);
@@ -480,12 +493,18 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             fx.redraw = true;
         },
         .focus_lost => {
+            self.away = true;
             self.text_scrolled_ms = 0;
-            fx.redraw = self.pending_len > 0;
+            fx.redraw = self.pending_len > 0 or (self.caret_gid != 0 and self.caret_drawn);
             self.clearPending();
             fx.redraw = try self.dropPress(frame) or fx.redraw;
             self.touch.reset();
             if (dismissPopups(frame)) fx.redraw = true;
+        },
+        .focus_gained => {
+            self.away = false;
+            self.caret_since = now_ms;
+            fx.redraw = self.caret_gid != 0;
         },
         // A popup window does not go with it.
         .moved => fx.redraw = dismissPopups(frame),
@@ -663,7 +682,7 @@ pub fn deadline(self: *const Input) ?i64 {
     if (self.dragging.deadline()) |t| at = earliest(at, t);
     if (self.gestures.deadline()) |t| at = earliest(at, t);
     if (self.touch.deadline()) |t| at = earliest(at, t);
-    if (self.caret_gid != 0) {
+    if (self.caret_gid != 0 and !self.away) {
         const t = self.now_ms - self.caret_since;
         if (t < blink_for_ms) at = earliest(at, self.caret_since + (@divFloor(t, blink_ms) + 1) * blink_ms);
     }
@@ -683,7 +702,7 @@ pub fn caretAt(self: *Input, now_ms: i64) Frame.Caret {
 
 fn caretOn(self: *const Input, now_ms: i64) bool {
     const t = now_ms - self.caret_since;
-    return t >= blink_for_ms or @mod(@divFloor(t, blink_ms), 2) == 0;
+    return !self.away and (t >= blink_for_ms or @mod(@divFloor(t, blink_ms), 2) == 0);
 }
 
 /// The focused input's caret in window coordinates, by the last paint, for the IME.
@@ -693,6 +712,19 @@ pub fn caretRect(self: *const Input, frame: *const Frame) ?scene.Bounds {
     const hit = frame.hits.items[i];
     const at = element.TextInput.caretRect(hit.el);
     return (hit.inverse.invert() orelse return at).mapBounds(at);
+}
+
+/// Whether an input was pressed since this was last asked: the user wants a keyboard, also one
+/// they put away.
+pub fn takeInputPressed(self: *Input) bool {
+    defer self.input_pressed = false;
+    return self.input_pressed;
+}
+
+/// The input that has focus, if one does.
+pub fn typedIn(self: *const Input, frame: *const Frame) ?*const Element {
+    const el = frame.hits.items[hitOf(frame, self.caret_gid) orelse return null].el;
+    return if (el.kind == .input) el else null;
 }
 
 /// The keys of a sequence in progress, for a hint of what can follow.

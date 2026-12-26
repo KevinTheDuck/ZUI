@@ -3,7 +3,12 @@
 //   import { start } from "./zui.js";
 //   await start("app.wasm", { canvas: document.querySelector("canvas") });
 
+import { board } from "./clipboard.js";
+import { disk as make_disk } from "./disk.js";
+import { files as give_files } from "./files.js";
+import { fonts } from "./fonts.js";
 import * as input from "./input.js";
+import { typing } from "./text.js";
 import { webgl } from "./webgl.js";
 
 // Leaves `main` with all on its stack: the page takes over its loop.
@@ -18,8 +23,10 @@ const ended = -2;
 //
 // A page can have several, each with its own canvas. `scale` is device pixels per CSS pixel, the
 // display's when left out. A canvas with `autofocus` gets keys from the start, and one whose CSS has
-// a `touch-action` lets the page scroll by the fingers that names.
-export async function start(url, { canvas, scale }) {
+// a `touch-action` lets the page scroll by the fingers that names. `files` are there for the app from
+// the start: `{ "fonts/arabic.ttf": "/fonts/NotoSansArabic.ttf" }` is one it opens by the first name,
+// fetched from the second.
+export async function start(url, { canvas, scale, files = {} }) {
   let exports = null;
   const memory = () => exports.memory;
   const over = new AbortController();
@@ -42,7 +49,7 @@ export async function start(url, { canvas, scale }) {
     }
     busy = true;
     try {
-      return exports[name](...args);
+      return exports[name](...put(args));
     } catch (e) {
       over.abort();
       throw e;
@@ -50,6 +57,19 @@ export async function start(url, { canvas, scale }) {
       busy = false;
       if (waiting.length > 0) tell(...waiting.shift().flat());
     }
+  }
+  // Has text go where the app has room for it, by its place and length.
+  function put(args) {
+    if (!args.some((a) => typeof a === "string")) return args;
+    const encoder = new TextEncoder();
+    const all = args.map((a) => (typeof a === "string" ? encoder.encode(a) : a));
+    let at = exports.zui_room(all.reduce((n, a) => n + (a.length ?? 0), 0));
+    if (at === 0) throw new Error("the app has no memory left");
+    return all.flatMap((a) => {
+      if (a.length === undefined) return [a];
+      new Uint8Array(memory().buffer, at, a.length).set(a);
+      return [(at += a.length) - a.length, a.length];
+    });
   }
   function tell(name, ...args) {
     const took = call(name, ...args) !== 0;
@@ -110,6 +130,14 @@ export async function start(url, { canvas, scale }) {
     resize(...(count.every((n, i) => Math.abs(n - to[i]) <= slack) ? count : to));
   }
 
+  if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
+  const origin = () => shown.origin;
+  const typed = typing(canvas, { tell, origin, signal: over.signal });
+  const clipboard = board({ tell, all: typed.all, mac: input.on_mac, signal: over.signal });
+
+  const given = give_files(canvas, { disk: () => disk, tell, ...input.about(origin), signal: over.signal });
+  const disk = make_disk(memory, { closed: given.closed });
+
   // The page has the name the app gives it, unless it has its own.
   let names_page = false;
   const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len));
@@ -117,6 +145,7 @@ export async function start(url, { canvas, scale }) {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const zui = {
     ...gpu,
+    ...fonts(memory),
     hold() {
       throw new Held();
     },
@@ -132,7 +161,7 @@ export async function start(url, { canvas, scale }) {
       names_page ||= document.title === "";
       if (names_page) document.title = text(ptr, len);
     },
-    has_focus: () => document.activeElement === canvas && document.hasFocus(),
+    has_focus: () => typed.has_focus() && document.hasFocus(),
     is_seen,
     is_full_screen: () => document.fullscreenElement === canvas,
     set_full_screen(to) {
@@ -140,7 +169,22 @@ export async function start(url, { canvas, scale }) {
       if (to) canvas.requestFullscreen?.().catch(refused);
       else if (document.fullscreenElement === canvas) document.exitFullscreen().catch(refused);
     },
-    text_input() {},
+    text_input: typed.input,
+    text_area: typed.area,
+    text_field(id, ptr, len, before, selected, how) {
+      const upto = (n) => text(ptr, n);
+      const start = upto(before).length;
+      typed.show(id, upto(len), start, start + text(ptr + before, selected).length, how);
+    },
+    copy: (ptr, len) => clipboard.copy(text(ptr, len)),
+    pasting() {
+      if (clipboard.pasting() === null) return false;
+      put([clipboard.pasting()]);
+      return true;
+    },
+    ask_clipboard: clipboard.ask,
+    choose_files: (id, accept, len, many) => given.open(id, text(accept, len), many !== 0),
+    save_as: (ptr, len) => void put([given.save(text(ptr, len))]),
     set_cursor(ptr, len) {
       canvas.style.cursor = text(ptr, len);
     },
@@ -163,23 +207,31 @@ export async function start(url, { canvas, scale }) {
     },
   };
 
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(url), { zui, wasi_snapshot_preview1: wasi(memory) });
+  const [{ instance }] = await Promise.all([
+    WebAssembly.instantiateStreaming(fetch(url), { zui, wasi_snapshot_preview1: wasi(memory, { disk }) }),
+    ...Object.entries(files).map(async ([name, from]) => {
+      const got = await fetch(from);
+      if (!got.ok) throw new Error(`${from}: ${got.status}`);
+      disk.put(new URL(name, "file:///").pathname, new Uint8Array(await got.arrayBuffer()));
+    }),
+  ]);
   exports = instance.exports;
   if (input.on_mac) exports.zui_mac();
   try {
     exports._start();
     // It ended without a window.
+    over.abort();
     return { close() {} };
   } catch (e) {
     if (!(e instanceof Held)) throw e;
   }
 
-  if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
   // The app shows what has focus.
   canvas.style.outline = "none";
   if (getComputedStyle(canvas).touchAction === "auto") canvas.style.touchAction = "none";
-  input.listen(canvas, { tell, origin: () => shown.origin, signal: over.signal });
-  if (canvas.autofocus) canvas.focus({ preventScroll: true });
+  input.listen(canvas, { tell, turn, origin, text: typed, clipboard, signal: over.signal });
+  if (canvas.autofocus) typed.focus();
+  if (!typed.has_focus()) tell("zui_event", input.focus_lost);
 
   on(document, "visibilitychange", () => {
     // A frame asked for in sight does not come out of it.
@@ -239,9 +291,9 @@ function settle(canvas, width, height) {
   if (before[1] !== after[1]) canvas.style.height = `${height}px`;
 }
 
-// What the app asks of a system, as far as a page has it: clocks, chance and a console. There are
-// no files.
-export function wasi(memory, { args = ["app"], print = null } = {}) {
+// What the app asks of a system, as far as a page has it: clocks, chance, a console and the files of
+// `disk`.
+export function wasi(memory, { args = ["app"], print = null, disk = make_disk(memory) } = {}) {
   const ok = 0, bad_file = 8;
   const view = () => new DataView(memory().buffer);
   const bytes = (ptr, len) => new Uint8Array(memory().buffer, ptr, len);
@@ -290,7 +342,7 @@ export function wasi(memory, { args = ["app"], print = null } = {}) {
       return ok;
     },
     fd_write(fd, list, count, written) {
-      if (fd !== 1 && fd !== 2) return bad_file;
+      if (fd !== 1 && fd !== 2) return disk.calls.fd_write(fd, list, count, written);
       const decoder = new TextDecoder();
       let text = "";
       let total = 0;
@@ -308,5 +360,5 @@ export function wasi(memory, { args = ["app"], print = null } = {}) {
       throw new Exit(`the app exited with ${code}`);
     },
   };
-  return new Proxy(known, { get: (calls, name) => calls[name] ?? (() => bad_file) });
+  return new Proxy(known, { get: (calls, name) => calls[name] ?? disk.calls[name] ?? (() => bad_file) });
 }

@@ -491,7 +491,7 @@ fn scriptOf(cp: u21) unicode.Script {
 }
 
 /// Whether the letters of `script` join, which letter spacing would pull apart.
-fn joins(script: unicode.Script) bool {
+pub fn joins(script: unicode.Script) bool {
     return switch (script) {
         .arabic, .syriac, .nko, .mongolian, .mandaic, .phags_pa, .hanifi_rohingya => true,
         else => false,

@@ -24,7 +24,13 @@ const page = struct {
     extern "zui" fn is_seen() bool;
     extern "zui" fn is_full_screen() bool;
     extern "zui" fn set_full_screen(on: bool) void;
+    /// Whether what the user types is text, which brings up the keyboard of a phone.
     extern "zui" fn text_input(on: bool) void;
+    /// Where the caret is, for the windows of input methods.
+    extern "zui" fn text_area(x: i32, y: i32, height: i32) void;
+    /// The text around the caret: `selected` of its bytes, after `before`, are selected. `how` is a
+    /// `How`.
+    extern "zui" fn text_field(id: u32, text: ?[*]const u8, len: usize, before: usize, selected: usize, how: u32) void;
 };
 
 pub fn open(opts: Options) Error!Window {
@@ -86,7 +92,43 @@ pub fn startTextInput(_: Window) void {
 pub fn stopTextInput(_: Window) void {
     page.text_input(false);
 }
-pub fn setTextInputArea(_: Window, _: i32, _: i32, _: i32, _: i32, _: i32) void {}
+pub fn setTextInputArea(_: Window, x: i32, y: i32, _: i32, h: i32, cursor: i32) void {
+    page.text_area(x +| cursor, y, h);
+}
+
+/// The text being edited, for keyboards that correct what is there.
+pub const TextInputField = struct {
+    id: u64,
+    text: []const u8,
+    /// In bytes.
+    selection: [2]u32,
+    multiline: bool = false,
+    secret: bool = false,
+    /// Counts as `element.TextInput.Keyboard` does.
+    keyboard: u32 = 0,
+};
+const How = packed struct(u32) { multiline: bool, secret: bool, keyboard: u30 };
+
+/// How much of the text the page gets on either side of the caret.
+const around = 1000;
+
+pub fn setTextInputField(_: Window, field: ?TextInputField) void {
+    const f = field orelse return page.text_field(0, null, 0, 0, 0, 0);
+    const a, const b = f.selection;
+    // A selection that long is replaced as a whole.
+    const long = b - a > 2 * around;
+    const start = if (long) a else floor(f.text, a -| around);
+    const end = floor(f.text, if (long) a + around else @min(b + around, f.text.len));
+    const how: How = .{ .multiline = f.multiline, .secret = f.secret, .keyboard = @intCast(f.keyboard) };
+    page.text_field(@truncate(f.id), f.text.ptr + start, end - start, a - start, @min(b, end) - a, @bitCast(how));
+}
+
+/// The start of the character `at` is in.
+fn floor(s: []const u8, at: usize) usize {
+    var i = at;
+    while (i > 0 and i < s.len and s[i] & 0xc0 == 0x80) i -= 1;
+    return i;
+}
 
 // The page's to decide.
 

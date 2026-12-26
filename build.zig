@@ -166,16 +166,18 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         .imports = &.{.{ .name = "zui", .module = zui }},
     }) });
     steps.rdynamic = true;
-    const heard = b.addExecutable(.{ .name = "heard", .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/web/heard.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zui", .module = zui }},
-    }) });
-    heard.rdynamic = true;
-    steps.root_module.addImport("heard", heard.root_module);
     drive.addArtifactArg(steps);
-    drive.addArtifactArg(heard);
+    for ([_][]const u8{ "heard", "typed" }) |name| {
+        const exe = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tools/web/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }) });
+        exe.rdynamic = true;
+        steps.root_module.addImport(name, exe.root_module);
+        drive.addArtifactArg(exe);
+    }
     for (site_examples) |name| {
         const path = b.fmt("site/examples/{s}.zig", .{name});
         if (std.mem.eql(u8, name, "snippets") or !exists(b, path)) continue;
@@ -193,7 +195,18 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         drive.addArtifactArg(exe);
     }
     test_step.dependOn(&starts.step);
-    for ([_][]const u8{ "src/platform/backend/web/zui.js", "src/platform/backend/web/input.js", "src/render/backend/web/webgl.js", "tools/web/index.html" }) |file| {
+    // As `tools/web/scripts.mjs` finds them.
+    for ([_][]const u8{
+        "src/platform/backend/web/zui.js",
+        "src/platform/backend/web/input.js",
+        "src/platform/backend/web/text.js",
+        "src/platform/backend/web/clipboard.js",
+        "src/platform/backend/web/disk.js",
+        "src/platform/backend/web/files.js",
+        "src/text/backend/web/fonts.js",
+        "src/render/backend/web/webgl.js",
+        "tools/web/index.html",
+    }) |file| {
         step.dependOn(&b.addInstallFileWithDir(b.path(file), .{ .custom = "web" }, std.fs.path.basename(file)).step);
     }
 

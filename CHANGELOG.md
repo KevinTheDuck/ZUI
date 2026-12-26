@@ -4,6 +4,11 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ## Unreleased
 
+### Added
+
+- `App.dataDir`: the folder for the app's own files
+- `.keyboard` on inputs and `kit.textField`: the on-screen keyboard to show
+
 ### Changed
 
 - Rendering skips what opaque boxes hide and the empty middle of borders and shadows
@@ -17,6 +22,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - At fractional display scales, content ended a pixel short of the border around it: border widths are now whole device pixels in layout as well
 - At fractional display scales, edges halfway between two pixels could round apart
 - A click was lost when the press itself moved the button away, such as Save below a field that shows an error as it is left
+- Text fields showed their caret in windows that are not in front
+- The cursor could flicker as a window came back into sight
 
 ## 0.1.3 - 2026-12-25
 

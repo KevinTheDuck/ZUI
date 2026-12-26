@@ -468,6 +468,13 @@ pub fn spawnTask(app: *App, window: ?*Window, view_id: core.Id, owner: anytype, 
     return t.id;
 }
 
+/// The folder for the app's own files, such as settings, ending with a path separator and owned by
+/// the caller. It is created if needed. Returns null without `Options.id`, or if the system has no
+/// such folder.
+pub fn dataDir(app: *const App, gpa: std.mem.Allocator) error{OutOfMemory}!?[]u8 {
+    return platform.Platform.dataDir(gpa, app.id orelse return null);
+}
+
 /// Opens the system's file dialog above `window`, then calls `land` on the main thread with
 /// `owner`, the view with id `view_id`, and the selected paths. With `.none` for `view_id`, `owner`
 /// must remain valid until then. The list is empty if the dialog was cancelled or failed. Returns `error.Unsupported` if dialogs are not available, as in tests.
@@ -4695,6 +4702,29 @@ test "an input: focus, typing past the app's keys, editing keys, clipboard, undo
     try testing.expectEqualStrings("x\u{65E5}", f.name.text());
     try testing.expectEqual(@as(usize, 0), f.name.composing.items.len);
 
+    // As a phone corrects a word, and as a browser pastes, once asked where it gives nothing at once.
+    try h.textInput("tow");
+    _ = try h.window.handle(.{ .text_input = .{ .window = 0, .text = "wo", .before = 2 } }, h.now_ms);
+    try testing.expectEqualStrings("x\u{65E5}two", f.name.text());
+    const Later = struct {
+        var asked: u32 = 0;
+        fn get(_: *anyopaque, _: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 {
+            return error.Clipboard;
+        }
+        fn ask(_: *anyopaque) void {
+            asked += 1;
+        }
+    };
+    app.clipboard = .{ .ctx = &board, .get = Later.get, .set = Clip.set, .ask = Later.ask };
+    try h.settle();
+    h.window.input.clipboard = app.clipboard;
+    try h.press("primary-v");
+    try testing.expectEqual(1, Later.asked);
+    _ = try h.window.handle(.{ .pasted = .{ .window = 0, .text = "\n!" } }, h.now_ms);
+    try testing.expectEqualStrings("x\u{65E5}two!", f.name.text());
+    try h.press("primary-a");
+    try h.textInput("x\u{65E5}");
+
     // A press at the text's start puts the caret there; a drag across selects it all.
     try h.textInput(" two");
     try h.pointer(4.5, 15, 1, .{}, .{ 4.5, 15 });
@@ -4705,6 +4735,21 @@ test "an input: focus, typing past the app's keys, editing keys, clipboard, undo
     try testing.expectEqualStrings("x\u{65E5}", f.name.selected());
     try h.pointer(4.5, 15, 1, .{ .shift = true }, .{ 4.5, 15 });
     try testing.expectEqual(@as(u32, 0), f.name.head);
+
+    // A window that is not in front shows none.
+    _ = try h.window.handle(.{ .focus_lost = 0 }, h.now_ms);
+    try h.settle();
+    try testing.expect(!h.window.input.caret_drawn);
+    try h.advance(1000);
+    try testing.expect(!h.window.input.caret_drawn);
+    try testing.expectEqual(null, h.window.input.deadline());
+    _ = try h.window.handle(.{ .focus_gained = 0 }, h.now_ms);
+    try h.settle();
+    // One that comes back into sight, or is woken, keeps the pointer's cursor.
+    for ([_]@import("core").event.Event{ .{ .occluded = 0 }, .{ .restored = 0 }, .wake }) |e| {
+        try testing.expectEqual(.text, (try h.window.handle(e, h.now_ms)).cursor);
+    }
+    try h.settle();
 
     // The caret blinks after a moment still, and rests shown after a while.
     try testing.expect(h.window.input.caret_drawn);

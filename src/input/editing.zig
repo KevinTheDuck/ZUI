@@ -129,6 +129,9 @@ pub const Clipboard = struct {
     ctx: *anyopaque,
     get: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8,
     set: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, text: []const u8) error{ Clipboard, OutOfMemory }!void,
+    /// Where the system gives its text only later, as a browser does: has it sent as a `pasted`
+    /// event when `get` has none.
+    ask: ?*const fn (ctx: *anyopaque) void = null,
     /// The text last selected in any app, which a middle click pastes on Linux; null on systems
     /// without it.
     get_primary: ?*const fn (ctx: *anyopaque, gpa: std.mem.Allocator) error{ Clipboard, OutOfMemory }![]u8 = null,
@@ -185,7 +188,10 @@ pub fn apply(f: *Field, gpa: std.mem.Allocator, action: element.Action, clipboar
         const cb = clipboard orelse return out;
         const got = cb.get(cb.ctx, gpa) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.Clipboard => return out,
+            error.Clipboard => {
+                if (cb.ask) |ask| ask(cb.ctx);
+                return out;
+            },
         };
         defer {
             f.wiped(got);
@@ -235,6 +241,24 @@ pub fn insertText(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.
     try f.replace(gpa, r[0], r[1], fits, if (r[0] == r[1]) edit else .other);
 }
 
+/// Selects up to `before` characters ahead of the selection and `after` behind it besides.
+pub fn widen(f: *Field, before: u32, after: u32) void {
+    if (before == 0 and after == 0) return;
+    const s = f.value.items;
+    var a, var b = f.selection();
+    for (0..before) |_| {
+        if (a == 0) break;
+        a -= 1;
+        while (a > 0 and s[a] & 0xc0 == 0x80) a -= 1;
+    }
+    for (0..after) |_| {
+        if (b >= s.len) break;
+        b += 1;
+        while (b < s.len and s[b] & 0xc0 == 0x80) b += 1;
+    }
+    f.select(a, b);
+}
+
 /// The first `n` characters of `s`.
 fn fitting(s: []const u8, n: u32) []const u8 {
     var end: u32 = 0;
@@ -246,6 +270,18 @@ fn fitting(s: []const u8, n: u32) []const u8 {
 }
 
 const testing = std.testing;
+
+test "text can replace characters around the selection" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "né tèh s");
+    f.select(4, 5);
+    widen(&f, 1, 3);
+    try testing.expectEqualStrings(" tèh ", f.selected());
+    widen(&f, 100, 100);
+    try testing.expectEqualStrings("né tèh s", f.selected());
+}
 
 test "editing actions: move, delete, select all, undo, and the clipboard" {
     const gpa = testing.allocator;

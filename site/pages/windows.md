@@ -38,6 +38,10 @@ snippets.zig files
 
 Set `.kind` to `.folder` to select a folder or `.save` to select a save location. `cx.openUrl` opens a URL in the default browser.
 
+## App data
+
+`cx.app.dataDir(gpa)` returns the folder for the app's own files, such as settings. It requires `.id` in `App.create`.
+
 ## Custom title bars
 
 Open the window with `.decorated = false` and assign window regions to elements:

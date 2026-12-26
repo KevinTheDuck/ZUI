@@ -215,6 +215,8 @@ pub fn numberField(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .@"error" = opts.@"error",
         .size = opts.size,
         .disabled = opts.disabled,
+        // Phones' number keys have no minus.
+        .keyboard = if (n.min < 0) .text else if (@typeInfo(T) == .float) .decimal else .digits,
         .focus = opts.focus,
         .key = opts.key,
         .class = opts.class,
