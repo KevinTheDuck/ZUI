@@ -25,6 +25,8 @@ clip_rects: std.ArrayList(p.Bounds) = .empty,
 clip_solids: std.ArrayList(p.Bounds) = .empty,
 /// Front to back after `finish`, a layer's together.
 covers: std.ArrayList(p.Cover) = .empty,
+/// What to draw of them: the parts of the large ones that show, in the same order.
+cover_parts: std.ArrayList(p.Cover) = .empty,
 transform_stack: std.ArrayList(u32) = .empty,
 /// Per transform: whether an animation moves it every frame, itself or an enclosing one.
 transform_moving: std.ArrayList(bool) = .empty,
@@ -110,6 +112,7 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.clip_rects.deinit(gpa);
     self.clip_solids.deinit(gpa);
     self.covers.deinit(gpa);
+    self.cover_parts.deinit(gpa);
     self.transform_stack.deinit(gpa);
     self.clip_stack.deinit(gpa);
     self.layers.deinit(gpa);
@@ -133,6 +136,7 @@ pub fn clear(self: *Scene) void {
     self.clip_rects.clearRetainingCapacity();
     self.clip_solids.clearRetainingCapacity();
     self.covers.clearRetainingCapacity();
+    self.cover_parts.clearRetainingCapacity();
     self.transform_stack.clearRetainingCapacity();
     self.clip_stack.clearRetainingCapacity();
     self.layers.clearRetainingCapacity();
@@ -484,7 +488,19 @@ fn place(self: *Scene, gpa: std.mem.Allocator, local: p.Bounds) error{OutOfMemor
     // Flattened to a line or a point, it shows nothing.
     if (!t.isInvertible()) return null;
     const pad = 1 / @max(t.scaleFactor(), 1e-3);
-    return self.placeScreen(gpa, t.mapBounds(local.outset(pad)), self.currentClip());
+    const straight = t.b == 0 and t.c == 0 and @abs(t.a) == @abs(t.d);
+    return self.placeScreen(gpa, if (straight) self.touchedPixels(t.mapBounds(local)) else t.mapBounds(local.outset(pad)), self.currentClip());
+}
+
+/// The pixels a straight box draws on, edges and all: boxes side by side on whole pixels share
+/// none, so rows of a list batch together.
+fn touchedPixels(self: *const Scene, b: p.Bounds) p.Bounds {
+    // A little within them, so rounding makes no two touch.
+    const x0 = @floor(b.x * self.scale + pixel_slack) + pixel_slack;
+    const y0 = @floor(b.y * self.scale + pixel_slack) + pixel_slack;
+    const x1 = @ceil((b.x + b.w) * self.scale - pixel_slack) - pixel_slack;
+    const y1 = @ceil((b.y + b.h) * self.scale - pixel_slack) - pixel_slack;
+    return .{ .x = x0 / self.scale, .y = y0 / self.scale, .w = (x1 - x0) / self.scale, .h = (y1 - y0) / self.scale };
 }
 
 fn placeScreen(self: *Scene, gpa: std.mem.Allocator, screen: p.Bounds, clip: u32) error{OutOfMemory}!?u32 {
@@ -596,15 +612,50 @@ fn addCover(self: *Scene, gpa: std.mem.Allocator, quad: *p.Quad) error{OutOfMemo
     if (quad.background.a < 1 or quad.opacity < 1 or quad.paint != 0) return;
     if (quad.order & ((1 << layer_shift) - 1) >= max_depth) return;
     const t = self.transforms.items[quad.transform];
-    const area = self.solidPixels(t, quad.bounds.inset(quad.border_widths), quad.corner_radii.inner(quad.border_widths))
-        .intersect(self.clip_solids.items[self.currentClip()]);
-    if (area.w * area.h < min_cover) return;
-    try self.covers.append(gpa, .{ .rect = .{ area.x, area.y, area.x + area.w, area.y + area.h }, .color = quad.background, .order = quad.order });
+    const solid = self.clip_solids.items[self.currentClip()];
+    const inner = self.solidPixels(t, quad.bounds.inset(quad.border_widths), quad.corner_radii.inner(quad.border_widths)).intersect(solid);
+    if (inner.w * inner.h < min_cover) return;
+    try self.covers.append(gpa, .{ .rect = edgesOf(inner), .color = quad.background, .order = quad.order });
+    var area = inner;
+    if (self.plainBorder(t, quad)) |color| {
+        area = self.solidPixels(t, quad.bounds, .{}).intersect(solid);
+        const o = edgesOf(area);
+        const i = edgesOf(inner);
+        for ([_][4]f32{ .{ o[0], o[1], o[2], i[1] }, .{ o[0], i[3], o[2], o[3] }, .{ o[0], i[1], i[0], i[3] }, .{ i[2], i[1], o[2], i[3] } }) |side| {
+            if (side[0] < side[2] and side[1] < side[3]) try self.covers.append(gpa, .{ .rect = side, .color = color, .order = quad.order });
+        }
+    }
     const x0 = (area.x / self.scale - t.tx) / t.a;
     const y0 = (area.y / self.scale - t.ty) / t.d;
     const x1 = ((area.x + area.w) / self.scale - t.tx) / t.a;
     const y1 = ((area.y + area.h) / self.scale - t.ty) / t.d;
     quad.hole = .{ @min(x0, x1), @min(y0, y1), @max(x0, x1), @max(y0, y1) };
+}
+
+fn edgesOf(b: p.Bounds) [4]f32 {
+    return .{ b.x, b.y, b.x + b.w, b.y + b.h };
+}
+
+/// The color of the border of an opaque quad when that is nothing but strips of whole pixels:
+/// one solid color, no round corners.
+fn plainBorder(self: *const Scene, t: Transform, quad: *const p.Quad) ?p.Rgba {
+    const r = quad.corner_radii;
+    if (r.top_left > 0 or r.top_right > 0 or r.bottom_right > 0 or r.bottom_left > 0 or t.a <= 0 or t.d <= 0) return null;
+    const w = quad.border_widths;
+    var color: ?p.Rgba = null;
+    for ([4]f32{ w.top, w.right, w.bottom, w.left }, quad.border_colors, 0..) |width, side, i| {
+        if (width <= 0) continue;
+        if (quad.border_styles >> @intCast(i * 2) & 3 != 0) return null;
+        if (color) |c| if (!std.meta.eql(c, side)) return null;
+        color = side;
+    }
+    const c = color orelse return null;
+    for ([_]p.Bounds{ quad.bounds, quad.bounds.inset(w) }) |b| for (edgesOf(t.mapBounds(b))) |edge| {
+        const at = edge * self.scale;
+        if (@abs(at - @round(at)) > pixel_slack) return null;
+    };
+    const under = quad.background;
+    return .{ .r = c.r * c.a + under.r * (1 - c.a), .g = c.g * c.a + under.g * (1 - c.a), .b = c.b * c.a + under.b * (1 - c.a), .a = 1 };
 }
 
 /// The box a `box-shadow` belongs to.
@@ -1550,6 +1601,7 @@ fn items(self: *Scene, comptime kind: Kind) []Item(kind) {
 pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     inline for (kinds) |kind| std.mem.sortUnstable(Item(kind), self.items(kind), {}, less(Item(kind)));
     std.mem.sortUnstable(p.Cover, self.covers.items, {}, inFront);
+    try self.partCovers(gpa);
     self.batches.clearRetainingCapacity();
     var next: [kinds.len]usize = @splat(0);
     while (true) {
@@ -1577,6 +1629,69 @@ pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
             try self.batches.append(gpa, .{ .kind = kind, .start = @intCast(start), .count = @intCast(next[k] - start), .texture = texture, .layer = layer });
         };
     }
+}
+
+/// The GPU skips what is hidden, but not for free: where large boxes lie on each other, as a
+/// list's rows on its panel on the window, it is most of what is drawn.
+fn partCovers(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+    self.cover_parts.clearRetainingCapacity();
+    const covers = self.covers.items;
+    for (covers, 0..) |cover, i| {
+        var parts: Parts = .{};
+        parts.rects[0] = cover.rect;
+        // What is under a backdrop still shows through it.
+        const whole = self.backdrops.items.len > 0 or areaOf(cover.rect) < large_cover or for (covers[0..i]) |front| {
+            if (front.order >> layer_shift != cover.order >> layer_shift) continue;
+            if (areaOf(front.rect) >= min_cut and !parts.cut(front.rect)) break true;
+        } else false;
+        if (whole) {
+            try self.cover_parts.append(gpa, cover);
+            continue;
+        }
+        for (parts.rects[0..parts.len]) |rect| {
+            var part = cover;
+            part.rect = rect;
+            try self.cover_parts.append(gpa, part);
+        }
+    }
+}
+
+/// Covers looked at for what shows of them, and those worth cutting out of one, in device pixels.
+const large_cover = 1 << 18;
+const min_cut = 1 << 14;
+
+/// What is left of a rectangle, itself in rectangles.
+const Parts = struct {
+    rects: [64][4]f32 = undefined,
+    len: usize = 1,
+
+    /// Takes `hole` away; false when that leaves too many parts.
+    fn cut(self: *Parts, hole: [4]f32) bool {
+        var i = self.len;
+        while (i > 0) {
+            i -= 1;
+            const r = self.rects[i];
+            const x0 = @max(r[0], hole[0]);
+            const y0 = @max(r[1], hole[1]);
+            const x1 = @min(r[2], hole[2]);
+            const y1 = @min(r[3], hole[3]);
+            if (x0 >= x1 or y0 >= y1) continue;
+            self.len -= 1;
+            self.rects[i] = self.rects[self.len];
+            // Above and below it as wide as it was, then left and right of it.
+            for ([_][4]f32{ .{ r[0], r[1], r[2], y0 }, .{ r[0], y1, r[2], r[3] }, .{ r[0], y0, x0, y1 }, .{ x1, y0, r[2], y1 } }) |rest| {
+                if (rest[0] >= rest[2] or rest[1] >= rest[3]) continue;
+                if (self.len == self.rects.len) return false;
+                self.rects[self.len] = rest;
+                self.len += 1;
+            }
+        }
+        return true;
+    }
+};
+
+fn areaOf(r: [4]f32) f32 {
+    return (r[2] - r[0]) * (r[3] - r[1]);
 }
 
 fn inFront(_: void, a: p.Cover, b: p.Cover) bool {
@@ -1621,6 +1736,18 @@ test "a shadow ends where it no longer shows" {
     try std.testing.expect(shadowReach(1) > 2.88 and shadowReach(1) < 3);
 }
 
+test "boxes side by side on whole pixels share a batch, and those sharing a pixel do not" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{ .scale = 1.25 };
+    defer scene.deinit(gpa);
+    for (0..30) |i| try scene.addQuad(gpa, .{ .x = 0, .y = 0.8 + @as(f32, @floatFromInt(i)) * 28, .w = 500, .h = 28 }, .{ .background = .white });
+    for (scene.quads.items) |q| try std.testing.expectEqual(@as(u32, 1), q.order);
+    try scene.addQuad(gpa, .{ .x = 600, .y = 0, .w = 100, .h = 10.1 }, .{ .background = .white });
+    try scene.addQuad(gpa, .{ .x = 600, .y = 10.1, .w = 100, .h = 10 }, .{ .background = .white });
+    try std.testing.expectEqual(@as(u32, 1), scene.quads.items[30].order);
+    try std.testing.expectEqual(@as(u32, 2), scene.quads.items[31].order);
+}
+
 test "overlap keeps paint order" {
     const gpa = std.testing.allocator;
     var scene: Scene = .{};
@@ -1637,13 +1764,52 @@ test "overlap keeps paint order" {
     }, scene.batches.items);
 }
 
+test "of a large cover only what shows is drawn" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 1000, .h = 800 }, .{ .background = .white });
+    try scene.addQuad(gpa, .{ .x = 100, .y = 100, .w = 800, .h = 600 }, .{ .background = .black });
+    // Of the same size as the one before it, and too small to cut out.
+    try scene.addQuad(gpa, .{ .x = 100, .y = 100, .w = 800, .h = 600 }, .{ .background = .white });
+    try scene.addQuad(gpa, .{ .x = 200, .y = 200, .w = 50, .h = 50 }, .{ .background = .black });
+    try scene.finish(gpa);
+    const parts = scene.cover_parts.items;
+    try std.testing.expectEqual(@as(usize, 6), parts.len);
+    var area: f32 = 0;
+    for (parts[2..]) |part| {
+        try std.testing.expectEqual(scene.covers.items[3].order, part.order);
+        area += areaOf(part.rect);
+    }
+    try std.testing.expectEqual(@as(f32, 1000 * 800 - 800 * 600), area);
+}
+
+test "a plain border is covers of its own" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    const b: p.Bounds = .{ .x = 10, .y = 10, .w = 100, .h = 50 };
+    try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .{ .bottom = 2, .left = 1 }, .border_color = Color.black.withAlpha(0.5) });
+    try std.testing.expectEqual(@as(usize, 3), scene.covers.items.len);
+    try std.testing.expectEqual([4]f32{ 11, 10, 110, 58 }, scene.covers.items[0].rect);
+    try std.testing.expectEqual([4]f32{ 10, 58, 110, 60 }, scene.covers.items[1].rect);
+    try std.testing.expectEqual([4]f32{ 10, 10, 11, 58 }, scene.covers.items[2].rect);
+    try std.testing.expectEqual(p.Rgba{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 1 }, scene.covers.items[1].color);
+    try std.testing.expectEqual([4]f32{ 10, 10, 110, 60 }, scene.quads.items[0].hole);
+    // Round, dashed or off the pixels it is the quad's to draw.
+    try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1), .corner_radii = .all(4) });
+    try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1), .border_styles = @splat(.dashed) });
+    try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1.5) });
+    try std.testing.expectEqual(@as(usize, 6), scene.covers.items.len);
+}
+
 test "covers are the whole pixels opaque quads fill, front to back" {
     const gpa = std.testing.allocator;
     var scene: Scene = .{ .scale = 2 };
     defer scene.deinit(gpa);
     try scene.addQuad(gpa, .{ .x = 0.25, .y = 0, .w = 100, .h = 100 }, .{ .background = .white });
     try scene.pushClip(gpa, .{ .x = 0, .y = 0, .w = 60, .h = 60 }, .{});
-    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 80, .h = 80 }, .{ .background = .white, .border_widths = .all(1) });
+    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 80, .h = 80 }, .{ .background = .white, .border_widths = .all(1), .border_styles = @splat(.dashed) });
     // Nothing these leave is whole: translucent, turned, or too small to matter.
     try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 80, .h = 80 }, .{ .background = Color.white.withAlpha(0.9) });
     try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 8, .h = 8 }, .{ .background = .white });

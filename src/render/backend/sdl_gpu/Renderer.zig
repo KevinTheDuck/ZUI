@@ -475,7 +475,7 @@ fn backgroundOf(scene: *const Scene, target: *const Target, origin: [2]f32, from
         if (v.order < from) return null;
         const r = v.rect;
         if (r[0] <= x and r[1] <= y and r[2] >= x + w and r[3] >= y + h)
-            return .{ .color = .{ .r = v.color.r, .g = v.color.g, .b = v.color.b, .a = 1 }, .order = v.order, .drawn = over > w * h / 2 };
+            return .{ .color = .{ .r = v.color.r, .g = v.color.g, .b = v.color.b, .a = 1 }, .order = v.order, .drawn = over > w * h / 4 };
         over += (r[2] - r[0]) * (r[3] - r[1]);
     }
     return null;
@@ -515,7 +515,7 @@ fn nextBackdrop(scene: *const Scene, batches: []const Scene.Batch, layer: u32) ?
 
 /// Draws the covers of one pass over `layer`, front to back: those from order `from` to before `to`.
 fn drawCovers(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, pass: *c.SDL_GPURenderPass, scene: *const Scene, globals: *Globals, from: u64, to: u64) void {
-    const covers = scene.covers.items;
+    const covers = scene.cover_parts.items;
     const start = std.sort.partitionPoint(scene_mod.Cover, covers, to, notBefore);
     const end = std.sort.partitionPoint(scene_mod.Cover, covers, from, notBefore);
     if (start == end) return;
@@ -726,7 +726,7 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
     data[@backingInt(Buffer.transforms)] = std.mem.sliceAsBytes(scene.transforms.items);
     data[@backingInt(Buffer.clips)] = std.mem.sliceAsBytes(scene.clips.items);
     data[@backingInt(Buffer.stops)] = std.mem.sliceAsBytes(scene.stops.items);
-    data[@backingInt(Buffer.covers)] = std.mem.sliceAsBytes(scene.covers.items);
+    data[@backingInt(Buffer.covers)] = std.mem.sliceAsBytes(scene.cover_parts.items);
 
     var total: u32 = 0;
     for (data, &self.buffers) |bytes, *storage| {
@@ -1006,15 +1006,16 @@ test "skipping what covers hide changes no pixel" {
     defer renderer.deinit();
     var prng: std.Random.DefaultPrng = .init(7);
     const r = prng.random();
-    const size = [2]u32{ 320, 240 };
+    // Large enough for covers to be cut to what shows of them.
+    const size = [2]u32{ 960, 720 };
     var hidden: usize = 0;
     for ([_]f32{ 1, 1.25, 2 }) |scale| for (0..8) |round| {
-        var sc: Scene = .{ .scale = scale, .view = .{ .x = 0, .y = 0, .w = 320 / scale, .h = 240 / scale } };
+        var sc: Scene = .{ .scale = scale, .view = .{ .x = 0, .y = 0, .w = 960 / scale, .h = 720 / scale } };
         defer sc.deinit(gpa);
         for (0..40) |i| {
             // Half of them on whole pixels, as layout leaves most boxes.
             const whole = r.boolean();
-            const b: scene_mod.Bounds = .{ .x = spot(r, 260, whole, scale), .y = spot(r, 200, whole, scale), .w = 8 + spot(r, 150, whole, scale), .h = 8 + spot(r, 150, whole, scale) };
+            const b: scene_mod.Bounds = .{ .x = spot(r, 760, whole, scale), .y = spot(r, 560, whole, scale), .w = 8 + spot(r, 700, whole, scale), .h = 8 + spot(r, 700, whole, scale) };
             const radii: scene_mod.Corners = if (r.boolean()) .all(r.float(f32) * 24) else .{};
             const clips = r.uintLessThan(u8, 4) == 0;
             if (clips) try sc.pushClip(gpa, b.outset(-4), radii);
@@ -1030,8 +1031,8 @@ test "skipping what covers hide changes no pixel" {
             // At times over the whole window, hiding all before it.
             if (i == 20 and round % 2 == 0) try sc.addQuad(gpa, sc.view, .{ .background = color.withAlpha(1) });
             try sc.addShadow(gpa, .{ .bounds = b, .radii = radii }, .{ .color = .black, .blur = r.float(f32) * 20, .offset_y = 3 });
-            if (i % 13 == 12) try sc.addBackdropBlur(gpa, b, radii, 4);
-            try sc.addQuad(gpa, b, .{ .background = color, .corner_radii = radii, .border_widths = .all(@floatFromInt(r.uintLessThan(u8, 3))), .border_color = .{ .r = 0, .g = 0.4, .b = 0, .a = 0.6 } });
+            if (round % 4 < 2 and i % 13 == 12) try sc.addBackdropBlur(gpa, b, radii, 4);
+            try sc.addQuad(gpa, b, .{ .background = color, .corner_radii = radii, .border_widths = .all(@as(f32, @floatFromInt(r.uintLessThan(u8, 3))) / if (whole) scale else 1), .border_color = .{ .r = 0, .g = 0.4, .b = 0, .a = 0.6 } });
             if (layered) try sc.popLayer(gpa);
             if (turns) sc.popTransform();
             if (clips) sc.popClip();
@@ -1041,6 +1042,7 @@ test "skipping what covers hide changes no pixel" {
         const with = try renderer.snapshot(gpa, &sc, size, .white);
         defer gpa.free(with);
         sc.covers.clearRetainingCapacity();
+        sc.cover_parts.clearRetainingCapacity();
         for (sc.quads.items) |*q| q.hole = @splat(0);
         const without = try renderer.snapshot(gpa, &sc, size, .white);
         defer gpa.free(without);
