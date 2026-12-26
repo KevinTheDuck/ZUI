@@ -46,6 +46,10 @@ export function tree(canvas, { tell, memory, signal }) {
   let at = root;
   // The text field that stands for `at` while it has the focus.
   let field = null;
+  // A reader that reads on gives these the focus in passing, and would stop at a text field in their
+  // place. One it went to stays as it is until it is used.
+  const passed = ["spinbutton", "combobox"];
+  let passing = null;
 
   const put = (el, x, y, w, h) => Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
   // Elements that are to move, and where to.
@@ -141,6 +145,7 @@ export function tree(canvas, { tell, memory, signal }) {
       const was = field;
       dress(null);
       at = nodes.get(id)?.el ?? root;
+      if (at !== passing) passing = null;
       dress(was);
     },
     tree_drop(id) {
@@ -187,12 +192,15 @@ export function tree(canvas, { tell, memory, signal }) {
   };
   on("click", (e) => {
     const id = node_of(e.target);
+    passing = null;
     if (id !== undefined && id !== window_id) tell("zui_act", id, click);
   });
   // A reader has something scrolled into view: the app does, and nothing here moves. It is taken to
   // be what came in nearest to the middle.
   on("scroll", (e) => {
     const box = e.target;
+    // A text field follows its caret, where input methods show what to pick.
+    if (box === field) return;
     const by = [box.scrollLeft, box.scrollTop];
     if (by[0] === 0 && by[1] === 0) return;
     place();
@@ -225,8 +233,12 @@ export function tree(canvas, { tell, memory, signal }) {
     // The app is told of an element that got the focus from elsewhere.
     ask(el) {
       const id = node_of(el);
-      if (id !== undefined && id !== window_id && el !== at && el !== field) tell("zui_act", id, focus);
+      if (id === undefined || id === window_id || el === at || el === field) return;
+      passing = passed.includes(el.role) ? el : null;
+      tell("zui_act", id, focus);
     },
+    passing: () => passing !== null && passing === at && passing === active(),
+    used: () => (passing = null),
     // Over the canvas: `x` and `y` from where it is placed, in CSS pixels.
     cover: (x, y, width, height) => put(area, x, y, width, height),
   };

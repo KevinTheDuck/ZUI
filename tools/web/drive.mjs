@@ -1,8 +1,9 @@
 // Uses the examples in Chromium as a person does, with its mouse, fingers and keys, and compares
 // what they show with what the same steps do without a browser: see `steps.zig`.
 //
-//   node drive.mjs [--software] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
+//   node drive.mjs [--software] [--firefox <address>] [--port <port>] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
 //
+// `--firefox` uses one that listens at an address, such as ws://127.0.0.1:9222: see `firefox.mjs`.
 // Pictures that differ go to `--out`.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -11,13 +12,12 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { open } from "./chromium.mjs";
 import { scripts } from "./scripts.mjs";
 import { given, wanted } from "./tree.mjs";
 
 const { values: opts, positionals: programs } = parseArgs({
   allowPositionals: true,
-  options: { only: { type: "string" }, software: { type: "boolean", default: false }, out: { type: "string" } },
+  options: { only: { type: "string" }, software: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, port: { type: "string", default: "0" } },
 });
 const here = dirname(fileURLToPath(import.meta.url));
 const files = {
@@ -29,52 +29,33 @@ const files = {
 const server = createServer(async (request, response) => {
   const found = files[new URL(request.url, "http://localhost").pathname];
   if (!found) return response.writeHead(404).end();
-  response.writeHead(200, { "content-type": found[1] }).end(await readFile(found[0]));
+  response.writeHead(200, { "content-type": found[1], "cache-control": found[1] === "text/javascript" ? "no-cache" : "max-age=600" }).end(await readFile(found[0]));
 });
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+await new Promise((resolve) => server.listen(Number(opts.port), "127.0.0.1", resolve));
 
 const problems = [];
 // What apps said on the console.
 const told = [];
 let chooser = null;
-const browser = await open("about:blank", {
+const { drive } = await import(opts.firefox ? "./firefox.mjs" : "./chromium.mjs");
+const browser = await drive({
   software: opts.software,
-  driven: true,
+  at: opts.firefox,
   gone() {
     console.error("the browser ended");
     process.exit(1);
   },
+}, {
+  problem: (text) => problems.push(text),
+  line: (text) => told.push(text),
+  chooser: (asked) => chooser?.(asked),
 });
+const { send } = browser;
 const late = setTimeout(() => {
   console.error("not done in time");
   browser.close().then(() => process.exit(1));
-}, 300_000);
+}, opts.firefox ? 560_000 : 300_000);
 
-// The DevTools protocol: JSON, each message ended by a zero.
-const [to, from] = browser.pipes;
-const asked = new Map();
-let rest = "";
-let session;
-from.setEncoding("utf8").on("data", (data) => {
-  const parts = (rest + data).split("\0");
-  rest = parts.pop();
-  for (const part of parts) {
-    const m = JSON.parse(part);
-    if (m.method === "Runtime.exceptionThrown") problems.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") problems.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "log") told.push(m.params.args.map((a) => a.value).join(" "));
-    if (m.method === "Page.fileChooserOpened") chooser?.(m.params);
-    if (!m.id) continue;
-    const { resolve, reject } = asked.get(m.id);
-    asked.delete(m.id);
-    m.error ? reject(new Error(m.error.message)) : resolve(m.result);
-  }
-});
-let id = 0;
-function send(method, params = {}) {
-  to.write(JSON.stringify({ id: ++id, method, params, sessionId: session }) + "\0");
-  return new Promise((resolve, reject) => asked.set(id, { resolve, reject }));
-}
 async function page(expression) {
   const { result, exceptionDetails: e } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
   if (e) throw new Error(e.exception?.description ?? e.text);
@@ -177,7 +158,7 @@ const steps = {
   key: async (combo) => (await press(combo), await page("driven.frame()")),
   // The protocol has no AltGr. As Windows tells of it.
   altgr: ([key, code]) => page(`{
-    const how = { key: "${key}", code: "${code}", bubbles: true, cancelable: true };
+    const how = { key: "${key}", code: "${code}", keyCode: ${code.charCodeAt(3)}, bubbles: true, cancelable: true };
     const held = { ctrlKey: true, altKey: true, modifierAltGraph: true };
     document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { ...how, ...held }));
     document.activeElement.dispatchEvent(new KeyboardEvent("keyup", how));
@@ -203,11 +184,14 @@ const steps = {
   ] }),
   wait: (ms) => sleep(ms),
   async read(name) {
+    // Its clock goes on while a Firefox elsewhere is asked.
+    if (opts.firefox && app === "views") return;
     const want = wanted(await page(`driven.tree(${JSON.stringify(`${app} ${name}`)})`));
     const until = Date.now() + 5000;
     let got;
     do {
-      got = await given(send, app, await page(`driven.unseen("${app}")`));
+      const unseen = await page(`driven.unseen("${app}")`);
+      got = await (browser.given ? browser.given(app, unseen) : given(send, app, unseen));
       if (got.join("\n") === want.join("\n")) return say(true, `${app}: ${name}, read: ${want.length} nodes`);
       await sleep(100);
     } while (Date.now() < until);
@@ -285,9 +269,9 @@ async function around(names) {
   await expect("Tab comes into an app", `driven.focused() === "${names[0]}"`);
   for (let i = 0; i < 20 && (await page("driven.focused()")) === names[0]; i++) await strike(keys.tab);
   await expect("and goes out of it", `driven.focused() === "${names[1]}"`);
-  await strike(keys.tab, mods.shift);
+  await press("shift-tab");
   await expect("and back in", `driven.focused() === "${names[0]}"`);
-  for (let i = 0; i < 20 && (await page("driven.focused()")) === names[0]; i++) await strike(keys.tab, mods.shift);
+  for (let i = 0; i < 20 && (await page("driven.focused()")) === names[0]; i++) await press("shift-tab");
   await expect("and out before it", `document.activeElement.id === "before"`);
 
   // The clock and the dot go on by themselves.
@@ -379,6 +363,7 @@ async function writing() {
   await expect("the field holds what is typed", `${field}.value === "one\\ntwo" && ${field}.selectionStart === 7`);
   const at = await page(`{ const r = ${field}.getBoundingClientRect(), c = driven.apps.get("typed").canvas.getBoundingClientRect(); [r.x - c.x, r.y - c.y, r.height] }`);
   say(at[0] > 30 && at[0] < 80 && at[1] > notes[1] && at[1] < notes[1] + 40 && at[2] > 10, `it is at the caret: ${at.map(Math.round)}`);
+  await expect("and scrolled to it, for what an input method shows", `${field}.scrollLeft > 10`);
   told.length = 0;
   await press("primary-z");
   await says("the app undoes, not the browser", 'notes: "one\\n"');
@@ -486,6 +471,18 @@ async function reading() {
   await page(`${element("forms", "button", "Save")}.click()`);
   await until("the form is sent, and it is said", `driven.said("forms")[0].includes("Saved")`);
 
+  await page(`${element("forms", "spinbutton", "Seats")}.focus()`);
+  await page("driven.frame()");
+  await expect("a number field a reader goes past stays what it is", `document.activeElement === ${element("forms", "spinbutton", "Seats")}`);
+  const seats = await page(`{ const r = ${element("forms", "spinbutton", "Seats")}.getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect(); [r.x - c.x + 10, r.y - c.y + r.height / 2] }`);
+  await steps.down({ at: seats, button: 0, clicks: 1 });
+  await steps.up({ at: seats, button: 0, clicks: 1 });
+  await expect("until it is pressed", `document.activeElement.nodeName === "INPUT"`);
+  await press("up");
+  await until("and takes keys", `document.activeElement.nodeName === "INPUT" && document.activeElement.ariaValueNow === "5"`);
+  await steps.type("1");
+  await until("and text", `document.activeElement.value.includes("1")`);
+
   await page("driven.run('parts')");
   await show("parts");
   await until("with all kinds of them", `${element("parts", "checkbox", "Wrap")} !== undefined`);
@@ -521,11 +518,6 @@ async function mac(load, follow) {
 }
 
 try {
-  const { targetInfos } = await send("Target.getTargets");
-  ({ sessionId: session } = await send("Target.attachToTarget", { targetId: targetInfos.find((t) => t.type === "page").targetId, flatten: true }));
-  await send("Runtime.enable");
-  await send("Page.enable");
-  await send("Accessibility.enable");
   await metrics();
   await steps.system({ dark: false, still: false });
   const load = async () => {

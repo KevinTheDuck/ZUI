@@ -55,6 +55,7 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
     if (e.pointerType !== "touch") tell("zui_event", mouse_left);
   });
   on(canvas, "pointerdown", (e) => {
+    tree.used();
     if (e.pointerType === "touch") {
       // No mouse events besides.
       e.preventDefault();
@@ -128,12 +129,14 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   let layout = null;
   navigator.keyboard?.getLayoutMap?.().then((map) => (layout = map), () => {});
   const learned = new Map();
+  // Only Chromium tells the layout. The others have its letters here.
+  const lettered = ({ keyCode: c }) => (c >= 65 && c <= 90 ? String.fromCharCode(c) : null);
   function alone(e) {
     const digit = /^Digit(\d)$/.exec(e.code);
     if (digit) return digit[1];
     let key = e.key;
     if (one(key) && !e.shiftKey && !e.altKey && !altgr(e)) learned.set(e.code, key);
-    else key = layout?.get(e.code) ?? learned.get(e.code) ?? (/^Key/.test(e.code) ? null : usual[e.code]) ?? key;
+    else key = layout?.get(e.code) ?? learned.get(e.code) ?? (/^Key/.test(e.code) ? lettered(e) : usual[e.code]) ?? key;
     // Alphabets other than Latin have shortcuts where Latin has its letters.
     const letter = /^Key([A-Z])$/.exec(e.code);
     if (letter && !(key.codePointAt(0) < 0x80)) key = letter[1];
@@ -151,6 +154,7 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   on_focused("keydown", (e) => {
     // A reader presses keys on an element of its choice.
     tree.ask(e.target);
+    tree.used();
     text.hold();
     // An input method has it.
     if (e.isComposing || e.keyCode === 229) return;

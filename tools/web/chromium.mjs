@@ -12,6 +12,40 @@ if (!browser) {
   process.exit(1);
 }
 
+// Opens a page to be driven by the DevTools protocol, which `send` asks and `heard` is told by.
+export async function drive({ software, gone }, heard) {
+  const browser = await open("about:blank", { software, driven: true, gone });
+  // JSON, each message ended by a zero.
+  const [to, from] = browser.pipes;
+  const asked = new Map();
+  let rest = "";
+  let id = 0;
+  let session;
+  from.setEncoding("utf8").on("data", (data) => {
+    const parts = (rest + data).split("\0");
+    rest = parts.pop();
+    for (const part of parts) {
+      const { id, method, params: p, result, error } = JSON.parse(part);
+      if (method === "Runtime.exceptionThrown") heard.problem(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
+      if (method === "Runtime.consoleAPICalled" && p.type === "error") heard.problem(p.args.map((a) => a.value ?? a.description).join(" "));
+      if (method === "Runtime.consoleAPICalled" && p.type === "log") heard.line(p.args.map((a) => a.value).join(" "));
+      if (method === "Page.fileChooserOpened") heard.chooser(p);
+      if (!id) continue;
+      const { resolve, reject } = asked.get(id);
+      asked.delete(id);
+      error ? reject(new Error(error.message)) : resolve(result);
+    }
+  });
+  function send(method, params = {}) {
+    to.write(JSON.stringify({ id: ++id, method, params, sessionId: session }) + "\0");
+    return new Promise((resolve, reject) => asked.set(id, { resolve, reject }));
+  }
+  const { targetInfos } = await send("Target.getTargets");
+  ({ sessionId: session } = await send("Target.attachToTarget", { targetId: targetInfos.find((t) => t.type === "page").targetId, flatten: true }));
+  for (const part of ["Runtime", "Page", "Accessibility"]) await send(`${part}.enable`);
+  return { send, close: browser.close };
+}
+
 // Opens `url`, with the GPU or without. `gone` is called when the browser ends by itself. With
 // `driven`, its file descriptors 3 and 4 take and tell what the DevTools protocol has.
 export async function open(url, { software, driven = false, gone }) {

@@ -25,7 +25,7 @@ function line(n) {
 }
 
 // Boxes that say nothing are left out, and what is in them moves up.
-function settle(nodes) {
+export function settle(nodes) {
   const out = [];
   const above = [];
   for (const n of nodes) {

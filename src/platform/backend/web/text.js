@@ -54,8 +54,9 @@ export function typing(canvas, { tell, tree, signal }) {
     moving = was;
   }
   function hold() {
-    tree.dress(field);
-    const to = field ?? tree.at();
+    const taking = tree.passing() ? null : field;
+    tree.dress(taking);
+    const to = taking ?? tree.at();
     if (to !== holder) {
       holder.tabIndex = -1;
       to.tabIndex = tab_index;
