@@ -28,7 +28,7 @@ pub const Keystroke = struct {
             if (i == 0 or i + 1 == rest.len) break;
             const m = rest[0..i];
             if (eql(m, "ctrl")) ks.mods.ctrl = true else if (eql(m, "shift")) ks.mods.shift = true else if (eql(m, "alt")) ks.mods.alt = true else if (eql(m, "super") or eql(m, "cmd")) ks.mods.super = true else if (eql(m, "primary")) {
-                if (@import("builtin").os.tag == .macos) ks.mods.super = true else ks.mods.ctrl = true;
+                if (ev.mac()) ks.mods.super = true else ks.mods.ctrl = true;
             } else return error.InvalidKey;
             rest = rest[i + 1 ..];
         }
@@ -47,7 +47,7 @@ pub const Keystroke = struct {
     /// Formats the key in the style of the platform, such as "Ctrl+Shift+P", or "⇧⌘P" on macOS. Use
     /// with `{f}`.
     pub fn format(self: Keystroke, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        const mac = @import("builtin").os.tag == .macos;
+        const mac = ev.mac();
         const m = self.mods;
         if (mac) {
             if (m.ctrl) try w.writeAll("⌃");

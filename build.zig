@@ -151,6 +151,31 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     starts.setName("start the examples (web)");
     starts.addFileArg(b.path("tools/web/start.mjs"));
     starts.expectExitCode(0);
+    const software = b.option(bool, "software", "Have test-browser draw without a GPU") orelse false;
+    const drive = b.addSystemCommand(&.{ "node", "--no-warnings" });
+    drive.setName("use the examples in a browser");
+    drive.addFileArg(b.path("tools/web/drive.mjs"));
+    if (software) drive.addArg("--software");
+    drive.addArg("--out");
+    _ = drive.addOutputDirectoryArg("driven");
+    drive.has_side_effects = true;
+    const steps = b.addExecutable(.{ .name = "steps", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/web/steps.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }) });
+    steps.rdynamic = true;
+    const heard = b.addExecutable(.{ .name = "heard", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/web/heard.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }) });
+    heard.rdynamic = true;
+    steps.root_module.addImport("heard", heard.root_module);
+    drive.addArtifactArg(steps);
+    drive.addArtifactArg(heard);
     for (site_examples) |name| {
         const path = b.fmt("site/examples/{s}.zig", .{name});
         if (std.mem.eql(u8, name, "snippets") or !exists(b, path)) continue;
@@ -164,19 +189,23 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         exe.rdynamic = true;
         step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
         starts.addArtifactArg(exe);
+        steps.root_module.addImport(name, exe.root_module);
+        drive.addArtifactArg(exe);
     }
     test_step.dependOn(&starts.step);
-    for ([_][]const u8{ "src/platform/backend/web/zui.js", "src/render/backend/web/webgl.js", "tools/web/index.html" }) |file| {
+    for ([_][]const u8{ "src/platform/backend/web/zui.js", "src/platform/backend/web/input.js", "src/render/backend/web/webgl.js", "tools/web/index.html" }) |file| {
         step.dependOn(&b.addInstallFileWithDir(b.path(file), .{ .custom = "web" }, std.fs.path.basename(file)).step);
     }
 
-    const software = b.option(bool, "software", "Have test-browser draw without a GPU") orelse false;
     const drawn = b.addSystemCommand(&.{"node"});
     drawn.setName("run the tests that draw in a browser");
     drawn.addFileArg(b.path("tools/web/browser.mjs"));
     if (software) drawn.addArg("--software");
     drawn.has_side_effects = true;
-    b.step("test-browser", "Run the renderer's tests in Chromium").dependOn(&drawn.step);
+    const browser_step = b.step("test-browser", "Run the renderer's tests and use the examples in Chromium");
+    browser_step.dependOn(&drawn.step);
+    browser_step.dependOn(&drive.step);
+    b.step("test-driven", "Use the examples in Chromium, with its mouse, fingers and keys").dependOn(&drive.step);
 
     const wanted = b.addRunArtifact(addPictures(b, native));
     const got = b.addSystemCommand(&.{"node"});

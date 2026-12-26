@@ -3,6 +3,7 @@
 //   import { start } from "./zui.js";
 //   await start("app.wasm", { canvas: document.querySelector("canvas") });
 
+import * as input from "./input.js";
 import { webgl } from "./webgl.js";
 
 // Leaves `main` with all on its stack: the page takes over its loop.
@@ -13,69 +14,229 @@ const until_event = -1;
 const ended = -2;
 
 // Starts the app at `url` in `canvas`, as large as the page lays it out, or else as large as the
-// app's window. `scale` is device pixels per CSS pixel, the display's when left out. The promise
-// is done once the app runs.
-export async function start(url, { canvas, scale = devicePixelRatio }) {
+// app's window. Done once the app runs, with `close()`, which ends it as closing its window would.
+//
+// A page can have several, each with its own canvas. `scale` is device pixels per CSS pixel, the
+// display's when left out. A canvas with `autofocus` gets keys from the start, and one whose CSS has
+// a `touch-action` lets the page scroll by the fingers that names.
+export async function start(url, { canvas, scale }) {
   let exports = null;
+  const memory = () => exports.memory;
+  const over = new AbortController();
+  const on = (target, type, f) => target.addEventListener(type, f, { signal: over.signal });
+  over.signal.addEventListener("abort", () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    exports = null;
+  });
+
+  // The app does one thing at a time: what the browser tells while it runs, as when it moves focus,
+  // waits.
+  let busy = false;
+  const waiting = [];
+  function call(name, ...args) {
+    if (!exports) return 0;
+    if (busy) {
+      waiting.push([name, args]);
+      return 0;
+    }
+    busy = true;
+    try {
+      return exports[name](...args);
+    } catch (e) {
+      over.abort();
+      throw e;
+    } finally {
+      busy = false;
+      if (waiting.length > 0) tell(...waiting.shift().flat());
+    }
+  }
+  function tell(name, ...args) {
+    const took = call(name, ...args) !== 0;
+    wake();
+    return took;
+  }
+
   let timer = 0;
   let frame = 0;
-  const memory = () => exports.memory;
+  const gpu = webgl(canvas, memory, () => tell("zui_event", input.exposed));
+  function turn() {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    frame = 0;
+    // Until the browser gives the graphics back: see `webgl`.
+    if (!exports || !gpu.present()) return;
+    const rest = call("zui_turn");
+    if (rest === ended) return over.abort();
+    if (rest === until_event) return;
+    if (rest <= 0) wake();
+    else timer = setTimeout(wake, rest);
+  }
+  function wake() {
+    if (!exports || frame !== 0) return;
+    if (!document.hidden) return void (frame = requestAnimationFrame(turn));
+    // A page out of sight has no frames, but its apps go on.
+    clearTimeout(timer);
+    timer = setTimeout(turn);
+  }
 
-  const gpu = webgl(canvas, memory, () => {
-    exports?.zui_exposed();
-    wake();
-  });
+  const shown = { scale: scale ?? devicePixelRatio, origin: [0, 0], in_view: true };
+  const is_seen = () => shown.in_view && !document.hidden;
+  let was_seen = is_seen();
+  function look() {
+    if (is_seen() === was_seen) return;
+    was_seen = is_seen();
+    tell("zui_event", was_seen ? input.seen : input.unseen);
+  }
+  // Draws again before the browser shows the canvas, which loses its picture. A new size can come
+  // well before the news of the zoom that made it.
+  function resize(width, height) {
+    const zoom = scale ?? devicePixelRatio;
+    const zoomed = zoom !== shown.scale;
+    if (width === 0 || height === 0 || (!zoomed && width === canvas.width && height === canvas.height)) return;
+    shown.scale = zoom;
+    // Setting them clears it even when they are the same.
+    if (width !== canvas.width) canvas.width = width;
+    if (height !== canvas.height) canvas.height = height;
+    call("zui_event", zoomed ? input.scale_changed : input.resized);
+    turn();
+  }
+  const guess = () => laid_out(canvas).map((v) => Math.round(v * (scale ?? devicePixelRatio)));
+  // The browser's own count of pixels is the better one, where it agrees with its zoom: one that
+  // pretends to be a phone may not.
+  function fit(count) {
+    const to = guess();
+    const slack = 1 + (scale ?? devicePixelRatio);
+    resize(...(count.every((n, i) => Math.abs(n - to[i]) <= slack) ? count : to));
+  }
+
+  // The page has the name the app gives it, unless it has its own.
+  let names_page = false;
+  const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len));
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
   const zui = {
     ...gpu,
     hold() {
       throw new Held();
     },
     canvas_open(width, height) {
-      fit(canvas, width, height, scale);
+      settle(canvas, width, height);
+      [canvas.width, canvas.height] = guess();
     },
     canvas_size(size) {
       new Uint32Array(memory().buffer, size, 2).set([canvas.width, canvas.height]);
-      return scale;
+      return shown.scale;
+    },
+    set_title(ptr, len) {
+      names_page ||= document.title === "";
+      if (names_page) document.title = text(ptr, len);
+    },
+    has_focus: () => document.activeElement === canvas && document.hasFocus(),
+    is_seen,
+    is_full_screen: () => document.fullscreenElement === canvas,
+    set_full_screen(to) {
+      const refused = (e) => console.warn(`ZUI: no full screen (${e.message})`);
+      if (to) canvas.requestFullscreen?.().catch(refused);
+      else if (document.fullscreenElement === canvas) document.exitFullscreen().catch(refused);
+    },
+    text_input() {},
+    set_cursor(ptr, len) {
+      canvas.style.cursor = text(ptr, len);
+    },
+    open_url(ptr, len) {
+      const to = URL.parse(text(ptr, len), location.href);
+      // One that runs in the page is no address to go to.
+      if (!to || to.protocol === "javascript:") return false;
+      open(to, "_blank", "noopener");
+      return true;
+    },
+    prefers_dark: () => dark.matches,
+    prefers_less_motion: () => still.matches,
+    clock_ahead: (seconds) => -new Date(seconds * 1000).getTimezoneOffset() || 0,
+    locale(to) {
+      const country = new Intl.Locale(navigator.language).maximize().region ?? "";
+      const first = new Intl.DateTimeFormat(navigator.language).formatToParts().find((p) => p.type !== "literal").type;
+      const day = new Intl.DateTimeFormat(navigator.language, { hour: "numeric" }).resolvedOptions();
+      const code = /^[A-Z]{2}$/.test(country) ? [...country].map((c) => c.charCodeAt(0)) : [0, 0];
+      new Uint8Array(memory().buffer, to, 4).set([...code, { year: 0, day: 1, month: 2 }[first] ?? 0, day.hour12 ? 0 : 1]);
     },
   };
 
-  function turn() {
-    frame = 0;
-    clearTimeout(timer);
-    // Until the browser gives the graphics back: see `webgl`.
-    if (!gpu.present()) return;
-    const rest = exports.zui_turn();
-    if (rest === ended || rest === until_event) return;
-    if (rest <= 0) wake();
-    else timer = setTimeout(wake, rest);
-  }
-
-  function wake() {
-    if (exports) frame ||= requestAnimationFrame(turn);
-  }
-
   const { instance } = await WebAssembly.instantiateStreaming(fetch(url), { zui, wasi_snapshot_preview1: wasi(memory) });
   exports = instance.exports;
+  if (input.on_mac) exports.zui_mac();
   try {
     exports._start();
+    // It ended without a window.
+    return { close() {} };
   } catch (e) {
     if (!(e instanceof Held)) throw e;
-    wake();
   }
+
+  if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
+  // The app shows what has focus.
+  canvas.style.outline = "none";
+  if (getComputedStyle(canvas).touchAction === "auto") canvas.style.touchAction = "none";
+  input.listen(canvas, { tell, origin: () => shown.origin, signal: over.signal });
+  if (canvas.autofocus) canvas.focus({ preventScroll: true });
+
+  on(document, "visibilitychange", () => {
+    // A frame asked for in sight does not come out of it.
+    cancelAnimationFrame(frame);
+    frame = 0;
+    look();
+    wake();
+  });
+  on(document, "fullscreenchange", () => tell("zui_event", input.resized));
+  on(dark, "change", () => tell("zui_event", input.theme));
+  on(still, "change", () => tell("zui_event", input.motion));
+  const in_view = new IntersectionObserver((entries) => {
+    shown.in_view = entries.at(-1).isIntersecting;
+    look();
+  });
+  in_view.observe(canvas);
+  // Safari does not count device pixels.
+  const counts = scale === undefined && "devicePixelContentBoxSize" in ResizeObserverEntry.prototype;
+  const sizes = new ResizeObserver((entries) => {
+    const { contentRect, devicePixelContentBoxSize } = entries.at(-1);
+    shown.origin = [contentRect.left, contentRect.top];
+    if (counts) fit([devicePixelContentBoxSize[0].inlineSize, devicePixelContentBoxSize[0].blockSize]);
+    else resize(...guess());
+  });
+  sizes.observe(canvas, { box: counts ? "device-pixel-content-box" : "content-box" });
+  over.signal.addEventListener("abort", () => {
+    in_view.disconnect();
+    sizes.disconnect();
+  });
+  // Zoomed, or moved to another display.
+  function watch_scale() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
+      fit([canvas.width, canvas.height]);
+      watch_scale();
+    }, { once: true, signal: over.signal });
+  }
+  if (scale === undefined) watch_scale();
+  wake();
+  return { close: () => tell("zui_event", input.close) };
 }
 
-// Gives `canvas` the pixels of the size the page lays it out at, or of `width` × `height` CSS
-// pixels when the page leaves its size open.
-function fit(canvas, width, height, scale) {
-  const laid_out = () => [canvas.clientWidth, canvas.clientHeight];
+// The size of a canvas's content in CSS pixels.
+function laid_out(canvas) {
+  const css = getComputedStyle(canvas);
+  const px = (name) => parseFloat(css[name]) || 0;
+  return [canvas.clientWidth - px("paddingLeft") - px("paddingRight"), canvas.clientHeight - px("paddingTop") - px("paddingBottom")];
+}
+
+// Gives `canvas` the size `width` × `height` in CSS pixels where the page leaves it open, so that
+// it depends on how many pixels it has.
+function settle(canvas, width, height) {
   [canvas.width, canvas.height] = [1, 1];
-  const before = laid_out();
+  const before = laid_out(canvas);
   [canvas.width, canvas.height] = [2, 2];
-  const after = laid_out();
+  const after = laid_out(canvas);
   if (before[0] !== after[0]) canvas.style.width = `${width}px`;
   if (before[1] !== after[1]) canvas.style.height = `${height}px`;
-  const size = laid_out();
-  [canvas.width, canvas.height] = size.map((v) => Math.round(v * scale));
 }
 
 // What the app asks of a system, as far as a page has it: clocks, chance and a console. There are

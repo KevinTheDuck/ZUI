@@ -3,8 +3,8 @@
 //! to its field. Bind a key in that context to change one: `keymap.bind("ctrl-u", .of(editing.Delete{ .by = .line, .forward = false }), editing.context)`.
 
 const std = @import("std");
-const utf8 = @import("core").utf8;
-const builtin = @import("builtin");
+const core = @import("core");
+const utf8 = core.utf8;
 const text = @import("text");
 const element = @import("element");
 const Keymap = @import("Keymap.zig");
@@ -112,16 +112,16 @@ const area = vertical("pageup", false, true) ++ vertical("pagedown", true, true)
 
 /// The platform's editing keys, in `context`. Bindings added later win over these.
 pub fn bindDefaults(km: *Keymap) error{ InvalidKey, OutOfMemory }!void {
-    const own = if (builtin.os.tag == .macos) &mac else &pc;
-    for (shared ++ own.*) |b| try km.bind(b[0], b[1], context);
+    const own: []const Binding = if (core.event.mac()) &mac else &pc;
+    for ([_][]const Binding{ &shared, own }) |list| for (list) |b| try km.bind(b[0], b[1], context);
     for (area) |b| try km.bind(b[0], b[1], area_context);
     // Selected text outside inputs.
     try km.bind("primary-c", .of(Copy{}), element.selecting.context);
     try km.bind("primary-a", .of(SelectAll{}), element.selecting.context);
-    for (shared ++ own.*) |b| {
+    for ([_][]const Binding{ &shared, own }) |list| for (list) |b| {
         const selects = if (b[1].as(Move)) |m| m.select else if (b[1].as(MoveVertically)) |m| m.select else false;
         if (selects) try km.bind(b[0], b[1], element.selecting.context);
-    }
+    };
 }
 
 /// Reads and writes the system clipboard.

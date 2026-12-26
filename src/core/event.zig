@@ -46,6 +46,8 @@ pub const Event = union(enum) {
     focus_lost: WindowId,
     /// The system changed between light and dark.
     system_theme: SystemTheme,
+    /// The system now asks for less motion, or no longer does.
+    reduced_motion: bool,
     /// An item of the tray icon's menu or of the menu bar was picked, by its id.
     menu_picked: u32,
     notification_clicked: u32,
@@ -53,7 +55,7 @@ pub const Event = union(enum) {
     /// The window the event is for; null for the app's, as `quit`.
     pub fn window(e: Event) ?WindowId {
         return switch (e) {
-            .quit, .wake, .system_theme, .menu_picked, .notification_clicked => null,
+            .quit, .wake, .system_theme, .reduced_motion, .menu_picked, .notification_clicked => null,
             inline else => |v| if (@TypeOf(v) == WindowId) v else v.window,
         };
     }
@@ -219,9 +221,17 @@ pub const Mods = packed struct(u8) {
 
     /// The shortcut modifier: Command on macOS, Control elsewhere.
     pub fn primary(self: Mods) bool {
-        return if (builtin.os.tag == .macos) self.super else self.ctrl;
+        return if (mac()) self.super else self.ctrl;
     }
 };
+
+/// Whether keys follow macOS's customs. In a browser it is the page that knows.
+pub fn mac() bool {
+    return if (comptime builtin.cpu.arch.isWasm()) browser_on_mac else builtin.os.tag == .macos;
+}
+
+/// Set by the page before the app starts.
+pub var browser_on_mac = false;
 
 /// The pointer's shape, as CSS `cursor` names it.
 pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize, crosshair };

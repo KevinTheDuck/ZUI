@@ -1,0 +1,175 @@
+// Mouse, touch and keys on a canvas, told to its app: the `zui_` functions of `Platform.zig`. What
+// the app does nothing with is left to the page and the browser.
+
+const named = {
+  Backspace: 0x08, Tab: 0x09, Enter: 0x0d, Escape: 0x1b, Delete: 0x7f, Insert: 0x40000049, Home: 0x4000004a,
+  PageUp: 0x4000004b, End: 0x4000004d, PageDown: 0x4000004e, ArrowRight: 0x4000004f, ArrowLeft: 0x40000050,
+  ArrowDown: 0x40000051, ArrowUp: 0x40000052,
+};
+const f1 = 0x4000003a;
+// What keys type alone on most keyboards, for browsers that do not tell.
+const usual = {
+  Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'",
+  Backquote: "`", Comma: ",", Period: ".", Slash: "/",
+};
+const start = 0, move = 1, end = 2, cancel = 3;
+
+export const on_mac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform);
+
+const one = (text) => [...text].length === 1;
+
+// `tell` calls a function of the app and returns what it says; `origin` returns where the app starts
+// in the canvas, in CSS pixels. Listens until `signal`.
+export function listen(canvas, { tell, origin, signal }) {
+  const on = (target, type, f, options) => target.addEventListener(type, f, { signal, ...options });
+  const altgr = (e) => e.getModifierState("AltGraph");
+  // Windows has AltGr hold Control and Alt as well.
+  const mods = (e) => e.shiftKey | ((e.ctrlKey && !altgr(e)) << 1) | ((e.altKey && !altgr(e)) << 2) | (e.metaKey << 3);
+  const place = (e) => [e.offsetX - origin()[0], e.offsetY - origin()[1]];
+
+  // Presses come as mouse events, which count clicks, and moves as pointer events, which are finer.
+  let at = [0, 0];
+  const point = (e) => (at = place(e));
+  const fingers = (phase) => (e) => {
+    if (e.pointerType !== "touch") return;
+    tell("zui_touch", phase, e.pointerId, ...place(e), mods(e));
+  };
+  const moved = (e) => {
+    if (e.pointerType !== "touch") tell("zui_moved", ...point(e), mods(e));
+  };
+  on(canvas, "pointerenter", moved);
+  on(canvas, "pointermove", moved);
+  on(canvas, "pointermove", fingers(move));
+  on(canvas, "pointerleave", (e) => {
+    if (e.pointerType !== "touch") tell("zui_event", mouse_left);
+  });
+  on(canvas, "pointerdown", (e) => {
+    if (e.pointerType === "touch") {
+      // No mouse events besides.
+      e.preventDefault();
+      canvas.focus({ preventScroll: true });
+      return fingers(start)(e);
+    }
+    canvas.setPointerCapture(e.pointerId);
+    point(e);
+  });
+  on(canvas, "pointerup", (e) => (e.pointerType === "touch" ? fingers(end)(e) : point(e)));
+  on(canvas, "pointercancel", fingers(cancel));
+  // Back and forward are the browser's.
+  const sides = 3;
+  on(canvas, "mousedown", (e) => {
+    if (e.button >= sides) return;
+    e.preventDefault();
+    canvas.focus({ preventScroll: true });
+    tell("zui_button", true, ...at, e.button, e.detail, mods(e));
+  });
+  on(canvas, "mouseup", (e) => {
+    if (e.button < sides) tell("zui_button", false, ...at, e.button, e.detail, mods(e));
+  });
+  // Apps have their own.
+  on(canvas, "contextmenu", (e) => e.preventDefault());
+
+  // Browsers do not tell a touchpad from a wheel, which turns by whole notches.
+  const lately = 200;
+  let touchpad_at = -Infinity;
+  function by_touchpad(e) {
+    const whole = e.deltaMode !== 0 || (e.wheelDeltaX % 120 === 0 && e.wheelDeltaY % 120 === 0);
+    if (whole && e.timeStamp - touchpad_at > lately) return false;
+    touchpad_at = e.timeStamp;
+    return true;
+  }
+  let ctrl_held = false;
+  let pinching = 0;
+  // One that scrolled the app to its end does not go on in the page.
+  const latch = 300;
+  let took_at = -Infinity;
+  on(canvas, "wheel", (e) => {
+    // Read before `deltaMode`, Firefox gives pixels.
+    let { deltaX: dx, deltaY: dy } = e;
+    const unit = [1, 40, canvas.clientHeight][e.deltaMode];
+    [dx, dy] = [dx * unit, dy * unit];
+    let took;
+    if (e.ctrlKey && !ctrl_held) {
+      // Fingers closing on a touchpad come as a wheel with a Control key nobody holds.
+      const pinch = (phase, scale) => tell("zui_pinch", phase, ...place(e), scale, mods(e) & ~2);
+      if (!pinching) pinch(start, 1);
+      took = pinch(move, Math.exp(-dy / 100));
+      clearTimeout(pinching);
+      pinching = setTimeout(() => {
+        pinching = 0;
+        pinch(end, 1);
+      }, lately);
+    } else {
+      took = tell("zui_wheel", ...place(e), dx, dy, by_touchpad(e), mods(e));
+    }
+    if (took) took_at = e.timeStamp;
+    if (e.timeStamp - took_at < latch) e.preventDefault();
+  }, { passive: false });
+
+  // Keys go by what they type alone, whatever is held with them.
+  let layout = null;
+  navigator.keyboard?.getLayoutMap?.().then((map) => (layout = map), () => {});
+  const learned = new Map();
+  function alone(e) {
+    const digit = /^Digit(\d)$/.exec(e.code);
+    if (digit) return digit[1];
+    let key = e.key;
+    if (one(key) && !e.shiftKey && !e.altKey && !altgr(e)) learned.set(e.code, key);
+    else key = layout?.get(e.code) ?? learned.get(e.code) ?? (/^Key/.test(e.code) ? null : usual[e.code]) ?? key;
+    // Alphabets other than Latin have shortcuts where Latin has its letters.
+    const letter = /^Key([A-Z])$/.exec(e.code);
+    if (letter && !(key.codePointAt(0) < 0x80)) key = letter[1];
+    return one(key) ? key.toLowerCase() : "";
+  }
+  function code_of(e) {
+    if (Object.hasOwn(named, e.key)) return named[e.key];
+    const f = /^F(\d+)$/.exec(e.key);
+    if (f) return f[1] <= 12 ? f1 + Number(f[1]) - 1 : 0;
+    return alone(e).codePointAt(0) ?? 0;
+  }
+  const held = new Map();
+  on(canvas, "keydown", (e) => {
+    // An input method has it.
+    if (e.isComposing || e.keyCode === 229) return;
+    const code = code_of(e);
+    if (code === 0) return;
+    const typed = one(e.key) && (altgr(e) || (on_mac && e.altKey)) && e.key.toLowerCase() !== alone(e);
+    held.set(e.code, code);
+    let took = tell("zui_key", true, code, mods(e), e.repeat, typed);
+    const types = one(e.key) && (typed || !(e.ctrlKey || e.altKey || e.metaKey));
+    if (!took && types) took = tell("zui_char", e.key.codePointAt(0));
+    if (took) e.preventDefault();
+  });
+  const lift = (e, name) => {
+    const code = held.get(name);
+    if (code === undefined) return;
+    held.delete(name);
+    tell("zui_key", false, code, mods(e), false, false);
+  };
+  on(canvas, "keyup", (e) => {
+    lift(e, e.code);
+    // macOS does not tell of keys let go while Command was down.
+    if (e.key === "Meta") for (const name of [...held.keys()]) lift(e, name);
+  });
+  on(canvas, "blur", () => {
+    held.clear();
+    tell("zui_event", focus_lost);
+  });
+  // Where Tab came from outside, it goes on to the app's first control, or its last.
+  let tabbed = null;
+  on(window, "keydown", (e) => {
+    ctrl_held = e.ctrlKey;
+    if (e.key !== "Tab" || document.activeElement === canvas) return;
+    tabbed = e.shiftKey;
+    setTimeout(() => (tabbed = null));
+  }, { capture: true });
+  on(window, "keyup", (e) => (ctrl_held = e.ctrlKey), { capture: true });
+  on(window, "blur", () => (ctrl_held = false));
+  on(canvas, "focus", () => {
+    if (tabbed !== null) tell("zui_key", true, named.Tab, tabbed ? 1 : 0, false, false);
+  });
+}
+
+// `Told` in `Platform.zig`.
+export const close = 0, resized = 1, scale_changed = 2, exposed = 3, seen = 4, unseen = 5, focus_lost = 6, mouse_left = 7,
+  theme = 8, motion = 9;

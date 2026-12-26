@@ -108,7 +108,7 @@ fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) v
 /// page calls for each step.
 pub fn run(app: *App, root: anytype, opts: Options) !void {
     const loop = try Loop.open(app, root.id, opts);
-    if (platform.web) platform.Platform.hold(loop, Loop.turn);
+    if (platform.web) platform.Platform.hold(.{ .ctx = loop, .turn = Loop.turn, .take = Loop.takeOne });
     defer loop.close();
     while (try loop.step()) {}
 }
@@ -123,6 +123,9 @@ const Loop = struct {
     outside: outside_mod.Outside = .{},
     /// The window used last: menus and notifications act there.
     front: core.event.WindowId = 0,
+    /// The last event did something in its window: see `Input.Effects`.
+    taken: bool = false,
+    ended: bool = false,
     /// The app's clipboard before the system's took its place.
     own_clipboard: @FieldType(App, "clipboard"),
 
@@ -175,6 +178,7 @@ const Loop = struct {
         app.open_url = platform.Platform.openUrl;
         app.wall_clock = platform.Platform.dateTime;
         app.setSystemTheme(platform.Platform.systemTheme());
+        app.setSystemReducedMotion(platform.Platform.reducedMotion());
         if (self.opts.system_locale) platform.Platform.readLocale(&app.locale);
     }
 
@@ -199,12 +203,26 @@ const Loop = struct {
         return on;
     }
 
+    /// Handles an event of the web page, whose next step draws what it changed; whether it did
+    /// something, so that it is not for the page.
+    fn takeOne(ctx: *anyopaque, e: core.event.Event) bool {
+        const self: *Loop = @ptrCast(@alignCast(ctx));
+        self.taken = false;
+        const on = self.take(e) catch |err| on: {
+            std.log.err("the app stopped ({s})", .{@errorName(err)});
+            break :on false;
+        };
+        if (!on) self.ended = true;
+        return self.taken;
+    }
+
     /// Waits for what happens next, handles it and draws what it changed; false once the last
     /// window closed.
     fn step(self: *Loop) !bool {
         const app = self.app;
         const p = &self.p;
         const hosts = &self.hosts;
+        if (self.ended) return false;
         while (app.opening.items.len > 0) {
             const o = app.opening.orderedRemove(0);
             defer app.gpa.free(o.title);
@@ -263,45 +281,7 @@ const Loop = struct {
             p.waitEventTimeout(@intCast(std.math.clamp(d - p.now(), 0, 1000)))
         else
             p.waitEvent();
-        while (next) |e| : (next = p.pollEvent()) {
-            if (e == .quit) {
-                if (allowQuit(app, hosts.items)) return false;
-                continue;
-            }
-            if (e == .system_theme) {
-                app.setSystemTheme(e.system_theme);
-                continue;
-            }
-            if (e == .menu_picked or e == .notification_clicked) {
-                const at = for (hosts.items, 0..) |h, n| {
-                    if (h.pw.id() == self.front) break n;
-                } else 0;
-                const h = hosts.items[at];
-                if (e == .notification_clicked) h.bringUp();
-                const action = (if (e == .menu_picked) app.menus.picked(e.menu_picked) else app.menus.clicked(e.notification_clicked)) orelse continue;
-                _ = h.window.dispatch(action, p.now()) catch |err| try h.failures.note("an action", err);
-                if (!h.applyPending()) hosts.orderedRemove(at).close();
-                continue;
-            }
-            const id = e.window() orelse {
-                var hi: usize = 0;
-                while (hi < hosts.items.len) {
-                    if (!try hosts.items[hi].handle(p, e)) {
-                        hosts.orderedRemove(hi).close();
-                    } else {
-                        hi += 1;
-                    }
-                }
-                continue;
-            };
-            const at = for (hosts.items, 0..) |h, n| {
-                if (h.pw.id() == id or h.popups.find(id) != null) break n;
-            } else continue;
-            const host = hosts.items[at];
-            if (e == .mouse_down or e == .key_down) self.front = host.pw.id();
-            const mine = if (host.popups.find(id)) |s| host.fromPopup(s, e) orelse continue else e;
-            if (!try host.handle(p, mine)) hosts.orderedRemove(at).close();
-        }
+        while (next) |e| : (next = p.pollEvent()) if (!try self.take(e)) return false;
         var hi: usize = 0;
         while (hi < hosts.items.len) {
             if (!try hosts.items[hi].frame(p)) {
@@ -313,6 +293,51 @@ const Loop = struct {
         if (self.readers.on()) for (hosts.items) |h| try h.read();
         app.workHere();
         return hosts.items.len > 0;
+    }
+
+    /// Handles an event; false when it ends the app.
+    fn take(self: *Loop, e: core.event.Event) !bool {
+        const app = self.app;
+        const p = &self.p;
+        const hosts = &self.hosts;
+        switch (e) {
+            .quit => return !allowQuit(app, hosts.items),
+            .system_theme => |to| app.setSystemTheme(to),
+            .reduced_motion => |on| app.setSystemReducedMotion(on),
+            .menu_picked, .notification_clicked => {
+                const at = for (hosts.items, 0..) |h, n| {
+                    if (h.pw.id() == self.front) break n;
+                } else 0;
+                const h = hosts.items[at];
+                if (e == .notification_clicked) h.bringUp();
+                const action = (if (e == .menu_picked) app.menus.picked(e.menu_picked) else app.menus.clicked(e.notification_clicked)) orelse return true;
+                _ = h.window.dispatch(action, p.now()) catch |err| try h.failures.note("an action", err);
+                if (!h.applyPending()) hosts.orderedRemove(at).close();
+            },
+            else => {
+                const id = e.window() orelse {
+                    var hi: usize = 0;
+                    while (hi < hosts.items.len) {
+                        if (!try hosts.items[hi].handle(p, e)) {
+                            hosts.orderedRemove(hi).close();
+                        } else {
+                            hi += 1;
+                        }
+                    }
+                    return true;
+                };
+                const at = for (hosts.items, 0..) |h, n| {
+                    if (h.pw.id() == id or h.popups.find(id) != null) break n;
+                } else return true;
+                const host = hosts.items[at];
+                if (e == .mouse_down or e == .key_down) self.front = host.pw.id();
+                const mine = if (host.popups.find(id)) |s| host.fromPopup(s, e) orelse return true else e;
+                const stays = try host.handle(p, mine);
+                self.taken = host.taken;
+                if (!stays) hosts.orderedRemove(at).close();
+            },
+        }
+        return true;
     }
 };
 
@@ -450,6 +475,8 @@ const Host = struct {
     renderer: ?render.Renderer,
     window: Window,
     popups: PopupWindows = .{},
+    /// The last event did something here: see `Input.Effects`.
+    taken: bool = false,
     /// The pointer left the window or a popup of it, and has not come to another yet.
     left: bool = false,
     /// The scale its size in pixels was chosen at.
@@ -516,6 +543,7 @@ const Host = struct {
         w.setVisible(!pw.isMinimized() and !pw.isOccluded());
         w.scene.reduced_effects = device.isSoftware();
         w.clock = platform.Platform.ticksNs;
+        w.input.tab_leaves = platform.web;
         w.setMaximized(pw.isMaximized());
         w.setFullScreen(pw.isFullscreen());
         h.hits = .{ .window = w, .pw = pw, .opts = &h.opts };
@@ -616,6 +644,7 @@ const Host = struct {
     /// Handles an event for this window; false when the window is to close.
     fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
         const w = &h.window;
+        h.taken = false;
         switch (e) {
             .resized, .scale_changed, .moved, .restored => {
                 h.notePlace();
@@ -646,6 +675,7 @@ const Host = struct {
             try h.failures.note("an event", err);
             return true;
         };
+        h.taken = fx.taken;
         p.setCursor(fx.cursor);
         const dragging = &w.input.dragging;
         if (fx.drag_out) |out| {

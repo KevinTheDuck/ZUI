@@ -65,7 +65,7 @@ jobs:
         run: zig build web test-web --summary all
 
       # Without a GPU, as the runner has none.
-      - name: Run the renderer's tests in Chrome
+      - name: Run the renderer's tests and use the examples in Chrome
         if: runner.os == 'Linux'
         run: zig build test-browser -Dsoftware --summary all
         env:

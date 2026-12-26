@@ -213,7 +213,7 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
             if (!k.repeat and k.code == hk.code and std.meta.eql(k.mods, hk.mods)) {
                 self.inspector.on = !self.inspector.on;
                 self.dirty = true;
-                return .{ .redraw = true };
+                return .{ .redraw = true, .taken = true };
             }
         },
         .mouse_moved, .mouse_left => if (self.inspector.on) {

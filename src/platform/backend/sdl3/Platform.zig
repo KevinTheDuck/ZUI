@@ -192,6 +192,11 @@ pub fn systemTheme() event.SystemTheme {
     };
 }
 
+/// Whether the system asks for less motion: SDL does not tell.
+pub fn reducedMotion() bool {
+    return false;
+}
+
 /// A monotonic clock in nanoseconds, for timing.
 pub fn ticksNs() u64 {
     return c.SDL_GetTicksNS();

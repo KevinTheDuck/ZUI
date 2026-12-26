@@ -98,7 +98,7 @@ for (const [i, name] of names.entries()) {
         return files[call] ?? calls[call];
       },
     });
-    const zui = { ...webgl(canvas, memory), canvas_open() {}, canvas_size: () => 1, hold() {} };
+    const zui = new Proxy({ ...webgl(canvas, memory), canvas_size: () => 1 }, { get: (known, name) => known[name] ?? (() => 0) });
     ({ instance: { exports } } = await WebAssembly.instantiateStreaming(fetch(`/${i}.wasm`), { zui, wasi_snapshot_preview1: both }));
     exports._start();
   } catch (e) {

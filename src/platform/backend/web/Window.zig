@@ -18,11 +18,20 @@ const page = struct {
     extern "zui" fn canvas_open(width: u32, height: u32) void;
     /// Its device pixels; returns how many there are in a logical one.
     extern "zui" fn canvas_size(size: *[2]u32) f32;
+    /// Names the page, unless it has a name of its own.
+    extern "zui" fn set_title(ptr: [*]const u8, len: usize) void;
+    extern "zui" fn has_focus() bool;
+    extern "zui" fn is_seen() bool;
+    extern "zui" fn is_full_screen() bool;
+    extern "zui" fn set_full_screen(on: bool) void;
+    extern "zui" fn text_input(on: bool) void;
 };
 
 pub fn open(opts: Options) Error!Window {
     page.canvas_open(opts.width, opts.height);
-    return .{};
+    const w: Window = .{};
+    w.setTitle(opts.title);
+    return w;
 }
 
 pub fn close(_: Window) void {}
@@ -38,7 +47,9 @@ pub fn title(_: Window) []const u8 {
     return "";
 }
 
-pub fn setTitle(_: Window, _: [:0]const u8) void {}
+pub fn setTitle(_: Window, to: [:0]const u8) void {
+    page.set_title(to.ptr, to.len);
+}
 
 pub fn sizePx(_: Window) [2]u32 {
     var size: [2]u32 = undefined;
@@ -57,17 +68,24 @@ pub fn refreshHz(_: Window) f32 {
 }
 
 pub fn hasFocus(_: Window) bool {
-    return true;
+    return page.has_focus();
 }
 
 pub fn isFullscreen(_: Window) bool {
-    return false;
+    return page.is_full_screen();
 }
 
-pub fn setFullScreen(_: Window, _: bool) void {}
+/// A browser does so only in answer to a click or a key.
+pub fn setFullScreen(_: Window, on: bool) void {
+    page.set_full_screen(on);
+}
 
-pub fn startTextInput(_: Window) void {}
-pub fn stopTextInput(_: Window) void {}
+pub fn startTextInput(_: Window) void {
+    page.text_input(true);
+}
+pub fn stopTextInput(_: Window) void {
+    page.text_input(false);
+}
 pub fn setTextInputArea(_: Window, _: i32, _: i32, _: i32, _: i32, _: i32) void {}
 
 // The page's to decide.
@@ -91,8 +109,9 @@ pub fn isMaximized(_: Window) bool {
 pub fn isMinimized(_: Window) bool {
     return false;
 }
+/// Scrolled out of view, or in a tab behind another.
 pub fn isOccluded(_: Window) bool {
-    return false;
+    return !page.is_seen();
 }
 pub fn setHitTest(_: Window, _: ?*const HitTest) void {}
 pub fn native(_: Window) ?*anyopaque {

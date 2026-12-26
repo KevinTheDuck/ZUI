@@ -3,12 +3,11 @@
 //   node browser.mjs [--software] [--out <folder>] <program.wasm>...
 //
 // What they write goes to `--out`. Uses the browser in $BROWSER, or the Chromium it finds.
-import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { open } from "./chromium.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = join(here, "../../src");
@@ -24,17 +23,10 @@ function take(flag) {
   return i;
 }
 
-const browser =
-  process.env.BROWSER ??
-  ["chromium", "google-chrome", "chromium-browser", "chrome"].find((name) => spawnSync(name, ["--version"]).status === 0);
-if (!browser) {
-  console.error("no Chromium found: set $BROWSER to one");
-  process.exit(1);
-}
-
 const files = {
   "/": [join(here, "run.html"), "text/html"],
   "/zui.js": [join(src, "platform/backend/web/zui.js"), "text/javascript"],
+  "/input.js": [join(src, "platform/backend/web/input.js"), "text/javascript"],
   "/webgl.js": [join(src, "render/backend/web/webgl.js"), "text/javascript"],
   ...Object.fromEntries(programs.map((p, i) => [`/${i}.wasm`, [p, "application/wasm"]])),
 };
@@ -62,11 +54,8 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const profile = await mkdtemp(join(tmpdir(), "zui-browser-"));
-const drawing = software ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--use-angle=gl-egl", "--ignore-gpu-blocklist"];
 const url = `http://127.0.0.1:${server.address().port}/?${programs.map((p) => encodeURIComponent(basename(p, ".wasm"))).join("&")}${out ? "#out" : ""}`;
-const child = spawn(browser, ["--headless=new", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--window-size=1280,960", ...drawing, url], { stdio: "ignore" });
-child.on("exit", () => finish(1));
+const browser = await open(url, { software, gone: () => finish(1) });
 const late = setTimeout(() => {
   console.error("the browser did not finish in time");
   finish(1);
@@ -74,11 +63,5 @@ const late = setTimeout(() => {
 
 process.exitCode = await finished;
 clearTimeout(late);
-child.removeAllListeners("exit");
-if (child.exitCode === null) {
-  const gone = new Promise((resolve) => child.on("exit", resolve));
-  child.kill();
-  await gone;
-}
+await browser.close();
 server.close();
-await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -85,6 +85,8 @@ caret_since: i64 = 0,
 caret_drawn: bool = false,
 /// A press in an input, whose drag selects: by words after a double click.
 selecting: ?Selecting = null,
+/// Tab past the last box leaves the window rather than going around: a page goes on after it.
+tab_leaves: bool = false,
 
 /// The window's text selection, outside inputs: see `element.selecting`.
 text_selection: text_select.State = .{},
@@ -148,6 +150,8 @@ pub const Effects = struct {
     window: ?WindowAction = null,
     /// The pointer's shape over what it is on, or over what it pressed.
     cursor: ev.Cursor = .default,
+    /// A key, its text, a wheel or a pinch did something here, so that it is not for a page around the window.
+    taken: bool = false,
     /// The drag left the window: what the system should offer other apps, valid until it ends.
     drag_out: ?ev.DragOut = null,
 };
@@ -370,12 +374,13 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     fx.redraw = true;
                 }
             };
-            if (we.scroll and w.touchpad) {
-                fx.redraw = self.follow(frame, hit, d, now_ms) or fx.redraw;
-            } else if (we.scroll) fx.redraw = (if (hit) |t|
+            fx.taken = !we.scroll or if (w.touchpad)
+                self.follow(frame, hit, d, now_ms)
+            else if (hit) |t|
                 self.scrollFrom(frame, t, d, .wheel, now_ms)
             else
-                self.scrollBy(&frame.viewport, d, .wheel, now_ms)) or fx.redraw;
+                self.scrollBy(&frame.viewport, d, .wheel, now_ms);
+            fx.redraw = fx.redraw or fx.taken;
         },
         .scroll_released => if (self.coast) |*k| {
             const v = k.trail.velocity(k.at, now_ms);
@@ -391,14 +396,19 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                 .move => .move,
                 .end => .end,
             }, .scale = p.scale, .x = p.x, .y = p.y, .mods = p.mods };
-            if (frame.hitTest(p.x, p.y)) |t| fx.redraw = bubble(frame, t, "on_pinch", &pe) or fx.redraw;
+            if (frame.hitTest(p.x, p.y)) |t| fx.taken = bubble(frame, t, "on_pinch", &pe);
+            fx.redraw = fx.redraw or fx.taken;
         },
         .key_down => |k| {
             if (self.dragging.active and !self.dragging.external and k.code == .escape) {
                 _ = try self.endDrag(frame, false);
-                return .{ .redraw = true, .cursor = self.cursor(frame) };
+                return .{ .redraw = true, .taken = true, .cursor = self.cursor(frame) };
             }
-            if (!Keystroke.isModifier(k.code)) fx.redraw = self.keyDown(frame, k, now_ms);
+            if (!Keystroke.isModifier(k.code)) {
+                var heard = false;
+                fx.taken = self.keyDown(frame, k, now_ms, &heard);
+                fx.redraw = fx.taken or heard;
+            }
         },
         .key_up => |k| {
             self.setPrimary(frame);
@@ -418,6 +428,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
                     self.edited(el, .{ .handled = true, .changed = f.version != v });
                     fx.redraw = true;
                 };
+                fx.taken = fx.redraw;
             }
         },
         .text_editing => |t| {
@@ -1628,10 +1639,11 @@ fn pageOf(frame: *Frame, start: u32) f32 {
     return 0;
 }
 
-fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
+/// Whether the key did something; `heard` when a handler only looked at it.
+fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64, heard: *bool) bool {
     const target = self.focusTarget(frame) orelse return self.textKey(frame, k) or dismissTop(frame, k);
     var ke: element.KeyEvent = .{ .code = k.code, .mods = k.mods, .repeat = k.repeat };
-    var ran = capture(frame, target, "on_key_down_capture", &ke);
+    heard.* = capture(frame, target, "on_key_down_capture", &ke);
     if (!ke.propagate) return true;
     var i = target;
     while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
@@ -1639,7 +1651,7 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
         if (el.disabled) continue;
         if (el.eventsOf().on_key_down) |h| {
             h.call(&ke);
-            ran = true;
+            heard.* = true;
             if (!ke.propagate) return true;
         }
     }
@@ -1648,16 +1660,16 @@ fn keyDown(self: *Input, frame: *Frame, k: ev.Key, now_ms: i64) bool {
     // A key that types goes to the focused input as text, not to the app's bindings.
     if (inputOf(frame, target) != null and types(k)) {
         self.clearPending();
-        return ran;
+        return false;
     }
     // AltGr is no modifier of a binding's: what it types is not the key bound alone.
-    if (k.typed and !k.mods.alt) return ran;
+    if (k.typed and !k.mods.alt) return false;
     if (inputOf(frame, target) == null and self.pending_len == 0 and self.textKey(frame, k)) return true;
     var buf: ContextPath = undefined;
     if (self.keystroke(frame, contextPath(frame, target, &buf), Keystroke.of(k), now_ms)) return true;
     if (dismissTop(frame, k)) return true;
-    if (!ran and inputOf(frame, target) == null and (self.extendText(frame, k, now_ms) catch false)) return true;
-    return self.scrollKey(frame, k, now_ms) or ran;
+    if (!heard.* and inputOf(frame, target) == null and (self.extendText(frame, k, now_ms) catch false)) return true;
+    return self.scrollKey(frame, k, now_ms);
 }
 
 pub const ContextPath = [32][]const u8;
@@ -1997,8 +2009,7 @@ fn keystroke(self: *Input, frame: *Frame, path: []const []const u8, ks: Keystrok
         return true;
     }
     if (ks.code == .tab and !ks.mods.ctrl and !ks.mods.alt and !ks.mods.super) {
-        self.tab(frame, ks.mods.shift);
-        return true;
+        return self.tab(frame, ks.mods.shift);
     }
     return false;
 }
@@ -2032,8 +2043,8 @@ fn modalWithin(frame: *const Frame, o: u32) ?u32 {
 }
 
 /// Moves focus to the next focusable box in tab order (or the previous), wrapping around,
-/// and scrolls it into view as Blink does for focus.
-fn tab(self: *Input, frame: *Frame, back: bool) void {
+/// and scrolls it into view as Blink does for focus. False when it left the window.
+fn tab(self: *Input, frame: *Frame, back: bool) bool {
     const trap = modalOf(frame);
     var best: ?*const Element = null;
     var first: ?*const Element = null;
@@ -2064,6 +2075,11 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
             best_i = @intCast(i);
         }
     }
+    if (self.tab_leaves and trap == null and best == null and (cur_order != null or first == null)) {
+        if (self.focused != .none) self.states_version +%= 1;
+        self.focused = .none;
+        return false;
+    }
     if (best orelse first) |el| {
         const fk = el.focusKey();
         if (self.focused != fk or !self.focus_visible) self.states_version +%= 1;
@@ -2071,6 +2087,7 @@ fn tab(self: *Input, frame: *Frame, back: bool) void {
         self.focus_visible = true;
         _ = frame.scrollIntoView(if (best != null) best_i else first_i, .center_if_needed, null, 0);
     }
+    return true;
 }
 
 /// How a box asked for by key comes into view.
@@ -2262,6 +2279,17 @@ test "pointer, focus, keys and actions follow the painted tree" {
     try testing.expectEqual(Element.Key.of("a"), input.focused);
     _ = try input.handle(&h.frame, press(.tab, .{ .shift = true }), 0);
     try testing.expectEqual(Element.Key.of("b"), input.focused);
+
+    // In a page, Tab goes on to what is after the app, and comes in again at either end.
+    input.tab_leaves = true;
+    try testing.expect(!(try input.handle(&h.frame, press(.tab, .{}), 0)).taken);
+    try testing.expectEqual(Element.Key.none, input.focused);
+    try testing.expect((try input.handle(&h.frame, press(.tab, .{ .shift = true }), 0)).taken);
+    try testing.expectEqual(Element.Key.of("b"), input.focused);
+    input.tab_leaves = false;
+
+    // What nothing is bound to is not taken.
+    try testing.expect(!(try input.handle(&h.frame, press(.char('t'), .{ .ctrl = true }), 0)).taken);
 
     // Actions bubble from the focused box: the panel handles Save, the root otherwise.
     _ = try input.handle(&h.frame, press(.char('s'), .{ .ctrl = true }), 0);

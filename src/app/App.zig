@@ -51,6 +51,8 @@ theme: *const style.Theme,
 theme_version: u64 = 0,
 /// Transitions jump and animations play once instantly; see `setReducedMotion`.
 reduced_motion: bool = false,
+/// The app chose, so that what the system asks for no longer counts.
+motion_chosen: bool = false,
 /// Whether the system asks for light or dark apps, unknown until a window runs, which keeps it
 /// current. What the app shows is `appearance`.
 system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
@@ -722,8 +724,16 @@ pub fn releaseWindowViews(app: *App, wid: u64) void {
 }
 
 /// Enables or disables reduced motion. When enabled, transitions and animations skip to their final
-/// state.
+/// state. In a browser, the user's setting applies until this is called.
 pub fn setReducedMotion(app: *App, on: bool) void {
+    app.motion_chosen = true;
+    app.reduced_motion = on;
+    app.wantFrame();
+}
+
+/// What the system asks for: `run` calls it.
+pub fn setSystemReducedMotion(app: *App, on: bool) void {
+    if (app.motion_chosen or app.reduced_motion == on) return;
     app.reduced_motion = on;
     app.wantFrame();
 }
@@ -2213,6 +2223,8 @@ test "keyframe animations play from a box's first frame, and reduced motion skip
     const app2 = try App.create(testing.allocator, .{});
     defer app2.destroy();
     app2.setReducedMotion(true);
+    // The app's own choice stands.
+    app2.setSystemReducedMotion(false);
     const v2 = try app2.view(Toast, .{});
     var h2: Headless = .init(app2, v2, .{ 100, 100 });
     defer h2.deinit();

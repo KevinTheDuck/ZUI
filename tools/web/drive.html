@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Driven</title>
+<style>
+  body { margin: 0 }
+  canvas { display: block; margin: 20px }
+  #far { height: 3000px }
+</style>
+<button id="before">before</button>
+<main></main>
+<button id="after">after</button>
+<div id="far"></div>
+<canvas id="own" width="1" height="1"></canvas>
+<script type="module">
+// The page `drive.mjs` drives: all the apps on it at once.
+import { start, wasi } from "./zui.js";
+import { on_mac } from "./input.js";
+import { webgl } from "./webgl.js";
+
+// Frames asked for, to see that apps at rest ask for none.
+let frames = 0;
+const ask = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (f) => (frames++, ask(f));
+
+const apps = new Map();
+let steps = [];
+let pictures = new Map();
+
+async function plan() {
+  let exports;
+  const memory = () => exports.memory;
+  let app;
+  const zui = {
+    ...webgl(document.querySelector("#own"), memory),
+    step(ptr, len) {
+      const step = JSON.parse(new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len)));
+      if (step.app) app = step.app.name;
+      steps.push(step);
+    },
+    picture(ptr, width, height) {
+      const pixels = new Uint8ClampedArray(memory().buffer, ptr, width * height * 4).slice();
+      pictures.set(`${app} ${steps.at(-1).check}`, { width, height, pixels });
+    },
+  };
+  const known = new Proxy(zui, { get: (known, name) => known[name] ?? (() => 0) });
+  ({ instance: { exports } } = await WebAssembly.instantiateStreaming(fetch("steps.wasm"), { zui: known, wasi_snapshot_preview1: wasi(memory, { args: ["steps"] }) }));
+  try {
+    if (on_mac) exports.zui_mac();
+    exports._start();
+  } catch (e) {
+    if (!/exited with 0$/.test(e.message)) throw e;
+  }
+  return steps;
+}
+
+async function run(name) {
+  const canvas = apps.get(name)?.canvas ?? document.createElement("canvas");
+  canvas.id = name;
+  if (!canvas.isConnected) document.querySelector("main").append(canvas);
+  apps.set(name, { canvas, app: await start(`${name}.wasm`, { canvas }) });
+}
+
+// How a screenshot of the app differs from its picture: null when it does not.
+async function differs(name, png, near) {
+  const want = pictures.get(name);
+  const shot = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob(), { colorSpaceConversion: "none" });
+  if (shot.width !== want.width || shot.height !== want.height) return `${shot.width} × ${shot.height}, not ${want.width} × ${want.height}`;
+  const cx = new OffscreenCanvas(shot.width, shot.height).getContext("2d");
+  cx.drawImage(shot, 0, 0);
+  const got = cx.getImageData(0, 0, shot.width, shot.height).data;
+  let off = 0;
+  let first = -1;
+  for (let i = 0; i < got.length; i++) {
+    if (Math.abs(got[i] - want.pixels[i]) <= near) continue;
+    off++;
+    if (first < 0) first = i >> 2;
+  }
+  return off === 0 ? null : `${off} values off, first at ${first % shot.width}, ${Math.floor(first / shot.width)}`;
+}
+
+async function png(name) {
+  const { width, height, pixels } = pictures.get(name);
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
+  const bytes = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+  return bytes.toBase64?.() ?? btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+}
+
+function hide(on) {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => on });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+// Two, as the first may be under way.
+const frame = () => new Promise((resolve) => ask(() => ask(() => resolve())));
+
+window.driven = { hide, frame, plan, run, differs, png, apps, frames: () => frames };
+</script>
