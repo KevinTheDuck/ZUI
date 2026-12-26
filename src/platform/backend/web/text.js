@@ -10,25 +10,26 @@ const multiline = 1, secret = 2, keyboard_shift = 2;
 const count = (text) => [...text].length;
 const joined = (text, at) => at > 0 && /^[\udc00-\udfff]/.test(text.slice(at)) && /[\ud800-\udbff]$/.test(text.slice(0, at));
 
-function make(canvas, name, type) {
+function make(area, name, type) {
   const field = document.createElement(name);
   if (type) field.type = type;
   field.tabIndex = -1;
   field.spellcheck = false;
   field.autocomplete = "off";
-  field.dataset.zui = "text";
+  field.ariaHidden = "true";
   // Phones zoom in on text smaller than 16 px.
   field.style.cssText = `position: absolute; left: 0; top: 0; width: 1px; height: 1em; margin: 0; border: 0; padding: 0;
-    opacity: 0; outline: none; resize: none; overflow: hidden; white-space: pre; font: 16px sans-serif; pointer-events: none`;
-  canvas.after(field);
+    outline: none; resize: none; overflow: hidden; white-space: pre; font: 16px sans-serif`;
+  area.append(field);
   return field;
 }
 
-// `tell` calls a function of the app; `origin` returns where the app starts in the canvas. Until `signal`.
-export function typing(canvas, { tell, origin, signal }) {
-  const plain = make(canvas, "textarea");
-  const hidden = make(canvas, "input", "password");
-  const all = [canvas, plain, hidden];
+// `tell` calls a function of the app; `tree` has its elements. Until `signal`.
+export function typing(canvas, { tell, tree, signal }) {
+  const lines = make(tree.area, "textarea");
+  const line = make(tree.area, "input", "text");
+  const hidden = make(tree.area, "input", "password");
+  const fields = [lines, line, hidden];
   const tab_index = canvas.tabIndex;
   // The one in use while the app takes text.
   let field = null;
@@ -39,8 +40,33 @@ export function typing(canvas, { tell, origin, signal }) {
   let dropping = false;
 
   const active = () => canvas.getRootNode().activeElement;
-  const has_focus = () => all.includes(active());
-  const focus = () => (field ?? canvas).focus({ preventScroll: true });
+  const within = (el) => el === canvas || tree.area.contains(el);
+  const has_focus = () => within(active());
+  // The one of all that has the app's place in the page's order of focus, and the focus while the app
+  // has it.
+  let holder = canvas;
+  // Focus goes from one to another by the app's doing.
+  let moving = false;
+  function quietly(f) {
+    const was = moving;
+    moving = true;
+    f();
+    moving = was;
+  }
+  function hold() {
+    tree.dress(field);
+    const to = field ?? tree.at();
+    if (to !== holder) {
+      holder.tabIndex = -1;
+      to.tabIndex = tab_index;
+      holder = to;
+    }
+    if (has_focus() && active() !== to) quietly(() => to.focus({ preventScroll: true }));
+  }
+  function focus() {
+    hold();
+    if (!has_focus()) holder.focus({ preventScroll: true });
+  }
 
   // What was changed around the caret, which is after it.
   function change() {
@@ -79,7 +105,7 @@ export function typing(canvas, { tell, origin, signal }) {
     return true;
   }
 
-  for (const f of [plain, hidden]) {
+  for (const f of fields) {
     const on = (type, g) => f.addEventListener(type, g, { signal });
     // The app has its own.
     on("beforeinput", (e) => {
@@ -96,43 +122,44 @@ export function typing(canvas, { tell, origin, signal }) {
   }
   signal.addEventListener("abort", () => {
     canvas.tabIndex = tab_index;
-    plain.remove();
-    hidden.remove();
   });
 
   function use(to) {
     if (field === to) return;
-    const moves = has_focus();
     const from = field;
     dropping = true;
     field = to;
-    // The page's order of focus has one of them.
-    canvas.tabIndex = to ? -1 : tab_index;
-    for (const f of [plain, hidden]) f.tabIndex = f === to ? tab_index : -1;
-    if (moves) focus();
+    // From one to another at once; what else has the focus is known once the app has drawn.
+    if (from && to) hold();
     if (from) from.value = "";
     composing = dropping = false;
   }
 
+  function finish() {
+    field.blur();
+    field.focus({ preventScroll: true });
+  }
+
   return {
-    all,
+    within,
     has_focus,
     focus,
+    hold,
+    moving: () => moving,
     active: () => field !== null,
     // A press elsewhere takes what is composed as it is.
     settle() {
-      if (!composing) return;
-      field.blur();
-      focus();
+      if (composing) quietly(finish);
     },
     // Asked for again, the user wants a keyboard they put away.
     input(on) {
       if (on && field) navigator.virtualKeyboard?.show();
-      use(on ? (field ?? plain) : null);
+      use(on ? (field ?? lines) : null);
     },
     area(x, y, height) {
-      const [left, top] = [canvas.offsetLeft + canvas.clientLeft + origin()[0] + x, canvas.offsetTop + canvas.clientTop + origin()[1] + y];
-      for (const f of [plain, hidden]) Object.assign(f.style, { left: `${left}px`, top: `${top}px`, height: `${height}px` });
+      // Out of sight, the browser would scroll to it.
+      const [left, top] = [[x, tree.area.clientWidth - 1], [y, tree.area.clientHeight - height]].map(([v, most]) => Math.max(0, Math.min(v, most)));
+      for (const f of fields) Object.assign(f.style, { left: `${left}px`, top: `${top}px`, height: `${height}px` });
     },
     // The text the app has around the caret, with `start` to `end` selected.
     show(id, text, start, end, how) {
@@ -140,11 +167,10 @@ export function typing(canvas, { tell, origin, signal }) {
       if (composing) {
         if (id === had.id) return;
         dropping = true;
-        field.blur();
-        focus();
+        quietly(finish);
         composing = dropping = false;
       }
-      use(how & secret ? hidden : plain);
+      use(how & secret ? hidden : how & multiline ? lines : line);
       if (how & secret) [text, start, end] = ["•".repeat(count(text)), count(text.slice(0, start)), count(text.slice(0, end))];
       const mode = keyboards[how >> keyboard_shift];
       if (field.inputMode !== mode) field.inputMode = mode;

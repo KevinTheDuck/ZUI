@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { open } from "./chromium.mjs";
 import { scripts } from "./scripts.mjs";
+import { given, wanted } from "./tree.mjs";
 
 const { values: opts, positionals: programs } = parseArgs({
   allowPositionals: true,
@@ -84,13 +85,14 @@ const mods = { shift: 8, ctrl: 2, alt: 1, super: 4, primary: process.platform ==
 const bits = { shift: ["Shift", "ShiftLeft", 16], ctrl: ["Control", "ControlLeft", 17], alt: ["Alt", "AltLeft", 18] };
 bits.primary = bits.ctrl;
 const keys = {
-  enter: ["Enter", "Enter", 13, "\r"], tab: ["Tab", "Tab", 9], backspace: ["Backspace", "Backspace", 8], delete: ["Delete", "Delete", 46],
+  escape: ["Escape", "Escape", 27], enter: ["Enter", "Enter", 13, "\r"], tab: ["Tab", "Tab", 9], backspace: ["Backspace", "Backspace", 8], delete: ["Delete", "Delete", 46],
   left: ["ArrowLeft", "ArrowLeft", 37], end: ["End", "End", 35], f6: ["F6", "F6", 117], z: ["z", "KeyZ", 90],
   home: ["Home", "Home", 36], up: ["ArrowUp", "ArrowUp", 38], down: ["ArrowDown", "ArrowDown", 40], right: ["ArrowRight", "ArrowRight", 39],
   f5: ["F5", "F5", 116], "=": ["=", "Equal", 187], "-": ["-", "Minus", 189], "/": ["/", "Slash", 191], ".": [".", "Period", 190],
   "@": ["@", "Digit2", 50], "!": ["!", "Digit1", 49], " ": [" ", "Space", 32],
 };
 function key_of(name) {
+  if (name.length > 1 && !keys[name]) throw new Error(`no key ${name}`);
   if (keys[name]) return keys[name];
   if (name === "ф") return [name, "KeyA", 65];
   if (/^\d$/.test(name)) return [name, `Digit${name}`, name.charCodeAt(0)];
@@ -134,9 +136,11 @@ async function show(name) {
   await page(`driven.apps.get("${name}").canvas.scrollIntoView({ block: "center" })`);
   await find();
 }
-// What an app does nothing with scrolls the page.
-async function find() {
+// What an app does nothing with scrolls the page. `p` is to be in sight.
+async function find([, y] = [0, 0]) {
   origin = await page(`{
+    const top = driven.apps.get("${app}").canvas.getBoundingClientRect().y + ${y};
+    if (${y} > 0 && (top < 0 || top >= innerHeight)) scrollBy(0, top - innerHeight / 2);
     const r = driven.apps.get("${app}").canvas.getBoundingClientRect();
     ({ x: r.x, y: r.y, width: r.width, height: r.height, top: scrollY })
   }`);
@@ -154,9 +158,9 @@ const steps = {
     await page(`driven.run("${name}")`);
     await show(name);
   },
-  move: async (p) => (await find(), await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at(p), button: held ? "left" : "none", buttons: held })),
+  move: async (p) => (await find(p), await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at(p), button: held ? "left" : "none", buttons: held })),
   async down({ at: p, button, clicks }) {
-    await find();
+    await find(p);
     held = 1 << [0, 2, 1][button];
     await send("Input.dispatchMouseEvent", { type: "mousePressed", ...at(p), button: buttons[button], buttons: held, clickCount: clicks });
     await page("driven.frame()");
@@ -164,11 +168,13 @@ const steps = {
   async up({ at: p, button, clicks }) {
     held = 0;
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at(p), button: buttons[button], clickCount: clicks });
+    await page("driven.frame()");
   },
-  wheel: async ({ at: p, by }) => (await find(), await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at(p), deltaX: by[0], deltaY: by[1] })),
+  wheel: async ({ at: p, by }) => (await find(p), await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at(p), deltaX: by[0], deltaY: by[1] })),
   pinch: ({ at: p, by }) => send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at(p), deltaX: 0, deltaY: by, modifiers: mods.ctrl }),
   touch: ({ phase, at: p }) => send("Input.dispatchTouchEvent", { type: { start: "touchStart", move: "touchMove", end: "touchEnd" }[phase], touchPoints: phase === "end" ? [] : [at(p)] }),
-  key: press,
+  // Things are where they were until the app has drawn.
+  key: async (combo) => (await press(combo), await page("driven.frame()")),
   // The protocol has no AltGr. As Windows tells of it.
   altgr: ([key, code]) => page(`{
     const how = { key: "${key}", code: "${code}", bubbles: true, cancelable: true };
@@ -179,7 +185,10 @@ const steps = {
   async type(text) {
     for (const c of text) await strike([c, ...key_of(c.toLowerCase()).slice(1)], /[A-Z@]/.test(c) ? mods.shift : 0);
   },
-  compose: ({ text, cursor }) => send("Input.imeSetComposition", { text, selectionStart: cursor, selectionEnd: cursor }),
+  async compose({ text, cursor }) {
+    await page("driven.frame()");
+    await send("Input.imeSetComposition", { text, selectionStart: cursor, selectionEnd: cursor });
+  },
   commit: (text) => send("Input.insertText", { text }),
   async resize({ size, scale: s }) {
     scale = s;
@@ -193,6 +202,22 @@ const steps = {
     { name: "prefers-reduced-motion", value: still ? "reduce" : "no-preference" },
   ] }),
   wait: (ms) => sleep(ms),
+  async read(name) {
+    const want = wanted(await page(`driven.tree(${JSON.stringify(`${app} ${name}`)})`));
+    const until = Date.now() + 5000;
+    let got;
+    do {
+      got = await given(send, app, await page(`driven.unseen("${app}")`));
+      if (got.join("\n") === want.join("\n")) return say(true, `${app}: ${name}, read: ${want.length} nodes`);
+      await sleep(100);
+    } while (Date.now() < until);
+    const i = want.findIndex((line, i) => line !== got[i]);
+    say(false, `${app}: ${name}, read: line ${i + 1} is ${got[i]}, not ${want[i]}`);
+    if (!opts.out) return;
+    await mkdir(opts.out, { recursive: true });
+    await writeFile(join(opts.out, `${app} ${name} got.txt`), got.join("\n") + "\n");
+    await writeFile(join(opts.out, `${app} ${name} want.txt`), want.join("\n") + "\n");
+  },
   async check(name) {
     const until = Date.now() + 8000;
     let off;
@@ -200,7 +225,10 @@ const steps = {
     do {
       got = await shot();
       off = await page(`driven.differs(${JSON.stringify(`${app} ${name}`)}, "${got}", 4)`);
-      if (off === null) return say(true, `${app}: ${name}`);
+      if (off === null) {
+        say(true, `${app}: ${name}`);
+        return steps.read(name);
+      }
       await sleep(40);
     } while (Date.now() < until);
     say(false, `${app}: ${name}: ${off}${opts.out ? ` (see ${opts.out})` : ""}`);
@@ -314,6 +342,18 @@ async function writing() {
   const field = "document.activeElement";
   const clear = async () => (await press("primary-a"), await press("backspace"), await page("driven.frame()"), (told.length = 0));
 
+  await click([240, 380]);
+  await expect("a tapped field has the focus before the tap is over, for a phone's keyboard", `{
+    const canvas = driven.apps.get("typed").canvas;
+    const r = canvas.getBoundingClientRect();
+    const [clientX, clientY] = [r.x + ${name[0]}, r.y + ${name[1]}];
+    canvas.focus();
+    const was = ${field}.tagName;
+    canvas.setPointerCapture = () => {};
+    for (const type of ["pointerdown", "pointerup"]) canvas.dispatchEvent(new PointerEvent(type, { pointerId: 9, pointerType: "touch", isPrimary: true, clientX, clientY, bubbles: true, cancelable: true }));
+    delete canvas.setPointerCapture;
+    was + " " + ${field}.tagName === "DIV INPUT" || was + " " + ${field}.tagName;
+  }`);
   await click(name);
   await clear();
   await steps.type("teh");
@@ -375,7 +415,7 @@ async function writing() {
   await page("driven.frame()");
   await expect("the page does not get it", `${field}.type === "password" && ${field}.value === "••" && ${field}.inputMode === "numeric"`);
   await click(name);
-  await expect("and gets the next text", `${field}.type === "textarea" && ${field}.value === "asked"`);
+  await expect("and gets the next text", `${field}.type === "text" && ${field}.value === "asked"`);
 
   const files = [join(folder, "a.txt"), join(folder, "b c.md")];
   await writeFile(files[0], "first");
@@ -429,6 +469,41 @@ async function writing() {
   await rm(folder, { recursive: true });
 }
 
+// Uses apps by their elements alone, as screen readers do: no pointer, and no key but what types.
+async function reading() {
+  const element = (app, role, name) => `driven.element("${app}", "${role}", "${name}")`;
+  await page("driven.run('forms')");
+  await show("forms");
+  await until("its elements are there", `${element("forms", "textbox", "Name")} !== undefined`);
+  await page(`${element("forms", "textbox", "Name")}.focus()`);
+  await page("driven.frame()");
+  await steps.type("Ada");
+  await until("a field a reader goes to is typed in", `document.activeElement.value === "Ada" && document.activeElement.ariaLabel === "Name"`);
+  await page(`${element("forms", "button", "Save")}.click()`);
+  await until("a button it clicks tells what is wrong", `document.activeElement.ariaLabel === "Email" && document.activeElement.ariaInvalid === "true"`);
+  await steps.type("ada@example.com");
+  await page("driven.frame()");
+  await page(`${element("forms", "button", "Save")}.click()`);
+  await until("the form is sent, and it is said", `driven.said("forms")[0].includes("Saved")`);
+
+  await page("driven.run('parts')");
+  await show("parts");
+  await until("with all kinds of them", `${element("parts", "checkbox", "Wrap")} !== undefined`);
+  await page(`${element("parts", "checkbox", "Wrap")}.click()`);
+  await until("a checkbox it clicks", `${element("parts", "checkbox", "Wrap")}.ariaChecked === "false"`);
+  await page(`${element("parts", "slider", "Volume")}.focus()`);
+  await page("driven.frame()");
+  await strike(keys.right);
+  await until("a slider it goes to takes keys", `Number(${element("parts", "slider", "Volume")}.ariaValueNow) > 30`);
+  await page(`${element("parts", "tab", "Lists")}.click()`);
+  await until("a tab it clicks", `${element("parts", "option", "File 1")} !== undefined`);
+  await page(`${element("parts", "option", "File 9")}.scrollIntoView()`);
+  await until("what it has in view the app scrolls to", `{
+    const row = ${element("parts", "option", "File 9")}.getBoundingClientRect(), list = ${element("parts", "listbox", "Files")}.getBoundingClientRect();
+    row.top >= list.top - 1 && row.bottom <= list.bottom + 1 && ${element("parts", "listbox", "Files")}.scrollTop === 0
+  }`);
+}
+
 // Command does on a Mac what Control does elsewhere.
 async function mac(load, follow) {
   await send("Emulation.setUserAgentOverride", { userAgent: "Macintosh", platform: "MacIntel", userAgentMetadata: {
@@ -450,6 +525,7 @@ try {
   ({ sessionId: session } = await send("Target.attachToTarget", { targetId: targetInfos.find((t) => t.type === "page").targetId, flatten: true }));
   await send("Runtime.enable");
   await send("Page.enable");
+  await send("Accessibility.enable");
   await metrics();
   await steps.system({ dark: false, still: false });
   const load = async () => {
@@ -470,6 +546,7 @@ try {
   await follow(plan, opts.only && [opts.only]);
   if (!opts.only) await around(names);
   if (!opts.only || opts.only === "typed") await writing();
+  if (!opts.only || opts.only === "reading") await reading();
   if (!opts.only || opts.only === "mac") await mac(load, follow);
   for (const p of problems) say(false, p);
 } catch (e) {

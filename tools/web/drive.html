@@ -13,7 +13,7 @@
 <canvas id="own" width="1" height="1"></canvas>
 <script type="module">
 // The page `drive.mjs` drives: all the apps on it at once.
-import { start, wasi } from "./zui.js";
+import { locale, start, wasi } from "./zui.js";
 import { on_mac } from "./input.js";
 import { fonts } from "./fonts.js";
 import { webgl } from "./webgl.js";
@@ -26,6 +26,7 @@ window.requestAnimationFrame = (f) => (frames++, ask(f));
 const apps = new Map();
 let steps = [];
 let pictures = new Map();
+let trees = new Map();
 
 async function plan() {
   let exports;
@@ -43,6 +44,11 @@ async function plan() {
       const pixels = new Uint8ClampedArray(memory().buffer, ptr, width * height * 4).slice();
       pictures.set(`${app} ${steps.at(-1).check}`, { width, height, pixels });
     },
+  };
+  zui.locale = (to) => new Uint8Array(memory().buffer, to, 4).set(locale());
+  zui.tree = (ptr, len) => {
+    const last = steps.at(-1);
+    trees.set(`${app} ${last.check ?? last.read}`, JSON.parse(new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len))));
   };
   const known = new Proxy(zui, { get: (known, name) => known[name] ?? (() => 0) });
   ({ instance: { exports } } = await WebAssembly.instantiateStreaming(fetch("steps.wasm"), { zui: known, wasi_snapshot_preview1: wasi(memory, { args: ["steps"] }) }));
@@ -96,12 +102,30 @@ function hide(on) {
 // Two, as the first may be under way.
 const frame = () => new Promise((resolve) => ask(() => ask(() => resolve())));
 
+// An element of the app for screen readers, by its role and name.
+function element(app, role, name) {
+  const area = apps.get(app).canvas.nextElementSibling;
+  return [...area.querySelectorAll(`[role="${role}"]`)].find((el) => (el.ariaLabel ?? el.textContent) === name);
+}
+// Rows out of sight are there or not by how the app came to show the others.
+function unseen(app) {
+  const area = apps.get(app).canvas.nextElementSibling;
+  return [...area.querySelectorAll("[role=row], [role=option], [role=treeitem]")].filter((el) => {
+    const list = el.parentElement.closest("[role=table], [role=grid], [role=listbox], [role=tree]");
+    if (!list) return false;
+    const [r, l] = [el.getBoundingClientRect(), list.getBoundingClientRect()];
+    return r.bottom <= l.top + 1 || r.top >= l.bottom - 1;
+  }).map((el) => el.id);
+}
+// What was said lately, and what is to be said at once.
+const said = (app) => [...apps.get(app).canvas.nextElementSibling.querySelectorAll(":scope > [aria-live]")].map((el) => [...el.children].map((c) => c.textContent).join("|"));
+
 // The app that has the focus, itself or by its field.
 function focused() {
   let at = document.activeElement;
-  while (at && at.dataset.zui) at = at.previousElementSibling;
+  at = at?.closest("[data-zui]")?.previousElementSibling ?? at;
   return at?.id;
 }
 
-window.driven = { focused, hide, frame, plan, run, differs, png, apps, frames: () => frames };
+window.driven = { element, said, unseen, tree: (name) => trees.get(name), focused, hide, frame, plan, run, differs, png, apps, frames: () => frames };
 </script>

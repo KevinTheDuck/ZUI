@@ -10,6 +10,8 @@ const page = struct {
     /// The next step, as JSON.
     extern "zui" fn step(json: [*]const u8, len: usize) void;
     extern "zui" fn picture(rgba: [*]const u8, width: u32, height: u32) void;
+    /// What screen readers are to get where the last step is: `Told`s as JSON.
+    extern "zui" fn tree(json: [*]const u8, len: usize) void;
 };
 
 const Step = union(enum) {
@@ -33,8 +35,75 @@ const Step = union(enum) {
     wait: u32,
     /// The app looks like the picture that follows, if not at once then soon.
     check: []const u8,
+    /// Screen readers get the tree that follows.
+    read: []const u8,
 
     const Press = struct { at: [2]f32, button: u8 = 0, clicks: u8 = 1 };
+};
+
+/// A node of the tree, in words `drive.mjs` has for what the browser made of it too.
+const Told = struct {
+    depth: usize,
+    role: []const u8,
+    name: []const u8,
+    value: []const u8,
+    description: []const u8,
+    placeholder: []const u8,
+    range: ?[3]f64,
+    toggled: ?[]const u8,
+    selected: ?bool,
+    expanded: ?bool,
+    sorted: ?[]const u8,
+    level: u32,
+    position: u32,
+    count: u32,
+    disabled: bool,
+    read_only: bool,
+    required: bool,
+    invalid: bool,
+    modal: bool,
+    focused: bool,
+    active: bool,
+
+    /// Rows out of sight are there or not by how the app came to show the others.
+    fn unseen(tree: anytype, n: anytype) bool {
+        if (!n.is(.row) and !n.is(.option) and !n.is(.tree_item)) return false;
+        var at = tree.get(n.parent);
+        while (at) |p| : (at = tree.get(p.parent)) {
+            if (!p.is(.table) and !p.is(.grid) and !p.is(.list_box) and !p.is(.tree)) continue;
+            return n.bounds.y + n.bounds.h <= p.bounds.y + 1 or n.bounds.y >= p.bounds.y + p.bounds.h - 1;
+        }
+        return false;
+    }
+
+    fn list(gpa: std.mem.Allocator, out: *std.ArrayList(Told), tree: anytype, id: u64, depth: usize) !void {
+        const n = tree.get(id) orelse return;
+        if (n.role == .text_run or unseen(tree, n)) return;
+        if (n.role == .element) try out.append(gpa, .{
+            .depth = depth,
+            .role = @tagName(n.role.element),
+            .name = n.name,
+            .value = n.value,
+            .description = n.description,
+            .placeholder = n.placeholder,
+            .range = if (n.range) |r| .{ r.value, r.min, r.max } else null,
+            .toggled = if (n.toggled) |t| @tagName(t) else null,
+            .selected = n.selected,
+            .expanded = n.expanded,
+            .sorted = if (n.sorted) |d| @tagName(d) else null,
+            .level = n.level,
+            .position = n.position,
+            .count = n.count,
+            .disabled = n.disabled,
+            .read_only = n.read_only,
+            .required = n.required,
+            .invalid = n.invalid,
+            .modal = n.modal,
+            .focused = tree.focus == id,
+            .active = if (tree.get(tree.focus)) |f| f.active == id else false,
+        });
+        for (n.children) |c| try list(gpa, out, tree, c, depth + 1);
+    }
 };
 
 const Script = struct {
@@ -152,8 +221,25 @@ const Script = struct {
         try s.shows(name);
     }
 
+    fn read(s: *Script, name: []const u8) !void {
+        for (0..30) |_| try s.h.advance(100);
+        try s.note(.{ .read = name });
+        try s.tell();
+    }
+
+    fn tell(s: *Script) !void {
+        var told: std.ArrayList(Told) = .empty;
+        defer told.deinit(s.gpa);
+        const tree = try s.h.access();
+        try Told.list(s.gpa, &told, tree, tree.nodes.items[0].id, 0);
+        const json = try std.json.Stringify.valueAlloc(s.gpa, told.items, .{});
+        defer s.gpa.free(json);
+        page.tree(json.ptr, json.len);
+    }
+
     fn shows(s: *Script, name: []const u8) !void {
         try s.note(.{ .check = name });
+        try s.tell();
         var renderer = try zui.render.Renderer.initHeadless(s.gpa, .{});
         defer renderer.deinit();
         const w = &s.h.window;
@@ -184,10 +270,12 @@ pub fn main(init: std.process.Init) !void {
         .{ "drawing", @import("drawing"), "Week", .{ 640, 220 }, drawing },
         .{ "heard", @import("heard"), "Heard", .{ 480, 200 }, heard },
         .{ "typed", @import("typed"), "Typed", .{ 480, 420 }, typed },
+        .{ "parts", @import("parts"), "Parts", .{ 640, 1400 }, parts },
     }) |x| {
         const name, const example, const View, const size, const steps = x;
         const app = try zui.App.create(init.gpa, .{ .io = init.io });
         defer app.destroy();
+        zui.platform.Platform.readLocale(&app.locale);
         if (@hasDecl(example, "setUp")) try example.setUp(app);
         const view = try app.view(@field(example, View), .{});
         var s: Script = .{ .gpa = init.gpa, .app = app, .h = .init(app, view, size) };
@@ -323,6 +411,54 @@ fn typed(s: *Script) !void {
     try s.compose("か", 1);
     try s.compose("", 0);
     try s.check("given up");
+}
+
+fn parts(s: *Script) !void {
+    try s.read("controls");
+    try s.click(.tab, "Fields");
+    try s.read("fields");
+    try s.click(.button, "Send");
+    try s.read("what is wrong in them");
+    try s.write("Ada");
+    try s.click(.combo_box, "Size");
+    try s.press("down");
+    try s.read("a list to select from");
+    try s.press("escape");
+    try s.click(.combo_box, "City");
+    try s.write("o");
+    try s.press("down");
+    try s.read("a list to search");
+    try s.press("escape");
+    try s.click(.tab, "Lists");
+    try s.read("lists");
+    try s.click(.option, "File 2");
+    try s.press("down shift-down");
+    try s.read("rows picked");
+    try s.click(.tree_item, "Node 1");
+    try s.press("right down");
+    try s.read("a tree opened");
+    try s.click(.tab, "Content");
+    try s.read("content");
+    try s.click(.tab, "Layers");
+    try s.read("layers");
+    try s.click(.button, "Sort");
+    try s.press("down down right");
+    try s.read("menus");
+    try s.press("escape escape");
+    try s.click(.menu_item, "File");
+    try s.read("the menu bar");
+    try s.press("escape");
+    try s.click(.button, "Ask");
+    try s.read("a dialog");
+    try s.press("escape");
+    try s.click(.button, "Slide");
+    try s.read("a sheet");
+    try s.press("escape");
+    try s.click(.button, "Command");
+    try s.write("sort");
+    try s.press("down");
+    try s.read("the command palette");
+    try s.press("escape");
 }
 
 fn heard(s: *Script) !void {

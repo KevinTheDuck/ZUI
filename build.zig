@@ -167,7 +167,7 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     }) });
     steps.rdynamic = true;
     drive.addArtifactArg(steps);
-    for ([_][]const u8{ "heard", "typed" }) |name| {
+    for ([_][]const u8{ "heard", "typed", "parts" }) |name| {
         const exe = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("tools/web/{s}.zig", .{name})),
             .target = target,
@@ -204,6 +204,7 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         "src/platform/backend/web/disk.js",
         "src/platform/backend/web/files.js",
         "src/text/backend/web/fonts.js",
+        "src/a11y/backend/web/tree.js",
         "src/render/backend/web/webgl.js",
         "tools/web/index.html",
     }) |file| {

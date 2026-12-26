@@ -209,12 +209,32 @@ const Loop = struct {
     fn takeOne(ctx: *anyopaque, e: core.event.Event) bool {
         const self: *Loop = @ptrCast(@alignCast(ctx));
         self.taken = false;
-        const on = self.take(e) catch |err| on: {
+        const on = self.answered(e) catch |err| on: {
             std.log.err("the app stopped ({s})", .{@errorName(err)});
             break :on false;
         };
         if (!on) self.ended = true;
         return self.taken;
+    }
+
+    fn answered(self: *Loop, e: core.event.Event) !bool {
+        // A reader may have moved the focus to what a key is for.
+        try self.answer();
+        return self.hosts.items.len > 0 and try self.take(e);
+    }
+
+    /// Does what screen readers asked for.
+    fn answer(self: *Loop) !void {
+        const hosts = &self.hosts;
+        while (self.readers.take()) |r| {
+            defer self.readers.done(r);
+            const at = for (hosts.items, 0..) |h, n| {
+                if (h.pw.id() == r.window) break n;
+            } else continue;
+            const h = hosts.items[at];
+            _ = h.window.act(r.node, r.what, self.p.now()) catch |err| try h.failures.note("a screen reader's action", err);
+            if (!h.applyPending()) hosts.orderedRemove(at).close();
+        }
     }
 
     /// Waits for what happens next, handles it and draws what it changed; false once the last
@@ -254,15 +274,7 @@ const Loop = struct {
             break;
         };
         self.readers.serve();
-        while (self.readers.take()) |r| {
-            defer self.readers.done(r);
-            const at = for (hosts.items, 0..) |h, n| {
-                if (h.pw.id() == r.window) break n;
-            } else continue;
-            const h = hosts.items[at];
-            _ = h.window.act(r.node, r.what, p.now()) catch |err| try h.failures.note("a screen reader's action", err);
-            if (!h.applyPending()) hosts.orderedRemove(at).close();
-        }
+        try self.answer();
         if (hosts.items.len == 0) return false;
         _ = app.landImages(false);
         app.advanceClock(p.now());

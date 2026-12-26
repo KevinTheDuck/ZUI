@@ -9,6 +9,7 @@ import { files as give_files } from "./files.js";
 import { fonts } from "./fonts.js";
 import * as input from "./input.js";
 import { typing } from "./text.js";
+import { tree as make_tree } from "./tree.js";
 import { webgl } from "./webgl.js";
 
 // Leaves `main` with all on its stack: the page takes over its loop.
@@ -86,7 +87,9 @@ export async function start(url, { canvas, scale, files = {} }) {
     frame = 0;
     // Until the browser gives the graphics back: see `webgl`.
     if (!exports || !gpu.present()) return;
+    place();
     const rest = call("zui_turn");
+    typed.hold();
     if (rest === ended) return over.abort();
     if (rest === until_event) return;
     if (rest <= 0) wake();
@@ -132,8 +135,13 @@ export async function start(url, { canvas, scale, files = {} }) {
 
   if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
   const origin = () => shown.origin;
-  const typed = typing(canvas, { tell, origin, signal: over.signal });
-  const clipboard = board({ tell, all: typed.all, mac: input.on_mac, signal: over.signal });
+  const tree = make_tree(canvas, { tell, memory, signal: over.signal });
+  const typed = typing(canvas, { tell, tree, signal: over.signal });
+  const clipboard = board({ tell, area: tree.area, mac: input.on_mac, signal: over.signal });
+  function place() {
+    const size = [canvas.width / shown.scale, canvas.height / shown.scale];
+    tree.cover(canvas.offsetLeft + canvas.clientLeft + origin()[0], canvas.offsetTop + canvas.clientTop + origin()[1], ...size);
+  }
 
   const given = give_files(canvas, { disk: () => disk, tell, ...input.about(origin), signal: over.signal });
   const disk = make_disk(memory, { closed: given.closed });
@@ -146,6 +154,7 @@ export async function start(url, { canvas, scale, files = {} }) {
   const zui = {
     ...gpu,
     ...fonts(memory),
+    ...tree.calls,
     hold() {
       throw new Held();
     },
@@ -158,6 +167,7 @@ export async function start(url, { canvas, scale, files = {} }) {
       return shown.scale;
     },
     set_title(ptr, len) {
+      tree.named(text(ptr, len));
       names_page ||= document.title === "";
       if (names_page) document.title = text(ptr, len);
     },
@@ -198,13 +208,7 @@ export async function start(url, { canvas, scale, files = {} }) {
     prefers_dark: () => dark.matches,
     prefers_less_motion: () => still.matches,
     clock_ahead: (seconds) => -new Date(seconds * 1000).getTimezoneOffset() || 0,
-    locale(to) {
-      const country = new Intl.Locale(navigator.language).maximize().region ?? "";
-      const first = new Intl.DateTimeFormat(navigator.language).formatToParts().find((p) => p.type !== "literal").type;
-      const day = new Intl.DateTimeFormat(navigator.language, { hour: "numeric" }).resolvedOptions();
-      const code = /^[A-Z]{2}$/.test(country) ? [...country].map((c) => c.charCodeAt(0)) : [0, 0];
-      new Uint8Array(memory().buffer, to, 4).set([...code, { year: 0, day: 1, month: 2 }[first] ?? 0, day.hour12 ? 0 : 1]);
-    },
+    locale: (to) => new Uint8Array(memory().buffer, to, 4).set(locale()),
   };
 
   const [{ instance }] = await Promise.all([
@@ -229,7 +233,7 @@ export async function start(url, { canvas, scale, files = {} }) {
   // The app shows what has focus.
   canvas.style.outline = "none";
   if (getComputedStyle(canvas).touchAction === "auto") canvas.style.touchAction = "none";
-  input.listen(canvas, { tell, turn, origin, text: typed, clipboard, signal: over.signal });
+  input.listen(canvas, { tell, turn, origin, text: typed, tree, clipboard, signal: over.signal });
   if (canvas.autofocus) typed.focus();
   if (!typed.has_focus()) tell("zui_event", input.focus_lost);
 
@@ -289,6 +293,15 @@ function settle(canvas, width, height) {
   const after = laid_out(canvas);
   if (before[0] !== after[0]) canvas.style.width = `${width}px`;
   if (before[1] !== after[1]) canvas.style.height = `${height}px`;
+}
+
+// The user's country, the order of a date, and whether the clock has 24 hours, as `readLocale` takes it.
+export function locale() {
+  const country = new Intl.Locale(navigator.language).maximize().region ?? "";
+  const first = new Intl.DateTimeFormat(navigator.language).formatToParts().find((p) => p.type !== "literal").type;
+  const day = new Intl.DateTimeFormat(navigator.language, { hour: "numeric" }).resolvedOptions();
+  const code = /^[A-Z]{2}$/.test(country) ? [...country].map((c) => c.charCodeAt(0)) : [0, 0];
+  return [...code, { year: 0, day: 1, month: 2 }[first] ?? 0, day.hour12 ? 0 : 1];
 }
 
 // What the app asks of a system, as far as a page has it: clocks, chance, a console and the files of

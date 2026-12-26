@@ -4,8 +4,8 @@
 const primary = (mac) => (mac ? 8 : 2);
 const refused = (e) => console.warn(`ZUI: the clipboard is not to be had (${e.message})`);
 
-// `tell` calls a function of the app; `all` has the focus for it. Until `signal`.
-export function board({ tell, all, mac, signal }) {
+// `tell` calls a function of the app, whose focus is in `area`. Until `signal`.
+export function board({ tell, area, mac, signal }) {
   let pasting = null;
   // Waits for the paste event of a key, in case none comes.
   let late = 0;
@@ -15,7 +15,7 @@ export function board({ tell, all, mac, signal }) {
   let own = null;
   let by_key = false;
 
-  const on = (type, f) => all.forEach((el) => el.addEventListener(type, f, { signal }));
+  const on = (type, f) => area.addEventListener(type, f, { signal });
   on("paste", (e) => {
     e.preventDefault();
     clearTimeout(late);

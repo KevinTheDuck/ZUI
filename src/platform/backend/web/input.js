@@ -29,12 +29,12 @@ export function about(origin) {
 }
 
 // `tell` calls a function of the app and returns what it says; `origin` returns where the app starts
-// in the canvas, in CSS pixels; `text` is what `typing` gives, `clipboard` what `board` does. `turn` has
-// the app draw at once. Listens until `signal`.
-export function listen(canvas, { tell, turn, origin, text, clipboard, signal }) {
+// in the canvas, in CSS pixels; `text` is what `typing` gives, `tree` and `clipboard` what those do.
+// `turn` has the app draw at once. Listens until `signal`.
+export function listen(canvas, { tell, turn, origin, text, tree, clipboard, signal }) {
   const on = (target, type, f, options) => target.addEventListener(type, f, { signal, ...options });
-  // The canvas, and the fields that have the focus for it.
-  const on_focused = (type, f) => text.all.forEach((el) => on(el, type, f));
+  // The canvas, and the elements that have the focus for it.
+  const on_focused = (type, f) => [canvas, tree.area].forEach((el) => on(el, type, f));
   const altgr = (e) => e.getModifierState("AltGraph");
   const { mods, place } = about(origin);
 
@@ -149,6 +149,9 @@ export function listen(canvas, { tell, turn, origin, text, clipboard, signal }) 
   // Those that would move the caret of the field nobody sees.
   const moves = /^(Arrow|Home|End|Page)/;
   on_focused("keydown", (e) => {
+    // A reader presses keys on an element of its choice.
+    tree.ask(e.target);
+    text.hold();
     // An input method has it.
     if (e.isComposing || e.keyCode === 229) return;
     const code = code_of(e);
@@ -177,8 +180,8 @@ export function listen(canvas, { tell, turn, origin, text, clipboard, signal }) 
     // macOS does not tell of keys let go while Command was down.
     if (e.key === "Meta") for (const name of [...held.keys()]) lift(e, name);
   });
-  on_focused("blur", (e) => {
-    if (text.all.includes(e.relatedTarget) || text.has_focus()) return;
+  on_focused("focusout", (e) => {
+    if (text.moving() || text.within(e.relatedTarget) || text.has_focus()) return;
     held.clear();
     tell("zui_event", focus_lost);
   });
@@ -192,11 +195,13 @@ export function listen(canvas, { tell, turn, origin, text, clipboard, signal }) 
   }, { capture: true });
   on(window, "keyup", (e) => (ctrl_held = e.ctrlKey), { capture: true });
   on(window, "blur", () => (ctrl_held = false));
-  on_focused("focus", (e) => {
-    if (text.all.includes(e.relatedTarget)) return;
+  on_focused("focusin", (e) => {
+    if (text.moving()) return;
+    // Focused by the page, or by a reader.
+    if (e.target === canvas) text.hold();
+    else tree.ask(e.target);
+    if (text.within(e.relatedTarget)) return;
     tell("zui_event", focus_gained);
-    // Focused by the page while a field is in its place.
-    if (e.target === canvas && text.active()) text.focus();
     if (tabbed !== null) tell("zui_key", true, named.Tab, tabbed ? 1 : 0, false, false);
   });
 }

@@ -13,4 +13,5 @@ test {
     _ = @import("Readers.zig");
     _ = @import("backend/windows/meaning.zig");
     _ = @import("backend/windows/changes.zig");
+    _ = @import("backend/web/meaning.zig");
 }
