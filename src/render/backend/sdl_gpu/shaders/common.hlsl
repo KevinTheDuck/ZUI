@@ -4,7 +4,9 @@
     uint first_instance;
     // Top-left of the target in logical pixels: nonzero when drawing into a layer.
     float2 origin;
-    float2 globals_pad;
+    // What is up to here in the order is under a color that fills the target.
+    float hidden;
+    float globals_pad;
 };
 
 struct Transform {
@@ -28,6 +30,20 @@ static const float2 unit_corners[6] = {
     float2(0, 1), float2(1, 0), float2(1, 1),
 };
 
+// Corner `vertex` of the four rectangles, six vertices each, around `hole` in `outer`, both left,
+// top, right, bottom. All of `outer` is the first one when there is no hole in it.
+float2 ring_corner(uint vertex, float4 outer, float4 hole) {
+    hole = clamp(hole, outer.xyxy, outer.zwzw);
+    if (hole.z <= hole.x || hole.w <= hole.y) hole = outer.xwxw;
+    float4 side;
+    uint k = vertex / 6u;
+    if (k == 0u) side = float4(outer.xyz, hole.y);
+    else if (k == 1u) side = float4(outer.x, hole.w, outer.zw);
+    else if (k == 2u) side = float4(outer.x, hole.y, hole.xw);
+    else side = float4(hole.z, hole.y, outer.z, hole.w);
+    return lerp(side.xy, side.zw, unit_corners[vertex % 6u]);
+}
+
 float2 apply(Transform t, float2 p) {
     return float2(t.m.x * p.x + t.m.z * p.y, t.m.y * p.x + t.m.w * p.y) + t.t.xy;
 }
@@ -37,9 +53,16 @@ float pixel_scale(Transform t) {
     return max(scale * sqrt(abs(t.m.x * t.m.w - t.m.y * t.m.z)), 1e-6);
 }
 
-float4 to_ndc(float2 logical) {
-    float2 px = (logical - origin) * scale;
-    return float4(px.x / viewport.x * 2.0 - 1.0, 1.0 - px.y / viewport.y * 2.0, 0.0, 1.0);
+// Nearer the later it is drawn, one step of a 16-bit depth buffer an order: see `Scene.max_depth`.
+float4 pixel_to_ndc(float2 px, uint order) {
+    float place = float(order & 0xffffffu);
+    // Every corner in one point draws nothing.
+    if (place <= hidden) return float4(-2.0, -2.0, 0.0, 1.0);
+    return float4(px.x / viewport.x * 2.0 - 1.0, 1.0 - px.y / viewport.y * 2.0, max(65534.0 - place, 0.0) / 65535.0, 1.0);
+}
+
+float4 to_ndc(float2 logical, uint order) {
+    return pixel_to_ndc((logical - origin) * scale, order);
 }
 
 float4 premultiply(float4 c) {

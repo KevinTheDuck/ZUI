@@ -42,7 +42,7 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     float2 pad = turned ? 1.0 / (px * max(s.bounds.zw, 1e-6)) : 0.0;
     corner = corner * (1.0 + 2.0 * pad) - pad;
     o.local = s.bounds.xy + corner * s.bounds.zw;
-    o.position = to_ndc(apply(t, o.local));
+    o.position = to_ndc(apply(t, o.local), s.misc.x);
     o.uv = s.uv.xy + corner * s.uv.zw;
     o.bounds = s.bounds;
     o.corner_radii = s.corner_radii;

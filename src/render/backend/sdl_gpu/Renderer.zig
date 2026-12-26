@@ -30,6 +30,8 @@ frozen: Target = .{},
 frozen_last_used: u64 = 0,
 frame_index: u64 = 0,
 pool: TargetPool = .{},
+/// Depth buffers, one for all layers of a size.
+depths: TargetPool = .{},
 surfaces: Surfaces = .{},
 layer_slots: std.ArrayList(?usize) = .empty,
 blur_slots: std.ArrayList([2]?usize) = .empty,
@@ -99,7 +101,8 @@ const Globals = extern struct {
     scale: f32,
     first_instance: u32 = 0,
     origin: [2]f32 = .{ 0, 0 },
-    _pad: [2]f32 = .{ 0, 0 },
+    hidden: f32,
+    _pad: f32 = 0,
 };
 
 const BlurParams = extern struct {
@@ -161,6 +164,10 @@ pub fn deinit(self: *Renderer) void {
         if (e.texture) |t| c.SDL_ReleaseGPUTexture(gpu, t);
     }
     self.pool.entries.deinit(gpa);
+    for (self.depths.entries.items) |*e| {
+        if (e.texture) |t| c.SDL_ReleaseGPUTexture(gpu, t);
+    }
+    self.depths.entries.deinit(gpa);
     self.surfaces.deinit(gpa, gpu);
     self.layer_slots.deinit(gpa);
     self.blur_slots.deinit(gpa);
@@ -371,11 +378,23 @@ fn acquireTarget(self: *Renderer, w: u32, h: u32) Error!usize {
     return picked.idx;
 }
 
+/// A depth buffer for one layer, free for the next as soon as it is drawn.
+fn depthBuffer(self: *Renderer, w: u32, h: u32) Error!*c.SDL_GPUTexture {
+    const picked = try self.depths.pickSlot(self.device.gpa, w, h, self.frame_index);
+    const entry = &self.depths.entries.items[picked.idx];
+    entry.in_use = false;
+    if (entry.texture == null) entry.texture = createTexture(self.device.handle, Device.depth_format, c.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, w, h) catch |err| {
+        entry.* = .{};
+        return err;
+    };
+    return entry.texture.?;
+}
+
 fn evictUnusedTargets(self: *Renderer) void {
-    while (self.pool.nextVictim(self.frame_index)) |i| {
-        if (self.pool.entries.items[i].texture) |t| c.SDL_ReleaseGPUTexture(self.device.handle, t);
-        self.pool.entries.items[i] = .{};
-    }
+    for ([_]*TargetPool{ &self.pool, &self.depths }) |pool| while (pool.nextVictim(self.frame_index)) |i| {
+        if (pool.entries.items[i].texture) |t| c.SDL_ReleaseGPUTexture(self.device.handle, t);
+        pool.entries.items[i] = .{};
+    };
     self.surfaces.evict(self.device.handle, self.frame_index);
     if (self.frame.texture != null and self.frame_index -| self.frame_last_used >= target_evict_frames) {
         self.frame.release(self.device.handle);
@@ -435,7 +454,36 @@ fn atlasPages(scene: *const Scene) Atlas.Pages {
     return pages;
 }
 
-fn beginPass(cmd: *c.SDL_GPUCommandBuffer, texture: *c.SDL_GPUTexture, clear: ?Color) Error!*c.SDL_GPURenderPass {
+/// What a pass starts from: one color everywhere, over all of the scene up to order `order`.
+const Fill = struct {
+    color: Color,
+    order: u32 = 0,
+    /// Whether it is left to its cover. GPUs clear to black or nothing at no cost, but one
+    /// cleared to another color pays for it wherever something else is drawn.
+    drawn: bool = false,
+};
+
+/// The topmost of the covers from order `from` to before `to` that hides all of `target`.
+fn backgroundOf(scene: *const Scene, target: *const Target, origin: [2]f32, from: u64, to: u64) ?Fill {
+    const x = @round(origin[0] * scene.scale);
+    const y = @round(origin[1] * scene.scale);
+    const w: f32 = @floatFromInt(target.w);
+    const h: f32 = @floatFromInt(target.h);
+    var over: f32 = 0;
+    for (scene.covers.items) |v| {
+        if (v.order >= to) continue;
+        if (v.order < from) return null;
+        const r = v.rect;
+        if (r[0] <= x and r[1] <= y and r[2] >= x + w and r[3] >= y + h)
+            return .{ .color = .{ .r = v.color.r, .g = v.color.g, .b = v.color.b, .a = 1 }, .order = v.order, .drawn = over > w * h / 2 };
+        over += (r[2] - r[0]) * (r[3] - r[1]);
+    }
+    return null;
+}
+
+/// Starts or, without `clear`, resumes drawing on `texture`. `depth` is kept for the pass after
+/// this one only when it `resumes`.
+fn beginPass(cmd: *c.SDL_GPUCommandBuffer, texture: *c.SDL_GPUTexture, depth: ?*c.SDL_GPUTexture, clear: ?Color, resumes: bool) Error!*c.SDL_GPURenderPass {
     var info = std.mem.zeroes(c.SDL_GPUColorTargetInfo);
     info.texture = texture;
     if (clear) |k| {
@@ -443,20 +491,70 @@ fn beginPass(cmd: *c.SDL_GPUCommandBuffer, texture: *c.SDL_GPUTexture, clear: ?C
         info.load_op = c.SDL_GPU_LOADOP_CLEAR;
     } else info.load_op = c.SDL_GPU_LOADOP_LOAD;
     info.store_op = c.SDL_GPU_STOREOP_STORE;
-    return c.SDL_BeginGPURenderPass(cmd, &info, 1, null) orelse error.Frame;
+    const d = depth orelse return c.SDL_BeginGPURenderPass(cmd, &info, 1, null) orelse error.Frame;
+    var depth_info = std.mem.zeroes(c.SDL_GPUDepthStencilTargetInfo);
+    depth_info.texture = d;
+    depth_info.clear_depth = 1;
+    depth_info.load_op = if (clear != null) c.SDL_GPU_LOADOP_CLEAR else c.SDL_GPU_LOADOP_LOAD;
+    depth_info.store_op = if (resumes) c.SDL_GPU_STOREOP_STORE else c.SDL_GPU_STOREOP_DONT_CARE;
+    depth_info.stencil_load_op = c.SDL_GPU_LOADOP_DONT_CARE;
+    depth_info.stencil_store_op = c.SDL_GPU_STOREOP_DONT_CARE;
+    return c.SDL_BeginGPURenderPass(cmd, &info, 1, &depth_info) orelse error.Frame;
+}
+
+/// Whether `batch` shows the blurred picture of what is under it, which ends the pass drawing that.
+fn isBackdrop(batch: Scene.Batch) bool {
+    return batch.kind == .poly_sprite and batch.texture != ids.frozen and batch.texture & ids.layer == 0 and batch.texture & ids.backdrop != 0;
+}
+
+/// The order of the next backdrop of `layer` in `batches`, or null after the last.
+fn nextBackdrop(scene: *const Scene, batches: []const Scene.Batch, layer: u32) ?u32 {
+    for (batches) |b| if (b.layer == layer and isBackdrop(b)) return scene.poly_sprites.items[b.start].order;
+    return null;
+}
+
+/// Draws the covers of one pass over `layer`, front to back: those from order `from` to before `to`.
+fn drawCovers(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, pass: *c.SDL_GPURenderPass, scene: *const Scene, globals: *Globals, from: u64, to: u64) void {
+    const covers = scene.covers.items;
+    const start = std.sort.partitionPoint(scene_mod.Cover, covers, to, notBefore);
+    const end = std.sort.partitionPoint(scene_mod.Cover, covers, from, notBefore);
+    if (start == end) return;
+    c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.cover);
+    const vert = [_]?*c.SDL_GPUBuffer{self.buffer(.covers)};
+    c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
+    globals.first_instance = @intCast(start);
+    c.SDL_PushGPUVertexUniformData(cmd, 0, globals, @sizeOf(Globals));
+    c.SDL_DrawGPUPrimitives(pass, 6, @intCast(end - start), 0, 0);
+}
+
+fn notBefore(order: u64, cover: scene_mod.Cover) bool {
+    return cover.order >= order;
 }
 
 fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scene, layer: u32, target: *Target, origin: [2]f32, clear: Color, scale: f32) Error!void {
-    var pass = try beginPass(cmd, target.texture.?, clear);
+    var from = @as(u64, layer) << Scene.layer_shift;
+    const last = from + (1 << Scene.layer_shift);
+    var next: ?u32 = nextBackdrop(scene, scene.batches.items, layer);
+    const fill = backgroundOf(scene, target, origin, from, next orelse last) orelse Fill{ .color = clear };
+    const depth = try self.depthBuffer(target.w, target.h);
+    var pass = try beginPass(cmd, target.texture.?, depth, if (fill.drawn) .transparent else fill.color, next != null);
     // SV_InstanceID ignores a draw's first instance on D3D12, so the batch offset is a uniform.
-    var globals: Globals = .{ .viewport = .{ @floatFromInt(target.w), @floatFromInt(target.h) }, .scale = scale, .origin = origin };
+    var globals: Globals = .{ .viewport = .{ @floatFromInt(target.w), @floatFromInt(target.h) }, .scale = scale, .origin = origin, .hidden = -1 };
+    if (fill.order > 0) {
+        from = @as(u64, fill.order) + @intFromBool(!fill.drawn);
+        globals.hidden = @floatFromInt((from - 1) & ((1 << Scene.layer_shift) - 1));
+    }
     const frag = [_]?*c.SDL_GPUBuffer{ self.buffer(.clips), self.buffer(.stops) };
-    for (scene.batches.items) |batch| {
+    self.drawCovers(cmd, pass, scene, &globals, from, next orelse last);
+    for (scene.batches.items, 1..) |batch, after| {
         if (batch.layer != layer) continue;
-        if (batch.kind == .poly_sprite and batch.texture != ids.frozen and batch.texture & ids.layer == 0 and batch.texture & ids.backdrop != 0) {
+        if (isBackdrop(batch)) {
             c.SDL_EndGPURenderPass(pass);
             try self.blurBackdrop(cmd, scene, batch.texture & ~ids.backdrop, target, origin, scale);
-            pass = try beginPass(cmd, target.texture.?, null);
+            from = next.?;
+            next = nextBackdrop(scene, scene.batches.items[after..], layer);
+            pass = try beginPass(cmd, target.texture.?, depth, null, next != null);
+            self.drawCovers(cmd, pass, scene, &globals, from, next orelse last);
         }
         if (batch.kind == .poly_sprite and batch.texture == ids.frozen) self.frozen_last_used = self.frame_index + 1;
         const layout = layouts.get(batch.kind);
@@ -472,7 +570,7 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
         if (layout.samplers > 0) c.SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         globals.first_instance = batch.start;
         c.SDL_PushGPUVertexUniformData(cmd, 0, &globals, @sizeOf(Globals));
-        c.SDL_DrawGPUPrimitives(pass, 6, batch.count, 0, 0);
+        c.SDL_DrawGPUPrimitives(pass, layout.vertices, batch.count, 0, 0);
     }
     c.SDL_EndGPURenderPass(pass);
 }
@@ -511,7 +609,7 @@ fn blurBackdrop(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Sce
         const slot0 = try self.acquireTarget(1, 1);
         pair[0] = slot0;
         const tex0 = self.pool.entries.items[slot0].texture.?;
-        c.SDL_EndGPURenderPass(try beginPass(cmd, tex0, .transparent));
+        c.SDL_EndGPURenderPass(try beginPass(cmd, tex0, null, .transparent, false));
         return;
     }
     const full = [2]u32{ w, h };
@@ -584,10 +682,14 @@ fn location(texture: *c.SDL_GPUTexture, x: u32, y: u32) c.SDL_GPUTextureLocation
 }
 
 fn createColorTexture(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, w: u32, h: u32) Error!*c.SDL_GPUTexture {
+    return createTexture(device, format, c.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | c.SDL_GPU_TEXTUREUSAGE_SAMPLER, w, h);
+}
+
+fn createTexture(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, usage: c.SDL_GPUTextureUsageFlags, w: u32, h: u32) Error!*c.SDL_GPUTexture {
     var info = std.mem.zeroes(c.SDL_GPUTextureCreateInfo);
     info.type = c.SDL_GPU_TEXTURETYPE_2D;
     info.format = format;
-    info.usage = c.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | c.SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.usage = usage;
     info.width = w;
     info.height = h;
     info.layer_count_or_depth = 1;
@@ -624,6 +726,7 @@ fn uploadScene(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
     data[@backingInt(Buffer.transforms)] = std.mem.sliceAsBytes(scene.transforms.items);
     data[@backingInt(Buffer.clips)] = std.mem.sliceAsBytes(scene.clips.items);
     data[@backingInt(Buffer.stops)] = std.mem.sliceAsBytes(scene.stops.items);
+    data[@backingInt(Buffer.covers)] = std.mem.sliceAsBytes(scene.covers.items);
 
     var total: u32 = 0;
     for (data, &self.buffers) |bytes, *storage| {
@@ -893,4 +996,63 @@ test "single renderer can evict its own previous frame's full atlas pages on the
     try s2.finish(gpa);
     try r.render(&s2, .{ 8, 8 }, .black);
     try std.testing.expect(a2.get(.{ .kind = .mono, .id = 2008 }) != null);
+}
+
+test "skipping what covers hide changes no pixel" {
+    const gpa = std.testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    var renderer = initHeadless(gpa, .{}) catch return error.SkipZigTest;
+    defer renderer.deinit();
+    var prng: std.Random.DefaultPrng = .init(7);
+    const r = prng.random();
+    const size = [2]u32{ 320, 240 };
+    var hidden: usize = 0;
+    for ([_]f32{ 1, 1.25, 2 }) |scale| for (0..8) |round| {
+        var sc: Scene = .{ .scale = scale, .view = .{ .x = 0, .y = 0, .w = 320 / scale, .h = 240 / scale } };
+        defer sc.deinit(gpa);
+        for (0..40) |i| {
+            // Half of them on whole pixels, as layout leaves most boxes.
+            const whole = r.boolean();
+            const b: scene_mod.Bounds = .{ .x = spot(r, 260, whole, scale), .y = spot(r, 200, whole, scale), .w = 8 + spot(r, 150, whole, scale), .h = 8 + spot(r, 150, whole, scale) };
+            const radii: scene_mod.Corners = if (r.boolean()) .all(r.float(f32) * 24) else .{};
+            const clips = r.uintLessThan(u8, 4) == 0;
+            if (clips) try sc.pushClip(gpa, b.outset(-4), radii);
+            const turns = r.uintLessThan(u8, 4) == 0;
+            if (turns) try sc.pushTransform(gpa, if (r.boolean()) .rotate(r.float(f32)) else .{ .a = -1, .d = 1.5 - r.float(f32), .tx = 300 / scale });
+            const layered = r.uintLessThan(u8, 8) == 0;
+            if (layered) try sc.pushLayer(gpa, b.outset(30), 0.7);
+            const color: Color = .{ .r = r.float(f32), .g = r.float(f32), .b = r.float(f32), .a = switch (r.uintLessThan(u8, 6)) {
+                0 => 0,
+                1 => 0.5,
+                else => 1,
+            } };
+            // At times over the whole window, hiding all before it.
+            if (i == 20 and round % 2 == 0) try sc.addQuad(gpa, sc.view, .{ .background = color.withAlpha(1) });
+            try sc.addShadow(gpa, .{ .bounds = b, .radii = radii }, .{ .color = .black, .blur = r.float(f32) * 20, .offset_y = 3 });
+            if (i % 13 == 12) try sc.addBackdropBlur(gpa, b, radii, 4);
+            try sc.addQuad(gpa, b, .{ .background = color, .corner_radii = radii, .border_widths = .all(@floatFromInt(r.uintLessThan(u8, 3))), .border_color = .{ .r = 0, .g = 0.4, .b = 0, .a = 0.6 } });
+            if (layered) try sc.popLayer(gpa);
+            if (turns) sc.popTransform();
+            if (clips) sc.popClip();
+        }
+        try sc.finish(gpa);
+        hidden += sc.covers.items.len;
+        const with = try renderer.snapshot(gpa, &sc, size, .white);
+        defer gpa.free(with);
+        sc.covers.clearRetainingCapacity();
+        for (sc.quads.items) |*q| q.hole = @splat(0);
+        const without = try renderer.snapshot(gpa, &sc, size, .white);
+        defer gpa.free(without);
+        for (with, without, 0..) |a, b, i| if (@max(a, b) - @min(a, b) > 2) {
+            std.debug.print("scale {d}, round {d}: pixel {d},{d} is {d}, not {d}\n", .{ scale, round, i / 4 % size[0], i / 4 / size[0], a, b });
+            return error.TestUnexpectedResult;
+        };
+    };
+    try std.testing.expect(hidden > 100);
+}
+
+fn spot(r: std.Random, span: f32, whole: bool, scale: f32) f32 {
+    const at = r.float(f32) * span;
+    return if (whole) @round(at * scale) / scale else at;
 }

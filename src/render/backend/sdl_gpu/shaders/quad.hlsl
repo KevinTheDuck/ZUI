@@ -17,6 +17,7 @@ struct Quad {
     uint order;
     uint border_styles; // 2 bits a side: top, right, bottom, left
     float4 tile; // offset, size; zero size for the padding box
+    float4 hole; // left, top, right, bottom of what is not drawn; empty for none
 };
 
 struct Stop {
@@ -50,10 +51,12 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     Quad q = quads[first_instance + instance_id];
     Transform t = transforms[q.paint.w];
     float px = pixel_scale(t);
-    float pad = 1.0 / px;
-    float2 local = q.bounds.xy - pad + unit_corners[vertex_id] * (q.bounds.zw + 2.0 * pad);
+    float4 edges = float4(q.bounds.xy, q.bounds.xy + q.bounds.zw);
+    // Edges the hole is up to are whole pixels, with nothing past them to smooth.
+    float4 pad = step(1.0 / 256.0, abs(q.hole - edges) * px) / px;
+    float2 local = ring_corner(vertex_id, edges + pad * float4(-1.0, -1.0, 1.0, 1.0), q.hole);
     VsOut o;
-    o.position = to_ndc(apply(t, local));
+    o.position = to_ndc(apply(t, local), q.order);
     o.local = local;
     o.bounds = q.bounds;
     o.background = premultiply(q.background);

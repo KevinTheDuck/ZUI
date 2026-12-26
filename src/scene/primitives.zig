@@ -162,6 +162,9 @@ pub const Quad = extern struct {
     /// Where the gradient's tile is, relative to the padding box: offset x, y and size w, h;
     /// a zero size is the padding box.
     tile: [4]f32 = .{ 0, 0, 0, 0 },
+    /// The left, top, right and bottom of the middle that is not drawn, as a cover fills it or
+    /// there is nothing in it; empty for none.
+    hole: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
 pub const Shadow = extern struct {
@@ -176,7 +179,9 @@ pub const Shadow = extern struct {
     transform: u32 = 0,
     clip: u32 = 0,
     order: u32 = 0,
-    _pad: [3]u32 = .{ 0, 0, 0 },
+    /// How far past `bounds` an outer shadow shows.
+    reach: f32 = 0,
+    _pad: [2]u32 = .{ 0, 0 },
 };
 
 /// Atlas coverage tinted with one color.
@@ -204,6 +209,16 @@ pub const PolySprite = extern struct {
     _pad: [2]u32 = .{ 0, 0 },
 };
 
+/// The whole device pixels an opaque quad fills on its own. Drawn first, front to back, so the GPU
+/// skips what they hide.
+pub const Cover = extern struct {
+    /// Left, top, right and bottom, in device pixels.
+    rect: [4]f32,
+    color: Rgba,
+    order: u32,
+    _pad: [3]u32 = .{ 0, 0, 0 },
+};
+
 /// A rounded rectangle in the space of `inverse`'s source transform, chained to `parent`.
 pub const Clip = extern struct {
     inverse: [4]f32,
@@ -216,9 +231,10 @@ pub const Clip = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Quad) == 192);
+    std.debug.assert(@sizeOf(Quad) == 208);
     std.debug.assert(@sizeOf(Shadow) == 112);
     std.debug.assert(@sizeOf(Clip) == 64);
+    std.debug.assert(@sizeOf(Cover) == 48);
     std.debug.assert(@sizeOf(Stop) == 32);
     std.debug.assert(@sizeOf(MonoSprite) == 64);
     std.debug.assert(@sizeOf(PolySprite) == 80);

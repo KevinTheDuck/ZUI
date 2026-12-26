@@ -1,0 +1,98 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct _30
+{
+    float2 _m0;
+    float _m1;
+    uint _m2;
+    float2 _m3;
+    float _m4;
+    float _m5;
+};
+
+struct _78
+{
+    float4 _m0;
+    float4 _m1;
+    uint4 _m2;
+};
+
+struct _80
+{
+    _78 _m0[1];
+};
+
+constant spvUnsafeArray<float2, 6> _115 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0) });
+
+struct vs_main_out
+{
+    float4 m_160 [[user(locn0)]];
+    float4 gl_Position [[position]];
+};
+
+vertex vs_main_out vs_main(constant _30& _32 [[buffer(0)]], const device _80& _82 [[buffer(1)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+{
+    vs_main_out out = {};
+    uint _181 = _32._m2 + gl_InstanceIndex;
+    float2 _206 = mix(_82._m0[_181]._m0.xy, _82._m0[_181]._m0.zw, _115[gl_VertexIndex]) - rint(_32._m3 * _32._m1);
+    float4 _264;
+    do
+    {
+        float _223 = float(_82._m0[_181]._m2.x & 16777215u);
+        if (_223 <= _32._m4)
+        {
+            _264 = float4(-2.0, -2.0, 0.0, 1.0);
+            break;
+        }
+        _264 = float4(((_206.x / _32._m0.x) * 2.0) - 1.0, 1.0 - ((_206.y / _32._m0.y) * 2.0), fast::max(65534.0 - _223, 0.0) * 1.525902189314365386962890625e-05, 1.0);
+        break;
+    } while(false);
+    out.gl_Position = _264;
+    out.m_160 = _82._m0[_181]._m1;
+    return out;
+}
+

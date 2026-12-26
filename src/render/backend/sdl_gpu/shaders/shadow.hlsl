@@ -11,7 +11,9 @@ struct Shadow {
     uint inset;
     uint transform;
     uint clip;
-    uint4 misc;
+    uint order;
+    float reach;
+    uint2 pad;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<Shadow> shadows : register(t0, space0);
@@ -27,8 +29,19 @@ struct VsOut {
     nointerpolation float4 color : TEXCOORD5;
     nointerpolation float2 extra : TEXCOORD6; // sigma, px
     nointerpolation float3 frame : TEXCOORD7;
-    nointerpolation uint2 flags : TEXCOORD8; // inset, clip
+    nointerpolation uint3 flags : TEXCOORD8; // inset, clip, soft
+    nointerpolation float4 notch_peak : TEXCOORD9;
+    nointerpolation float4 notch_fall : TEXCOORD10;
 };
+
+static const float PI = 3.14159265;
+
+// What rounding a corner of radius 1 cuts off a square one: its area, how far its middle is from
+// both edges, its variance along each and their covariance.
+static const float notch_area = 0.2146018;
+static const float notch_middle = 0.2233660;
+static const float notch_variance = 0.0351570;
+static const float notch_skew = -0.0206830;
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     Shadow s = shadows[first_instance + instance_id];
@@ -38,50 +51,74 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     float sigma = s.blur * 0.5;
     bool inset = s.inset != 0u;
     float4 area = inset ? s.box : s.bounds;
-    float margin = (inset ? 0.0 : 3.0 * sigma) + 1.0 / px;
-    float2 local = area.xy - margin + unit_corners[vertex_id] * (area.zw + 2.0 * margin);
+    float margin = (inset ? 0.0 : s.reach) + 1.0 / px;
+    float4 radii = min(s.corner_radii, min(s.bounds.z, s.bounds.w) * 0.5);
+    float4 spread = max(sigma * sigma + notch_variance * radii * radii, 1e-6);
+    // An outer shadow has nothing in the middle of its box: see `ps_main`.
+    float4 cut = s.box.xyxy + float4(0.0, 0.0, s.box.zw);
+    float4 r = s.box_radii;
+    float4 inside = 0.2928933 * float4(max(r.x, r.w), max(r.x, r.y), max(r.y, r.z), max(r.z, r.w)) + 1.0 / px;
+    // Turned, the rectangles around it could show a seam.
+    float4 hole = inset || t.m.y != 0.0 || t.m.z != 0.0 ? 0.0 : cut + inside * float4(1.0, 1.0, -1.0, -1.0);
+    float2 local = ring_corner(vertex_id, area.xyxy + float4(0.0, 0.0, area.zw) + margin * float4(-1.0, -1.0, 1.0, 1.0), hole);
     VsOut o;
-    o.position = to_ndc(apply(t, local));
+    o.position = to_ndc(apply(t, local), s.order);
     o.local = local;
     o.bounds = s.bounds;
-    o.corner_radii = s.corner_radii;
+    o.corner_radii = radii;
     o.box = s.box;
     o.box_radii = s.box_radii;
     o.color = premultiply(s.color);
     o.extra = float2(sigma, px);
-    o.flags = uint2(s.inset, s.clip);
+    o.flags = uint3(s.inset, s.clip, all(radii <= 3.5 * sigma) ? 1u : 0u);
+    o.notch_peak = notch_area * radii * radii / (2.0 * PI * spread);
+    o.notch_fall = 0.5 / spread;
     o.frame = float3(scale, origin);
     return o;
 }
-
-static const float PI = 3.14159265;
 
 float gaussian(float x, float sigma) {
     return exp(-(x * x) / (2.0 * sigma * sigma)) / (sqrt(2.0 * PI) * sigma);
 }
 
-float2 erf2(float2 x) {
-    float2 s = sign(x);
-    float2 a = abs(x);
-    float2 r = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+float4 erf4(float4 x) {
+    float4 s = sign(x);
+    float4 a = abs(x);
+    float4 r = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
     r *= r;
     return s - s / (r * r);
 }
 
 // `y` picks the corners at the two ends of its row, left and right.
 float blur_along_x(float x, float y, float sigma, float4 radii, float2 half_size) {
-    float2 corner = min(y < 0.0 ? radii.xy : radii.wz, min(half_size.x, half_size.y));
+    float2 corner = y < 0.0 ? radii.xy : radii.wz;
     float2 delta = min(half_size.y - corner - abs(y), 0.0);
     float2 curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
-    float2 integral = 0.5 + 0.5 * erf2((x + float2(-curved.y, curved.x)) * (sqrt(0.5) / sigma));
+    float2 integral = 0.5 + 0.5 * erf4((x + float2(-curved.y, curved.x)).xyxy * (sqrt(0.5) / sigma)).xy;
     return integral.y - integral.x;
 }
 
-// Evan Wallace's closed-form blur of a rounded box: exact along x, four samples along y.
-float blurred_box(float2 p, float4 bounds, float4 radii, float sigma, float px) {
-    if (sigma * px < 0.25) return box_coverage(p, bounds, radii, px);
-    float2 half_size = bounds.zw * 0.5;
-    float2 rel = p - (bounds.xy + half_size);
+// A rounded box blurred by more than about its radii: the square one's blur, which is exact, less
+// that of what each corner cuts off, taken as a Gaussian of the same area, middle and spread.
+float soft_box(float2 rel, float2 half_size, VsOut i) {
+    float4 edges = float4(rel + half_size, half_size - rel); // from the left, top, right, bottom
+    float4 past = erf4(edges * (sqrt(0.5) / i.extra.x));
+    float square = 0.25 * (past.x + past.z) * (past.y + past.w);
+    float4 dx = edges.xzzx - notch_middle * i.corner_radii;
+    float4 dy = edges.yyww - notch_middle * i.corner_radii;
+    float4 skew = notch_skew * 4.0 * i.corner_radii * i.corner_radii * i.notch_fall * i.notch_fall;
+    float4 notches = i.notch_peak * exp(-(dx * dx + dy * dy) * i.notch_fall) * (1.0 + skew * dx * dy);
+    return saturate(square - dot(notches, 1.0));
+}
+
+float blurred_box(VsOut i) {
+    float sigma = i.extra.x;
+    float4 radii = i.corner_radii;
+    if (sigma * i.extra.y < 0.25) return box_coverage(i.local, i.bounds, radii, i.extra.y);
+    float2 half_size = i.bounds.zw * 0.5;
+    float2 rel = i.local - (i.bounds.xy + half_size);
+    if (i.flags.z != 0u) return soft_box(rel, half_size, i);
+    // Evan Wallace's closed-form blur: exact along x, four samples along y.
     float low = rel.y - half_size.y;
     float high = rel.y + half_size.y;
     float start = clamp(-3.0 * sigma, low, high);
@@ -97,10 +134,11 @@ float blurred_box(float2 p, float4 bounds, float4 radii, float sigma, float px) 
 }
 
 float4 ps_main(VsOut i) : SV_Target0 {
-    float sigma = i.extra.x;
-    float px = i.extra.y;
-    float shape = blurred_box(i.local, i.bounds, i.corner_radii, sigma, px);
-    float box = box_coverage(i.local, i.box, i.box_radii, px);
-    float alpha = i.flags.x != 0u ? (1.0 - shape) * box : shape * (1.0 - box);
+    bool inset = i.flags.x != 0u;
+    float box = box_coverage(i.local, i.box, i.box_radii, i.extra.y);
+    // An outer shadow is not drawn under its box, nor an inner one outside.
+    if (box == (inset ? 0.0 : 1.0)) return 0.0;
+    float shape = blurred_box(i);
+    float alpha = inset ? (1.0 - shape) * box : shape * (1.0 - box);
     return i.color * (alpha * clip_coverage(i.position.xy, i.flags.y, i.frame));
 }

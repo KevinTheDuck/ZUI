@@ -23,6 +23,7 @@ pub const Shadow = primitives.Shadow;
 pub const MonoSprite = primitives.MonoSprite;
 pub const PolySprite = primitives.PolySprite;
 pub const Clip = primitives.Clip;
+pub const Cover = primitives.Cover;
 pub const Stop = primitives.Stop;
 
 test {

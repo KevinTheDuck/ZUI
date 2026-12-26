@@ -36,7 +36,7 @@ const features = [_]Feature{
 };
 
 const shader_dir = "src/render/backend/sdl_gpu/shaders";
-const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite", "blur" };
+const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite", "cover", "blur" };
 /// Shaders as apps have them, for `ui.surface`.
 const surface_shaders = [_]struct { src: []const u8, out: []const u8 }{
     .{ .src = shader_dir ++ "/probe.hlsl", .out = shader_dir ++ "/bin/probe" },

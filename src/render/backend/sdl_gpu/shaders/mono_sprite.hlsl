@@ -27,7 +27,7 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     MonoSprite s = sprites[first_instance + instance_id];
     float2 corner = unit_corners[vertex_id];
     VsOut o;
-    o.position = to_ndc(apply(transforms[s.misc.x], s.bounds.xy + corner * s.bounds.zw));
+    o.position = to_ndc(apply(transforms[s.misc.x], s.bounds.xy + corner * s.bounds.zw), s.misc.z);
     o.uv = s.uv.xy + corner * s.uv.zw;
     o.color = premultiply(s.color);
     o.clip = s.misc.y;

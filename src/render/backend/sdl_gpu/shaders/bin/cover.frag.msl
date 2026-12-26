@@ -1,0 +1,22 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct ps_main_out
+{
+    float4 m_31 [[color(0)]];
+};
+
+struct ps_main_in
+{
+    float4 m_27 [[user(locn0), flat]];
+};
+
+fragment ps_main_out ps_main(ps_main_in in [[stage_in]])
+{
+    ps_main_out out = {};
+    out.m_31 = in.m_27;
+    return out;
+}
+

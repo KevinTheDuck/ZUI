@@ -21,6 +21,10 @@ transforms: std.ArrayList(Transform) = .empty,
 clips: std.ArrayList(p.Clip) = .empty,
 batches: std.ArrayList(Batch) = .empty,
 clip_rects: std.ArrayList(p.Bounds) = .empty,
+/// Per clip: device pixels it leaves whole, itself and the ones around it.
+clip_solids: std.ArrayList(p.Bounds) = .empty,
+/// Front to back after `finish`, a layer's together.
+covers: std.ArrayList(p.Cover) = .empty,
 transform_stack: std.ArrayList(u32) = .empty,
 /// Per transform: whether an animation moves it every frame, itself or an enclosing one.
 transform_moving: std.ArrayList(bool) = .empty,
@@ -34,6 +38,10 @@ backdrops: std.ArrayList(Backdrop) = .empty,
 /// Textures the app fills, by the index in their id.
 surfaces: std.ArrayList(Surface) = .empty,
 grid: BoundsGrid = .{},
+/// Tiles looked up for this frame: see `recall`.
+recalled: []Recalled = &.{},
+/// Counts frames, as `clear` starts one.
+frame: u32 = 1,
 /// Device pixels per logical pixel. Set before adding primitives.
 scale: f32 = 1,
 /// Draw layers inline and skip backdrop blur, for software GPUs.
@@ -82,7 +90,12 @@ pub const texture_ids = struct {
     pub const frozen: u32 = 0xffff_ffff;
 };
 
-const layer_shift = 24;
+/// An `order` is a layer's index above this bit and the place in that layer below it.
+pub const layer_shift = 24;
+/// The places the depth buffer tells apart: later ones are drawn as if nothing hid them.
+pub const max_depth = 65534;
+/// Smaller covers cost more than they save, in device pixels.
+const min_cover = 1024;
 
 pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.quads.deinit(gpa);
@@ -95,6 +108,8 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.clips.deinit(gpa);
     self.batches.deinit(gpa);
     self.clip_rects.deinit(gpa);
+    self.clip_solids.deinit(gpa);
+    self.covers.deinit(gpa);
     self.transform_stack.deinit(gpa);
     self.clip_stack.deinit(gpa);
     self.layers.deinit(gpa);
@@ -102,6 +117,7 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.backdrops.deinit(gpa);
     self.surfaces.deinit(gpa);
     self.grid.deinit(gpa);
+    gpa.free(self.recalled);
 }
 
 pub fn clear(self: *Scene) void {
@@ -115,6 +131,8 @@ pub fn clear(self: *Scene) void {
     self.clips.clearRetainingCapacity();
     self.batches.clearRetainingCapacity();
     self.clip_rects.clearRetainingCapacity();
+    self.clip_solids.clearRetainingCapacity();
+    self.covers.clearRetainingCapacity();
     self.transform_stack.clearRetainingCapacity();
     self.clip_stack.clearRetainingCapacity();
     self.layers.clearRetainingCapacity();
@@ -123,6 +141,7 @@ pub fn clear(self: *Scene) void {
     self.surfaces.clearRetainingCapacity();
     self.opacity = 1;
     self.grid.clear();
+    self.frame +%= 1;
 }
 
 /// Room for `n` more in each of `lists`, which grow together: lists of one length stay so when
@@ -134,11 +153,12 @@ fn reserve(gpa: std.mem.Allocator, n: usize, lists: anytype) error{OutOfMemory}!
 // Index 0 of transforms and clips is the identity and "no clip".
 fn ensureRoots(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     if (self.transforms.items.len > 0) return;
-    try reserve(gpa, 1, .{ &self.transforms, &self.transform_moving, &self.clips, &self.clip_rects, &self.layers });
+    try reserve(gpa, 1, .{ &self.transforms, &self.transform_moving, &self.clips, &self.clip_rects, &self.clip_solids, &self.layers });
     self.transforms.appendAssumeCapacity(.identity);
     self.transform_moving.appendAssumeCapacity(false);
     self.clips.appendAssumeCapacity(std.mem.zeroes(p.Clip));
     self.clip_rects.appendAssumeCapacity(.everything);
+    self.clip_solids.appendAssumeCapacity(.everything);
     self.layers.appendAssumeCapacity(.{ .bounds = .everything, .opacity = 1, .parent_clip = 0, .clip_base = 0 });
 }
 
@@ -166,6 +186,55 @@ fn snapOut(self: *const Scene, b: p.Bounds) p.Bounds {
     const x0 = @floor(b.x * s) / s;
     const y0 = @floor(b.y * s) / s;
     return .{ .x = x0, .y = y0, .w = @ceil((b.x + b.w) * s) / s - x0, .h = @ceil((b.y + b.h) * s) / s - y0 };
+}
+
+/// The device pixels a rounded box under `t` fills completely: none for one that is turned.
+fn solidPixels(self: *const Scene, t: Transform, box: p.Bounds, radii: p.Corners) p.Bounds {
+    const none: p.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+    if (t.b != 0 or t.c != 0 or @abs(t.a) != @abs(t.d)) return none;
+    const m = t.mapBounds(insideArcs(box, radii));
+    if (m.isEmpty()) return none;
+    const x = @ceil(m.x * self.scale - pixel_slack);
+    const y = @ceil(m.y * self.scale - pixel_slack);
+    return .{
+        .x = x,
+        .y = y,
+        .w = @max(@floor((m.x + m.w) * self.scale + pixel_slack) - x, 0),
+        .h = @max(@floor((m.y + m.h) * self.scale + pixel_slack) - y, 0),
+    };
+}
+
+/// The largest box in a rounded one, with its corners on the arcs.
+fn insideArcs(box: p.Bounds, radii: p.Corners) p.Bounds {
+    const cut = 1 - std.math.sqrt1_2;
+    return box.inset(.{
+        .top = cut * @max(radii.top_left, radii.top_right),
+        .right = cut * @max(radii.top_right, radii.bottom_right),
+        .bottom = cut * @max(radii.bottom_right, radii.bottom_left),
+        .left = cut * @max(radii.bottom_left, radii.top_left),
+    });
+}
+
+/// How far off a device pixel's edge still counts as on it: too little to change a color.
+const pixel_slack = 1.0 / 512.0;
+
+/// The clip that what covers `local` needs: none when the current one leaves all of it whole.
+fn clipFor(self: *const Scene, local: p.Bounds) u32 {
+    const clip = self.currentClip();
+    if (clip == 0) return 0;
+    const t = self.transforms.items[self.currentTransform()];
+    // A turned or stretched edge may shade the pixel after it.
+    const even = t.b == 0 and t.c == 0 and @abs(t.a) == @abs(t.d);
+    return self.clipAround(clip, t.mapBounds(if (even) local else local.outset(2 / @max(self.scale * t.scaleFactor(), 1e-6))));
+}
+
+fn clipAround(self: *const Scene, clip: u32, b: p.Bounds) u32 {
+    if (clip == 0) return 0;
+    const solid = self.clip_solids.items[clip];
+    const s = self.scale;
+    const inside = @floor(b.x * s + pixel_slack) >= solid.x and @floor(b.y * s + pixel_slack) >= solid.y and
+        @ceil((b.x + b.w) * s - pixel_slack) <= solid.x + solid.w and @ceil((b.y + b.h) * s - pixel_slack) <= solid.y + solid.h;
+    return if (inside) 0 else clip;
 }
 
 /// Draws everything added until the matching `popLayer` offscreen, then composites it with
@@ -292,16 +361,18 @@ pub fn pushClip(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, radii: p
         rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         break :blk Transform.identity;
     };
-    try reserve(gpa, 1, .{ &self.clips, &self.clip_rects, &self.clip_stack });
+    try reserve(gpa, 1, .{ &self.clips, &self.clip_rects, &self.clip_solids, &self.clip_stack });
+    const fit = radii.fit(bounds.w, bounds.h);
     self.clips.appendAssumeCapacity(.{
         .inverse = .{ inv.a, inv.b, inv.c, inv.d },
         .inverse_t = .{ inv.tx, inv.ty },
         .parent = parent,
         .px = t.scaleFactor(),
         .bounds = bounds,
-        .radii = radii.fit(bounds.w, bounds.h),
+        .radii = fit,
     });
     self.clip_rects.appendAssumeCapacity(rect);
+    self.clip_solids.appendAssumeCapacity(self.solidPixels(t, bounds, fit).intersect(self.clip_solids.items[parent]));
     self.clip_stack.appendAssumeCapacity(@intCast(self.clips.items.len - 1));
 }
 
@@ -324,7 +395,8 @@ pub fn pushClipEllipse(self: *Scene, gpa: std.mem.Allocator, center: [2]f32, r: 
         rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         break :blk Transform.identity;
     };
-    try reserve(gpa, 1, .{ &self.clips, &self.clip_rects, &self.clip_stack });
+    try reserve(gpa, 1, .{ &self.clips, &self.clip_rects, &self.clip_solids, &self.clip_stack });
+    self.clip_solids.appendAssumeCapacity(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
     self.clips.appendAssumeCapacity(.{
         .inverse = .{ inv.a, inv.b, inv.c, inv.d },
         .inverse_t = .{ inv.tx, inv.ty },
@@ -356,8 +428,10 @@ pub fn pushClipPolygon(self: *Scene, gpa: std.mem.Allocator, points: []const [2]
         break :blk Transform.identity;
     };
     const n = if (points.len < 3) 0 else points.len;
-    try reserve(gpa, 1 + (n + 7) / 8, .{ &self.clips, &self.clip_rects });
+    const entries = 1 + (n + 7) / 8;
+    try reserve(gpa, entries, .{ &self.clips, &self.clip_rects, &self.clip_solids });
     try self.clip_stack.ensureUnusedCapacity(gpa, 1);
+    self.clip_solids.appendNTimesAssumeCapacity(.{ .x = 0, .y = 0, .w = 0, .h = 0 }, entries);
     // A negative first radius marks a polygon; the second is its point count, and the third
     // whether it may cross itself.
     self.clips.appendAssumeCapacity(.{
@@ -486,7 +560,7 @@ pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: Qua
         .border_widths = opts.border_widths,
         .corner_radii = opts.corner_radii.fit(bounds.w, bounds.h),
         .transform = self.currentTransform(),
-        .clip = self.currentClip(),
+        .clip = self.clipFor(bounds),
         .opacity = opts.opacity * self.opacity,
         .order = order,
     };
@@ -501,7 +575,36 @@ pub fn addQuad(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, opts: Qua
         try self.stops.ensureUnusedCapacity(gpa, g.stops.len);
         for (g.stops) |s| self.stops.appendAssumeCapacity(.{ .color = .from(s.color), .offset = s.offset });
     };
+    if (quad.background.a <= 0 and quad.paint == 0) quad.hole = self.emptyMiddle(&quad);
+    try self.addCover(gpa, &quad);
     try self.quads.append(gpa, quad);
+}
+
+/// The part of a box with only borders that they do not reach, a device pixel in.
+fn emptyMiddle(self: *const Scene, quad: *const p.Quad) [4]f32 {
+    const t = self.transforms.items[quad.transform];
+    const pixel = 1 / (self.scale * t.scaleFactor());
+    // Turned, the pieces around it could show a seam.
+    if (!std.math.isFinite(pixel) or t.b != 0 or t.c != 0) return @splat(0);
+    const m = insideArcs(quad.bounds.inset(quad.border_widths), quad.corner_radii.inner(quad.border_widths)).inset(.all(pixel));
+    return if (m.w > 0 and m.h > 0) .{ m.x, m.y, m.x + m.w, m.y + m.h } else @splat(0);
+}
+
+/// Keeps what `quad` hides of the quads, shadows and sprites before it, which it then does not
+/// draw itself.
+fn addCover(self: *Scene, gpa: std.mem.Allocator, quad: *p.Quad) error{OutOfMemory}!void {
+    if (quad.background.a < 1 or quad.opacity < 1 or quad.paint != 0) return;
+    if (quad.order & ((1 << layer_shift) - 1) >= max_depth) return;
+    const t = self.transforms.items[quad.transform];
+    const area = self.solidPixels(t, quad.bounds.inset(quad.border_widths), quad.corner_radii.inner(quad.border_widths))
+        .intersect(self.clip_solids.items[self.currentClip()]);
+    if (area.w * area.h < min_cover) return;
+    try self.covers.append(gpa, .{ .rect = .{ area.x, area.y, area.x + area.w, area.y + area.h }, .color = quad.background, .order = quad.order });
+    const x0 = (area.x / self.scale - t.tx) / t.a;
+    const y0 = (area.y / self.scale - t.ty) / t.d;
+    const x1 = ((area.x + area.w) / self.scale - t.tx) / t.a;
+    const y1 = ((area.y + area.h) / self.scale - t.ty) / t.d;
+    quad.hole = .{ @min(x0, x1), @min(y0, y1), @max(x0, x1), @max(y0, y1) };
 }
 
 /// The box a `box-shadow` belongs to.
@@ -523,7 +626,8 @@ pub const ShadowOptions = struct {
 
 pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOptions) error{OutOfMemory}!void {
     try self.ensureRoots(gpa);
-    if (self.opacity <= 0 or opts.color.a <= 0) return;
+    const alpha = opts.color.a * self.opacity;
+    if (alpha <= 0) return;
     const radii = box.radii.fit(box.bounds.w, box.bounds.h);
     const s = opts.spread;
     var shadow: p.Shadow = undefined;
@@ -551,15 +655,42 @@ pub fn addShadow(self: *Scene, gpa: std.mem.Allocator, box: Box, opts: ShadowOpt
             .color = .from(opts.color),
             .blur = opts.blur,
             .inset = 0,
+            .reach = shadowReach(alpha) * opts.blur / 2,
         };
-        covered = shadow.bounds.outset(1.5 * opts.blur);
+        covered = shadow.bounds.outset(shadow.reach);
     }
-    shadow.color.a *= self.opacity;
+    shadow.color.a = alpha;
     shadow.transform = self.currentTransform();
-    shadow.clip = self.currentClip();
+    // Drawn to the pixel after its blur ends.
+    shadow.clip = self.clipFor(covered.outset(1 / @max(self.scale * self.transforms.items[shadow.transform].scaleFactor(), 1e-6)));
     shadow.order = try self.place(gpa, covered) orelse return;
     try self.shadows.append(gpa, shadow);
 }
+
+/// How many standard deviations past its box a blurred shadow of `alpha` shows. From there on it
+/// is under half a step of an 8-bit color, which rounds to the color it is drawn over.
+fn shadowReach(alpha: f32) f32 {
+    for (gaussian_tail, 0..) |tail, i| if (alpha * tail < 1.0 / 510.0) return @as(f32, @floatFromInt(i)) / tail_steps;
+    return @as(f32, gaussian_tail.len) / tail_steps;
+}
+
+const tail_steps = 16;
+
+/// What a Gaussian has past each sixteenth of a standard deviation, up to three.
+const gaussian_tail = blk: {
+    @setEvalBranchQuota(10_000);
+    var tail: [3 * tail_steps]f32 = undefined;
+    // Summed from eight deviations inward, in steps of 1/64 by their middles.
+    var sum: f64 = 0;
+    var i: usize = 8 * 64;
+    while (i > 0) {
+        i -= 1;
+        const x = (@as(f64, @floatFromInt(i)) + 0.5) / 64.0;
+        sum += @exp(-x * x / 2) / 64.0 / @sqrt(2 * std.math.pi);
+        if (i % 4 == 0 and i / 4 < tail.len) tail[i / 4] = @floatCast(sum);
+    }
+    break :blk tail;
+};
 
 /// Atlas coverage in `tile` tinted with `color`, as a glyph or a mask icon.
 pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) error{OutOfMemory}!void {
@@ -571,7 +702,7 @@ pub fn addMonoSprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
         .color = .from(color.withAlpha(color.a * self.opacity)),
         .uv = tile.uv,
         .transform = self.currentTransform(),
-        .clip = self.currentClip(),
+        .clip = self.clipFor(bounds),
         .order = try self.place(gpa, bounds) orelse return,
         .texture = tile.texture,
     });
@@ -1164,10 +1295,83 @@ pub fn addColorMask(self: *Scene, gpa: std.mem.Allocator, at: [2]f32, tile: Atla
         .uv = tile.uv,
         .opacity = opacity * self.opacity,
         .transform = 0,
-        .clip = clip,
+        .clip = self.clipAround(clip, bounds),
         .order = try self.placeScreen(gpa, bounds, clip) orelse return,
         .texture = tile.texture,
     });
+}
+
+/// What an atlas gave for `key`, kept for the rest of the frame: text repeats few glyphs many
+/// times. When not `known` the caller sets `tile`, null for one that shows nothing.
+pub const Recalled = struct {
+    key: Key = @splat(0),
+    frame: u32 = 0,
+    tile: ?Atlas.Tile = null,
+
+    pub const Key = [5]u32;
+    const slots = 1024;
+};
+
+pub fn recall(self: *Scene, gpa: std.mem.Allocator, key: Recalled.Key) error{OutOfMemory}!struct { slot: *Recalled, known: bool } {
+    if (self.recalled.len == 0) {
+        self.recalled = try gpa.alloc(Recalled, Recalled.slots);
+        @memset(self.recalled, .{});
+    }
+    var h: u32 = 0;
+    for (key) |k| h = (h ^ k) *% 0x9e3779b1;
+    const slot = &self.recalled[h >> 22];
+    if (slot.frame == self.frame and std.mem.eql(u32, &slot.key, &key)) return .{ .slot = slot, .known = true };
+    slot.frame = 0;
+    slot.key = key;
+    return .{ .slot = slot, .known = false };
+}
+
+/// Masks that share one place in the draw order, such as the glyphs of a line, which costs less
+/// than a place for each. Their bounds are in screen coordinates. `end` it before adding more.
+pub const MaskRun = struct {
+    scene: *Scene,
+    mono: usize,
+    poly: usize,
+    clip: u32,
+    visible: p.Bounds,
+    bounds: ?p.Bounds = null,
+
+    pub fn add(run: *MaskRun, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) error{OutOfMemory}!void {
+        const sc = run.scene;
+        if (!bounds.overlaps(run.visible)) return;
+        if (tile.kind == .poly) {
+            if (color.a <= 0) return;
+            try sc.poly_sprites.append(gpa, .{ .bounds = bounds, .corner_radii = .{}, .uv = tile.uv, .opacity = color.a * sc.opacity, .texture = tile.texture });
+        } else try sc.mono_sprites.append(gpa, .{ .bounds = bounds, .color = .from(color.withAlpha(color.a * sc.opacity)), .uv = tile.uv, .texture = tile.texture });
+        run.bounds = if (run.bounds) |b| b.unite(bounds) else bounds;
+    }
+
+    pub fn end(run: *const MaskRun, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+        const sc = run.scene;
+        const bounds = run.bounds orelse return;
+        const order = try sc.placeScreen(gpa, bounds, run.clip) orelse {
+            sc.mono_sprites.shrinkRetainingCapacity(run.mono);
+            sc.poly_sprites.shrinkRetainingCapacity(run.poly);
+            return;
+        };
+        const clip = sc.clipAround(run.clip, bounds);
+        for (sc.mono_sprites.items[run.mono..]) |*s| {
+            s.order = order;
+            s.clip = clip;
+        }
+        for (sc.poly_sprites.items[run.poly..]) |*s| {
+            s.order = order;
+            s.clip = clip;
+        }
+    }
+};
+
+/// Starts a run of masks, or null where nothing would show.
+pub fn maskRun(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!?MaskRun {
+    try self.ensureRoots(gpa);
+    const visible = self.visibleArea();
+    if (self.opacity <= 0 or visible.isEmpty()) return null;
+    return .{ .scene = self, .mono = self.mono_sprites.items.len, .poly = self.poly_sprites.items.len, .clip = self.currentClip(), .visible = visible };
 }
 
 fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas.Tile, color: Color) error{OutOfMemory}!void {
@@ -1177,7 +1381,7 @@ fn addMaskAt(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, tile: Atlas
         .color = .from(color.withAlpha(color.a * self.opacity)),
         .uv = tile.uv,
         .transform = 0,
-        .clip = clip,
+        .clip = self.clipAround(clip, bounds),
         .order = try self.placeScreen(gpa, bounds, clip) orelse return,
         .texture = tile.texture,
     });
@@ -1303,7 +1507,7 @@ pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
         .opacity = opts.opacity * self.opacity,
         .grayscale = @intFromBool(opts.grayscale),
         .transform = self.currentTransform(),
-        .clip = self.currentClip(),
+        .clip = self.clipFor(bounds),
         .order = try self.place(gpa, bounds) orelse return,
         .texture = tile.texture,
     });
@@ -1345,6 +1549,7 @@ fn items(self: *Scene, comptime kind: Kind) []Item(kind) {
 /// Sorts primitives by draw order and groups them into batches. Call once after the last add.
 pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     inline for (kinds) |kind| std.mem.sortUnstable(Item(kind), self.items(kind), {}, less(Item(kind)));
+    std.mem.sortUnstable(p.Cover, self.covers.items, {}, inFront);
     self.batches.clearRetainingCapacity();
     var next: [kinds.len]usize = @splat(0);
     while (true) {
@@ -1372,6 +1577,10 @@ pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
             try self.batches.append(gpa, .{ .kind = kind, .start = @intCast(start), .count = @intCast(next[k] - start), .texture = texture, .layer = layer });
         };
     }
+}
+
+fn inFront(_: void, a: p.Cover, b: p.Cover) bool {
+    return a.order > b.order;
 }
 
 fn textureOf(item: anytype) u32 {
@@ -1404,6 +1613,14 @@ test "non-overlapping primitives share a batch" {
     }, scene.batches.items);
 }
 
+test "a shadow ends where it no longer shows" {
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), gaussian_tail[0], 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.02275), gaussian_tail[2 * tail_steps], 1e-4);
+    try std.testing.expectEqual(@as(f32, 0), shadowReach(1.0 / 512.0));
+    try std.testing.expect(shadowReach(0.15) > 2.2 and shadowReach(0.15) < 2.3);
+    try std.testing.expect(shadowReach(1) > 2.88 and shadowReach(1) < 3);
+}
+
 test "overlap keeps paint order" {
     const gpa = std.testing.allocator;
     var scene: Scene = .{};
@@ -1418,6 +1635,40 @@ test "overlap keeps paint order" {
         .{ .kind = .shadow, .start = 0, .count = 1 },
         .{ .kind = .quad, .start = 1, .count = 1 },
     }, scene.batches.items);
+}
+
+test "covers are the whole pixels opaque quads fill, front to back" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{ .scale = 2 };
+    defer scene.deinit(gpa);
+    try scene.addQuad(gpa, .{ .x = 0.25, .y = 0, .w = 100, .h = 100 }, .{ .background = .white });
+    try scene.pushClip(gpa, .{ .x = 0, .y = 0, .w = 60, .h = 60 }, .{});
+    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 80, .h = 80 }, .{ .background = .white, .border_widths = .all(1) });
+    // Nothing these leave is whole: translucent, turned, or too small to matter.
+    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 80, .h = 80 }, .{ .background = Color.white.withAlpha(0.9) });
+    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 8, .h = 8 }, .{ .background = .white });
+    try scene.pushTransform(gpa, .rotate(0.3));
+    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 40, .h = 40 }, .{ .background = .white });
+    scene.popTransform();
+    scene.popClip();
+    try scene.finish(gpa);
+    try std.testing.expectEqual(@as(usize, 2), scene.covers.items.len);
+    try std.testing.expectEqual([4]f32{ 22, 22, 120, 120 }, scene.covers.items[0].rect);
+    try std.testing.expectEqual([4]f32{ 1, 0, 200, 200 }, scene.covers.items[1].rect);
+}
+
+test "what a clip leaves whole is drawn without it" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{ .scale = 1.25 };
+    defer scene.deinit(gpa);
+    try scene.pushClip(gpa, .{ .x = 0, .y = 0, .w = 80, .h = 80 }, .{});
+    try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 80, .h = 40 }, .{});
+    try scene.addQuad(gpa, .{ .x = 0, .y = 60, .w = 80, .h = 40 }, .{});
+    // On the arc's side of a rounded clip inside it, then clear of it.
+    try scene.pushClip(gpa, .{ .x = 0, .y = 0, .w = 80, .h = 80 }, .all(16));
+    try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 40, .h = 40 }, .{});
+    try scene.addQuad(gpa, .{ .x = 8, .y = 8, .w = 40, .h = 40 }, .{});
+    for ([_]u32{ 0, 1, 2, 0 }, scene.quads.items) |want, q| try std.testing.expectEqual(want, q.clip);
 }
 
 test "clipped-away primitives are dropped" {

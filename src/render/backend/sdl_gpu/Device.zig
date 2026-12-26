@@ -55,33 +55,43 @@ pub const Options = struct {
 };
 
 /// The scene's storage buffers, one per primitive kind and table.
-pub const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops };
+pub const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops, covers };
+
+/// Tells what a cover hides from what is over it: every GPU has it.
+pub const depth_format = c.SDL_GPU_TEXTUREFORMAT_D16_UNORM;
 
 /// The pipelines drawing to one target format.
 pub const Pipelines = struct {
     format: c.SDL_GPUTextureFormat,
     kinds: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline),
+    cover: *c.SDL_GPUGraphicsPipeline,
     blur: *c.SDL_GPUGraphicsPipeline,
 };
 
 pub const Layout = struct {
     program: shaders.Program,
     primitives: Buffer = .quads,
+    vertices: u32 = 6,
     vert_storage: u32 = 2,
     vert_uniforms: u32 = 1,
     frag_storage: u32 = 0,
     frag_uniforms: u32 = 0,
     samplers: u32 = 0,
     blend: bool = true,
+    depth: Depth = .none,
+
+    /// Whether it draws where no cover is over it, or is one.
+    const Depth = enum { none, tests, writes };
 };
 
 pub const layouts = std.EnumArray(Scene.Kind, Layout).init(.{
-    .shadow = .{ .program = shaders.shadow, .primitives = .shadows, .frag_storage = 1 },
-    .quad = .{ .program = shaders.quad, .primitives = .quads, .frag_storage = 2 },
-    .mono_sprite = .{ .program = shaders.mono_sprite, .primitives = .mono_sprites, .frag_storage = 1, .samplers = 1 },
-    .poly_sprite = .{ .program = shaders.poly_sprite, .primitives = .poly_sprites, .frag_storage = 1, .samplers = 1 },
+    .shadow = .{ .program = shaders.shadow, .primitives = .shadows, .vertices = 24, .frag_storage = 1, .depth = .tests },
+    .quad = .{ .program = shaders.quad, .primitives = .quads, .vertices = 24, .frag_storage = 2, .depth = .tests },
+    .mono_sprite = .{ .program = shaders.mono_sprite, .primitives = .mono_sprites, .frag_storage = 1, .samplers = 1, .depth = .tests },
+    .poly_sprite = .{ .program = shaders.poly_sprite, .primitives = .poly_sprites, .frag_storage = 1, .samplers = 1, .depth = .tests },
 });
 
+const cover_layout: Layout = .{ .program = shaders.cover, .vert_storage = 1, .blend = false, .depth = .writes };
 const blur_layout: Layout = .{ .program = shaders.blur, .vert_storage = 0, .vert_uniforms = 0, .frag_uniforms = 1, .samplers = 1, .blend = false };
 
 /// Opens the GPU `opts` picks. Destroy it after the renderers drawing with it.
@@ -115,6 +125,7 @@ pub fn destroy(self: *Device) void {
     _ = c.SDL_WaitForGPUIdle(self.handle);
     for (self.sets.items) |set| {
         for (set.kinds.values) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl);
+        c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.cover);
         c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.blur);
         self.gpa.destroy(set);
     }
@@ -194,6 +205,8 @@ pub fn pipelines(self: *Device, format: c.SDL_GPUTextureFormat) Error!*const Pip
         set.kinds.set(kind, try createPipeline(self.handle, format, layouts.get(kind)));
         made += 1;
     }
+    set.cover = try createPipeline(self.handle, format, cover_layout);
+    errdefer c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.cover);
     set.blur = try createPipeline(self.handle, format, blur_layout);
     self.sets.appendAssumeCapacity(set);
     return set;
@@ -289,6 +302,13 @@ fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, layo
     info.rasterizer_state.cull_mode = c.SDL_GPU_CULLMODE_NONE;
     info.target_info.color_target_descriptions = &target;
     info.target_info.num_color_targets = 1;
+    if (layout.depth != .none) {
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = depth_format;
+        info.depth_stencil_state.enable_depth_test = true;
+        info.depth_stencil_state.enable_depth_write = layout.depth == .writes;
+        info.depth_stencil_state.compare_op = c.SDL_GPU_COMPAREOP_LESS;
+    }
     return c.SDL_CreateGPUGraphicsPipeline(device, &info) orelse error.Pipeline;
 }
 
