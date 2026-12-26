@@ -369,6 +369,8 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     el.computed = comp;
     el.styled = true;
     el.lines = null;
+    el.laid_whole = null;
+    el.laid_wrapped = null;
     el.shown = null;
     if (comp.display == .none) {
         el.node = try self.tree.add(comp, null);

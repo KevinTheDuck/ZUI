@@ -2,6 +2,18 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Changed
+
+- Rendering skips what opaque boxes hide and the empty middle of borders and shadows
+- Blurred shadows are more exact and take less GPU time
+- Text, layout and lists take less CPU time
+
+### Fixed
+
+- Right-to-left text without a strong direction of its own ignored `.direction`
+
 ## 0.1.3 - 2026-12-25
 
 ### Added

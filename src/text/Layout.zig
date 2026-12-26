@@ -971,16 +971,6 @@ pub fn drawTinted(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.me
     return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, tints);
 }
 
-const Memo = struct {
-    font: Fonts.FontId = undefined,
-    id: u32 = 0,
-    sub: u8 = 0,
-    lum: u8 = 0,
-    px: f32 = 0,
-    set: bool = false,
-    tile: ?Atlas.Tile = null,
-};
-
 /// As `draw`, with each line where `align` puts it in `width`, as `text-align` does.
 pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align) !void {
     return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, null);
@@ -1011,8 +1001,6 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
     var fill = color;
     var lum: u8 = 0;
     var em: f32 = 0;
-    // Recent lookups, as text repeats few glyphs many times; spaces stay null here too.
-    var memo: [64]Memo = @splat(.{});
     // The bytes the tint asked for last holds for.
     var tinted: [2]u32 = .{ 0, 0 };
     for (self.lines.items) |line| {
@@ -1020,6 +1008,7 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
         const top = origin[1] + line.top;
         if (top + 2 * line.height + reach < vis.y or top - line.height - reach > vis.y + vis.h) continue;
         const dx = shift(line, width, @"align");
+        var masks = try scene.maskRun(gpa) orelse return;
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (tints) |t| {
                 const at = t.base + g.cluster;
@@ -1027,7 +1016,7 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
                     const got = t.f(t.ctx, at);
                     tinted = .{ at, @max(at + 1, got.until) };
                     fill = got.color orelse color;
-                    lum = gamma.level(fill);
+                    lum = fonts.levelOf(fill);
                     run = self.runs.items[g.run];
                     em = run.px / s;
                     current = g.run;
@@ -1037,47 +1026,44 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
                 current = g.run;
                 run = self.runs.items[g.run];
                 fill = if (blur == null) run.color orelse color else color;
-                lum = gamma.level(fill);
+                lum = fonts.levelOf(fill);
                 em = run.px / s;
             }
             const lx = origin[0] + dx + g.x + g.offset[0];
             const ly = origin[1] + line.baseline + g.offset[1];
             // Glyphs overhang their advance by less than an em.
             if (lx + g.advance + em + reach < vis.x or lx - em - reach > vis.x + vis.w) continue;
+            var sub: u8 = 0;
+            var at: [2]f32 = undefined;
             if (device) |d| {
                 const x = d[0] + lx * s;
-                const y = @round(d[1] + ly * s);
-                if (!std.math.isFinite(x) or !std.math.isFinite(y)) continue;
-                const q = @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps;
-                const ix = @floor(q);
-                const sub: u8 = @intFromFloat((q - ix) * Fonts.subpixel_steps);
-                const slot = &memo[(g.id *% 7 +% sub *% 3 +% @backingInt(g.font)) & 63];
-                const want: Memo = .{ .font = g.font, .id = g.id, .sub = sub, .px = run.px, .lum = lum, .set = true };
-                if (!(slot.set and slot.font == want.font and slot.id == want.id and slot.sub == want.sub and slot.px == want.px and slot.lum == want.lum)) {
-                    slot.* = want;
-                    slot.tile = if (blur != null) try fonts.blurredGlyph(atlas, g.font, g.id, run.px, sub, sigma) else try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum);
-                }
-                const tile = slot.tile orelse continue;
-                if (tile.kind == .poly) try scene.addColorMask(gpa, .{ ix, y }, tile, fill.a) else try scene.addMask(gpa, .{ ix, y }, tile, fill);
+                at = .{ @round(x * Fonts.subpixel_steps) / Fonts.subpixel_steps, @round(d[1] + ly * s) };
+                if (!std.math.isFinite(at[0]) or !std.math.isFinite(at[1])) continue;
+                const ix = @floor(at[0]);
+                sub = @intFromFloat((at[0] - ix) * Fonts.subpixel_steps);
+                at[0] = ix;
+            }
+            const found = try scene.recall(gpa, .{ @backingInt(g.font), g.id, @bitCast(run.px), @as(u32, sub) << 8 | lum, if (blur != null) @bitCast(sigma) else no_blur });
+            if (!found.known) {
+                found.slot.tile = if (blur != null) try fonts.blurredGlyph(atlas, g.font, g.id, run.px, sub, sigma) else try fonts.glyph(atlas, g.font, g.id, run.px, sub, lum);
+                found.slot.frame = scene.frame;
+            }
+            const tile = found.slot.tile orelse continue;
+            const off = [2]f32{ @floatFromInt(tile.origin[0]), @floatFromInt(tile.origin[1]) };
+            const size = [2]f32{ @floatFromInt(tile.size[0]), @floatFromInt(tile.size[1]) };
+            if (device != null) {
+                try masks.add(gpa, .{ .x = (at[0] + off[0]) / s, .y = (at[1] + off[1]) / s, .w = size[0] / s, .h = size[1] / s }, tile, fill);
             } else {
-                const slot = &memo[(g.id *% 7 +% @backingInt(g.font)) & 63];
-                const want: Memo = .{ .font = g.font, .id = g.id, .sub = 0, .px = run.px, .lum = lum, .set = true };
-                if (!(slot.set and slot.font == want.font and slot.id == want.id and slot.sub == 0 and slot.px == want.px and slot.lum == want.lum)) {
-                    slot.* = want;
-                    slot.tile = if (blur != null) try fonts.blurredGlyph(atlas, g.font, g.id, run.px, 0, sigma) else try fonts.glyph(atlas, g.font, g.id, run.px, 0, lum);
-                }
-                const tile = slot.tile orelse continue;
-                const bounds: scene_mod.Bounds = .{
-                    .x = lx + @as(f32, @floatFromInt(tile.origin[0])) / s,
-                    .y = ly + @as(f32, @floatFromInt(tile.origin[1])) / s,
-                    .w = @as(f32, @floatFromInt(tile.size[0])) / s,
-                    .h = @as(f32, @floatFromInt(tile.size[1])) / s,
-                };
+                const bounds: scene_mod.Bounds = .{ .x = lx + off[0] / s, .y = ly + off[1] / s, .w = size[0] / s, .h = size[1] / s };
                 if (tile.kind == .poly) try scene.addPolySprite(gpa, bounds, tile, .{ .opacity = fill.a }) else try scene.addMonoSprite(gpa, bounds, tile, fill);
             }
         }
+        try masks.end(gpa);
     }
 }
+
+/// In a tile's key, for a glyph that is not blurred: not a number.
+const no_blur = std.math.maxInt(u32);
 
 const testing = std.testing;
 

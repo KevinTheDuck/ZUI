@@ -26,6 +26,8 @@ window_bit: u64 = 0,
 /// The open windows by their bits, 0 for a free one. Past `own_bits` of them, the rest share
 /// the last bit, whose layouts stay until all of those are closed.
 window_ids: [own_bits]u64 = @splat(0),
+/// The frame each window's bit last laid out in: what it used then is not older.
+window_frames: [64]u64 = @splat(0),
 sharing: std.ArrayList(u64) = .empty,
 
 const own_bits = 63;
@@ -264,6 +266,7 @@ fn normalizeStyle(s: Layout.Style) Layout.Style {
         .tab_size = normF32(s.tab_size),
         .white_space = s.white_space,
         .features = s.features,
+        .direction = s.direction,
     };
 }
 
@@ -331,29 +334,37 @@ fn storedSpanEql(a: StoredSpan, b: StoredSpan) bool {
 }
 
 fn hashKey(style: Layout.Style, opts: Layout.Options, spans: []const Layout.Span) u64 {
-    var h = std.hash.Wyhash.init(0x7e47);
-    hashStyle(&h, style.font, style.size, style.line_height, style.letter_spacing);
-    for (style.features.slice()) |f| h.update(std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
-    h.update(std.mem.asBytes(&[_]f32{ opts.width orelse -1, opts.scale, style.tab_size }));
-    h.update(std.mem.asBytes(&[_]u32{ @backingInt(style.white_space), @backingInt(style.direction), opts.max_lines, @intFromBool(opts.ellipsis), @intCast(spans.len) }));
+    const base = styleWords(style.font, style.size, style.line_height, style.letter_spacing) ++ [_]u32{
+        @bitCast(opts.width orelse -1),
+        @bitCast(opts.scale),
+        @bitCast(style.tab_size),
+        @backingInt(style.white_space),
+        @backingInt(style.direction),
+        opts.max_lines,
+        @intFromBool(opts.ellipsis),
+        @intCast(spans.len),
+    };
+    var h = std.hash.Wyhash.hash(0x7e47, std.mem.asBytes(&base));
+    for (style.features.slice()) |f| h = std.hash.Wyhash.hash(h, std.mem.asBytes(&[_]u32{ std.mem.readInt(u32, &f.tag, .big), f.value }));
     for (spans) |raw_sp| {
         const sp = normalizeSpan(raw_sp);
-        h.update(std.mem.asBytes(&@as(u64, sp.text.len)));
-        h.update(sp.text);
-        hashStyle(&h, sp.font orelse style.font, sp.size orelse style.size, sp.line_height orelse style.line_height, sp.letter_spacing orelse style.letter_spacing);
+        h = std.hash.Wyhash.hash(h, sp.text);
+        if (sp.font == null and sp.size == null and sp.line_height == null and sp.letter_spacing == null and sp.color == null and sp.room[0] == 0 and sp.room[1] == 0) continue;
         const c = sp.color orelse Color{ .r = -1, .g = -1, .b = -1, .a = -1 };
-        h.update(std.mem.asBytes(&[_]f32{ c.r, c.g, c.b, c.a, sp.room[0], sp.room[1] }));
+        const own = styleWords(sp.font orelse style.font, sp.size orelse style.size, sp.line_height orelse style.line_height, sp.letter_spacing orelse style.letter_spacing) ++
+            [_]u32{ @bitCast(c.r), @bitCast(c.g), @bitCast(c.b), @bitCast(c.a), @bitCast(sp.room[0]), @bitCast(sp.room[1]) };
+        h = std.hash.Wyhash.hash(h, std.mem.asBytes(&own));
     }
-    return h.final();
+    return h;
 }
 
-fn hashStyle(h: *std.hash.Wyhash, font: Fonts.FontId, size: f32, line_height: Layout.LineHeight, letter_spacing: f32) void {
-    const lh: [2]f32 = switch (line_height) {
+fn styleWords(font: Fonts.FontId, size: f32, line_height: Layout.LineHeight, letter_spacing: f32) [5]u32 {
+    const kind: u32, const lh: f32 = switch (line_height) {
         .normal => .{ 0, 0 },
         .px => |v| .{ 1, v },
         .factor => |v| .{ 2, v },
     };
-    h.update(std.mem.asBytes(&[_]f32{ @floatFromInt(@backingInt(font)), size, lh[0], lh[1], letter_spacing }));
+    return .{ @backingInt(font), @bitCast(size), kind, @bitCast(lh), @bitCast(letter_spacing) };
 }
 
 fn windowBit(self: *Cache, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!u64 {
@@ -368,15 +379,22 @@ fn windowBit(self: *Cache, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!u
 }
 
 fn unpin(self: *Cache, bit: u64) void {
+    const since = self.window_frames[@ctz(bit)];
     var it = self.lru_head;
-    while (it) |e| : (it = e.next) e.windows &= ~bit;
+    while (it) |e| : (it = e.next) {
+        if (e.used < since) break;
+        e.windows &= ~bit;
+    }
 }
 
 /// Window `id` (not 0) starts laying out: the layouts it used last frame are its no more,
 /// until it uses them again.
 pub fn beginWindow(self: *Cache, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!void {
     self.window_bit = try self.windowBit(gpa, id);
-    if (self.window_bit != shared_bit) self.unpin(self.window_bit);
+    // Windows that share a bit keep all they used.
+    if (self.window_bit == shared_bit) return;
+    self.unpin(self.window_bit);
+    self.window_frames[@ctz(self.window_bit)] = self.frame;
 }
 
 /// Forgets window `id`, closed.
@@ -602,4 +620,23 @@ test "text that cannot wrap keeps one layout at any width; wrapping text does no
     const wrap: Layout.Style = .{ .font = font };
     const w = try cache.get(gpa, &fonts, "one two three", wrap, .{ .width = 40 });
     try std.testing.expect(w != try cache.get(gpa, &fonts, "one two three", wrap, .{ .width = 90 }));
+}
+
+test "a text keeps the direction it is given" {
+    const gpa = std.testing.allocator;
+    var fonts = try Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.font(try fonts.addFamily("Outfit", @import("bundled_fonts").outfit), 400);
+    var cache: Cache = .{};
+    defer cache.deinit(gpa);
+    const ltr = try cache.get(gpa, &fonts, "ab.", .{ .font = font, .size = 16 }, .{});
+    const rtl = try cache.get(gpa, &fonts, "ab.", .{ .font = font, .size = 16, .direction = .rtl }, .{});
+    // The full stop ends the line: on its right, or on its left.
+    try std.testing.expect(stopAt(ltr) > 0);
+    try std.testing.expectEqual(@as(f32, 0), stopAt(rtl));
+}
+
+fn stopAt(layout: *const Layout) f32 {
+    for (layout.glyphs.items) |g| if (g.cluster == 2) return g.x;
+    unreachable;
 }

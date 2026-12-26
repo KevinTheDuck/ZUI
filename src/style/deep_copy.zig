@@ -9,46 +9,40 @@ const scene = @import("scene");
 /// `v` with every slice and pointer it reaches copied into `arena`; empty slices, function
 /// pointers and SVG documents are kept as they are.
 pub fn copy(arena: std.mem.Allocator, v: anytype) error{OutOfMemory}!@TypeOf(v) {
-    const T = @TypeOf(v);
+    var out = v;
+    try detach(@TypeOf(v), arena, &out);
+    return out;
+}
+
+/// Replaces what `v` points to by copies in `arena`, in place: a style is large, and seldom
+/// points anywhere.
+fn detach(comptime T: type, arena: std.mem.Allocator, v: *T) error{OutOfMemory}!void {
+    if (comptime !needsCopy(T)) return;
     switch (@typeInfo(T)) {
-        .optional => return if (v) |x| try copy(arena, x) else null,
-        .array => {
-            var out: T = v;
-            for (&out) |*x| x.* = try copy(arena, x.*);
-            return out;
-        },
+        .optional => |o| if (v.*) |*x| try detach(o.child, arena, x),
+        .array => |a| for (v) |*x| try detach(a.child, arena, x),
         .pointer => |p| switch (p.size) {
             .one => {
-                if (p.child == scene.Svg) return v;
-                switch (@typeInfo(p.child)) {
-                    .@"fn", .@"opaque" => return v,
-                    else => {},
-                }
                 const out = try arena.create(p.child);
-                out.* = try copy(arena, v.*);
-                return out;
+                out.* = v.*.*;
+                try detach(p.child, arena, out);
+                v.* = out;
             },
             .slice => {
-                if (v.len == 0) return v;
-                const out = try arena.alloc(p.child, v.len);
-                for (out, v) |*o, x| o.* = try copy(arena, x);
-                return out;
+                if (v.len == 0) return;
+                const out = try arena.dupe(p.child, v.*);
+                for (out) |*x| try detach(p.child, arena, x);
+                v.* = out;
             },
-            .many, .c => return v,
+            .many, .c => {},
         },
-        .@"struct" => |s| {
-            if (s.layout == .@"packed" or !needsCopy(T)) return v;
-            var out: T = v;
-            inline for (s.field_names) |name| @field(out, name) = try copy(arena, @field(v, name));
-            return out;
+        .@"struct" => |s| if (s.layout != .@"packed") {
+            inline for (s.field_names) |name| try detach(@FieldType(T, name), arena, &@field(v, name));
         },
-        .@"union" => |u| {
-            if (u.tag_type == null or !needsCopy(T)) return v;
-            switch (v) {
-                inline else => |x, tag| return @unionInit(T, @tagName(tag), try copy(arena, x)),
-            }
+        .@"union" => |u| if (u.tag_type != null) switch (v.*) {
+            inline else => |*x| try detach(@TypeOf(x.*), arena, x),
         },
-        else => return v,
+        else => {},
     }
 }
 

@@ -26,7 +26,6 @@ const motionShows = in_motion.motionShows;
 const onViewportBar = scrolling.onViewportBar;
 const scrollOf = scrolling.scrollOf;
 const svgTextIn = svg_outlines.svgTextIn;
-const textLayout = text_boxes.textLayout;
 const viewportBounds = scrolling.viewportBounds;
 const Env = Frame.Env;
 const Error = Frame.Error;
@@ -499,7 +498,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         defer if (turned != null) sc.popTransform();
         const box_w = if (turned != null) content_h else @max(0, el.bounds.w - pl - pr);
         var origin: [2]f32 = if (turned != null) .{ 0, 0 } else .{ el.bounds.x + pl, el.bounds.y + pt };
-        const lines = try textLayout(el, env, box_w);
+        const lines = try text_boxes.linesAt(el, env, box_w);
         el.lines = lines;
         var width = box_w;
         if (turned == null) {

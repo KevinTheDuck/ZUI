@@ -154,6 +154,12 @@ node: layout.NodeId = 0,
 bounds: scene.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
 /// A text element's lines, from the last layout.
 lines: ?*const text_mod.Layout = null,
+/// Its text as laid out in frame `laid_in` of the text cache, at no width and at the last one
+/// asked for: see `text_boxes.linesAt`.
+laid_whole: ?*const text_mod.Layout = null,
+laid_wrapped: ?*const text_mod.Layout = null,
+laid_width: f32 = 0,
+laid_in: u32 = 0,
 /// Its entry in the frame's hit list, set when it paints.
 hit: u32 = std.math.maxInt(u32),
 
@@ -450,5 +456,5 @@ test "keys within another differ by item and by part" {
 test "Element stays compact with Computed and Handlers stored out of line" {
     // Debug builds check which `data` field is read with a hidden tag.
     const tag: usize = if (std.debug.runtime_safety) 8 else 0;
-    try std.testing.expect(@sizeOf(Element) <= 200 + tag);
+    try std.testing.expect(@sizeOf(Element) <= 224 + tag);
 }

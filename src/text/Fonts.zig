@@ -7,6 +7,7 @@ const std = @import("std");
 const c = @import("fonts");
 const Atlas = @import("scene").Atlas;
 const gamma = @import("gamma.zig");
+const Color = @import("core").Color;
 const png = @import("core").png;
 const environ = @import("core").environ;
 const system = @import("system.zig");
@@ -20,6 +21,8 @@ families: std.ArrayList(Family) = .empty,
 fonts: std.ArrayList(Font) = .empty,
 buffer: *c.hb_buffer_t,
 gamma_tables: [gamma.levels]?[256]u8 = @splat(null),
+/// The luminance levels of colors text was lately drawn in.
+text_levels: [16]TextLevel = @splat(.{}),
 /// Glyphs with no pixels, such as spaces, by atlas key: the atlas keeps nothing for them, and
 /// without this each would load and render again every frame it is drawn.
 blank: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -954,6 +957,16 @@ pub fn glyph(self: *Fonts, atlas: Atlas, id: FontId, gid: u32, px: f32, sub: u8,
     const correct = &self.gamma_tables[lum].?;
     for (bm.pixels) |*v| v.* = correct[v.*];
     return insertGlyph(atlas, key, bm);
+}
+
+const TextLevel = struct { color: Color = .black, level: u8 = 0 };
+
+/// The luminance level `glyph` takes for text in `color`.
+pub fn levelOf(self: *Fonts, color: Color) u8 {
+    const h = (@as(u32, @bitCast(color.r)) *% 0x9e3779b1 ^ @as(u32, @bitCast(color.g))) *% 0x85ebca6b ^ @as(u32, @bitCast(color.b));
+    const slot = &self.text_levels[h *% 0x9e3779b1 >> 28];
+    if (slot.color.r != color.r or slot.color.g != color.g or slot.color.b != color.b) slot.* = .{ .color = color, .level = gamma.level(color) };
+    return slot.level;
 }
 
 /// A glyph's coverage blurred by a Gaussian of `sigma` device pixels, for a text shadow: its

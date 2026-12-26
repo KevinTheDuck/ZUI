@@ -131,7 +131,14 @@ pub fn nodeCount(t: *const Tree) usize {
 
 pub fn add(t: *Tree, s: *const Computed, measure: ?Measure) error{OutOfMemory}!NodeId {
     const id: NodeId = @intCast(t.nodes.len);
-    try t.nodes.append(t.gpa, .{ .style = s, .display = s.display, .measure = measure });
+    const new: Node = .{ .style = s, .display = s.display, .measure = measure };
+    _ = try t.nodes.addOne(t.gpa);
+    const all = t.nodes.slice();
+    inline for (comptime std.enums.values(std.MultiArrayList(Node).Field)) |field| switch (field) {
+        // Large, and nothing in them counts yet.
+        .cache, .bases => {},
+        else => all.items(field)[id] = @field(new, @tagName(field)),
+    };
     return id;
 }
 
@@ -857,7 +864,7 @@ const Item = struct {
     pos_main: f32 = 0,
     pos_cross: f32 = 0,
 
-    fn outerMain(it: Item, axis: u1) f32 {
+    fn outerMain(it: *const Item, axis: u1) f32 {
         return it.main + marginsAlong(it.margin, axis);
     }
 };
@@ -886,11 +893,14 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     const gap_cross = (if (ma == 0) s.row_gap else s.column_gap).of(basis[ca] orelse 0);
 
     var list: std.ArrayList(Item) = .empty;
+    try list.ensureTotalCapacityPrecise(t.scratch.allocator(), t.childrenOf(id).len);
+    var ordered = true;
     for (t.childrenOf(id)) |child| {
         const cs = t.nodes.items(.style)[child];
         if (!inFlow(cs)) continue;
+        if (cs.order != 0) ordered = false;
         const cpb = paddingBorder(cs, inner[0]);
-        try list.append(t.scratch.allocator(), .{
+        list.appendAssumeCapacity(.{
             .id = child,
             .order = cs.order,
             .margin = margins(cs, inner[0]),
@@ -900,7 +910,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         });
     }
     const items = list.items;
-    std.sort.block(Item, items, {}, struct {
+    if (!ordered) std.sort.block(Item, items, {}, struct {
         fn lt(_: void, a: Item, b: Item) bool {
             return a.order < b.order;
         }
@@ -911,7 +921,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         const cs = t.nodes.items(.style)[it.id];
         // In a column, an item that does not stretch is as wide as its content, which its
         // height follows.
-        const cross_known = t.itemCrossKnown(it.*, s, inner, basis, ca) orelse if (row or (cs.aspect_ratio == 0 and stretches(cs, it.*, s, ca))) null else blk: {
+        const cross_known = t.itemCrossKnown(it, s, inner, basis, ca) orelse if (row or (cs.aspect_ratio == 0 and stretches(cs, it, s, ca))) null else blk: {
             const w = try t.shrinkToFit(it.id, basis, .{ inner_avail[0].minus(marginsAlong(it.margin, 0)), .max_content }) orelse break :blk null;
             break :blk clamp(w, it.cross_mm);
         };
@@ -956,7 +966,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         const limit = mm[1] - along(pb, ma);
         var longest: f32 = 0;
         var used: f32 = 0;
-        for (items, 0..) |it, i| {
+        for (items, 0..) |*it, i| {
             const outer = it.hypo + marginsAlong(it.margin, ma);
             if (i > 0 and used + gap_main + outer > limit) {
                 longest = @max(longest, used);
@@ -968,7 +978,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     } else blk: {
         var sum: f32 = 0;
         var widest: f32 = 0;
-        for (items, 0..) |it, i| {
+        for (items, 0..) |*it, i| {
             const outer = marginsAlong(it.margin, ma) + if (row) try t.rowContribution(it, s, inner, basis, inner_avail) else it.hypo;
             sum += outer + if (i > 0) gap_main else 0;
             // A line of its own holds an item by its width or its content's least, whatever its base size.
@@ -986,7 +996,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     {
         var start: usize = 0;
         var used: f32 = 0;
-        for (items, 0..) |it, i| {
+        for (items, 0..) |*it, i| {
             const outer = it.hypo + marginsAlong(it.margin, ma);
             if (s.flex_wrap != .nowrap and i > start and used + gap_main + outer > main_inner + 0.001) {
                 try lines.append(t.scratch.allocator(), .{ .start = start, .end = i });
@@ -1000,7 +1010,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     for (lines.items) |line| {
         const line_items = items[line.start..line.end];
         var hypo: f32 = gap_main * @as(f32, @floatFromInt(line_items.len -| 1));
-        for (line_items) |it| hypo += it.hypo + marginsAlong(it.margin, ma);
+        for (line_items) |*it| hypo += it.hypo + marginsAlong(it.margin, ma);
         if (hypo > main_inner) for (line_items) |*it| {
             const spec = it.min_on_shrink orelse continue;
             if (t.nodes.items(.style)[it.id].flex_shrink == 0) continue;
@@ -1029,7 +1039,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
                 av[ma] = if (row or it.settled) .{ .definite = it.main } else .max_content;
                 const room = inner_avail[ca].minus(marginsAlong(it.margin, ca));
                 // In a wrapping column, a line is as wide as its items want to be.
-                if ((stretches(cs, it.*, s, ca) and (row or s.flex_wrap == .nowrap)) or room != .definite) {
+                if ((stretches(cs, it, s, ca) and (row or s.flex_wrap == .nowrap)) or room != .definite) {
                     av[ca] = room;
                     it.cross = clamp((try t.layout(it.id, k, basis, av, .size))[ca], it.cross_mm);
                 } else {
@@ -1047,7 +1057,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         if (ma == 0) {
             var above: f32 = 0;
             var below: f32 = -inf;
-            for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
+            for (items[line.start..line.end]) |*it| if (isBaseline(t, s, it)) {
                 const known_item: [2]?f32 = .{ it.main, it.cross };
                 const b = try t.probeBaseline(it.id, known_item, basis, .{ .{ .definite = it.main }, if (stretches(t.nodes.items(.style)[it.id], it, s, ca)) .{ .definite = it.cross } else .max_content }) orelse it.cross;
                 above = @max(above, b + it.margin[top].?);
@@ -1106,7 +1116,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         // Main axis: auto margins, then justify-content.
         var used: f32 = 0;
         var autos: f32 = 0;
-        for (line_items, 0..) |it, i| {
+        for (line_items, 0..) |*it, i| {
             used += it.outerMain(ma) + if (i > 0) gap_main else 0;
             if (it.margin[startSide(ma)] == null) autos += 1;
             if (it.margin[endSide(ma)] == null) autos += 1;
@@ -1150,7 +1160,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
     out[ma] = size[ma] orelse main_inner + along(pb, ma);
     out[ca] = size[ca] orelse cross_inner + along(pb, ca);
     if (mode == .place) {
-        for (items) |it| {
+        for (items) |*it| {
             var k: [2]?f32 = undefined;
             k[ma] = it.main;
             k[ca] = it.cross;
@@ -1167,13 +1177,13 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
         // baselines meet the lowest one in the line.
         if (ma == 0) for (lines.items) |line| {
             var lowest: ?f32 = null;
-            for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
+            for (items[line.start..line.end]) |*it| if (isBaseline(t, s, it)) {
                 const b = t.nodes.items(.baseline)[it.id] orelse it.cross;
                 const at = b + (it.margin[top] orelse 0);
                 lowest = if (lowest) |l| @max(l, at) else at;
             };
             const low = lowest orelse continue;
-            for (items[line.start..line.end]) |it| if (isBaseline(t, s, it)) {
+            for (items[line.start..line.end]) |*it| if (isBaseline(t, s, it)) {
                 const b = t.nodes.items(.baseline)[it.id] orelse it.cross;
                 t.nodes.items(.rect)[it.id].y += low - (b + (it.margin[top] orelse 0));
             };
@@ -1191,7 +1201,7 @@ fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode
 
 /// What an item adds to a row as wide as its content: its own width or its content's, which
 /// its base size holds unless it can grow or shrink from it.
-fn rowContribution(t: *Tree, it: Item, s: *const Computed, inner: [2]?f32, basis: [2]?f32, inner_avail: [2]Avail) Error!f32 {
+fn rowContribution(t: *Tree, it: *const Item, s: *const Computed, inner: [2]?f32, basis: [2]?f32, inner_avail: [2]Avail) Error!f32 {
     const cs = t.nodes.items(.style)[it.id];
     const w = styled(cs, 0, null, inner[0]) orelse blk: {
         const avail: [2]Avail = .{ if (inner_avail[0] == .min_content) .min_content else .max_content, inner_avail[1].minus(marginsAlong(it.margin, 1)) };
@@ -1232,7 +1242,9 @@ fn contentAlong(t: *Tree, id: NodeId, axis: u1, known: [2]?f32, cb: [2]?f32, ava
     unsized.aspect_ratio = 0;
     // What it is remembered to measure is by its own style.
     const cached = t.nodes.items(.cached)[id];
-    const cache = t.nodes.items(.cache)[id];
+    const cache = &t.nodes.items(.cache)[id];
+    var kept: [cache_slots]Cached = undefined;
+    @memcpy(kept[0..cached], cache[0..cached]);
     const cache_next = t.nodes.items(.cache_next)[id];
     t.nodes.items(.cached)[id] = 0;
     t.nodes.items(.cache_next)[id] = 0;
@@ -1240,7 +1252,7 @@ fn contentAlong(t: *Tree, id: NodeId, axis: u1, known: [2]?f32, cb: [2]?f32, ava
     defer {
         t.nodes.items(.style)[id] = s;
         t.nodes.items(.cached)[id] = cached;
-        t.nodes.items(.cache)[id] = cache;
+        @memcpy(t.nodes.items(.cache)[id][0..cached], kept[0..cached]);
         t.nodes.items(.cache_next)[id] = cache_next;
     }
     return (try t.layout(id, known, cb, avail, .size))[axis];
@@ -1258,24 +1270,26 @@ fn takeBaseline(t: *Tree, id: NodeId, first: ?NodeId) void {
     t.nodes.items(.last_baseline)[id] = at;
 }
 
-fn isBaseline(t: *const Tree, s: *const Computed, it: Item) bool {
+fn isBaseline(t: *const Tree, s: *const Computed, it: *const Item) bool {
     const cs = t.nodes.items(.style)[it.id];
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
     return al == .baseline and it.margin[top] != null and it.margin[bottom] != null;
 }
 
+/// Whether its least or most size can hold what is in it. A least of 0 never does.
 fn limitedAlong(s: *const Computed, axis: u1) bool {
-    return if (axis == 0) !(s.min_width.auto and s.max_width.auto) else !(s.min_height.auto and s.max_height.auto);
+    const min, const max = if (axis == 0) .{ s.min_width, s.max_width } else .{ s.min_height, s.max_height };
+    return !max.auto or !(min.auto or std.meta.eql(min, .zero));
 }
 
-fn stretches(cs: *const Computed, it: Item, s: *const Computed, ca: u1) bool {
+fn stretches(cs: *const Computed, it: *const Item, s: *const Computed, ca: u1) bool {
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
     return al == .stretch and sizeOf(cs, ca).auto and it.margin[startSide(ca)] != null and it.margin[endSide(ca)] != null;
 }
 
 /// The cross size an item is laid out at while finding its main size: its own, or the line's
 /// when it will stretch in a container of known cross size.
-fn itemCrossKnown(t: *const Tree, it: Item, s: *const Computed, inner: [2]?f32, basis: [2]?f32, ca: u1) ?f32 {
+fn itemCrossKnown(t: *const Tree, it: *const Item, s: *const Computed, inner: [2]?f32, basis: [2]?f32, ca: u1) ?f32 {
     const cs = t.nodes.items(.style)[it.id];
     if (sizeAt(cs, ca, basis[ca], it.pb)) |c| return clamp(@max(c, along(it.pb, ca)), it.cross_mm);
     const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
@@ -1294,7 +1308,7 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
     if (items.len == 0) return;
     const gaps = gap * @as(f32, @floatFromInt(items.len - 1));
     var used: f32 = gaps;
-    for (items) |it| used += it.hypo + marginsAlong(it.margin, ma);
+    for (items) |*it| used += it.hypo + marginsAlong(it.margin, ma);
     const grow = used < main_inner;
     for (items) |*it| {
         const cs = t.nodes.items(.style)[it.id];
@@ -1307,7 +1321,7 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
         var factors: f32 = 0;
         var scaled: f32 = 0;
         var open = false;
-        for (items) |it| {
+        for (items) |*it| {
             if (it.frozen) continue;
             open = true;
             const cs = t.nodes.items(.style)[it.id];
@@ -1329,7 +1343,7 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
                 if (grow) {
                     target += remaining * cs.flex_grow / factors;
                 } else if (scaled > 0) {
-                    target += remaining * cs.flex_shrink * innerBase(it.*, ma) / scaled;
+                    target += remaining * cs.flex_shrink * innerBase(it, ma) / scaled;
                 }
             }
             const clamped = clamp(target, it.main_mm);
@@ -1345,13 +1359,13 @@ fn resolveFlexible(items: []Item, t: *const Tree, ma: u1, main_inner: f32, gap: 
 }
 
 /// The base size of an item's content, which shrinking is in proportion to.
-fn innerBase(it: Item, ma: u1) f32 {
+fn innerBase(it: *const Item, ma: u1) f32 {
     return @max(0, it.base - along(it.pb, ma));
 }
 
 fn freeSpace(items: []const Item, ma: u1, main_inner: f32, gaps: f32) f32 {
     var used = gaps;
-    for (items) |it| used += (if (it.frozen) it.main else it.base) + marginsAlong(it.margin, ma);
+    for (items) |*it| used += (if (it.frozen) it.main else it.base) + marginsAlong(it.margin, ma);
     return main_inner - used;
 }
 

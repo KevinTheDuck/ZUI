@@ -41,7 +41,7 @@ fn baseline(ctx: *anyopaque, cx: ?*const anyopaque, width: f32) layout.Tree.Erro
 fn linesOf(ctx: *anyopaque, cx: ?*const anyopaque, width: ?f32) layout.Tree.Error!*const text.Layout {
     const el: *Element = @ptrCast(@alignCast(ctx));
     const env: *const Env = @ptrCast(@alignCast(cx orelse return error.MeasureFailed));
-    return textLayout(el, env, width) catch |err| switch (err) {
+    return linesAt(el, env, width) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.MeasureFailed,
     };
@@ -86,6 +86,28 @@ pub fn turn(mode: style.WritingMode, x: f32, y: f32, w: f32, h: f32) ?@import("s
         .vertical_rl => .{ .a = 0, .b = 1, .c = -1, .d = 0, .tx = x + w, .ty = y },
         .sideways_lr => .{ .a = 0, .b = -1, .c = 1, .d = 0, .tx = x, .ty = y + h },
     };
+}
+
+/// The element's text laid out at `width`, asked for several times a frame: once laid out this
+/// frame it is not looked up again, nor is one line at a width that holds it.
+pub fn linesAt(el: *Element, env: *const Env, width: ?f32) Error!*const text.Layout {
+    const frame: u32 = @truncate(env.texts.frame);
+    if (el.laid_in != frame) {
+        el.laid_whole = null;
+        el.laid_wrapped = null;
+        el.laid_in = frame;
+    }
+    if (el.laid_whole) |lines| if (lines.scale == env.scale) {
+        const w = width orelse return lines;
+        if (lines.lines.items.len == 1 and lines.width <= w) return lines;
+    };
+    if (el.laid_wrapped) |lines| if (lines.scale == env.scale and width == el.laid_width) return lines;
+    const lines = try textLayout(el, env, width);
+    if (width) |w| {
+        el.laid_wrapped = lines;
+        el.laid_width = w;
+    } else el.laid_whole = lines;
+    return lines;
 }
 
 pub fn textLayout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {
