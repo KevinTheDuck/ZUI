@@ -35,7 +35,7 @@ const features = [_]Feature{
     .{ .name = "charts", .deps = &.{ "core", "scene", "style", "element", "app", "kit" } },
 };
 
-const shader_dir = "src/render/backend/sdl_gpu/shaders";
+const shader_dir = "src/render/shaders";
 const shader_programs = [_][]const u8{ "quad", "shadow", "mono_sprite", "poly_sprite", "cover", "blur" };
 /// Shaders as apps have them, for `ui.surface`.
 const surface_shaders = [_]struct { src: []const u8, out: []const u8 }{
@@ -59,7 +59,7 @@ pub fn build(b: *std.Build) void {
     // The public API as an app uses it: examples are kept out of the repository, so this is
     // what catches a change that breaks them.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "zui", .root_module = zui })).step);
-    addWeb(b, optimize);
+    addWeb(b, zui, optimize);
 
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);
@@ -141,7 +141,7 @@ fn isWeb(target: std.Build.ResolvedTarget) bool {
 
 /// `zig build web`, the examples as WebAssembly, and `zig build test-web`, the tests that need no
 /// window, run by Node.
-fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
+fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.OptimizeMode) void {
     const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const zui = b.createModule(.{ .root_source_file = b.path("src/zui.zig"), .target = target, .optimize = optimize });
     const modules = addFeatures(b, zui, .{});
@@ -166,12 +166,45 @@ fn addWeb(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
         starts.addArtifactArg(exe);
     }
     test_step.dependOn(&starts.step);
+    for ([_][]const u8{ "src/platform/backend/web/zui.js", "src/render/backend/web/webgl.js", "tools/web/index.html" }) |file| {
+        step.dependOn(&b.addInstallFileWithDir(b.path(file), .{ .custom = "web" }, std.fs.path.basename(file)).step);
+    }
+
+    const software = b.option(bool, "software", "Have test-browser draw without a GPU") orelse false;
+    const drawn = b.addSystemCommand(&.{"node"});
+    drawn.setName("run the tests that draw in a browser");
+    drawn.addFileArg(b.path("tools/web/browser.mjs"));
+    if (software) drawn.addArg("--software");
+    drawn.has_side_effects = true;
+    b.step("test-browser", "Run the renderer's tests in Chromium").dependOn(&drawn.step);
+
+    const wanted = b.addRunArtifact(addPictures(b, native));
+    const got = b.addSystemCommand(&.{"node"});
+    got.setName("draw the pictures in a browser");
+    got.addFileArg(b.path("tools/web/browser.mjs"));
+    if (software) got.addArg("--software");
+    got.addArg("--out");
+    const compare = b.addRunArtifact(b.addExecutable(.{ .name = "compare", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/web/compare.zig"),
+        .target = native.resolved_target,
+        .optimize = .safe,
+        .imports = &.{.{ .name = "core", .module = native.import_table.get("core").? }},
+    }) }));
+    compare.addDirectoryArg(wanted.addOutputDirectoryArg("native"));
+    compare.addDirectoryArg(got.addOutputDirectoryArg("browser"));
+    got.addArtifactArg(addPictures(b, zui));
+    if (software) compare.addArg("--software");
+    // They depend on the machine's GPU.
+    for ([_]*std.Build.Step.Run{ wanted, got, compare }) |run| run.has_side_effects = true;
+    b.step("test-pictures", "Compare what Chromium draws with the desktop").dependOn(&compare.step);
 
     for (features, modules) |f, mod| {
+        const tests = b.addTest(.{ .name = f.name, .root_module = mod });
+        if (std.mem.eql(u8, f.name, "render")) drawn.addArtifactArg(tests);
         const run = b.addSystemCommand(&.{ "node", "--no-warnings" });
         run.setName(b.fmt("run test {s} (web)", .{f.name}));
         run.addFileArg(b.path("tools/web/test.mjs"));
-        run.addArtifactArg(b.addTest(.{ .name = f.name, .root_module = mod }));
+        run.addArtifactArg(tests);
         run.expectExitCode(0);
         test_step.dependOn(&run.step);
         b.step(b.fmt("test-web-{s}", .{f.name}), b.fmt("Run the {s} feature's tests as WebAssembly", .{f.name})).dependOn(&run.step);
@@ -474,15 +507,7 @@ fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarg
         run.addPassthruArgs();
         b.step(b.fmt("run-example-{s}", .{name}), b.fmt("Run the documentation's {s} example", .{name})).dependOn(&run.step);
     }
-    const pictures = b.addExecutable(.{ .name = "pictures", .root_module = b.createModule(.{
-        .root_source_file = b.path("site/examples/pictures.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "counter", .module = b.createModule(.{
-            .root_source_file = b.path("site/app/src/main.zig"),
-            .imports = &.{.{ .name = "zui", .module = zui }},
-        }) } },
-    }) });
+    const pictures = b.addExecutable(.{ .name = "pictures", .root_module = picturesModule(b, zui) });
     const take = b.addRunArtifact(pictures);
     take.has_side_effects = true;
     take.addDirectoryArg(b.path("site/images"));
@@ -506,11 +531,42 @@ fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarg
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "site", .root_module = maker })).step);
 }
 
+/// The pictures `zig build test-pictures` compares, drawn with `zui`.
+fn addPictures(b: *std.Build, zui: *std.Build.Module) *std.Build.Step.Compile {
+    const mod = b.createModule(.{
+        .root_source_file = b.path("tools/web/pictures.zig"),
+        .target = zui.resolved_target,
+        .optimize = zui.optimize,
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "examples", .module = picturesModule(b, zui) } },
+    });
+    mod.addAnonymousImport("font", .{ .root_source_file = b.path("assets/fonts/outfit/Outfit[wght].ttf") });
+    for ([_][]const u8{ "spv", "msl", "dxil", "glsl" }) |ext| {
+        mod.addAnonymousImport(b.fmt("probe.{s}", .{ext}), .{ .root_source_file = b.path(b.fmt("{s}/bin/probe.frag.{s}", .{ shader_dir, ext })) });
+    }
+    return b.addExecutable(.{ .name = "pictures", .root_module = mod });
+}
+
+/// The documentation's examples as pictures.
+fn picturesModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("site/examples/pictures.zig"),
+        .target = zui.resolved_target,
+        .optimize = zui.optimize,
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "counter", .module = b.createModule(.{
+            .root_source_file = b.path("site/app/src/main.zig"),
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }) } },
+    });
+}
+
 /// Examples are kept out of the repository, so each is built only where it is on disk.
 fn exists(b: *std.Build, sub_path: []const u8) bool {
     b.root.root_dir.handle.access(b.graph.io, b.pathJoin(&.{ b.root.sub_path, sub_path }), .{}) catch return false;
     return true;
 }
+
+/// The most values WebGL promises to pass between stages.
+const max_passed = 15;
 
 const Stage = struct { ext: []const u8, entry: []const u8, profile: []const u8 };
 
@@ -531,6 +587,19 @@ fn compileShader(b: *std.Build, update: *std.Build.Step.UpdateSourceFiles, src: 
     dxil.addFileArg(src);
     dxil.addFileInput(common);
 
+    // For WebGL, whose stages are joined by the names of what passes between them.
+    const web = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "-DWEBGL", "--target-env=vulkan1.0", "-O", "-g", "-fauto-combined-image-sampler" });
+    web.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
+    const web_out = web.addOutputFileArg("shader.spv");
+    web.addFileArg(src);
+    web.addFileInput(common);
+    const glsl = b.addSystemCommand(&.{ "spirv-cross", "--version", "300", "--es", "--no-support-nonzero-baseinstance" });
+    for (0..max_passed) |i| glsl.addArgs(&.{ "--rename-interface-variable", if (std.mem.eql(u8, st.ext, "vert")) "out" else "in", b.fmt("{d}", .{i}), b.fmt("v{d}", .{i}) });
+    glsl.addArg("--output");
+    const glsl_out = glsl.addOutputFileArg("shader.glsl");
+    glsl.addFileArg(web_out);
+
+    update.addCopyFileToSource(glsl_out, b.fmt("{s}.glsl", .{base}));
     update.addCopyFileToSource(spv_out, b.fmt("{s}.spv", .{base}));
     update.addCopyFileToSource(msl_out, b.fmt("{s}.msl", .{base}));
     update.addCopyFileToSource(dxil_out, b.fmt("{s}.dxil", .{base}));
@@ -548,5 +617,5 @@ fn addShaderStep(b: *std.Build) void {
         for (stages) |st| compileShader(b, update, src, st, b.fmt("{s}/bin/{s}.{s}", .{ shader_dir, program, st.ext }));
     }
     for (surface_shaders) |s| compileShader(b, update, b.path(s.src), stages[1], b.fmt("{s}.frag", .{s.out}));
-    b.step("shaders", "Compile HLSL shaders to SPIR-V, MSL and DXIL").dependOn(&update.step);
+    b.step("shaders", "Compile HLSL shaders to SPIR-V, MSL, DXIL and GLSL").dependOn(&update.step);
 }

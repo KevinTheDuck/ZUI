@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ZUI</title>
+<canvas width="1" height="1"></canvas>
+<script type="module">
+// Runs the programs `browser.mjs` serves, one after the other, and tells it how they end.
+import { wasi } from "./zui.js";
+import { webgl } from "./webgl.js";
+
+const post = (path, body) => fetch(path, { method: "POST", body });
+const canvas = document.querySelector("canvas");
+
+// The one folder a program has: what it writes there is posted once closed.
+function folder(memory, posts) {
+  const ok = 0, bad_file = 8, not_found = 44;
+  const root = 3;
+  const open = new Map();
+  const view = () => new DataView(memory().buffer);
+  const bytes = (ptr, len) => new Uint8Array(memory().buffer, ptr, len);
+  let next = root + 1;
+  function write(fd, list, count, offset, written) {
+    const file = open.get(fd);
+    if (!file) return bad_file;
+    let at = offset ?? file.at;
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+      const part = bytes(view().getUint32(list + i * 8, true), view().getUint32(list + i * 8 + 4, true));
+      if (at + part.length > file.data.length) {
+        const grown = new Uint8Array(Math.max(file.data.length * 2, at + part.length));
+        grown.set(file.data);
+        file.data = grown;
+      }
+      file.data.set(part, at);
+      at += part.length;
+      total += part.length;
+    }
+    if (offset === undefined) file.at = at;
+    file.size = Math.max(file.size, at);
+    view().setUint32(written, total, true);
+    return ok;
+  }
+  return {
+    fd_prestat_get(fd, to) {
+      if (fd !== root) return bad_file;
+      view().setUint32(to, 0, true);
+      view().setUint32(to + 4, 1, true);
+      return ok;
+    },
+    fd_prestat_dir_name(_, ptr) {
+      bytes(ptr, 1)[0] = ".".charCodeAt(0);
+      return ok;
+    },
+    fd_fdstat_get(fd, to) {
+      bytes(to, 24).fill(0);
+      view().setUint8(to, fd === root ? 3 : 4);
+      view().setBigUint64(to + 8, ~0n, true);
+      view().setBigUint64(to + 16, ~0n, true);
+      return ok;
+    },
+    path_open(_, __, ptr, len, flags, ___, ____, _____, to) {
+      const create = 1;
+      if ((flags & create) === 0) return not_found;
+      open.set(next, { name: new TextDecoder().decode(bytes(ptr, len)), data: new Uint8Array(1 << 16), size: 0, at: 0 });
+      view().setUint32(to, next++, true);
+      return ok;
+    },
+    fd_pwrite: (fd, list, count, offset, written) => write(fd, list, count, Number(offset), written),
+    file_write: (fd, list, count, written) => write(fd, list, count, undefined, written),
+    fd_close(fd) {
+      const file = open.get(fd);
+      if (!file) return ok;
+      open.delete(fd);
+      posts.push(post(`/out/${encodeURIComponent(file.name)}`, file.data.slice(0, file.size)));
+      return ok;
+    },
+  };
+}
+
+let failed = 0;
+const names = location.search.slice(1).split("&").map(decodeURIComponent);
+// Where to write, for those that do.
+const extra = location.hash ? ["."] : [];
+for (const [i, name] of names.entries()) {
+  let exports;
+  let log = "";
+  let code = 0;
+  const memory = () => exports.memory;
+  const posts = [];
+  const said = console.error;
+  console.error = (...parts) => (log += parts.join(" ") + "\n");
+  try {
+    const system = wasi(memory, { args: [name, ...extra], print: (_, text) => (log += text) });
+    const files = folder(memory, posts);
+    const both = new Proxy(system, {
+      get(calls, call) {
+        if (call === "fd_write") return (fd, ...rest) => (fd > 2 ? files.file_write(fd, ...rest) : calls.fd_write(fd, ...rest));
+        if (call === "proc_exit") return (with_code) => ((code = with_code), calls.proc_exit(with_code));
+        return files[call] ?? calls[call];
+      },
+    });
+    const zui = { ...webgl(canvas, memory), canvas_open() {}, canvas_size: () => 1, hold() {} };
+    ({ instance: { exports } } = await WebAssembly.instantiateStreaming(fetch(`/${i}.wasm`), { zui, wasi_snapshot_preview1: both }));
+    exports._start();
+  } catch (e) {
+    if (code === 0 && !/the app exited with 0$/.test(e.message)) {
+      log += e.stack + "\n";
+      code = 1;
+    }
+  }
+  console.error = said;
+  await Promise.all(posts);
+  await post("/log", `${name}: ${code === 0 ? "ok" : "failed"}\n${log}`);
+  if (code !== 0) failed = 1;
+}
+await post("/end", String(failed));
+</script>

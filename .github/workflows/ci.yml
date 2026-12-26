@@ -64,6 +64,13 @@ jobs:
         if: runner.os == 'Linux'
         run: zig build web test-web --summary all
 
+      # Without a GPU, as the runner has none.
+      - name: Run the renderer's tests in Chrome
+        if: runner.os == 'Linux'
+        run: zig build test-browser -Dsoftware --summary all
+        env:
+          BROWSER: google-chrome
+
       # Another seed each time; a failure prints the command that repeats it.
       - name: Fuzz for a minute
         if: runner.os == 'Linux'

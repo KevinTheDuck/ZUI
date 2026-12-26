@@ -10,7 +10,8 @@ pub const Pixels = struct {
     version: u64 = 0,
 };
 
-/// The GPU resources passed to a draw function: SDL handles to cast to `*SDL_GPUDevice`,
+/// The GPU resources passed to a draw function. In a browser, draw functions are not called.
+/// They are SDL handles to cast to `*SDL_GPUDevice`,
 /// `*SDL_GPUCommandBuffer` and `*SDL_GPUTexture`, which are declared in `zui.render.sdl`. The
 /// texture is a color target with the format `SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM` and
 /// premultiplied alpha. Its content is preserved between draws. End every render pass started on
@@ -45,12 +46,14 @@ pub const Gpu = struct {
 ///   glslc -x hlsl -O -fshader-stage=frag -fentry-point=ps_main waves.hlsl -o waves.spv
 ///   spirv-cross --msl --msl-version 20100 waves.spv --output waves.msl
 ///   dxc -T ps_6_0 -E ps_main waves.hlsl -Fo waves.dxil
+///   spirv-cross --version 300 --es --rename-interface-variable in 0 v0 waves.spv --output waves.glsl
 pub const Shader = struct {
-    /// The SPIR-V, MSL and DXIL code, for Vulkan, Metal and Direct3D, such as
+    /// The SPIR-V, MSL, DXIL and GLSL code, for Vulkan, Metal, Direct3D and the browser, such as
     /// `@embedFile("waves.spv")`. A format can be omitted if the app does not run on that platform.
     spv: []const u8 = "",
     msl: []const u8 = "",
     dxil: []const u8 = "",
+    glsl: []const u8 = "",
 
     /// The maximum number of parameters.
     pub const max_params = 16;

@@ -1,0 +1,187 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct _64
+{
+    float4 _m0;
+    float4 _m1;
+};
+
+struct _66
+{
+    _64 _m0[1];
+};
+
+struct _187
+{
+    float2 _m0;
+    float _m1;
+    uint _m2;
+    float2 _m3;
+    float _m4;
+    float _m5;
+};
+
+struct _317
+{
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
+    float4 _m4;
+    float _m5;
+    uint _m6;
+    uint _m7;
+    uint _m8;
+    uint _m9;
+    float _m10;
+    uint2 _m11;
+};
+
+struct _319
+{
+    _317 _m0[1];
+};
+
+constant spvUnsafeArray<float2, 6> _177 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0) });
+
+struct vs_main_out
+{
+    float2 m_629 [[user(locn0)]];
+    float4 m_632 [[user(locn1)]];
+    float4 m_635 [[user(locn2)]];
+    float4 m_638 [[user(locn3)]];
+    float4 m_641 [[user(locn4)]];
+    float4 m_644 [[user(locn5)]];
+    float2 m_647 [[user(locn6)]];
+    float3 m_651 [[user(locn7)]];
+    uint3 m_655 [[user(locn8)]];
+    float4 m_658 [[user(locn9)]];
+    float4 m_661 [[user(locn10)]];
+    float4 gl_Position [[position]];
+};
+
+vertex vs_main_out vs_main(const device _66& _68 [[buffer(0)]], constant _187& _189 [[buffer(1)]], const device _319& _321 [[buffer(2)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+{
+    vs_main_out out = {};
+    uint _712 = _189._m2 + gl_InstanceIndex;
+    float _968 = fast::max(_189._m1 * sqrt(abs((_68._m0[_321._m0[_712]._m7]._m0.x * _68._m0[_321._m0[_712]._m7]._m0.w) - (_68._m0[_321._m0[_712]._m7]._m0.y * _68._m0[_321._m0[_712]._m7]._m0.z))), 9.9999999747524270787835121154785e-07);
+    bool _724 = _321._m0[_712]._m6 != 0u;
+    float4 _731 = select(_321._m0[_712]._m0, _321._m0[_712]._m2, bool4(_724));
+    float _737 = 1.0 / _968;
+    float _746 = fast::min(_321._m0[_712]._m0.z, _321._m0[_712]._m0.w) * 0.5;
+    float4 _748 = fast::min(_321._m0[_712]._m1, float4(_746));
+    float4 _758 = fast::max(float4(0.25 * (_321._m0[_712]._m5 * _321._m0[_712]._m5)) + ((_748 * 0.0351569987833499908447265625) * _748), float4(9.9999999747524270787835121154785e-07));
+    float4 _822 = (_731.xyxy + float4(0.0, 0.0, _731.zw)) + (float4(-1.0, -1.0, 1.0, 1.0) * ((_724 ? 0.0 : _321._m0[_712]._m10) + _737));
+    float4 _979 = fast::clamp(select((_321._m0[_712]._m2.xyxy + float4(0.0, 0.0, _321._m0[_712]._m2.zw)) + (((float4(fast::max(_321._m0[_712]._m3.x, _321._m0[_712]._m3.w), fast::max(_321._m0[_712]._m3.x, _321._m0[_712]._m3.y), fast::max(_321._m0[_712]._m3.y, _321._m0[_712]._m3.z), fast::max(_321._m0[_712]._m3.z, _321._m0[_712]._m3.w)) * 0.29289329051971435546875) + float4(_737)) * float4(1.0, 1.0, -1.0, -1.0)), float4(0.0), bool4((_724 || (_68._m0[_321._m0[_712]._m7]._m0.y != 0.0)) || (_68._m0[_321._m0[_712]._m7]._m0.z != 0.0))), _822.xyxy, _822.zwzw);
+    float4 _1376;
+    if ((_979.z <= _979.x) || (_979.w <= _979.y))
+    {
+        _1376 = _822.xwxw;
+    }
+    else
+    {
+        _1376 = _979;
+    }
+    uint _996 = gl_VertexIndex / 6u;
+    float4 _1282;
+    if (_996 == 0u)
+    {
+        _1282 = float4(_822.xyz, _1376.y);
+    }
+    else
+    {
+        float4 _1283;
+        if (_996 == 1u)
+        {
+            _1283 = float4(_822.x, _1376.w, _822.zw);
+        }
+        else
+        {
+            float4 _1284;
+            if (_996 == 2u)
+            {
+                _1284 = float4(_822.x, _1376.yxw);
+            }
+            else
+            {
+                _1284 = float4(_1376.zy, _822.z, _1376.w);
+            }
+            _1283 = _1284;
+        }
+        _1282 = _1283;
+    }
+    float2 _1055 = mix(_1282.xy, _1282.zw, _177[gl_VertexIndex % 6u]);
+    float _1061 = _1055.x;
+    float _1066 = _1055.y;
+    float4 _1285;
+    do
+    {
+        float _1108 = float(_321._m0[_712]._m9 & 16777215u);
+        if (_1108 <= _189._m4)
+        {
+            _1285 = float4(-2.0, -2.0, 0.0, 1.0);
+            break;
+        }
+        float2 _1121 = (((((float2((_68._m0[_321._m0[_712]._m7]._m0.x * _1061) + (_68._m0[_321._m0[_712]._m7]._m0.z * _1066), (_68._m0[_321._m0[_712]._m7]._m0.y * _1061) + (_68._m0[_321._m0[_712]._m7]._m0.w * _1066)) + _68._m0[_321._m0[_712]._m7]._m1.xy) - _189._m3) * _189._m1) / _189._m0) * 2.0) - float2(1.0);
+        _1285 = float4(_1121.x, -_1121.y, fast::max(65534.0 - _1108, 0.0) * 1.525902189314365386962890625e-05, 1.0);
+        break;
+    } while(false);
+    out.gl_Position = _1285;
+    out.m_629 = _1055;
+    out.m_632 = _321._m0[_712]._m0;
+    out.m_635 = _748;
+    out.m_638 = _321._m0[_712]._m2;
+    out.m_641 = _321._m0[_712]._m3;
+    out.m_644 = float4(_321._m0[_712]._m4.xyz * _321._m0[_712]._m4.w, _321._m0[_712]._m4.w);
+    out.m_647 = float2(_321._m0[_712]._m5 * 0.5, _968);
+    out.m_651 = float3(_189._m1, _189._m3);
+    out.m_655 = uint3(_321._m0[_712]._m6, _321._m0[_712]._m8, (!all(_748 <= float4(_321._m0[_712]._m5 * 1.75))) ? 0u : ((_746 < ((_321._m0[_712]._m5 * 1.625) + (0.5 * fast::max(fast::max(_748.x, _748.y), fast::max(_748.z, _748.w))))) ? 1u : 2u));
+    out.m_658 = ((_748 * 0.21460179984569549560546875) * _748) / (_758 * 6.283185482025146484375);
+    out.m_661 = float4(0.5) / _758;
+    return out;
+}
+

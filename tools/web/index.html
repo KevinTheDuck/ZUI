@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ZUI</title>
+<style>body { margin: 0 } canvas { display: block }</style>
+<canvas></canvas>
+<script type="module">
+// An example of `zig build web`: index.html?tasks
+import { start } from "./zui.js";
+const name = location.search.slice(1) || "tasks";
+document.title = name;
+await start(`example-${name}.wasm`, { canvas: document.querySelector("canvas") });
+</script>

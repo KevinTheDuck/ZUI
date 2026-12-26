@@ -9,8 +9,9 @@ const c = @import("sdl3");
 const environ = @import("core").environ;
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
-const shaders = @import("shaders.zig");
-const Atlas = @import("Atlas.zig");
+const shaders = @import("../../shaders.zig");
+const Atlas = @import("../../Atlas.zig");
+const told = @import("../../frame.zig");
 const options = @import("../../options.zig");
 
 const Device = @This();
@@ -18,6 +19,7 @@ const Device = @This();
 pub const Gpu = options.Gpu;
 pub const Options = options.Options;
 pub const Error = options.Error;
+pub const Texture = *c.SDL_GPUTexture;
 
 gpa: std.mem.Allocator,
 handle: *c.SDL_GPUDevice,
@@ -27,6 +29,8 @@ mirror_sampler: *c.SDL_GPUSampler,
 /// Takes the nearest pixel: sharp squares when stretched.
 sharp_sampler: *c.SDL_GPUSampler,
 atlas_pages: Atlas,
+tiles: ?*c.SDL_GPUTransferBuffer = null,
+tiles_capacity: u32 = 0,
 /// One set per target format the device has drawn to.
 sets: std.ArrayList(*Pipelines) = .empty,
 /// The apps' own shaders, by where they are kept.
@@ -37,11 +41,10 @@ lost: bool = false,
 /// How many devices the app lost before this one.
 restarts: u32 = 0,
 
-/// The scene's storage buffers, one per primitive kind and table.
-pub const Buffer = enum { shadows, quads, mono_sprites, poly_sprites, transforms, clips, stops, covers };
-
+/// What everything but windows is drawn to.
+pub const rgba = c.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 /// Tells what a cover hides from what is over it: every GPU has it.
-pub const depth_format = c.SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+const depth_format = c.SDL_GPU_TEXTUREFORMAT_D16_UNORM;
 
 /// The pipelines drawing to one target format.
 pub const Pipelines = struct {
@@ -55,7 +58,7 @@ pub const Pipelines = struct {
 
 pub const Layout = struct {
     program: shaders.Program,
-    primitives: Buffer = .quads,
+    primitives: told.Table = .quads,
     vertices: u32 = 6,
     vert_storage: u32 = 2,
     vert_uniforms: u32 = 1,
@@ -92,7 +95,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
     const sharp = try createSampler(handle, c.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, c.SDL_GPU_FILTER_NEAREST);
     errdefer c.SDL_ReleaseGPUSampler(handle, sharp);
     const fences = try finished(handle);
-    errdefer release(handle, fences);
+    errdefer letGo(handle, fences);
     const self = try gpa.create(Device);
     self.* = .{
         .gpa = gpa,
@@ -101,7 +104,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
         .sampler = sampler,
         .mirror_sampler = mirror,
         .sharp_sampler = sharp,
-        .atlas_pages = .init(gpa, handle),
+        .atlas_pages = .init(gpa, self),
         .fences = fences,
     };
     return self;
@@ -121,7 +124,8 @@ pub fn destroy(self: *Device) void {
     while (custom.next()) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl.*);
     self.custom.deinit(self.gpa);
     self.atlas_pages.deinit();
-    if (!self.lost) release(self.handle, self.fences);
+    if (self.tiles) |t| c.SDL_ReleaseGPUTransferBuffer(self.handle, t);
+    if (!self.lost) letGo(self.handle, self.fences);
     c.SDL_ReleaseGPUSampler(self.handle, self.sampler);
     c.SDL_ReleaseGPUSampler(self.handle, self.mirror_sampler);
     c.SDL_ReleaseGPUSampler(self.handle, self.sharp_sampler);
@@ -136,7 +140,7 @@ pub fn isLost(self: *Device) bool {
     if (c.SDL_QueryGPUFence(self.handle, self.fences[0])) return false;
     // SDL takes fences to let go of the device, which can make no more. While something holds a
     // lost one, Direct3D gives no other.
-    release(self.handle, self.fences);
+    letGo(self.handle, self.fences);
     self.lost = true;
     return true;
 }
@@ -151,13 +155,72 @@ fn finished(handle: *c.SDL_GPUDevice) Error!Fences {
         const cmd = c.SDL_AcquireGPUCommandBuffer(handle) orelse return error.GpuDevice;
         f.* = c.SDL_SubmitGPUCommandBufferAndAcquireFence(cmd) orelse return error.GpuDevice;
     }
-    errdefer release(handle, fences);
+    errdefer letGo(handle, fences);
     if (!c.SDL_WaitForGPUFences(handle, true, &fences, fences.len)) return error.GpuDevice;
     return fences;
 }
 
-fn release(handle: *c.SDL_GPUDevice, fences: Fences) void {
+fn letGo(handle: *c.SDL_GPUDevice, fences: Fences) void {
     for (fences) |f| c.SDL_ReleaseGPUFence(handle, f);
+}
+
+pub fn texture(self: *Device, use: told.Use, w: u32, h: u32) Error!Texture {
+    return self.formatted(switch (use) {
+        .target, .surface, .poly => rgba,
+        .mono => c.SDL_GPU_TEXTUREFORMAT_R8_UNORM,
+        .depth => depth_format,
+    }, use, w, h);
+}
+
+pub fn formatted(self: *Device, format: c.SDL_GPUTextureFormat, use: told.Use, w: u32, h: u32) Error!Texture {
+    var info = std.mem.zeroes(c.SDL_GPUTextureCreateInfo);
+    info.type = c.SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = switch (use) {
+        .target, .surface => c.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | c.SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .depth => c.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+        .mono, .poly => c.SDL_GPU_TEXTUREUSAGE_SAMPLER,
+    };
+    info.width = w;
+    info.height = h;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    return c.SDL_CreateGPUTexture(self.handle, &info) orelse error.Texture;
+}
+
+/// Gone once the GPU is done with it.
+pub fn release(self: *Device, old: Texture) void {
+    c.SDL_ReleaseGPUTexture(self.handle, old);
+}
+
+/// Uploads the atlas's staged tiles in the frame's copy pass, before drawing.
+pub fn uploadTiles(self: *Device, copy: *c.SDL_GPUCopyPass) Error!void {
+    const pages = &self.atlas_pages;
+    if (pages.uploads.items.len == 0) return;
+    const bytes = std.math.cast(u32, pages.staging.items.len) orelse return error.Buffer;
+    if (bytes > self.tiles_capacity) {
+        if (self.tiles) |t| c.SDL_ReleaseGPUTransferBuffer(self.handle, t);
+        self.tiles = null;
+        self.tiles_capacity = 0;
+        const capacity = std.math.ceilPowerOfTwo(u32, @max(bytes, 1 << 16)) catch bytes;
+        const info: c.SDL_GPUTransferBufferCreateInfo = .{ .usage = c.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = capacity, .props = 0 };
+        self.tiles = c.SDL_CreateGPUTransferBuffer(self.handle, &info) orelse return error.Buffer;
+        self.tiles_capacity = capacity;
+    }
+    const mapped: [*]u8 = @ptrCast(c.SDL_MapGPUTransferBuffer(self.handle, self.tiles, true) orelse return error.Buffer);
+    @memcpy(mapped[0..bytes], pages.staging.items);
+    c.SDL_UnmapGPUTransferBuffer(self.handle, self.tiles);
+    for (pages.uploads.items) |u| {
+        const src: c.SDL_GPUTextureTransferInfo = .{ .transfer_buffer = self.tiles, .offset = u.offset, .pixels_per_row = u.w, .rows_per_layer = u.h };
+        var dst = std.mem.zeroes(c.SDL_GPUTextureRegion);
+        dst.texture = pages.texture(u.page);
+        dst.x = u.x;
+        dst.y = u.y;
+        dst.w = u.w;
+        dst.h = u.h;
+        dst.d = 1;
+        c.SDL_UploadToGPUTexture(copy, &src, &dst, false);
+    }
 }
 
 /// The sprite atlas every renderer on this device draws from.
@@ -206,9 +269,8 @@ pub fn shaderPipeline(self: *Device, shader: *const scene_mod.Shader, format: c.
     const slot = try self.custom.getOrPut(self.gpa, shader);
     if (!slot.found_existing) {
         errdefer _ = self.custom.remove(shader);
-        const frag: shaders.Stage = .{ .spv = shader.spv, .msl = shader.msl, .dxil = shader.dxil, .entry = "ps_main" };
         slot.value_ptr.* = try createPipeline(self.handle, format, .{
-            .program = .{ .vert = shaders.blur.vert, .frag = frag },
+            .program = .{ .vert = shaders.blur.vert, .frag = shader.* },
             .vert_storage = 0,
             .vert_uniforms = 0,
             .frag_uniforms = 1,
@@ -234,9 +296,9 @@ fn createDevice(opts: Options) Error!*c.SDL_GPUDevice {
     const set = [_]struct { [*:0]const u8, bool }{
         .{ c.SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, opts.gpu == .low_power },
         .{ c.SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, opts.debug },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_SPIRV != 0 },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_MSL != 0 },
-        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, shaders.formats & c.SDL_GPU_SHADERFORMAT_DXIL != 0 },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true },
+        .{ c.SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true },
     };
     for (set) |kv| if (!c.SDL_SetBooleanProperty(props, kv[0], kv[1])) return error.GpuDevice;
     return c.SDL_CreateGPUDeviceWithProperties(props) orelse error.GpuDevice;
@@ -301,7 +363,7 @@ fn createPipeline(device: *c.SDL_GPUDevice, format: c.SDL_GPUTextureFormat, layo
     return c.SDL_CreateGPUGraphicsPipeline(device, &info) orelse error.Pipeline;
 }
 
-fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUShaderStage, storage_buffers: u32, uniform_buffers: u32, samplers: u32) Error!*c.SDL_GPUShader {
+fn createShader(device: *c.SDL_GPUDevice, stage: scene_mod.Shader, kind: c.SDL_GPUShaderStage, storage_buffers: u32, uniform_buffers: u32, samplers: u32) Error!*c.SDL_GPUShader {
     const available = c.SDL_GetGPUShaderFormats(device);
     var info = std.mem.zeroes(c.SDL_GPUShaderCreateInfo);
     const code = if (available & c.SDL_GPU_SHADERFORMAT_SPIRV != 0) blk: {
@@ -317,7 +379,7 @@ fn createShader(device: *c.SDL_GPUDevice, stage: shaders.Stage, kind: c.SDL_GPUS
     if (code.len == 0) return error.Shader;
     info.code = code.ptr;
     info.code_size = code.len;
-    info.entrypoint = stage.entry;
+    info.entrypoint = if (kind == c.SDL_GPU_SHADERSTAGE_VERTEX) "vs_main" else "ps_main";
     info.stage = kind;
     info.num_storage_buffers = storage_buffers;
     info.num_uniform_buffers = uniform_buffers;

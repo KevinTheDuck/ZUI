@@ -1,0 +1,135 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct _53
+{
+    float4 _m0;
+    float4 _m1;
+};
+
+struct _55
+{
+    _53 _m0[1];
+};
+
+struct _74
+{
+    float2 _m0;
+    float _m1;
+    uint _m2;
+    float2 _m3;
+    float _m4;
+    float _m5;
+};
+
+struct _199
+{
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float _m3;
+    uint _m4;
+    uint _m5;
+    uint _m6;
+    uint4 _m7;
+};
+
+struct _201
+{
+    _199 _m0[1];
+};
+
+constant spvUnsafeArray<float2, 6> _254 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0) });
+
+struct vs_main_out
+{
+    float2 m_384 [[user(locn0)]];
+    float2 m_387 [[user(locn1)]];
+    float4 m_390 [[user(locn2)]];
+    float4 m_393 [[user(locn3)]];
+    float2 m_396 [[user(locn4)]];
+    float3 m_400 [[user(locn5)]];
+    uint3 m_404 [[user(locn6)]];
+    float4 m_407 [[user(locn7)]];
+    float4 gl_Position [[position]];
+};
+
+vertex vs_main_out vs_main(const device _55& _57 [[buffer(0)]], constant _74& _76 [[buffer(1)]], const device _201& _203 [[buffer(2)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+{
+    vs_main_out out = {};
+    uint _446 = _76._m2 + gl_InstanceIndex;
+    float _592 = fast::max(_76._m1 * sqrt(abs((_57._m0[_203._m0[_446]._m5]._m0.x * _57._m0[_203._m0[_446]._m5]._m0.w) - (_57._m0[_203._m0[_446]._m5]._m0.y * _57._m0[_203._m0[_446]._m5]._m0.z))), 9.9999999747524270787835121154785e-07);
+    bool _462 = (_57._m0[_203._m0[_446]._m5]._m0.y != 0.0) || (_57._m0[_203._m0[_446]._m5]._m0.z != 0.0);
+    float2 _473 = select(float2(0.0), float2(1.0) / (fast::max(_203._m0[_446]._m0.zw, float2(9.9999999747524270787835121154785e-07)) * _592), bool2(_462));
+    float2 _481 = (_254[gl_VertexIndex] * (float2(1.0) + (_473 * 2.0))) - _473;
+    float2 _490 = _203._m0[_446]._m0.xy + (_481 * _203._m0[_446]._m0.zw);
+    float _598 = _490.x;
+    float _603 = _490.y;
+    float4 _776;
+    do
+    {
+        float _645 = float(_203._m0[_446]._m7.x & 16777215u);
+        if (_645 <= _76._m4)
+        {
+            _776 = float4(-2.0, -2.0, 0.0, 1.0);
+            break;
+        }
+        float2 _658 = (((((float2((_57._m0[_203._m0[_446]._m5]._m0.x * _598) + (_57._m0[_203._m0[_446]._m5]._m0.z * _603), (_57._m0[_203._m0[_446]._m5]._m0.y * _598) + (_57._m0[_203._m0[_446]._m5]._m0.w * _603)) + _57._m0[_203._m0[_446]._m5]._m1.xy) - _76._m3) * _76._m1) / _76._m0) * 2.0) - float2(1.0);
+        _776 = float4(_658.x, -_658.y, fast::max(65534.0 - _645, 0.0) * 1.525902189314365386962890625e-05, 1.0);
+        break;
+    } while(false);
+    out.gl_Position = _776;
+    out.m_384 = _490;
+    out.m_387 = _203._m0[_446]._m2.xy + (_481 * _203._m0[_446]._m2.zw);
+    out.m_390 = _203._m0[_446]._m0;
+    out.m_393 = _203._m0[_446]._m1;
+    out.m_396 = float2(_203._m0[_446]._m3, _592);
+    out.m_400 = float3(_76._m1, _76._m3);
+    out.m_404 = uint3(_203._m0[_446]._m4, _203._m0[_446]._m6, uint(_462 || any(_203._m0[_446]._m1 > float4(0.0))));
+    out.m_407 = _203._m0[_446]._m2;
+    return out;
+}
+

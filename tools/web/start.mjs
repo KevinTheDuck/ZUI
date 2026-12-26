@@ -3,15 +3,14 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { WASI } from "node:wasi";
-
-class Held extends Error {}
+import { Held, page } from "./stub.mjs";
 
 async function start(file) {
   const wasi = new WASI({ version: "preview1", args: [basename(file)], returnOnExit: true });
-  const { instance } = await WebAssembly.instantiate(await readFile(file), {
-    ...wasi.getImportObject(),
-    zui: { hold() { throw new Held(); } },
-  });
+  const module = await WebAssembly.compile(await readFile(file));
+  let instance;
+  const zui = page(module, () => instance.exports.memory, { graphics: true });
+  instance = await WebAssembly.instantiate(module, { ...wasi.getImportObject(), zui });
   try {
     throw new Error(`main returned ${wasi.start(instance)}`);
   } catch (e) {

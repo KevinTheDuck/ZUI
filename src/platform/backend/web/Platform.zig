@@ -22,6 +22,8 @@ desktop: Desktop = .{},
 
 /// The loop, once `main` has started it.
 var held: ?struct { ctx: *anyopaque, turn: *const fn (*anyopaque) bool } = null;
+/// Whether the canvas has lost what was drawn on it.
+var exposed = false;
 /// How long the page may leave the loop alone, in milliseconds.
 var rest: i32 = 0;
 const until_event = -1;
@@ -41,6 +43,11 @@ export fn zui_turn() i32 {
     if (loop.turn(loop.ctx)) return rest;
     held = null;
     return ended;
+}
+
+/// Has the canvas drawn again at the next step.
+export fn zui_exposed() void {
+    exposed = true;
 }
 
 pub fn init() Error!Platform {
@@ -88,18 +95,21 @@ pub fn clipboardText(_: *Platform, _: std.mem.Allocator) Error![]u8 {
 }
 
 pub fn pollEvent(_: *Platform) ?event.Event {
+    if (!exposed) return null;
+    exposed = false;
+    return .{ .exposed = Window.only };
+}
+
+/// Does not wait: the page calls again after `ms`, or when something happens. With an event, that
+/// is right away, as what it changes may need another step.
+pub fn waitEventTimeout(self: *Platform, ms: i32) ?event.Event {
+    if (self.pollEvent()) |e| return e;
+    rest = ms;
     return null;
 }
 
-/// Does not wait: the page calls again after `ms`, or when something happens.
-pub fn waitEventTimeout(self: *Platform, ms: i32) ?event.Event {
-    rest = ms;
-    return self.pollEvent();
-}
-
 pub fn waitEvent(self: *Platform) ?event.Event {
-    rest = until_event;
-    return self.pollEvent();
+    return self.waitEventTimeout(until_event);
 }
 
 /// Has the page call again right away.
@@ -174,12 +184,23 @@ test "a date and time from seconds" {
     try std.testing.expectEqual(core.Date.of(1969, 12, 31).?, dateTime(-1).date);
 }
 
+test "a canvas that lost its picture is drawn again, once" {
+    var p = try init();
+    zui_exposed();
+    try std.testing.expectEqual(event.Event{ .exposed = Window.only }, p.pollEvent());
+    try std.testing.expectEqual(null, p.pollEvent());
+}
+
 test "waiting tells how long the page may leave the loop alone" {
     var p = try init();
     _ = p.waitEventTimeout(40);
     try std.testing.expectEqual(40, rest);
     _ = p.waitEvent();
     try std.testing.expectEqual(until_event, rest);
+    rest = 0;
+    zui_exposed();
+    try std.testing.expect(p.waitEvent() != null);
+    try std.testing.expectEqual(0, rest);
     wake();
     try std.testing.expectEqual(0, rest);
 }

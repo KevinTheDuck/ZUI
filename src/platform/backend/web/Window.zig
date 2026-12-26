@@ -12,16 +12,26 @@ pub const HitTest = window.HitTest;
 pub const Rect = window.Rect;
 pub const Error = error{WindowCreate};
 
-size: [2]u32,
+/// What the page does for its canvas, in `zui.js`.
+const page = struct {
+    /// Lays it out, `width` × `height` when the page leaves its size open.
+    extern "zui" fn canvas_open(width: u32, height: u32) void;
+    /// Its device pixels; returns how many there are in a logical one.
+    extern "zui" fn canvas_size(size: *[2]u32) f32;
+};
 
 pub fn open(opts: Options) Error!Window {
-    return .{ .size = .{ opts.width, opts.height } };
+    page.canvas_open(opts.width, opts.height);
+    return .{};
 }
 
 pub fn close(_: Window) void {}
 
+/// The one there is.
+pub const only: WindowId = 1;
+
 pub fn id(_: Window) WindowId {
-    return 1;
+    return only;
 }
 
 pub fn title(_: Window) []const u8 {
@@ -30,16 +40,20 @@ pub fn title(_: Window) []const u8 {
 
 pub fn setTitle(_: Window, _: [:0]const u8) void {}
 
-pub fn sizePx(self: Window) [2]u32 {
-    return self.size;
+pub fn sizePx(_: Window) [2]u32 {
+    var size: [2]u32 = undefined;
+    _ = page.canvas_size(&size);
+    return size;
 }
 
 pub fn scale(_: Window) f32 {
-    return 1;
+    var size: [2]u32 = undefined;
+    return page.canvas_size(&size);
 }
 
+/// Unknown: the page steps the loop once a refresh, so nothing else is to pace it.
 pub fn refreshHz(_: Window) f32 {
-    return 60;
+    return 0;
 }
 
 pub fn hasFocus(_: Window) bool {
