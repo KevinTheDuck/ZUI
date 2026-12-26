@@ -70,7 +70,10 @@ VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     o.box_radii = s.box_radii;
     o.color = premultiply(s.color);
     o.extra = float2(sigma, px);
-    o.flags = uint3(s.inset, s.clip, all(radii <= 3.5 * sigma) ? 1u : 0u);
+    // 2 when the far sides of the box are too far to matter anywhere in a quarter of it.
+    float reach = 3.25 * sigma + 0.5 * max(max(radii.x, radii.y), max(radii.z, radii.w));
+    bool soft = all(radii <= 3.5 * sigma);
+    o.flags = uint3(s.inset, s.clip, !soft ? 0u : min(s.bounds.z, s.bounds.w) * 0.5 < reach ? 1u : 2u);
     o.notch_peak = notch_area * radii * radii / (2.0 * PI * spread);
     o.notch_fall = 0.5 / spread;
     o.frame = float3(scale, origin);
@@ -111,13 +114,30 @@ float soft_box(float2 rel, float2 half_size, VsOut i) {
     return saturate(square - dot(notches, 1.0));
 }
 
+// `soft_box` from the nearest corner and its two sides.
+float soft_corner(float2 rel, float2 half_size, VsOut i) {
+    float2 edges = half_size - abs(rel);
+    float2 a = edges * (sqrt(0.5) / i.extra.x);
+    float2 b = abs(a);
+    float2 t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (b * b)) * b) * b;
+    t *= t;
+    float2 past = 0.5 + 0.5 * (sign(a) - sign(a) / (t * t));
+    float r = pick_radius(rel, i.corner_radii);
+    float fall = pick_radius(rel, i.notch_fall);
+    float2 d = edges - notch_middle * r;
+    float skew = notch_skew * 4.0 * r * r * fall * fall;
+    float notch = pick_radius(rel, i.notch_peak) * exp(-dot(d, d) * fall) * (1.0 + skew * d.x * d.y);
+    return saturate(past.x * past.y - notch);
+}
+
 float blurred_box(VsOut i) {
     float sigma = i.extra.x;
     float4 radii = i.corner_radii;
     if (sigma * i.extra.y < 0.25) return box_coverage(i.local, i.bounds, radii, i.extra.y);
     float2 half_size = i.bounds.zw * 0.5;
     float2 rel = i.local - (i.bounds.xy + half_size);
-    if (i.flags.z != 0u) return soft_box(rel, half_size, i);
+    if (i.flags.z == 2u) return soft_corner(rel, half_size, i);
+    if (i.flags.z == 1u) return soft_box(rel, half_size, i);
     // Evan Wallace's closed-form blur: exact along x, four samples along y.
     float low = rel.y - half_size.y;
     float high = rel.y + half_size.y;
@@ -135,7 +155,10 @@ float blurred_box(VsOut i) {
 
 float4 ps_main(VsOut i) : SV_Target0 {
     bool inset = i.flags.x != 0u;
-    float box = box_coverage(i.local, i.box, i.box_radii, i.extra.y);
+    float box = 0.0;
+    float2 past = max(i.box.xy - i.local, i.local - i.box.xy - i.box.zw);
+    // Most of an outer shadow is clear of its box.
+    [branch] if (max(past.x, past.y) * i.extra.y < 1.0) box = box_coverage(i.local, i.box, i.box_radii, i.extra.y);
     // An outer shadow is not drawn under its box, nor an inner one outside.
     if (box == (inset ? 0.0 : 1.0)) return 0.0;
     float shape = blurred_box(i);

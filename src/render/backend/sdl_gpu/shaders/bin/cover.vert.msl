@@ -54,45 +54,46 @@ struct _30
     float _m5;
 };
 
-struct _78
+struct _85
 {
     float4 _m0;
     float4 _m1;
     uint4 _m2;
 };
 
-struct _80
+struct _87
 {
-    _78 _m0[1];
+    _85 _m0[1];
 };
 
-constant spvUnsafeArray<float2, 6> _115 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0) });
+constant spvUnsafeArray<float2, 6> _127 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0) });
 
 struct vs_main_out
 {
-    float4 m_160 [[user(locn0)]];
+    float4 m_172 [[user(locn0)]];
     float4 gl_Position [[position]];
 };
 
-vertex vs_main_out vs_main(constant _30& _32 [[buffer(0)]], const device _80& _82 [[buffer(1)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+vertex vs_main_out vs_main(constant _30& _32 [[buffer(0)]], const device _87& _89 [[buffer(1)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
 {
     vs_main_out out = {};
-    uint _181 = _32._m2 + gl_InstanceIndex;
-    float2 _206 = mix(_82._m0[_181]._m0.xy, _82._m0[_181]._m0.zw, _115[gl_VertexIndex]) - rint(_32._m3 * _32._m1);
-    float4 _264;
+    uint _193 = _32._m2 & 2147483647u;
+    uint _204 = (_32._m2 == _193) ? (_193 + gl_InstanceIndex) : (_193 - gl_InstanceIndex);
+    float2 _229 = mix(_89._m0[_204]._m0.xy, _89._m0[_204]._m0.zw, _127[gl_VertexIndex]) - rint(_32._m3 * _32._m1);
+    float4 _287;
     do
     {
-        float _223 = float(_82._m0[_181]._m2.x & 16777215u);
-        if (_223 <= _32._m4)
+        float _246 = float(_89._m0[_204]._m2.x & 16777215u);
+        if (_246 <= _32._m4)
         {
-            _264 = float4(-2.0, -2.0, 0.0, 1.0);
+            _287 = float4(-2.0, -2.0, 0.0, 1.0);
             break;
         }
-        _264 = float4(((_206.x / _32._m0.x) * 2.0) - 1.0, 1.0 - ((_206.y / _32._m0.y) * 2.0), fast::max(65534.0 - _223, 0.0) * 1.525902189314365386962890625e-05, 1.0);
+        _287 = float4(((_229.x / _32._m0.x) * 2.0) - 1.0, 1.0 - ((_229.y / _32._m0.y) * 2.0), fast::max(65534.0 - _246, 0.0) * 1.525902189314365386962890625e-05, 1.0);
         break;
     } while(false);
-    out.gl_Position = _264;
-    out.m_160 = _82._m0[_181]._m1;
+    out.gl_Position = _287;
+    out.m_172 = _89._m0[_204]._m1;
     return out;
 }
 

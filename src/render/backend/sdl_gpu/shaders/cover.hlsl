@@ -15,7 +15,9 @@ struct VsOut {
 };
 
 VsOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
-    Cover c = covers[first_instance + instance_id];
+    // With the top bit set, backward from there.
+    uint at = first_instance & 0x7fffffffu;
+    Cover c = covers[first_instance == at ? at + instance_id : at - instance_id];
     VsOut o;
     o.position = pixel_to_ndc(lerp(c.rect.xy, c.rect.zw, unit_corners[vertex_id]) - round(origin * scale), c.misc.x);
     o.color = c.color;

@@ -29,6 +29,8 @@ frame_last_used: u64 = 0,
 frozen: Target = .{},
 frozen_last_used: u64 = 0,
 frame_index: u64 = 0,
+/// How long the last frame waited for the window's next image and to hand it back.
+waited_ns: u64 = 0,
 pool: TargetPool = .{},
 /// Depth buffers, one for all layers of a size.
 depths: TargetPool = .{},
@@ -225,7 +227,9 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
     // Waits for the window's next image: the display's refresh, and the frame before last
     // done on the GPU.
     const za = trace.zone(@src(), "acquire");
+    const asked = c.SDL_GetTicksNS();
     const acquired = c.SDL_WaitAndAcquireGPUSwapchainTexture(cmd, self.window, &target, &width, &height);
+    self.waited_ns = c.SDL_GetTicksNS() - asked;
     za.end();
     if (!acquired) return error.Frame;
     // With a window's image taken it can no longer be canceled, only submitted as it is.
@@ -255,7 +259,10 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
         try self.encode(cmd, scene, &sw, clear, true);
     }
     pending_cmd = null;
+    // Some drivers hold a frame back here instead.
+    const handed = c.SDL_GetTicksNS();
     try self.submit(cmd);
+    self.waited_ns += c.SDL_GetTicksNS() - handed;
     return true;
 }
 
@@ -513,18 +520,28 @@ fn nextBackdrop(scene: *const Scene, batches: []const Scene.Batch, layer: u32) ?
     return null;
 }
 
-/// Draws the covers of one pass over `layer`, front to back: those from order `from` to before `to`.
-fn drawCovers(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, pass: *c.SDL_GPURenderPass, scene: *const Scene, globals: *Globals, from: u64, to: u64) void {
+/// Draws the covers of one pass, those from order `from` to before `to`: front to back, then
+/// back to front those before `drawn`, the first order with anything else to draw.
+fn drawCovers(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, pass: *c.SDL_GPURenderPass, scene: *const Scene, globals: *Globals, from: u64, to: u64, drawn: u64) void {
     const covers = scene.cover_parts.items;
     const start = std.sort.partitionPoint(scene_mod.Cover, covers, to, notBefore);
     const end = std.sort.partitionPoint(scene_mod.Cover, covers, from, notBefore);
+    const bare = @max(start, std.sort.partitionPoint(scene_mod.Cover, covers[0..end], drawn + 1, notBefore));
     if (start == end) return;
-    c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.cover);
     const vert = [_]?*c.SDL_GPUBuffer{self.buffer(.covers)};
     c.SDL_BindGPUVertexStorageBuffers(pass, 0, &vert, vert.len);
-    globals.first_instance = @intCast(start);
-    c.SDL_PushGPUVertexUniformData(cmd, 0, globals, @sizeOf(Globals));
-    c.SDL_DrawGPUPrimitives(pass, 6, @intCast(end - start), 0, 0);
+    if (bare > start) {
+        c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.cover);
+        globals.first_instance = @intCast(start);
+        c.SDL_PushGPUVertexUniformData(cmd, 0, globals, @sizeOf(Globals));
+        c.SDL_DrawGPUPrimitives(pass, 6, @intCast(bare - start), 0, 0);
+    }
+    if (end > bare) {
+        c.SDL_BindGPUGraphicsPipeline(pass, self.pipelines.bare_cover);
+        globals.first_instance = @as(u32, @intCast(end - 1)) | 1 << 31;
+        c.SDL_PushGPUVertexUniformData(cmd, 0, globals, @sizeOf(Globals));
+        c.SDL_DrawGPUPrimitives(pass, 6, @intCast(end - bare), 0, 0);
+    }
 }
 
 fn notBefore(order: u64, cover: scene_mod.Cover) bool {
@@ -545,7 +562,8 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
         globals.hidden = @floatFromInt((from - 1) & ((1 << Scene.layer_shift) - 1));
     }
     const frag = [_]?*c.SDL_GPUBuffer{ self.buffer(.clips), self.buffer(.stops) };
-    self.drawCovers(cmd, pass, scene, &globals, from, next orelse last);
+    const drawn = scene.lowestDrawn(layer);
+    self.drawCovers(cmd, pass, scene, &globals, from, next orelse last, drawn);
     for (scene.batches.items, 1..) |batch, after| {
         if (batch.layer != layer) continue;
         if (isBackdrop(batch)) {
@@ -554,7 +572,7 @@ fn renderLayer(self: *Renderer, cmd: *c.SDL_GPUCommandBuffer, scene: *const Scen
             from = next.?;
             next = nextBackdrop(scene, scene.batches.items[after..], layer);
             pass = try beginPass(cmd, target.texture.?, depth, null, next != null);
-            self.drawCovers(cmd, pass, scene, &globals, from, next orelse last);
+            self.drawCovers(cmd, pass, scene, &globals, from, next orelse last, drawn);
         }
         if (batch.kind == .poly_sprite and batch.texture == ids.frozen) self.frozen_last_used = self.frame_index + 1;
         const layout = layouts.get(batch.kind);

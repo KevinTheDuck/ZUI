@@ -65,6 +65,8 @@ pub const Pipelines = struct {
     format: c.SDL_GPUTextureFormat,
     kinds: std.EnumArray(Scene.Kind, *c.SDL_GPUGraphicsPipeline),
     cover: *c.SDL_GPUGraphicsPipeline,
+    /// For covers with nothing under them to hide: remembering where they are costs time.
+    bare_cover: *c.SDL_GPUGraphicsPipeline,
     blur: *c.SDL_GPUGraphicsPipeline,
 };
 
@@ -92,6 +94,7 @@ pub const layouts = std.EnumArray(Scene.Kind, Layout).init(.{
 });
 
 const cover_layout: Layout = .{ .program = shaders.cover, .vert_storage = 1, .blend = false, .depth = .writes };
+const bare_cover_layout: Layout = .{ .program = shaders.cover, .vert_storage = 1, .blend = false, .depth = .tests };
 const blur_layout: Layout = .{ .program = shaders.blur, .vert_storage = 0, .vert_uniforms = 0, .frag_uniforms = 1, .samplers = 1, .blend = false };
 
 /// Opens the GPU `opts` picks. Destroy it after the renderers drawing with it.
@@ -126,6 +129,7 @@ pub fn destroy(self: *Device) void {
     for (self.sets.items) |set| {
         for (set.kinds.values) |pl| c.SDL_ReleaseGPUGraphicsPipeline(self.handle, pl);
         c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.cover);
+        c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.bare_cover);
         c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.blur);
         self.gpa.destroy(set);
     }
@@ -207,6 +211,8 @@ pub fn pipelines(self: *Device, format: c.SDL_GPUTextureFormat) Error!*const Pip
     }
     set.cover = try createPipeline(self.handle, format, cover_layout);
     errdefer c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.cover);
+    set.bare_cover = try createPipeline(self.handle, format, bare_cover_layout);
+    errdefer c.SDL_ReleaseGPUGraphicsPipeline(self.handle, set.bare_cover);
     set.blur = try createPipeline(self.handle, format, blur_layout);
     self.sets.appendAssumeCapacity(set);
     return set;

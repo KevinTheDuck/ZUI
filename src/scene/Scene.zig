@@ -27,6 +27,9 @@ clip_solids: std.ArrayList(p.Bounds) = .empty,
 covers: std.ArrayList(p.Cover) = .empty,
 /// What to draw of them: the parts of the large ones that show, in the same order.
 cover_parts: std.ArrayList(p.Cover) = .empty,
+// Room to sort in, kept between frames.
+sort_starts: std.ArrayList(u32) = .empty,
+sort_space: std.ArrayListAligned(u8, .fromByteUnits(sort_align)) = .empty,
 transform_stack: std.ArrayList(u32) = .empty,
 /// Per transform: whether an animation moves it every frame, itself or an enclosing one.
 transform_moving: std.ArrayList(bool) = .empty,
@@ -98,6 +101,7 @@ pub const layer_shift = 24;
 pub const max_depth = 65534;
 /// Smaller covers cost more than they save, in device pixels.
 const min_cover = 1024;
+const min_side = 24;
 
 pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.quads.deinit(gpa);
@@ -113,6 +117,8 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
     self.clip_solids.deinit(gpa);
     self.covers.deinit(gpa);
     self.cover_parts.deinit(gpa);
+    self.sort_starts.deinit(gpa);
+    self.sort_space.deinit(gpa);
     self.transform_stack.deinit(gpa);
     self.clip_stack.deinit(gpa);
     self.layers.deinit(gpa);
@@ -617,14 +623,18 @@ fn addCover(self: *Scene, gpa: std.mem.Allocator, quad: *p.Quad) error{OutOfMemo
     if (inner.w * inner.h < min_cover) return;
     try self.covers.append(gpa, .{ .rect = edgesOf(inner), .color = quad.background, .order = quad.order });
     var area = inner;
-    if (self.plainBorder(t, quad)) |color| {
+    const radii = quad.corner_radii;
+    const round = @max(radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left);
+    if (self.plainBorder(t, quad)) |color| if (round > 0) {
+        try self.coverSides(gpa, quad, t, @ceil(round * t.a * self.scale), edgesOf(inner), solid, color);
+    } else {
         area = self.solidPixels(t, quad.bounds, .{}).intersect(solid);
         const o = edgesOf(area);
         const i = edgesOf(inner);
         for ([_][4]f32{ .{ o[0], o[1], o[2], i[1] }, .{ o[0], i[3], o[2], o[3] }, .{ o[0], i[1], i[0], i[3] }, .{ i[2], i[1], o[2], i[3] } }) |side| {
             if (side[0] < side[2] and side[1] < side[3]) try self.covers.append(gpa, .{ .rect = side, .color = color, .order = quad.order });
         }
-    }
+    };
     const x0 = (area.x / self.scale - t.tx) / t.a;
     const y0 = (area.y / self.scale - t.ty) / t.d;
     const x1 = ((area.x + area.w) / self.scale - t.tx) / t.a;
@@ -632,15 +642,40 @@ fn addCover(self: *Scene, gpa: std.mem.Allocator, quad: *p.Quad) error{OutOfMemo
     quad.hole = .{ @min(x0, x1), @min(y0, y1), @max(x0, x1), @max(y0, y1) };
 }
 
+/// Covers the sides of a rounded quad around its `middle`, between its corners of `round`
+/// pixels: its border, and what is left of its background. The GPU then skips them in the quad.
+fn coverSides(self: *Scene, gpa: std.mem.Allocator, quad: *const p.Quad, t: Transform, round: f32, middle: [4]f32, solid: p.Bounds, border: p.Rgba) error{OutOfMemory}!void {
+    const o = edgesOf(self.solidPixels(t, quad.bounds, .{}));
+    const i = edgesOf(self.solidPixels(t, quad.bounds.inset(quad.border_widths), .{}));
+    const x = [2]f32{ o[0] + round, o[2] - round };
+    const y = [2]f32{ o[1] + round, o[3] - round };
+    const sides = [_]struct { [4]f32, p.Rgba }{
+        .{ .{ x[0], o[1], x[1], i[1] }, border },
+        .{ .{ x[0], i[1], x[1], middle[1] }, quad.background },
+        .{ .{ x[0], middle[3], x[1], i[3] }, quad.background },
+        .{ .{ x[0], i[3], x[1], o[3] }, border },
+        .{ .{ o[0], y[0], i[0], y[1] }, border },
+        .{ .{ i[0], y[0], middle[0], y[1] }, quad.background },
+        .{ .{ middle[2], y[0], i[2], y[1] }, quad.background },
+        .{ .{ i[2], y[0], o[2], y[1] }, border },
+    };
+    for (sides) |side| {
+        const rect = side[0];
+        const s = edgesOf(solid);
+        const shown: [4]f32 = .{ @max(rect[0], s[0]), @max(rect[1], s[1]), @min(rect[2], s[2]), @min(rect[3], s[3]) };
+        if (shown[0] >= shown[2] or shown[1] >= shown[3] or @max(shown[2] - shown[0], shown[3] - shown[1]) < min_side) continue;
+        try self.covers.append(gpa, .{ .rect = shown, .color = side[1], .order = quad.order });
+    }
+}
+
 fn edgesOf(b: p.Bounds) [4]f32 {
     return .{ b.x, b.y, b.x + b.w, b.y + b.h };
 }
 
-/// The color of the border of an opaque quad when that is nothing but strips of whole pixels:
-/// one solid color, no round corners.
+/// The color of the border of an opaque quad, its background's without one, when its sides are
+/// nothing but strips of whole pixels in one solid color.
 fn plainBorder(self: *const Scene, t: Transform, quad: *const p.Quad) ?p.Rgba {
-    const r = quad.corner_radii;
-    if (r.top_left > 0 or r.top_right > 0 or r.bottom_right > 0 or r.bottom_left > 0 or t.a <= 0 or t.d <= 0) return null;
+    if (t.a <= 0 or t.d <= 0) return null;
     const w = quad.border_widths;
     var color: ?p.Rgba = null;
     for ([4]f32{ w.top, w.right, w.bottom, w.left }, quad.border_colors, 0..) |width, side, i| {
@@ -649,7 +684,7 @@ fn plainBorder(self: *const Scene, t: Transform, quad: *const p.Quad) ?p.Rgba {
         if (color) |c| if (!std.meta.eql(c, side)) return null;
         color = side;
     }
-    const c = color orelse return null;
+    const c = color orelse quad.background;
     for ([_]p.Bounds{ quad.bounds, quad.bounds.inset(w) }) |b| for (edgesOf(t.mapBounds(b))) |edge| {
         const at = edge * self.scale;
         if (@abs(at - @round(at)) > pixel_slack) return null;
@@ -1588,7 +1623,7 @@ fn Item(comptime kind: Kind) type {
     };
 }
 
-fn items(self: *Scene, comptime kind: Kind) []Item(kind) {
+fn items(self: *const Scene, comptime kind: Kind) []Item(kind) {
     return switch (kind) {
         .shadow => self.shadows.items,
         .quad => self.quads.items,
@@ -1599,7 +1634,7 @@ fn items(self: *Scene, comptime kind: Kind) []Item(kind) {
 
 /// Sorts primitives by draw order and groups them into batches. Call once after the last add.
 pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
-    inline for (kinds) |kind| std.mem.sortUnstable(Item(kind), self.items(kind), {}, less(Item(kind)));
+    inline for (kinds) |kind| try self.sortItems(gpa, kind);
     std.mem.sortUnstable(p.Cover, self.covers.items, {}, inFront);
     try self.partCovers(gpa);
     self.batches.clearRetainingCapacity();
@@ -1629,6 +1664,72 @@ pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
             try self.batches.append(gpa, .{ .kind = kind, .start = @intCast(start), .count = @intCast(next[k] - start), .texture = texture, .layer = layer });
         };
     }
+}
+
+/// Sorts primitives of one kind by draw order, then texture. Orders are small whole numbers, so
+/// they are counted and each primitive is moved once, not compared and swapped.
+fn sortItems(self: *Scene, gpa: std.mem.Allocator, comptime kind: Kind) error{OutOfMemory}!void {
+    const T = Item(kind);
+    const list = self.items(kind);
+    var sorted = true;
+    var highest: u32 = 0;
+    for (list, 0..) |*item, i| {
+        highest = @max(highest, item.order);
+        if (i > 0 and less(T)({}, item.*, list[i - 1])) sorted = false;
+    }
+    if (sorted) return;
+    // Layers make orders large, and a few primitives are not worth counting for.
+    if (list.len < 32 or highest >= 4 * list.len) return std.mem.sortUnstable(T, list, {}, less(T));
+    self.sort_starts.clearRetainingCapacity();
+    try self.sort_starts.appendNTimes(gpa, 0, highest + 2);
+    const starts = self.sort_starts.items;
+    for (list) |*item| starts[item.order + 1] += 1;
+    for (starts[1..], starts[0 .. starts.len - 1]) |*at, before| at.* += before;
+    try self.sort_space.resize(gpa, list.len * @sizeOf(T));
+    const space: []align(sort_align) T = @ptrCast(self.sort_space.items);
+    for (list) |*item| {
+        space[starts[item.order]] = item.*;
+        starts[item.order] += 1;
+    }
+    @memcpy(list, space);
+    if (!@hasField(T, "texture")) return;
+    // Counted as far as the end of their order now.
+    var start: usize = 0;
+    for (starts[0 .. starts.len - 1]) |end| {
+        const same = list[start..end];
+        start = end;
+        for (same[@min(1, same.len)..], 0..) |*item, i| if (item.texture < same[i].texture) {
+            std.mem.sortUnstable(T, same, {}, less(T));
+            break;
+        };
+    }
+}
+
+const sort_align = 16;
+
+/// The lowest order in `layer` of what its covers leave to be drawn. Covers up to it hide
+/// nothing but each other.
+pub fn lowestDrawn(self: *const Scene, layer: u32) u32 {
+    var lowest: u32 = std.math.maxInt(u32);
+    for (self.batches.items) |batch| {
+        if (batch.layer != layer) continue;
+        inline for (kinds) |kind| if (batch.kind == kind) {
+            const list = self.items(kind)[batch.start..][0..batch.count];
+            if (list[0].order >= lowest) return lowest;
+            for (list) |*item| {
+                if (kind == .quad and allHole(item)) continue;
+                lowest = @min(lowest, item.order);
+                break;
+            }
+        };
+    }
+    return lowest;
+}
+
+fn allHole(quad: *const p.Quad) bool {
+    const slack = 1e-3;
+    const b = quad.bounds;
+    return quad.hole[0] <= b.x + slack and quad.hole[1] <= b.y + slack and quad.hole[2] >= b.x + b.w - slack and quad.hole[3] >= b.y + b.h - slack;
 }
 
 /// The GPU skips what is hidden, but not for free: where large boxes lie on each other, as a
@@ -1796,11 +1897,57 @@ test "a plain border is covers of its own" {
     try std.testing.expectEqual([4]f32{ 10, 10, 11, 58 }, scene.covers.items[2].rect);
     try std.testing.expectEqual(p.Rgba{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 1 }, scene.covers.items[1].color);
     try std.testing.expectEqual([4]f32{ 10, 10, 110, 60 }, scene.quads.items[0].hole);
-    // Round, dashed or off the pixels it is the quad's to draw.
-    try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1), .corner_radii = .all(4) });
+    // Dashed or off the pixels it is the quad's to draw.
     try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1), .border_styles = @splat(.dashed) });
     try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1.5) });
-    try std.testing.expectEqual(@as(usize, 6), scene.covers.items.len);
+    try std.testing.expectEqual(@as(usize, 5), scene.covers.items.len);
+    // Round, its sides up to the corners: too short on the left and right.
+    try scene.addQuad(gpa, b, .{ .background = .white, .border_widths = .all(1), .corner_radii = .all(14) });
+    const round = scene.covers.items[5..];
+    try std.testing.expectEqual(@as(usize, 5), round.len);
+    try std.testing.expectEqual([4]f32{ 24, 10, 96, 11 }, round[1].rect);
+    try std.testing.expectEqual([4]f32{ 24, 11, 96, round[0].rect[1] }, round[2].rect);
+}
+
+test "many primitives sort by order, then texture" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    var prng: std.Random.DefaultPrng = .init(9);
+    const r = prng.random();
+    var sum: u64 = 0;
+    for (0..500) |i| {
+        var sprite = std.mem.zeroes(p.MonoSprite);
+        sprite.order = 1 + r.uintLessThan(u32, 40);
+        sprite.texture = r.uintLessThan(u32, 3);
+        sprite.bounds.x = @floatFromInt(i);
+        sum += i;
+        try scene.mono_sprites.append(gpa, sprite);
+    }
+    try scene.sortItems(gpa, .mono_sprite);
+    const list = scene.mono_sprites.items;
+    for (list[1..], list[0 .. list.len - 1]) |b, a| try std.testing.expect(a.order < b.order or (a.order == b.order and a.texture <= b.texture));
+    for (list) |item| sum -= @intFromFloat(item.bounds.x);
+    try std.testing.expectEqual(@as(u64, 0), sum);
+}
+
+test "covers with nothing drawn under them are told apart" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    scene.view = .{ .x = 0, .y = 0, .w = 400, .h = 400 };
+    try scene.addQuad(gpa, scene.view, .{ .background = .white });
+    for (0..4) |i| try scene.addQuad(gpa, .{ .x = 0, .y = @floatFromInt(i * 100), .w = 400, .h = 100 }, .{ .background = .black });
+    try scene.finish(gpa);
+    // The window and its rows are covers and nothing else.
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), scene.lowestDrawn(0));
+    // One see-through, and a box over it.
+    try scene.addQuad(gpa, .{ .x = 10, .y = 10, .w = 80, .h = 80 }, .{ .background = .{ .r = 1, .g = 0, .b = 0, .a = 0.5 } });
+    try scene.addQuad(gpa, .{ .x = 20, .y = 20, .w = 60, .h = 60 }, .{ .background = .white });
+    try scene.finish(gpa);
+    try std.testing.expectEqual(@as(u32, 3), scene.lowestDrawn(0));
+    try std.testing.expectEqual(@as(u32, 4), scene.covers.items[0].order);
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), scene.lowestDrawn(1));
 }
 
 test "covers are the whole pixels opaque quads fill, front to back" {
