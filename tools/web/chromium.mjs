@@ -7,37 +7,27 @@ import { join } from "node:path";
 const browser =
   process.env.BROWSER ??
   ["chromium", "google-chrome", "chromium-browser", "chrome"].find((name) => spawnSync(name, ["--version"]).status === 0);
-if (!browser) {
-  console.error("no Chromium found: set $BROWSER to one");
-  process.exit(1);
-}
 
-// Opens a page to be driven by the DevTools protocol, which `send` asks and `heard` is told by.
-export async function drive({ software, webgpu, gone }, heard) {
-  const browser = await open("about:blank", { software, webgpu, driven: true, gone });
-  // JSON, each message ended by a zero.
-  const [to, from] = browser.pipes;
+// Opens a page to be driven by the DevTools protocol, which `send` asks and `heard` is told by: in the
+// browser that listens at `at`, else in one of its own.
+export async function drive({ software, webgpu, at, gone }, heard) {
+  const browser = at ? await join_in(at, gone) : await start({ software, webgpu, gone });
   const asked = new Map();
-  let rest = "";
   let id = 0;
   let session;
-  from.setEncoding("utf8").on("data", (data) => {
-    const parts = (rest + data).split("\0");
-    rest = parts.pop();
-    for (const part of parts) {
-      const { id, method, params: p, result, error } = JSON.parse(part);
-      if (method === "Runtime.exceptionThrown") heard.problem(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
-      if (method === "Runtime.consoleAPICalled" && p.type === "error") heard.problem(p.args.map((a) => a.value ?? a.description).join(" "));
-      if (method === "Runtime.consoleAPICalled" && p.type === "log") heard.line(p.args.map((a) => a.value).join(" "));
-      if (method === "Page.fileChooserOpened") heard.chooser(p);
-      if (!id) continue;
-      const { resolve, reject } = asked.get(id);
-      asked.delete(id);
-      error ? reject(new Error(error.message)) : resolve(result);
-    }
+  browser.hear((message) => {
+    const { id, method, params: p, result, error } = JSON.parse(message);
+    if (method === "Runtime.exceptionThrown") heard.problem(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
+    if (method === "Runtime.consoleAPICalled" && p.type === "error") heard.problem(p.args.map((a) => a.value ?? a.description).join(" "));
+    if (method === "Runtime.consoleAPICalled" && p.type === "log") heard.line(p.args.map((a) => a.value).join(" "));
+    if (method === "Page.fileChooserOpened") heard.chooser(p);
+    if (!id) return;
+    const { resolve, reject } = asked.get(id);
+    asked.delete(id);
+    error ? reject(new Error(error.message)) : resolve(result);
   });
   function send(method, params = {}) {
-    to.write(JSON.stringify({ id: ++id, method, params, sessionId: session }) + "\0");
+    browser.tell(JSON.stringify({ id: ++id, method, params, sessionId: session }));
     return new Promise((resolve, reject) => asked.set(id, { resolve, reject }));
   }
   const { targetInfos } = await send("Target.getTargets");
@@ -46,9 +36,47 @@ export async function drive({ software, webgpu, gone }, heard) {
   return { send, close: browser.close };
 }
 
+async function start(how) {
+  const browser = await open("about:blank", { ...how, driven: true });
+  // Each message is ended by a zero.
+  const [to, from] = browser.pipes;
+  return {
+    tell: (message) => to.write(message + "\0"),
+    hear(told) {
+      let rest = "";
+      from.setEncoding("utf8").on("data", (data) => {
+        const parts = (rest + data).split("\0");
+        rest = parts.pop();
+        parts.forEach(told);
+      });
+    },
+    close: browser.close,
+  };
+}
+
+// `at` is such as http://127.0.0.1:9223, from `--remote-debugging-port`.
+async function join_in(at, gone) {
+  const { webSocketDebuggerUrl } = await (await fetch(`${at}/json/version`)).json();
+  const socket = new WebSocket(webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = () => reject(new Error(`no browser at ${at}`)))));
+  socket.onclose = gone;
+  return {
+    tell: (message) => socket.send(message),
+    hear: (told) => (socket.onmessage = ({ data }) => told(data)),
+    async close() {
+      socket.onclose = null;
+      socket.close();
+    },
+  };
+}
+
 // Opens `url`, with the GPU or without, and with WebGPU where that is still behind a flag. `gone` is called when the browser ends by itself. With
 // `driven`, its file descriptors 3 and 4 take and tell what the DevTools protocol has.
 export async function open(url, { software, webgpu = false, driven = false, gone }) {
+  if (!browser) {
+    console.error("no Chromium found: set $BROWSER to one");
+    process.exit(1);
+  }
   const profile = await mkdtemp(join(tmpdir(), "zui-browser-"));
   const drawing = software
     ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", ...(webgpu ? ["--use-webgpu-adapter=swiftshader", "--use-vulkan=swiftshader", "--enable-features=Vulkan"] : [])]

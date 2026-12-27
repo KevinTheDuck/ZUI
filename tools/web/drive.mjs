@@ -1,9 +1,10 @@
 // Uses the examples in Chromium as a person does, with its mouse, fingers and keys, and compares
 // what they show with what the same steps do without a browser: see `steps.zig`.
 //
-//   node drive.mjs [--software] [--webgpu] [--firefox <address>] [--port <port>] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
+//   node drive.mjs [--software] [--webgpu] [--firefox <address>] [--chromium <address>] [--port <port>] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
 //
 // `--firefox` uses one that listens at an address, such as ws://127.0.0.1:9222: see `firefox.mjs`.
+// `--chromium` uses one at such as http://127.0.0.1:9223; it finds the files given to apps only on this machine.
 // Pictures that differ go to `--out`.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -18,7 +19,7 @@ import { given, wanted } from "./tree.mjs";
 
 const { values: opts, positionals: programs } = parseArgs({
   allowPositionals: true,
-  options: { only: { type: "string" }, software: { type: "boolean", default: false }, webgpu: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, port: { type: "string", default: "0" }, packed: { type: "string" } },
+  options: { only: { type: "string" }, software: { type: "boolean", default: false }, webgpu: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, chromium: { type: "string" }, port: { type: "string", default: "0" }, packed: { type: "string" } },
 });
 const here = dirname(fileURLToPath(import.meta.url));
 const files = {
@@ -62,7 +63,7 @@ const { drive } = await import(opts.firefox ? "./firefox.mjs" : "./chromium.mjs"
 const browser = await drive({
   software: opts.software,
   webgpu: opts.webgpu,
-  at: opts.firefox,
+  at: opts.firefox ?? opts.chromium,
   gone() {
     console.error("the browser ended");
     process.exit(1);
@@ -76,7 +77,7 @@ const { send } = browser;
 const late = setTimeout(() => {
   console.error("not done in time");
   browser.close().then(() => process.exit(1));
-}, opts.firefox ? 560_000 : 300_000);
+}, opts.firefox || opts.chromium ? 560_000 : 300_000);
 
 async function page(expression) {
   const { result, exceptionDetails: e } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });

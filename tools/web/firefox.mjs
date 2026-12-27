@@ -27,7 +27,7 @@ export async function drive({ at, gone }, heard) {
   }
   socket.onmessage = ({ data }) => {
     const { id, method, params: p, result, error, message } = JSON.parse(data);
-    if (method === "log.entryAdded" && p.level === "error") heard.problem(p.text);
+    if (method === "log.entryAdded" && p.level === "error" && !p.text.includes("/favicon.ico")) heard.problem(p.text);
     if (method === "log.entryAdded" && p.type === "console" && p.method === "log") heard.line(p.args.map((a) => a.value).join(" "));
     if (method === "input.fileDialogOpened") heard.chooser({ mode: p.multiple ? "selectMultiple" : "selectSingle", backendNodeId: p.element.sharedId });
     if (method === "browsingContext.downloadEnd" && p.status === "complete") saved.push(p.filepath);
@@ -140,10 +140,10 @@ export async function drive({ at, gone }, heard) {
       return mouse(spot({ x, y }), ...Array(clickCount - 1).fill([down, up]).flat(), down);
     },
     "Input.dispatchTouchEvent": ({ type, touchPoints: [p] }) => finger(...(p ? [spot(p)] : []), ...{ touchStart: [{ type: "pointerDown", button: 0 }], touchEnd: [{ type: "pointerUp", button: 0 }], touchMove: [] }[type]),
-    async "Input.dispatchKeyEvent"({ type, key, code }) {
+    async "Input.dispatchKeyEvent"({ type, key, code, modifiers }) {
       const down = type !== "keyUp";
-      // One a keyboard of the United States lacks.
-      if (key.length === 1 && key > "~") {
+      // A shortcut on one that a keyboard of the United States lacks.
+      if (modifiers && key.length === 1 && key > "~") {
         return in_page((type, how) => void document.activeElement.dispatchEvent(new KeyboardEvent(type, { ...how, bubbles: true, cancelable: true })),
           down ? "keydown" : "keyup", { key, code, ctrlKey: true });
       }
