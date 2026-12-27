@@ -56,16 +56,16 @@ const Screen = struct {
             .list => ui.col(cx, .{}).children(.{
                 kit.button(cx, .{ .text = "More", .on_click = .on(cx, self, more, .{@as(usize, 1000)}) }),
                 kit.button(cx, .{ .text = "None", .on_click = .on(cx, self, more, .{@as(usize, 0)}) }),
-                kit.list(cx, .{ .count = self.rows, .row_height = if (self.wrap) 24 else null, .list = &self.list, .on_activate = .on(cx, self, opened, .{}), .style = .{ .height = .px(160) } }, self, row),
+                kit.list(cx, .{ .count = self.rows, .row_height = if (self.wrap) .px(24) else null, .list = &self.list, .on_activate = .on(cx, self, opened, .{}), .style = .{ .height = .px(160) } }, self, row),
             }),
             .grid => kit.list(cx, .{
                 .groups = if (self.fruit == .plum) null else &self.groups,
                 .count = 100,
-                .columns = if (self.wrap) .{ .at_least = self.volume } else .{ .exactly = 3 },
+                .columns = if (self.wrap) .{ .at_least = .px(self.volume) } else .{ .exactly = 3 },
                 .direction = if (self.open) .across else .down,
                 .gap = .px(5),
-                .row_height = if (self.fruit == .pear) 20 else null,
-                .row_width = if (self.fruit == .pear) 30 else null,
+                .row_height = if (self.fruit == .pear) .px(20) else null,
+                .row_width = if (self.fruit == .pear) .px(30) else null,
                 .list = &self.grid,
                 .on_activate = .on0(cx, self, regroup),
                 .style = .{ .height = .px(160) },
@@ -78,7 +78,7 @@ const Screen = struct {
         return ui.col(cx, .{ .style = .{ .width = .pct(100), .height = .pct(100) } }).children(.{
             kit.segmented(cx, Page, .{ .bind = &self.page, .label = "Page" }),
             kit.menuButton(cx, .{ .button = .{ .text = "Menu" }, .items = &.{ .{ .text = "Ask", .on_click = .on(cx, self, ask, .{true}) }, .{ .text = "Off", .disabled = true } } }),
-            kit.splitPane(cx, .{ .bind = &self.side, .min = 40, .max = 300, .label = "Side", .style = .{ .flex_grow = 1 } }, ui.div(cx, .{}).child("side"), kit.scrollView(cx, .{}, body)),
+            kit.splitPane(cx, .{ .bind = &self.side, .min = .px(40), .max = .px(300), .label = "Side", .style = .{ .flex_grow = 1 } }, ui.div(cx, .{}).child("side"), kit.scrollView(cx, .{}, body)),
             if (self.open) kit.modal(cx, .{ .title = "Sure?", .on_close = .on(cx, self, ask, .{false}) }, .{kit.button(cx, .{ .text = "OK", .on_click = .on(cx, self, ask, .{false}) })}) else null,
         });
     }

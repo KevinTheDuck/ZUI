@@ -98,7 +98,7 @@ pub const Parts = struct {
             .columns = &.{
                 .{ .text = "Name", .width = .px(90), .grow = if (self.flags[0]) 1 else 0 },
                 .{ .text = "Size", .width = .px(60), .alignment = .end, .hidden = self.flags[1] },
-                .{ .text = "Kind", .max = 80, .moves = false },
+                .{ .text = "Kind", .max = .px(80), .moves = false },
                 .{ .text = "Date", .resizes = false, .sorts = false },
             },
             .selection = if (self.flags[2]) &self.picked else null,
