@@ -4,6 +4,7 @@
 //! pseudo-classes, sibling combinators) and at-rules are left out.
 
 const std = @import("std");
+const stableSort = @import("core").stableSort;
 
 pub const Decl = struct {
     name: []const u8,
@@ -46,7 +47,7 @@ pub const Sheet = struct {
     pub fn matching(sheet: Sheet, arena: std.mem.Allocator, s: *const Subject) error{OutOfMemory}![]const Decl {
         var hits: std.ArrayList(*const Rule) = .empty;
         for (sheet.rules) |*r| if (matches(r.selector, s)) try hits.append(arena, r);
-        std.mem.sort(*const Rule, hits.items, {}, struct {
+        stableSort(*const Rule, hits.items, struct {
             fn lt(_: void, a: *const Rule, b: *const Rule) bool {
                 return if (a.specificity != b.specificity) a.specificity < b.specificity else a.order < b.order;
             }

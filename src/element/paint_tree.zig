@@ -2,6 +2,7 @@
 //! clips, opacity groups, scrollbars) and records where each box can be hit.
 
 const std = @import("std");
+const stableSort = @import("core").stableSort;
 const scene = @import("scene");
 const text = @import("text");
 const style = @import("style");
@@ -579,7 +580,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
     var layers: std.ArrayList(Layered) = .empty;
     if (context) {
         try collectLayers(&layers, env.arena, el, .{}, at.cb_width, at.abs_cb_width, at.fixed_cb_width, is_root, env.scale);
-        std.sort.block(Layered, layers.items, {}, struct {
+        stableSort(Layered, layers.items, struct {
             fn lt(_: void, x: Layered, y: Layered) bool {
                 return x.level < y.level;
             }

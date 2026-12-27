@@ -6,6 +6,7 @@ pub const png = @import("png.zig");
 pub const utf8 = @import("utf8.zig");
 pub const event = @import("event.zig");
 pub const environ = @import("environ.zig");
+pub const stableSort = @import("stable.zig").stableSort;
 pub const Date = @import("Date.zig");
 pub const Time = @import("Time.zig");
 pub const DateTime = struct {

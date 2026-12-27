@@ -32,6 +32,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - With VoiceOver on an iPhone, a double tap could act twice, which left switches as they were, or act beside a small button
 - With VoiceOver on an iPhone, a double tap on `kit.numberField` did not reach it
 - On iPhones, a field whose keyboard was away did not get it back when tapped
+- In `ReleaseSmall` and `ReleaseFast`, boxes nested over a hundred deep could overflow the stack
 - `kit.spinner` turned around the wrong point when a column stretched it
 - The icon and text of toasts and banners were not level with their buttons
 
