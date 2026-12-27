@@ -580,7 +580,7 @@ fn addProgram(
     b.step("run-" ++ name, "Run " ++ name).dependOn(&run.step);
 }
 
-const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "board", "snippets" };
+const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "title_bar", "board", "snippets" };
 
 /// The documentation's examples, each built, run and tested as `zig build run-example-tasks`.
 fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {

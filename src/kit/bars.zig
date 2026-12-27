@@ -1,4 +1,4 @@
-//! A toolbar and breadcrumb navigation.
+//! A toolbar, breadcrumb navigation, and the title bar of a window that draws its own.
 //!
 //!   kit.toolbar(cx, .{ .label = "Text" }, .{
 //!       kit.button(cx, .{ .icon = &bold, .label = "Bold", .variant = .ghost, .pressed = self.bold, .on_click = ... }),
@@ -6,6 +6,7 @@
 //!       kit.button(cx, .{ .icon = &link, .label = "Link", .variant = .ghost, .on_click = ... }),
 //!   })
 //!   kit.breadcrumbs(cx, .{ .items = &.{ .{ .text = "Home", .on_click = ... }, .{ .text = "Music" } } })
+//!   kit.titleBar(cx, .{}, .{ "My app", ui.spacer(cx), kit.button(cx, .{ .icon = &gear, .label = "Settings", .variant = .ghost, .on_click = ... }) })
 
 const std = @import("std");
 const style = @import("style");
@@ -40,6 +41,58 @@ pub fn toolbar(cx: *RenderCx, opts: ToolbarOptions, content: anytype) *Element {
 
 pub fn toolbarSeparator(cx: *RenderCx) *Element {
     return ui.div(cx, .{ .class = &.{&kit.look(cx).structure.toolbar_separator}, .a11y = .{ .role = .separator } });
+}
+
+pub const TitleBarOptions = struct {
+    /// Whether to add the window buttons at the end.
+    buttons: bool = true,
+    key: Element.Key = .none,
+    class: []const *const style.Style = &.{},
+    style: ?style.Style = null,
+};
+
+/// The title bar of a window opened with `.decorated = false`. Dragging it moves the window, except
+/// from the controls in it.
+pub fn titleBar(cx: *RenderCx, opts: TitleBarOptions, content: anytype) *Element {
+    return ui.div(cx, .{
+        .key = opts.key,
+        .window_region = .drag,
+        .class = classes(cx, &.{&kit.look(cx).structure.title_bar}, opts.class),
+        .style = opts.style,
+    }).children(content).child(if (opts.buttons) windowButtons(cx) else null);
+}
+
+/// The minimize, maximize and close buttons of the window. Leaves out those that have no effect,
+/// such as all three in a browser.
+pub fn windowButtons(cx: *RenderCx) *Element {
+    const l = &kit.look(cx).structure;
+    const can = cx.windowActions();
+    const Do = struct {
+        fn minimize(_: *App, ev: *App.EventCx) void {
+            ev.minimizeWindow();
+        }
+        fn maximize(_: *App, ev: *App.EventCx) void {
+            ev.toggleMaximize();
+        }
+        fn close(_: *App, ev: *App.EventCx) void {
+            ev.closeWindow();
+        }
+    };
+    const most = cx.isMaximized();
+    return ui.div(cx, .{ .class = &.{&l.window_buttons} }).children(.{
+        if (can.minimize) windowButton(cx, "Minimize", &kit.icons.window_minimize, &.{&l.window_button}, Do.minimize) else null,
+        if (can.maximize) windowButton(cx, if (most) "Restore" else "Maximize", if (most) &kit.icons.window_restore else &kit.icons.window_maximize, &.{&l.window_button}, Do.maximize) else null,
+        if (can.close) windowButton(cx, "Close", &kit.icons.close, &.{ &l.window_button, &l.window_button_close }, Do.close) else null,
+    });
+}
+
+/// Not a stop of Tab, as those of the system are not: it has keys of its own for them.
+fn windowButton(cx: *RenderCx, label: []const u8, icon: *const scene.Icon, class: []const *const style.Style, comptime click: anytype) *Element {
+    return ui.div(cx, .{
+        .class = class,
+        .a11y = .{ .role = .button, .label = label, .focusable = false },
+        .on_click = .on0(cx, cx.app, click),
+    }).child(ui.icon(cx, .{}, icon, 16));
 }
 
 pub const Crumb = struct {
@@ -106,4 +159,37 @@ fn more(cx: *RenderCx, items: []const Crumb) *Element {
     };
     for (menu, items) |*m, c| m.* = .{ .text = c.text, .icon = c.icon, .on_click = c.on_click };
     return kit.menuButton(cx, .{ .button = .{ .key = .of("more"), .text = "…", .label = "More", .variant = .ghost, .size = .sm }, .items = menu });
+}
+
+test "a title bar moves its window, but not by the buttons, which act on the window" {
+    const testing = std.testing;
+    const Headless = @import("app").Headless;
+    const Titled = struct {
+        pub fn render(_: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{}).child(titleBar(cx, .{}, .{ "Notes", ui.spacer(cx), kit.button(cx, .{ .text = "Share", .on_click = .on0(cx, cx.app, share) }) }));
+        }
+        fn share(_: *App) void {}
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    var h: Headless = .init(app, try app.view(Titled, .{}), .{ 500, 200 });
+    defer h.deinit();
+    try h.settle();
+    const f = &h.window.frame;
+    try testing.expect(f.windowRegion(20, 20) == .drag);
+    try testing.expect(f.windowRegion(250, 20) == .drag);
+    if (@import("builtin").target.cpu.arch.isWasm()) {
+        for ([_][]const u8{ "Minimize", "Maximize", "Close" }) |name| try testing.expectError(error.NotThere, h.clickOn(.button, name));
+        return testing.expect(f.windowRegion(499, 20) == .drag);
+    }
+    // Up to the corner, as the system's.
+    for ([_]f32{ 499, 450, 400 }) |x| try testing.expect(f.windowRegion(x, 1) == .none);
+    try testing.expect(f.windowRegion(500 - 3 * 44 - 20, 20) == .none);
+    inline for (.{ .{ "Minimize", .minimize }, .{ "Maximize", .toggle_maximize }, .{ "Close", .close } }) |b| {
+        try h.clickOn(.button, b[0]);
+        try testing.expect(h.window.pending.window_action.? == b[1]);
+    }
+    h.window.setMaximized(true);
+    try h.settle();
+    try h.clickOn(.button, "Restore");
 }

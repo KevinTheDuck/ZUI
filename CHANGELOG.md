@@ -6,7 +6,9 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Added
 
-- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page
+- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it
+- `kit.titleBar` and `kit.windowButtons`: the title bar of a window opened with `.decorated = false`
+- Diagonal resize cursors, `.nwse_resize` and `.nesw_resize`
 - `App.dataDir`: the folder for the app's own files
 - `.keyboard` on inputs and `kit.textField`: the on-screen keyboard to show
 - `cx.refocus`: gives focus back to a field without bringing up the on-screen keyboard

@@ -270,18 +270,6 @@ pub const Snippets = struct {
         // [/accessible]
     }
 
-    fn titleBar(_: *Snippets, cx: *zui.RenderCx) *zui.Element {
-        // [title-bar]
-        return ui.row(cx, .{ .window_region = .drag, .style = .{ .height = .px(36), .align_items = .center } }).children(.{
-            "My app",
-            ui.spacer(cx),
-            ui.div(cx, .{ .window_region = .minimize }).child(ui.icon(cx, .{}, &icons.window_minimize, 16)),
-            ui.div(cx, .{ .window_region = .maximize }).child(ui.icon(cx, .{}, if (cx.isMaximized()) &icons.window_restore else &icons.window_maximize, 16)),
-            ui.div(cx, .{ .window_region = .close }).child(ui.icon(cx, .{}, &icons.close, 16)),
-        });
-        // [/title-bar]
-    }
-
     fn listed(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         // [list]
         return kit.list(cx, .{ .count = self.names.len, .row_height = 28, .list = &self.rows }, self, nameRow);
@@ -419,7 +407,7 @@ test "every piece renders" {
     setUp(app);
     app.setScheme(.dark);
     const S = Snippets;
-    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.titleBar, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
+    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
         const view = try app.view(S, .{ .page = page });
         defer app.release(view);
         var h: zui.app.Headless = .init(app, view, .{ 480, 320 });

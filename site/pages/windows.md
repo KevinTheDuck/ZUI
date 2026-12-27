@@ -44,11 +44,19 @@ Set `.kind` to `.folder` to select a folder or `.save` to select a save location
 
 ## Custom title bars
 
-Open the window with `.decorated = false` and assign window regions to elements:
+Open the window with `.decorated = false`, then display `kit.titleBar` at the top of its view:
 
 ```example
-snippets.zig title-bar
+title_bar.zig bar
 ```
+
+```picture
+title_bar A window whose title bar has a sidebar button, a title, a Share button and the window buttons
+```
+
+The title bar moves the window and ends with buttons to minimize, maximize and close it. Buttons, fields and other controls in it work as elsewhere. The edges of the window resize it.
+
+To design the bar yourself, use `kit.windowButtons` on its own, or set `.window_region` on elements: `.drag` for the area that moves the window, and `.minimize`, `.maximize` and `.close` for buttons.
 
 ## Single instance
 
