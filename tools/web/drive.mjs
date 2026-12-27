@@ -616,7 +616,8 @@ async function phone(load) {
     const r = driven.element("forms", "${role}", "${name}").getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect();
     [r.x - c.x + Math.min(r.width / 2, 20), r.y - c.y + r.height / 2];
   }`);
-  const seats = await place("spinbutton", "Seats");
+  const seats = await place("textbox", "Seats");
+  await expect("a number field is a text field that says its number", `driven.element("forms", "textbox", "Seats").textContent === "4" && !document.querySelector("[role=spinbutton], [aria-valuenow]")`);
   await tap(await place("button", "Increase"));
   await expect("a field's buttons bring up no keyboard", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "none" || ${field}.outerHTML`);
   await tap(seats);
@@ -636,12 +637,16 @@ async function phone(load) {
   await press("switch", "Email me about updates");
   await until("VoiceOver switches a switch once", `${is_on} === "${was_on !== "true"}"`);
   await press("button", "Decrease");
-  const seats_now = `driven.element("forms", "spinbutton", "Seats").ariaValueNow ?? document.activeElement.ariaValueNow`;
+  const seats_now = `(document.activeElement.ariaLabel === "Seats" ? document.activeElement.value : driven.element("forms", "textbox", "Seats").textContent)`;
   const count_was = Number(await page(seats_now));
   await press("button", "Decrease");
   await until("and steps a number once", `Number(${seats_now}) === ${count_was - 1}`);
-  say((await press("spinbutton", "Seats")) === "Seats", "a field it clicks has the focus at once, for the keyboard to come");
+  say((await press("textbox", "Seats")) === "Seats", "a field it clicks has the focus at once, for the keyboard to come");
   await expect("and takes digits", `${field}.nodeName === "INPUT" && ${field}.inputMode === "numeric" || ${field}.outerHTML`);
+  await send("Input.insertText", { text: "7" });
+  await page("driven.frame()");
+  await press("switch", "Email me about updates");
+  await until("which are its number", `driven.element("forms", "textbox", "Seats").textContent === "7"`);
 
   await page("driven.run('parts')");
   await show("parts");

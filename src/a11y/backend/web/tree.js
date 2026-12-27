@@ -52,8 +52,9 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
   let passing = null;
 
   const put = (el, x, y, w, h) => Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  const phone = mac && navigator.maxTouchPoints > 1;
   // iPhones have readers scroll only what a finger could.
-  const scrolls = mac && navigator.maxTouchPoints > 1 ? "auto" : "hidden";
+  const scrolls = phone ? "auto" : "hidden";
   // Elements that are to move, and where to, and those that are to scroll.
   const moved = new Map();
   const scrolled = new Map();
@@ -88,7 +89,7 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
   // Text here is in a font of its own. Where it is longer than what it is for, Safari would have that
   // be as long, and click on the middle of it.
   function cut(n) {
-    const words = n.kids.length === 0 && n.pieces.length > 0;
+    const words = n.kids.length === 0 && textOf(n).length > 0;
     n.el.style.overflow = n.end ? scrolls : n.set.has("cuts") ? "hidden" : words ? "clip" : "";
   }
   const soon = () => (placing ||= setTimeout(place, place_ms));
@@ -111,10 +112,11 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
   // A text field says these of itself.
   const native = (name, value) => name === "aria-multiline" || (name === "role" && value === "textbox");
   const dressed = (n) => field !== null && n.el === at;
+  const textOf = (n) => (n.number === undefined ? n.pieces : [n.number]);
 
   // Puts in it the text before each child, the children, and the text after them.
   function fill(n) {
-    const pieces = dressed(n) ? [] : n.pieces;
+    const pieces = dressed(n) ? [] : textOf(n);
     const want = [];
     for (let i = 0; i < Math.max(n.kids.length, pieces.length); i++) {
       if (pieces[i]) want.push(pieces[i]);
@@ -156,7 +158,17 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
     tree_set(id, attribute, ptr, len) {
       const n = nodes.get(id);
       const name = names[attribute];
-      const value = ptr === 0 ? null : text(ptr, len);
+      let value = ptr === 0 ? null : text(ptr, len);
+      // VoiceOver on an iPhone tells nobody of a double tap on a number field. There it is a text
+      // field, as in apps, with the buttons that step it next to it.
+      if (phone && name === "role") {
+        if (value === "spinbutton") [value, n.number] = ["textbox", n.number ?? ""];
+        else delete n.number;
+      }
+      if (n.number !== undefined && name.startsWith("aria-value")) {
+        if (name === "aria-valuetext") n.number = value ?? "";
+        return n.el.isConnected && fill(n);
+      }
       value === null ? n.set.delete(name) : n.set.set(name, value);
       if (stays(name) || !dressed(n)) write(n.el, name, value);
       else if (!native(name, value)) write(field, name, value);
