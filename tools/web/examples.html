@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title></title>
+<style>body { margin: 0 } canvas { display: block }</style>
+<canvas autofocus></canvas>
+<script type="module">
+// An example of `zig build web`: index.html?forms
+import { start } from "./zui.js";
+await start("examples.wasm", { canvas: document.querySelector("canvas"), args: [location.search.slice(1) || "tasks"] });
+</script>

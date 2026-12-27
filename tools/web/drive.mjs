@@ -6,6 +6,7 @@
 // `--firefox` uses one that listens at an address, such as ws://127.0.0.1:9222: see `firefox.mjs`.
 // Pictures that differ go to `--out`.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -17,7 +18,7 @@ import { given, wanted } from "./tree.mjs";
 
 const { values: opts, positionals: programs } = parseArgs({
   allowPositionals: true,
-  options: { only: { type: "string" }, software: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, port: { type: "string", default: "0" } },
+  options: { only: { type: "string" }, software: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, port: { type: "string", default: "0" }, packed: { type: "string" } },
 });
 const here = dirname(fileURLToPath(import.meta.url));
 const files = {
@@ -26,10 +27,30 @@ const files = {
   ...Object.fromEntries((await scripts()).map((p) => [`/${basename(p)}`, [p, "text/javascript"]])),
   ...Object.fromEntries(programs.map((p) => [`/${basename(p).replace("example-", "")}`, [p, "application/wasm"]])),
 };
+// The page apps get, and with what can go wrong for it.
+if (opts.packed) {
+  const app = programs.find((p) => basename(p) === "example-forms.wasm");
+  for (const at of ["page", "gone", "cut", "ends", "typeless"]) {
+    files[`/${at}/`] = [join(here, "page.html"), "text/html"];
+    files[`/${at}/zui.js`] = [opts.packed, "text/javascript"];
+    if (at !== "gone") files[`/${at}/app.wasm`] = [app, at === "typeless" ? "application/octet-stream" : "application/wasm"];
+  }
+}
+// As strict as a page with WebAssembly can be, but for the scripts and styles in the page itself.
+function policy(html) {
+  const hashes = (tag) => [...html.matchAll(new RegExp(`<${tag}[^>]*>([^]*?)</${tag}>`, "g"))].map(([, text]) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`).join(" ");
+  return `default-src 'none'; connect-src 'self' data:; script-src 'self' 'wasm-unsafe-eval' ${hashes("script")}; style-src ${hashes("style")}`;
+}
 const server = createServer(async (request, response) => {
-  const found = files[new URL(request.url, "http://localhost").pathname];
+  const { pathname } = new URL(request.url, "http://localhost");
+  const found = files[pathname];
   if (!found) return response.writeHead(404).end();
-  response.writeHead(200, { "content-type": found[1], "cache-control": found[1] === "text/javascript" ? "no-cache" : "max-age=600" }).end(await readFile(found[0]));
+  const data = await readFile(found[0]);
+  const headers = { "content-type": found[1], "content-length": data.length, "cache-control": found[1] === "text/javascript" ? "no-cache" : "max-age=600" };
+  if (found[1] === "text/html") headers["content-security-policy"] = policy(data.toString());
+  response.writeHead(200, headers);
+  if (pathname !== "/cut/app.wasm") return response.end(data);
+  response.write(data.subarray(0, data.length / 2), () => response.destroy());
 });
 await new Promise((resolve) => server.listen(Number(opts.port), "127.0.0.1", resolve));
 
@@ -657,6 +678,47 @@ async function phone(load) {
   await expect("which it does to what a finger could", `getComputedStyle(driven.element("parts", "listbox", "Files")).overflowY === "auto"`);
 }
 
+// The page that comes with ZUI, and what it says when something goes wrong.
+async function started() {
+  const words = "document.querySelector('p').textContent";
+  const open = async (at, before = "") => {
+    const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+      document.addEventListener("securitypolicyviolation", (e) => console.error("refused by the page's policy: " + e.violatedDirective + " " + e.blockedURI));
+      window.said = [];
+      addEventListener("DOMContentLoaded", () => new MutationObserver(() => said.push(${words})).observe(document.querySelector("p"), { childList: true }));
+      ${before}` });
+    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${at}/` });
+    const settled = `location.pathname === "/${at}/" && document.readyState === "complete" && window.said?.length > 0 && !/^Loading/.test(${words})`;
+    for (let i = 0; i < 200 && (await page(settled).catch(() => false)) !== true; i++) await sleep(50);
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  };
+  const runs = `${words} === "" && document.title === "Account" && document.querySelector("[role=switch]") !== null`;
+  await open("page");
+  await until("the page that comes with ZUI runs an app, under a strict policy", runs);
+  say(await page("said.some((s) => /^Loading [0-9]+%$/.test(s))"), "and tells how much has come");
+  await open("typeless");
+  await until("a server need not know what a .wasm file is", runs);
+  const fails = async (what, at, says, before) => {
+    const known = problems.length;
+    await open(at, before);
+    await until(what, `${words}.startsWith("${says}") && document.querySelector("p").role === "alert"`);
+    // It tells the console too.
+    say(problems.splice(known).length > 0, "and says so on the console");
+  };
+  await fails("a page whose app is not there says so", "gone", "The app could not be loaded");
+  await fails("and one whose app comes only in part", "cut", "The app could not be loaded");
+  await fails("and one in a browser without WebGL 2", "page", "This app needs a newer browser", `
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...how) { return kind === "webgl2" ? null : get.call(this, kind, ...how); };`);
+  await fails("and one whose app stops", "ends", "The app has stopped", `
+    const run = WebAssembly.instantiateStreaming;
+    WebAssembly.instantiateStreaming = async (from, imports) => {
+      const { module, instance } = await run(from, imports);
+      let turns = 0;
+      return { module, instance: { exports: { ...instance.exports, zui_turn: () => (++turns > 3 ? imports.wasi_snapshot_preview1.proc_exit(1) : (instance.exports.zui_turn(), 0)) } } };
+    };`);
+}
+
 try {
   await metrics();
   await steps.system({ dark: false, still: false });
@@ -679,6 +741,7 @@ try {
   if (!opts.only) await around(names);
   if (!opts.only || opts.only === "typed") await writing();
   if (!opts.only || opts.only === "reading") await reading();
+  if (opts.packed && (!opts.only || opts.only === "page")) await started();
   if (!opts.only || opts.only === "mac") await mac(load, follow);
   if (!opts.only || opts.only === "phone") await phone(load);
   for (const p of problems) say(false, p);

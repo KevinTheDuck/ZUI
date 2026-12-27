@@ -10,7 +10,7 @@ const cover = 4;
 
 // `memory` returns the app's memory; `restored` is called when lost graphics are back.
 export function webgl(canvas, memory, restored) {
-  let gl = null;
+  let gl;
   let open = false;
   let lost = false;
   let textures, free, programs, unchecked, samplers, buffers, tables, table_rows;
@@ -105,6 +105,8 @@ export function webgl(canvas, memory, restored) {
   return {
     // Whether the browser has the graphics back, to be asked before running the app.
     present: () => !gl?.isContextLost(),
+    // Whether the browser has none, once the app asked.
+    missing: () => gl === null,
 
     gpu_open(power) {
       if (open) {

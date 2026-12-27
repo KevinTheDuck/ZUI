@@ -14,28 +14,48 @@ import { webgl } from "./webgl.js";
 
 // Leaves `main` with all on its stack: the page takes over its loop.
 class Held extends Error {}
-class Exit extends Error {}
+class Exit extends Error {
+  constructor(code) {
+    super(`the app exited with ${code}`);
+    this.code = code;
+  }
+}
+
+// What an app fails with. `reason` is "browser" where the browser lacks WebGL 2 or cannot run the
+// file, "download" when a file did not come, and "app" when the app itself failed.
+export class Failed extends Error {
+  constructor(reason, message, cause) {
+    super(message, { cause });
+    this.reason = reason;
+  }
+}
 
 const until_event = -1;
-const ended = -2;
+const closed = -2;
 
 // Starts the app at `url` in `canvas`, as large as the page lays it out, or else as large as the
-// app's window. Done once the app runs, with `close()`, which ends it as closing its window would.
+// app's window. Done once the app runs, with `close()`, which ends it as closing its window would,
+// and `ended`, done when it has. Both fail with `Failed`.
 //
 // A page can have several, each with its own canvas. `scale` is device pixels per CSS pixel, the
 // display's when left out. A canvas with `autofocus` gets keys from the start, and one whose CSS has
 // a `touch-action` lets the page scroll by the fingers that names. `files` are there for the app from
 // the start: `{ "fonts/arabic.ttf": "/fonts/NotoSansArabic.ttf" }` is one it opens by the first name,
-// fetched from the second.
-export async function start(url, { canvas, scale, files = {} }) {
+// fetched from the second. `args` are the app's arguments. `progress` is called with how many bytes
+// of the app have come and how many there are, 0 when the server does not say.
+export async function start(url, { canvas, scale, files = {}, args = [], progress }) {
   let exports = null;
   const memory = () => exports.memory;
   const over = new AbortController();
+  const { promise: ended, resolve: end, reject: fail } = Promise.withResolvers();
+  // Not the browser's to report where the page does not ask.
+  ended.catch(() => {});
   const on = (target, type, f) => target.addEventListener(type, f, { signal: over.signal });
   over.signal.addEventListener("abort", () => {
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     exports = null;
+    end();
   });
 
   // The app does one thing at a time: what the browser tells while it runs, as when it moves focus,
@@ -52,6 +72,7 @@ export async function start(url, { canvas, scale, files = {} }) {
     try {
       return exports[name](...put(args));
     } catch (e) {
+      fail(new Failed("app", e.message, e));
       over.abort();
       throw e;
     } finally {
@@ -90,7 +111,7 @@ export async function start(url, { canvas, scale, files = {} }) {
     place();
     const rest = call("zui_turn");
     typed.hold();
-    if (rest === ended) return over.abort();
+    if (rest === closed) return over.abort();
     if (rest === until_event) return;
     if (rest <= 0) wake();
     else timer = setTimeout(wake, rest);
@@ -211,23 +232,31 @@ export async function start(url, { canvas, scale, files = {} }) {
     locale: (to) => new Uint8Array(memory().buffer, to, 4).set(locale()),
   };
 
-  const [{ instance }] = await Promise.all([
-    WebAssembly.instantiateStreaming(fetch(url), { zui, wasi_snapshot_preview1: wasi(memory, { disk }) }),
-    ...Object.entries(files).map(async ([name, from]) => {
-      const got = await fetch(from);
-      if (!got.ok) throw new Error(`${from}: ${got.status}`);
-      disk.put(new URL(name, "file:///").pathname, new Uint8Array(await got.arrayBuffer()));
-    }),
-  ]);
-  exports = instance.exports;
+  try {
+    const [{ instance }] = await Promise.all([
+      run(url, { zui, wasi_snapshot_preview1: wasi(memory, { args: ["app", ...args], disk }) }, progress),
+      ...Object.entries(files).map(async ([name, from]) => {
+        const data = await (await get(from)).arrayBuffer().catch((e) => lost(from, e));
+        disk.put(new URL(name, "file:///").pathname, new Uint8Array(data));
+      }),
+    ]);
+    exports = instance.exports;
+  } catch (e) {
+    over.abort();
+    throw e;
+  }
   if (input.on_mac) exports.zui_mac();
   try {
     exports._start();
-    // It ended without a window.
-    over.abort();
-    return { close() {} };
+    throw new Exit(0);
   } catch (e) {
-    if (!(e instanceof Held)) throw e;
+    if (!(e instanceof Held)) {
+      over.abort();
+      if (gpu.missing()) throw new Failed("browser", "WebGL 2 is not available", e);
+      if (e.code !== 0) throw new Failed("app", e.message, e);
+      // It ended without a window.
+      return { close() {}, ended };
+    }
   }
 
   // The app shows what has focus.
@@ -274,7 +303,41 @@ export async function start(url, { canvas, scale, files = {} }) {
   }
   if (scale === undefined) watch_scale();
   wake();
-  return { close: () => tell("zui_event", input.close) };
+  return { close: () => tell("zui_event", input.close), ended };
+}
+
+function lost(from, e) {
+  throw new Failed("download", `${from}: ${e.message}`, e);
+}
+
+async function get(from) {
+  const got = await fetch(from).catch((e) => lost(from, e));
+  if (!got.ok) throw new Failed("download", `${from}: ${got.status}`);
+  return got;
+}
+
+async function run(url, imports, progress) {
+  let got = await get(url);
+  const { headers } = got;
+  if (progress) {
+    // Of a compressed file the server says how long it is compressed.
+    const all = headers.has("Content-Encoding") ? 0 : Number(headers.get("Content-Length"));
+    let come = 0;
+    got = new Response(got.body.pipeThrough(new TransformStream({
+      transform(part, to) {
+        progress((come += part.length), all);
+        to.enqueue(part);
+      },
+    })), { headers });
+  }
+  try {
+    // Not every server knows what a .wasm file is.
+    if (headers.get("Content-Type") !== "application/wasm") return await WebAssembly.instantiate(await got.arrayBuffer(), imports);
+    return await WebAssembly.instantiateStreaming(got, imports);
+  } catch (e) {
+    if (e instanceof TypeError) lost(url, e);
+    throw new Failed("browser", e.message, e);
+  }
 }
 
 // The size of a canvas's content in CSS pixels.
@@ -370,7 +433,7 @@ export function wasi(memory, { args = ["app"], print = null, disk = make_disk(me
     },
     sched_yield: () => ok,
     proc_exit(code) {
-      throw new Exit(`the app exited with ${code}`);
+      throw new Exit(code);
     },
   };
   return new Proxy(known, { get: (calls, name) => calls[name] ?? disk.calls[name] ?? (() => bad_file) });

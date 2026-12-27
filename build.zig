@@ -145,6 +145,7 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const zui = b.createModule(.{ .root_source_file = b.path("src/zui.zig"), .target = target, .optimize = optimize });
     const modules = addFeatures(b, zui, .{});
+    const page = addPage(b);
     const step = b.step("web", "Build the examples for the browser, in zig-out/web");
     const test_step = b.step("test-web", "Run the features' tests as WebAssembly and start the examples, with Node");
     const starts = b.addSystemCommand(&.{ "node", "--no-warnings" });
@@ -158,6 +159,8 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     if (software) drive.addArg("--software");
     drive.addArg("--out");
     _ = drive.addOutputDirectoryArg("driven");
+    drive.addArg("--packed");
+    drive.addFileArg(page.script);
     drive.has_side_effects = true;
     const steps = b.addExecutable(.{ .name = "steps", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/web/steps.zig"),
@@ -178,6 +181,12 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         steps.root_module.addImport(name, exe.root_module);
         drive.addArtifactArg(exe);
     }
+    const all = b.addExecutable(.{ .name = "examples", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/web/examples.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    all.rdynamic = true;
     for (site_examples) |name| {
         const path = b.fmt("site/examples/{s}.zig", .{name});
         if (std.mem.eql(u8, name, "snippets") or !exists(b, path)) continue;
@@ -189,27 +198,25 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         }) });
         // What the page calls.
         exe.rdynamic = true;
-        step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
+        all.root_module.addImport(name, exe.root_module);
         starts.addArtifactArg(exe);
         steps.root_module.addImport(name, exe.root_module);
         drive.addArtifactArg(exe);
     }
     test_step.dependOn(&starts.step);
-    // As `tools/web/scripts.mjs` finds them.
-    for ([_][]const u8{
-        "src/platform/backend/web/zui.js",
-        "src/platform/backend/web/input.js",
-        "src/platform/backend/web/text.js",
-        "src/platform/backend/web/clipboard.js",
-        "src/platform/backend/web/disk.js",
-        "src/platform/backend/web/files.js",
-        "src/text/backend/web/fonts.js",
-        "src/a11y/backend/web/tree.js",
-        "src/render/backend/web/webgl.js",
-        "tools/web/index.html",
-    }) |file| {
-        step.dependOn(&b.addInstallFileWithDir(b.path(file), .{ .custom = "web" }, std.fs.path.basename(file)).step);
-    }
+    test_step.dependOn(&page.tests.step);
+    for ([_]struct { std.Build.LazyPath, []const u8 }{
+        .{ all.getEmittedBin(), "examples.wasm" },
+        .{ page.script, "zui.js" },
+        .{ b.path("tools/web/examples.html"), "index.html" },
+    }) |file| step.dependOn(&b.addInstallFileWithDir(file[0], .{ .custom = "web" }, file[1]).step);
+
+    const size = b.addSystemCommand(&.{"node"});
+    size.setName("weigh what a page loads");
+    size.addFileArg(b.path("tools/web/size.mjs"));
+    size.addFileArg(page.script);
+    size.addArtifactArg(all);
+    b.step("test-size", "Check how large the examples are to download, with -Doptimize=ReleaseSmall").dependOn(&size.step);
 
     const drawn = b.addSystemCommand(&.{"node"});
     drawn.setName("run the tests that draw in a browser");
@@ -252,6 +259,47 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         test_step.dependOn(&run.step);
         b.step(b.fmt("test-web-{s}", .{f.name}), b.fmt("Run the {s} feature's tests as WebAssembly", .{f.name})).dependOn(&run.step);
     }
+}
+
+/// What a page needs to run an app, for this build and those of apps.
+fn addPage(b: *std.Build) struct { script: std.Build.LazyPath, tests: *std.Build.Step.Run } {
+    const mod = b.createModule(.{ .root_source_file = b.path("tools/web/pack.zig"), .target = b.graph.host, .optimize = .debug });
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = "pack", .root_module = mod }));
+    const script = run.addOutputFileArg("zui.js");
+    // The main one last. `tools/web/scripts.mjs` finds the same.
+    for ([_][]const u8{
+        "src/platform/backend/web/input.js",
+        "src/platform/backend/web/text.js",
+        "src/platform/backend/web/clipboard.js",
+        "src/platform/backend/web/disk.js",
+        "src/platform/backend/web/files.js",
+        "src/text/backend/web/fonts.js",
+        "src/a11y/backend/web/tree.js",
+        "src/render/backend/web/webgl.js",
+        "src/platform/backend/web/zui.js",
+    }) |file| run.addFileArg(b.path(file));
+    b.addNamedLazyPath("zui.js", script);
+    b.addNamedLazyPath("page.html", b.path("tools/web/page.html"));
+    return .{ .script = script, .tests = b.addRunArtifact(b.addTest(.{ .name = "pack", .root_module = mod })) };
+}
+
+/// Installs an app built for `wasm32-wasi` as a web page: a folder any web server can host, with the
+/// app, `zui.js` and an `index.html` that starts it. Downstream `build.zig` files can call
+/// `@import("zui").installPage`. `page` replaces the `index.html`; it finds the app as `app.wasm`.
+pub fn installPage(
+    b: *std.Build,
+    zui_dep: *std.Build.Dependency,
+    app: *std.Build.Step.Compile,
+    opts: struct { folder: []const u8 = "web", page: ?std.Build.LazyPath = null },
+) void {
+    // What the page calls.
+    app.rdynamic = true;
+    const page = opts.page orelse zui_dep.namedLazyPath("page.html");
+    for ([_]struct { std.Build.LazyPath, []const u8 }{
+        .{ app.getEmittedBin(), "app.wasm" },
+        .{ zui_dep.namedLazyPath("zui.js"), "zui.js" },
+        .{ page, "index.html" },
+    }) |file| b.getInstallStep().dependOn(&b.addInstallFileWithDir(file[0], .{ .custom = opts.folder }, file[1]).step);
 }
 
 /// `tools/layouts`, which compares random layouts with a browser's.
