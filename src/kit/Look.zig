@@ -734,7 +734,7 @@ pub fn make(comptime p: Palette) Look {
             .focus_visible = focus_ring,
         },
         .menu_title_open = item_on.*,
-        .select = .{ .position = .relative, .justify_content = .space_between, .min_width = .px(140), .padding = .{ .left = .px(12), .right = .px(8) } },
+        .select = .{ .position = .relative, .justify_content = .space_between, .min_width = .px(140), .padding = .{ .left = .px(10), .right = .px(10) } },
         .placeholder = .{ .color = p.muted },
         .select_list = .{ .position = .absolute, .min_width = Len.pct(100).plus(.px(2)) },
         .tooltip = .{

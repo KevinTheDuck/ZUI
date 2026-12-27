@@ -2,7 +2,7 @@
 //! Call `kit.toast` from any handler, and render `kit.toaster` once in the root view.
 //!
 //!   kit.toast(cx, .{ .text = "Saved", .kind = .success })
-//!   kit.toast(cx, .{ .text = "Moved to trash", .action = .{ .text = "Undo", .on_click = .of(self, View.undo) } })
+//!   kit.toast(cx, .{ .text = "Moved to trash", .action = .{ .text = "Undo", .on_click = .on0(cx, self, undo) } })
 
 const std = @import("std");
 const reactive = @import("reactive");
@@ -30,7 +30,7 @@ pub const Toast = struct {
     action: ?Action = null,
 
     /// A button that calls the handler and closes the toast. The text and the handler are copied. A
-    /// pointer bound with `.of(ptr, f)` must outlive the toast.
+    /// pointer bound with `.of(ptr, f)` must outlive the toast. One bound with `.on` need not.
     pub const Action = struct { text: []const u8, on_click: Handler(MouseEvent) };
 };
 

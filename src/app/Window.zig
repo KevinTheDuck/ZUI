@@ -372,6 +372,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     }
     _ = try self.input.notePath(&self.frame);
     _ = self.arena.reset(.retain_capacity);
+    _ = app.handlers.reset(.retain_capacity);
     self.scene.clear();
     self.scene.scale = self.scale;
     self.scene.view = .{ .x = 0, .y = 0, .w = self.size[0], .h = self.size[1] };

@@ -326,7 +326,7 @@ pub fn Options(comptime T: type) type {
     };
 }
 
-/// Displays a dock. `methods.tab(ctx, tab)` returns the label of a tab, and `methods.view(ctx, cx,
+/// Displays a dock, which fills its container unless it is given a size. `methods.tab(ctx, tab)` returns the label of a tab, and `methods.view(ctx, cx,
 /// tab)` builds the content of a selected tab.
 pub fn dock(cx: *RenderCx, comptime T: type, opts: Options(T), ctx: anytype, comptime methods: anytype) *Element {
     if (@typeInfo(@TypeOf(ctx)) != .pointer) @compileError("kit.dock takes a pointer, as the view's `self`, for its tabs");
@@ -338,7 +338,7 @@ pub fn dock(cx: *RenderCx, comptime T: type, opts: Options(T), ctx: anytype, com
     b.* = .{ .d = opts.dock, .opts = opts, .ctx = ctx };
     const box = ui.div(cx, .{
         .key = opts.key,
-        .class = state.classes(cx, &.{&kit.look(cx).structure.dock_pane}, opts.class),
+        .class = state.classes(cx, &.{&kit.look(cx).structure.dock}, opts.class),
         .style = opts.style,
     });
     if (opts.dock.root) |r| box.add(b.node(cx, r)) else if (@hasField(@TypeOf(methods), "empty")) box.add(methods.empty(ctx, cx));

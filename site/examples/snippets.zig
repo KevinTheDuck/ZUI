@@ -103,7 +103,12 @@ pub const Snippets = struct {
     fn delete(self: *Snippets, cx: *zui.EventCx) void {
         self.asking = false;
         cx.notify();
-        kit.toast(cx, .{ .text = "Deleted", .kind = .success });
+        kit.toast(cx, .{ .text = "Deleted", .kind = .success, .action = .{ .text = "Undo", .on_click = .on0(cx, self, undo) } });
+    }
+
+    fn undo(self: *Snippets, cx: *zui.EventCx) void {
+        self.linked = 0;
+        cx.notify();
     }
     // [/toast]
 

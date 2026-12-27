@@ -16,6 +16,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Changed
 
+- `.on(cx, self, handler, .{})` works in event handlers, as for the "Undo" of a toast
 - Breaking: names in the API no longer need Zig's `@"…"` quotes. `.@"align"` is `.alignment`, `.@"error"` of a field is `.error_text`, `.kind = .@"error"` of a toast or banner is `.danger`, and the role `.@"switch"` is `.toggle_switch`
 - Breaking: `Style.weight` and `Span.weight` are `font_weight`, as in CSS
 - Breaking: `kit.Selection.only`, `add` and `toggle` and `kit.Tree.setOpen` take the `App` instead of an allocator, like the other state of components
@@ -29,6 +30,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Fixed
 
+- A dock keeps the `.height` it is given inside a scrolling column, where it took none
+- The text and arrow of a select line up with those of the other fields
 - Right-to-left text without a strong direction of its own ignored `.direction`
 - At fractional display scales, content ended a pixel short of the border around it: border widths are now whole device pixels in layout as well
 - At fractional display scales, edges halfway between two pixels could round apart

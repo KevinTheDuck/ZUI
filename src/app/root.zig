@@ -28,6 +28,11 @@ test {
     _ = @import("Images.zig");
     _ = @import("Tasks.zig");
     _ = @import("Job.zig");
+    _ = @import("view_tests.zig");
+    _ = @import("release_tests.zig");
+    _ = @import("event_tests.zig");
+    _ = @import("motion_tests.zig");
+    _ = @import("text_tests.zig");
     _ = @import("hostile_tests.zig");
     _ = @import("dragging_tests.zig");
     _ = @import("canvas_tests.zig");

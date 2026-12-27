@@ -3,6 +3,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const damage = @import("damage.zig");
+const Parts = @import("parts.zig").Parts;
 const ui = zui.ui;
 const kit = zui.kit;
 
@@ -214,13 +215,18 @@ const Screen = struct {
 
 const presses = [_][]const u8{ "tab", "tab", "shift-tab", "enter", "space", "escape", "up", "down", "left", "right", "shift-left", "shift-down", "home", "end", "pageup", "pagedown", "backspace", "delete", "ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "ctrl-shift-z", "ctrl-left", "ctrl-backspace", "shift-right", "shift-up", "shift-end", "ctrl-shift-right", "ctrl-shift-left", "ctrl-shift-home" };
 
+/// Uses one of the two screens at random.
 pub fn use(gpa: std.mem.Allocator, r: std.Random, steps: usize) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const source = try damage.damaged(arena.allocator(), r, damage.markdown, &damage.markdown_pieces);
     const app: *zui.App = try .create(gpa, .{});
     defer app.destroy();
-    const v = try app.view(Screen, .{ .source = source });
+    if (r.boolean()) return drive(app, r, try app.view(Parts, .{ .random = r, .page = r.enumValue(@FieldType(Parts, "page")) }), steps);
+    return drive(app, r, try app.view(Screen, .{ .source = source }), steps);
+}
+
+fn drive(app: *zui.App, r: std.Random, v: anytype, steps: usize) !void {
     var size: [2]f32 = .{ 420, 360 };
     var h: zui.app.Headless = .init(app, v, size);
     defer h.deinit();

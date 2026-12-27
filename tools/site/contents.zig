@@ -39,8 +39,8 @@ pub const references = [_]Reference{
         .{ .file = "src/app/run.zig", .of = "Options", .name = "RunOptions" },
         .{ .file = "src/app/run.zig", .of = "wake", .name = "zui.app.wake" },
     } },
-    .{ .slug = "api-render", .title = "RenderCx", .parts = &.{.{ .file = "src/app/App.zig", .of = "RenderCx", .fields = false, .only = &.{ "mount", "state", "image", "windowSize", "dragged", "isMaximized", "isFullScreen" } }} },
-    .{ .slug = "api-event", .title = "EventCx", .parts = &.{.{ .file = "src/app/App.zig", .of = "EventCx", .fields = false }} },
+    .{ .slug = "api-render", .title = "RenderCx", .parts = &.{.{ .file = "src/app/RenderCx.zig", .fields = false, .only = &.{ "mount", "state", "image", "windowSize", "dragged", "isMaximized", "isFullScreen" } }} },
+    .{ .slug = "api-event", .title = "EventCx", .parts = &.{.{ .file = "src/app/EventCx.zig", .fields = false }} },
     .{ .slug = "api-signals", .title = "Signals", .parts = &.{
         .{ .file = "src/reactive/Graph.zig", .of = "Signal", .name = "zui.Signal", .fields = false },
         .{ .file = "src/reactive/Graph.zig", .of = "Derived", .name = "zui.Derived", .fields = false },

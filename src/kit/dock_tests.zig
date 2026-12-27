@@ -36,6 +36,29 @@ const Bench = struct {
     const Count = struct { n: u32 = 0 };
 };
 
+test "a dock keeps the height it is given among what scrolls" {
+    const Page = struct {
+        bench: Bench = .{},
+
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.bench.deinit(app);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return kit.scrollView(cx, .{ .style = .{ .height = .px(400) } }, kit.dock(cx, Panel, .{ .dock = &self.bench.dock, .key = .of("dock"), .style = .{ .height = .px(200) } }, &self.bench, .{ .tab = Bench.tab, .view = Bench.view }));
+        }
+    };
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    try v.get(app).?.bench.dock.set(app, start);
+    var h: Headless = .init(app, v, .{ 600, 400 });
+    defer h.deinit();
+    try h.settle();
+    const shown = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(shown);
+    try testing.expect(std.mem.find(u8, shown, "600x200") != null);
+}
+
 /// The layout in short: tabs by their first letters, the shown one large; `|` beside, `/` over.
 fn short(d: *const kit.Dock(Panel), buf: []u8) ![]const u8 {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

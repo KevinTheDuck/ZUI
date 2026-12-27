@@ -280,11 +280,12 @@ test "tooltips, modals and toasts: delays, focus trap and return, Escape, expiry
         fn save(_: *@This(), cx: *App.EventCx) void {
             toast(cx, .{ .text = "Saved", .kind = .success, .ms = 1000 });
         }
-        fn undo(self: *@This(), _: *@import("element").MouseEvent) void {
+        fn undo(self: *@This(), cx: *App.EventCx) void {
             self.undone += 1;
+            cx.notify();
         }
         fn trash(self: *@This(), cx: *App.EventCx) void {
-            toast(cx, .{ .text = "Moved to trash", .ms = 0, .action = .{ .text = "Undo", .on_click = .of(self, undo) } });
+            toast(cx, .{ .text = "Moved to trash", .ms = 0, .action = .{ .text = "Undo", .on_click = .on0(cx, self, undo) } });
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *Element {
             return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(8), .height = .pct(100), .align_items = .start } }).children(.{

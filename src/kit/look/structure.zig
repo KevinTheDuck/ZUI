@@ -34,7 +34,8 @@ window_button_close: Style,
 sheet_backdrop: Sides,
 sheet: Style,
 sheet_side: Sides,
-/// A dock's pane, and the box under its tabs.
+/// A dock, a pane of it, and the box under the pane's tabs.
+dock: Style,
 dock_pane: Style,
 dock_view: Style,
 /// The row of a pane's tabs, and a tab in it.
@@ -56,6 +57,7 @@ pub fn make(comptime p: Look.Palette) Structure {
     var after = beside;
     after.inset.right = .px(-1);
     return .{
+        .dock = .{ .name = "kit-dock", .display = .flex, .flex_direction = .column, .width = .pct(100), .height = .pct(100), .min_width = .px(0), .min_height = .px(0) },
         .dock_pane = .{ .name = "kit-dock-pane", .display = .flex, .flex_direction = .column, .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) },
         .dock_view = .{ .position = .relative, .display = .flex, .flex_direction = .column, .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) },
         .dock_tabs = .{ .min_height = .px(33) },

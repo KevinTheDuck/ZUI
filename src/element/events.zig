@@ -13,6 +13,11 @@ pub fn Handler(comptime E: type) type {
         /// The size of the arguments bound by `on`, in bytes. 0 for `of`.
         bound: u32 = 0,
 
+        /// Does nothing.
+        pub const ignore: @This() = .{ .ctx = @constCast(@ptrCast(&{})), .f = struct {
+            fn call(_: *anyopaque, _: *E) void {}
+        }.call };
+
         /// The maximum alignment of the arguments bound by `on`.
         pub const max_align = 16;
 
@@ -39,7 +44,8 @@ pub fn Handler(comptime E: type) type {
             }.call };
         }
 
-        /// Binds a method of a view: `.on_click = .on(cx, self, View.save, .{})`. The parameters of
+        /// Binds a method of a view, in `render` or in an event handler: `.on_click = .on(cx, self,
+        /// View.save, .{})`. The parameters of
         /// `f` are `ptr`, an optional `*EventCx`, the optional event, and the values in `args`,
         /// which are copied. `ptr` must outlive the view.
         pub fn on(cx: anytype, ptr: anytype, comptime f: anytype, args: anytype) @This() {
