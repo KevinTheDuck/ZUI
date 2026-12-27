@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { inflateSync } from "node:zlib";
 
 const { values: opts, positionals: [folder] } = parseArgs({
   allowPositionals: true,
@@ -17,6 +18,8 @@ const { values: opts, positionals: [folder] } = parseArgs({
 const types = { html: "text/html", js: "text/javascript", wasm: "application/wasm" };
 const heard = `<script>
   window.problems = [];
+  window.turns = 0;
+  requestAnimationFrame(function turn() { turns++, requestAnimationFrame(turn); });
   addEventListener("error", (e) => problems.push(e.message));
   addEventListener("unhandledrejection", (e) => problems.push(String(e.reason)));
   const error = console.error;
@@ -38,10 +41,13 @@ let session = "";
 async function ask(method, path, body) {
   const got = await fetch(`http://127.0.0.1:${port}${session}${path}`, { method, body: body && JSON.stringify(body), headers: { "content-type": "application/json" } });
   const { value } = await got.json();
-  if (value?.error) throw new Error(`${method} ${path}: ${value.message}`);
+  if (value?.error) throw new Error(`${method} ${path}: ${value.error}: ${value.message}`);
   return value;
 }
 const page = (code) => ask("POST", "/execute/sync", { script: `return (${code})`, args: [] });
+
+// Safari's toolbar casts shadows on the page.
+const plain = 24;
 
 let failed = false;
 function say(ok, what) {
@@ -63,21 +69,44 @@ async function click(code) {
 async function type(text) {
   await ask("POST", "/actions", { actions: [{ type: "key", id: "keys", actions: [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]) }] });
 }
-// How many colors the browser shows, which is one when nothing is drawn.
+// How many colors a PNG has, counted here: a page that hangs could not.
+function count_colors(png) {
+  const [width, height, depth, kind] = [png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]];
+  const parts = [];
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  const rows = inflateSync(Buffer.concat(parts));
+  const size = ({ 0: 1, 2: 3, 4: 2, 6: 4 }[kind] * depth) / 8;
+  const stride = width * size;
+  const seen = new Set();
+  let above = Buffer.alloc(stride);
+  for (let y = 0; y < height; y++) {
+    const filter = rows[y * (stride + 1)];
+    const row = rows.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const [a, b, c] = [x < size ? 0 : row[x - size], above[x], x < size ? 0 : above[x - size]];
+      const [da, db, dc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
+      row[x] += [0, a, b, (a + b) >> 1, da <= db && da <= dc ? a : db <= dc ? b : c][filter];
+    }
+    for (let x = 0; x < stride; x += size) seen.add(row.toString("latin1", x, x + size));
+    above = row;
+  }
+  return seen.size;
+}
+// How many the browser shows, once there are more than a page without the app has.
 async function colors(name) {
-  const png = await ask("GET", "/screenshot");
+  let png, count;
+  for (let i = 0; i < 20; i++) {
+    await sleep(300);
+    png = Buffer.from(await ask("GET", "/screenshot"), "base64");
+    if ((count = count_colors(png)) > plain) break;
+  }
   if (opts.out) {
     await mkdir(opts.out, { recursive: true });
-    await writeFile(join(opts.out, `${name}.png`), Buffer.from(png, "base64"));
+    await writeFile(join(opts.out, `${name}.png`), png);
   }
-  return ask("POST", "/execute/async", { args: [png], script: `
-    const [png, done] = arguments, shot = new Image();
-    shot.onload = () => {
-      const canvas = Object.assign(document.createElement("canvas"), { width: shot.width, height: shot.height }), cx = canvas.getContext("2d");
-      cx.drawImage(shot, 0, 0);
-      done(new Set(new Uint32Array(cx.getImageData(0, 0, shot.width, shot.height).data.buffer)).size);
-    };
-    shot.src = "data:image/png;base64," + png;` });
+  return count;
 }
 
 try {
@@ -103,9 +132,9 @@ try {
   };
   for (const name of ["tasks", "views", "styles", "actions", "lists", "motion", "drawing", "jobs", "windows", "board", "forms"]) {
     await open(name);
-    await sleep(300);
     const count = await colors(name);
-    say(count > 8, `and shows itself: ${count} colors`);
+    say(count > plain, `and shows itself: ${count} colors`);
+    if (count <= plain) console.log(await page("JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })"));
     if (name !== "forms") say((await page("problems")).length === 0, `without a problem: ${await page("problems.join(', ')")}`);
   }
   const focused = "document.activeElement";
