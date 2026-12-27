@@ -65,6 +65,382 @@ const Item = struct {
 
 const Line = struct { start: usize, end: usize, cross: f32 = 0, pos: f32 = 0 };
 
+/// A flex container being laid out: what its steps share.
+const Flex = struct {
+    t: *Tree,
+    s: *const Computed,
+    row: bool,
+    /// The axis its lines run along, and the one across.
+    ma: u1,
+    ca: u1,
+    pb: [4]f32,
+    /// The box it is in, where known.
+    cb: [2]?f32,
+    /// Its content box, where known, and the room for it.
+    inner: [2]?f32,
+    inner_avail: [2]Avail,
+    /// What percentages in it are of.
+    basis: [2]?f32,
+    gap_main: f32,
+    gap_cross: f32,
+
+    /// The children it lays out, in order.
+    fn collect(f: *const Flex, id: NodeId) Error![]Item {
+        var list: std.ArrayList(Item) = .empty;
+        try list.ensureTotalCapacityPrecise(f.t.scratch.allocator(), f.t.childrenOf(id).len);
+        var ordered = true;
+        for (f.t.childrenOf(id)) |child| {
+            const cs = f.t.nodes.items(.style)[child];
+            if (!inFlow(cs)) continue;
+            if (cs.order != 0) ordered = false;
+            const cpb = paddingBorder(cs, f.inner[0]);
+            list.appendAssumeCapacity(.{
+                .id = child,
+                .order = cs.order,
+                .margin = margins(cs, f.inner[0]),
+                .pb = cpb,
+                .main_mm = minMax(cs, f.ma, f.basis[f.ma], cpb),
+                .cross_mm = minMax(cs, f.ca, f.basis[f.ca], cpb),
+            });
+        }
+        if (!ordered) stableSort(Item, list.items, struct {
+            fn lt(_: void, a: Item, b: Item) bool {
+                return a.order < b.order;
+            }
+        }.lt);
+        return list.items;
+    }
+
+    /// What each item starts from, before the room is shared: its base size and limits along the line.
+    fn baseSizes(f: *const Flex, items: []Item) Error!void {
+        const content_avail: Avail = if (f.inner_avail[f.ma] == .min_content) .min_content else .max_content;
+        for (items) |*it| {
+            const cs = f.styleOf(it);
+            // In a column, an item that does not stretch is as wide as its content, which its
+            // height follows.
+            const cross_known = f.crossKnown(it) orelse if (f.row or (cs.aspect_ratio == 0 and f.stretches(it))) null else blk: {
+                const w = try f.t.shrinkToFit(it.id, f.basis, .{ f.inner_avail[0].minus(marginsAlong(it.margin, 0)), .max_content }) orelse break :blk null;
+                break :blk clamp(w, it.cross_mm);
+            };
+            it.across = cross_known;
+            var cross_size: [2]?f32 = undefined;
+            cross_size[f.ma] = null;
+            cross_size[f.ca] = cross_known;
+            var probe_avail: [2]Avail = undefined;
+            probe_avail[f.ma] = content_avail;
+            probe_avail[f.ca] = f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
+            const from = if (!cs.flex_basis.auto) specified(cs, cs.flex_basis, f.ma, f.basis[f.ma], it.pb) else sizeAt(cs, f.ma, f.basis[f.ma], it.pb);
+            it.settled = f.basis[f.ma] != null or from != null;
+            it.base = if (from) |b|
+                @max(b, along(it.pb, f.ma))
+            else if (!cs.flex_basis.auto)
+                // A percentage of an unknown size is as `content`, past the item's own size.
+                try contentAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail)
+            else if (limitedAlong(cs, f.ma) and cs.aspect_ratio == 0 and sizeOf(cs, f.ma).content == .none)
+                // Its limits hold what it comes to, not what it starts from.
+                try contentAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail)
+            else
+                (try f.t.layout(it.id, cross_size, f.basis, probe_avail, .size))[f.ma];
+            // The automatic minimum of a flex item that does not clip: its min-content size, or its
+            // specified size if smaller.
+            const min_len = if (f.ma == 0) cs.min_width else cs.min_height;
+            const clips = (if (f.ma == 0) cs.overflow_x else cs.overflow_y) != .visible;
+            if (min_len.auto and !clips) {
+                probe_avail[f.ma] = .min_content;
+                if (sizeAt(cs, f.ma, f.basis[f.ma], it.pb)) |spec| {
+                    // No more than its size, so it only matters once the item has to shrink.
+                    if (it.base >= spec) it.min_on_shrink = spec else it.main_mm[0] = @min(spec, it.main_mm[1], try minAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail));
+                } else if (content_avail == .max_content and cs.flex_basis.auto and cs.aspect_ratio == 0 and sizeOf(cs, f.ma).content == .none and f.t.nodes.items(.measure)[it.id] != null and f.t.nodes.items(.count)[it.id] == 0) {
+                    // What is measured, as text, starts from its most, which its least is within.
+                    it.min_on_shrink = inf;
+                } else it.main_mm[0] = @min(it.main_mm[1], (try f.t.layout(it.id, cross_size, f.basis, probe_avail, .size))[f.ma]);
+            }
+            it.main_mm[0] = @max(it.main_mm[0], along(it.pb, f.ma));
+            it.hypo = clamp(it.base, it.main_mm);
+        }
+    }
+
+    /// How long the lines are when the box is not told: the content's, fitted to what is available.
+    fn mainOfContent(f: *const Flex, items: []const Item) Error!f32 {
+        if (f.inner[f.ma]) |v| return v;
+        if (!f.row and f.s.flex_wrap != .nowrap) {
+            // As tall as its longest column, which its max height wraps.
+            const mm = minMax(f.s, f.ma, f.cb[f.ma], f.pb);
+            const limit = mm[1] - along(f.pb, f.ma);
+            var longest: f32 = 0;
+            var used: f32 = 0;
+            for (items, 0..) |*it, i| {
+                const outer = it.hypo + marginsAlong(it.margin, f.ma);
+                if (i > 0 and used + f.gap_main + outer > limit) {
+                    longest = @max(longest, used);
+                    used = outer;
+                } else used += outer + if (i > 0) f.gap_main else 0;
+            }
+            longest = @max(longest, used);
+            return clamp(longest + along(f.pb, f.ma), mm) - along(f.pb, f.ma);
+        }
+        var sum: f32 = 0;
+        var widest: f32 = 0;
+        for (items, 0..) |*it, i| {
+            const outer = marginsAlong(it.margin, f.ma) + if (f.row) try f.rowContribution(it) else it.hypo;
+            sum += outer + if (i > 0) f.gap_main else 0;
+            // A line of its own holds an item by its width or its content's least, whatever its base size.
+            const own = if (!f.row or f.s.flex_wrap == .nowrap) 0 else clamp(styled(f.styleOf(it), 0, null, f.basis[0]) orelse
+                (try f.t.layout(it.id, .{ null, null }, f.basis, .{ .min_content, .max_content }, .size))[0], it.main_mm);
+            widest = @max(widest, own + marginsAlong(it.margin, f.ma));
+        }
+        const want = if (f.s.flex_wrap == .nowrap) sum else if (f.inner_avail[f.ma] == .min_content) widest else @max(sum, if (items.len > 0) widest else 0);
+        const fitted = if (f.row) @min(want, f.inner_avail[f.ma].value() orelse inf) else want;
+        return clamp(fitted + along(f.pb, f.ma), minMax(f.s, f.ma, f.cb[f.ma], f.pb)) - along(f.pb, f.ma);
+    }
+
+    /// Breaks the items into lines of `main_inner`; one, if they do not wrap.
+    fn breakLines(f: *const Flex, items: []const Item, main_inner: f32) Error![]Line {
+        var lines: std.ArrayList(Line) = .empty;
+        var start: usize = 0;
+        var used: f32 = 0;
+        for (items, 0..) |*it, i| {
+            const outer = it.hypo + marginsAlong(it.margin, f.ma);
+            if (f.s.flex_wrap != .nowrap and i > start and used + f.gap_main + outer > main_inner + 0.001) {
+                try lines.append(f.t.scratch.allocator(), .{ .start = start, .end = i });
+                start = i;
+                used = outer;
+            } else used += outer + if (i > start) f.gap_main else 0;
+        }
+        try lines.append(f.t.scratch.allocator(), .{ .start = start, .end = items.len });
+        return lines.items;
+    }
+
+    /// Grows or shrinks the items of a line to fill it.
+    fn shareLine(f: *const Flex, line_items: []Item, main_inner: f32) Error!void {
+        var hypo: f32 = f.gap_main * @as(f32, @floatFromInt(line_items.len -| 1));
+        for (line_items) |*it| hypo += it.hypo + marginsAlong(it.margin, f.ma);
+        if (hypo > main_inner) for (line_items) |*it| {
+            const spec = it.min_on_shrink orelse continue;
+            if (f.styleOf(it).flex_shrink == 0) continue;
+            var cross_size: [2]?f32 = .{ null, null };
+            cross_size[f.ca] = it.across;
+            var room: [2]Avail = .{ .min_content, .min_content };
+            room[f.ca] = f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
+            const min = @min(spec, it.main_mm[1], try minAlong(f.t, it.id, f.ma, cross_size, f.basis, room));
+            it.main_mm[0] = @max(min, along(it.pb, f.ma));
+        };
+        resolveFlexible(line_items, f.t, f.ma, main_inner, f.gap_main);
+    }
+
+    /// The size of an item across its line, before it is stretched.
+    fn crossOf(f: *const Flex, it: *const Item) Error!f32 {
+        const cs = f.styleOf(it);
+        if (sizeAt(cs, f.ca, f.basis[f.ca], it.pb)) |c| return clamp(@max(c, along(it.pb, f.ca)), it.cross_mm);
+        var known: [2]?f32 = undefined;
+        // Stretched to a width that is only its content's, which is not of its height.
+        known[f.ma] = if (!f.row and cs.aspect_ratio > 0 and f.inner[0] == null) null else it.main;
+        known[f.ca] = null;
+        var avail: [2]Avail = undefined;
+        avail[f.ma] = if (f.row or it.settled) .{ .definite = it.main } else .max_content;
+        const room = f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
+        // In a wrapping column, a line is as wide as its items want to be.
+        if ((f.stretches(it) and (f.row or f.s.flex_wrap == .nowrap)) or room != .definite) {
+            avail[f.ca] = room;
+            return clamp((try f.t.layout(it.id, known, f.basis, avail, .size))[f.ca], it.cross_mm);
+        }
+        // Fit-content: the content's size, within what the line offers.
+        avail[f.ca] = .max_content;
+        const most = (try f.t.layout(it.id, known, f.basis, avail, .size))[f.ca];
+        if (most <= room.definite) return clamp(most, it.cross_mm);
+        avail[f.ca] = .min_content;
+        const least = (try f.t.layout(it.id, known, f.basis, avail, .size))[f.ca];
+        return clamp(@min(most, @max(room.definite, least)), it.cross_mm);
+    }
+
+    /// Sizes the items of a line across it, and returns how much of the box the line takes.
+    fn sizeAcross(f: *const Flex, items: []Item) Error!f32 {
+        var most: f32 = 0;
+        for (items) |*it| {
+            it.cross = try f.crossOf(it);
+            most = @max(most, it.cross + marginsAlong(it.margin, f.ca));
+        }
+        // Boxes lined up by their baselines reach as far as the most above and below it do.
+        if (f.ma == 0) {
+            var above: f32 = 0;
+            var below: f32 = -inf;
+            for (items) |*it| if (f.isBaseline(it)) {
+                const known_item: [2]?f32 = .{ it.main, it.cross };
+                const b = try f.t.probeBaseline(it.id, known_item, f.basis, .{ .{ .definite = it.main }, if (f.stretches(it)) .{ .definite = it.cross } else .max_content }) orelse it.cross;
+                above = @max(above, b + it.margin[top].?);
+                below = @max(below, it.cross - b + it.margin[bottom].?);
+            };
+            most = @max(most, above + below);
+        }
+        return most;
+    }
+
+    /// The size across the lines when the box is not told: theirs.
+    fn crossOfLines(f: *const Flex, lines: []const Line) f32 {
+        if (f.inner[f.ca]) |v| return v;
+        var sum: f32 = 0;
+        for (lines, 0..) |l, i| sum += l.cross + if (i > 0) f.gap_cross else 0;
+        // Columns are as narrow as one item, as browsers have it.
+        if (!f.row and f.s.flex_wrap != .nowrap and f.inner_avail[0] == .min_content) {
+            sum = 0;
+            for (lines) |l| sum = @max(sum, l.cross);
+        }
+        return clamp(sum + along(f.pb, f.ca), minMax(f.s, f.ca, f.cb[f.ca], f.pb)) - along(f.pb, f.ca);
+    }
+
+    /// Spreads the lines over the box, by `align-content`.
+    fn alignLines(f: *const Flex, lines: []Line, cross_inner: f32) void {
+        var sum: f32 = 0;
+        for (lines, 0..) |l, i| sum += l.cross + if (i > 0) f.gap_cross else 0;
+        var free = cross_inner - sum;
+        const n: f32 = @floatFromInt(lines.len);
+        if (f.s.flex_wrap == .nowrap) free = 0;
+        if (f.s.align_content == .stretch and free > 0) {
+            for (lines) |*l| l.cross += free / n;
+            free = 0;
+        }
+        const d = distribute(f.s.align_content, free, lines.len);
+        const spills = free < 0 and (f.s.align_content == .space_around or f.s.align_content == .space_evenly);
+        var pos = if (spills and f.s.flex_wrap == .wrap_reverse) free else d[0];
+        for (lines) |*l| {
+            l.pos = pos;
+            pos += l.cross + f.gap_cross + d[1];
+        }
+    }
+
+    /// Gives stretched items the size of their line across.
+    fn stretch(f: *const Flex, line: Line, line_items: []Item) void {
+        for (line_items) |*it| if (f.stretches(it)) {
+            it.cross = clamp(@max(line.cross - marginsAlong(it.margin, f.ca), along(it.pb, f.ca)), it.cross_mm);
+        };
+    }
+
+    /// Places the items of a line: along it by auto margins, then `justify-content`; across it by auto
+    /// margins, then `align-self`.
+    fn alignItems(f: *const Flex, line: Line, line_items: []Item, main_inner: f32, cross_inner: f32) void {
+        var used: f32 = 0;
+        var autos: f32 = 0;
+        for (line_items, 0..) |*it, i| {
+            used += it.outerMain(f.ma) + if (i > 0) f.gap_main else 0;
+            if (it.margin[startSide(f.ma)] == null) autos += 1;
+            if (it.margin[endSide(f.ma)] == null) autos += 1;
+        }
+        var free = main_inner - used;
+        const auto_margin: f32 = if (free > 0 and autos > 0) free / autos else 0;
+        if (autos > 0 and free > 0) free = 0;
+        const d = distribute(f.s.justify_content, free, line_items.len);
+        // Reversed, an axis starts at the far side, margins and all.
+        const reverse = f.reversed();
+        const up = f.s.flex_wrap == .wrap_reverse;
+        const spills = free < 0 and (f.s.justify_content == .space_around or f.s.justify_content == .space_evenly);
+        // What does not fit spills past the end of the box, whichever way it runs.
+        var pos = if (spills and reverse) free else d[0];
+        for (line_items) |*it| {
+            const ms = it.margin[if (reverse) endSide(f.ma) else startSide(f.ma)] orelse auto_margin;
+            const me = it.margin[if (reverse) startSide(f.ma) else endSide(f.ma)] orelse auto_margin;
+            pos += ms;
+            it.pos_main = if (reverse) main_inner - pos - it.main else pos;
+            pos += it.main + me + f.gap_main + d[1];
+
+            const cfree = line.cross - it.cross - marginsAlong(it.margin, f.ca);
+            const cms = it.margin[if (up) endSide(f.ca) else startSide(f.ca)];
+            const cme = it.margin[if (up) startSide(f.ca) else endSide(f.ca)];
+            const off = (cms orelse 0) + (autoOffset(cms, cme, cfree) orelse switch (f.alignment(it)) {
+                .end => cfree,
+                .center => cfree / 2,
+                else => 0,
+            });
+            it.pos_cross = if (up)
+                cross_inner - (line.pos + off) - it.cross
+            else
+                line.pos + off;
+        }
+    }
+
+    /// Lays out what is in the items, where they were placed.
+    fn place(f: *const Flex, items: []const Item, out: [2]f32) Error!void {
+        for (items) |*it| {
+            var k: [2]?f32 = undefined;
+            k[f.ma] = it.main;
+            k[f.ca] = it.cross;
+            const settled = if (f.row) f.stretches(it) else it.settled;
+            const got = try f.t.layout(it.id, k, f.basis, .{ .{ .definite = k[0].? }, if (settled) .{ .definite = k[1].? } else .max_content }, .place);
+            var r: Rect = .{ .w = got[0], .h = got[1] };
+            const xy: [2]f32 = if (f.ma == 0) .{ it.pos_main, it.pos_cross } else .{ it.pos_cross, it.pos_main };
+            r.x = f.pb[left] + xy[0];
+            r.y = f.pb[top] + xy[1];
+            offsetRelative(&r, f.styleOf(it), .{ out[0] - along(f.pb, 0), f.basis[1] });
+            f.t.nodes.items(.rect)[it.id] = r;
+        }
+    }
+
+    /// Moves the items of a row aligned to `baseline` down, so that their first baselines meet the
+    /// lowest one in the line.
+    fn meetBaselines(f: *const Flex, items: []const Item) void {
+        var lowest: ?f32 = null;
+        for (items) |*it| if (f.isBaseline(it)) {
+            const b = f.t.nodes.items(.baseline)[it.id] orelse it.cross;
+            const at = b + (it.margin[top] orelse 0);
+            lowest = if (lowest) |l| @max(l, at) else at;
+        };
+        const low = lowest orelse return;
+        for (items) |*it| if (f.isBaseline(it)) {
+            const b = f.t.nodes.items(.baseline)[it.id] orelse it.cross;
+            f.t.nodes.items(.rect)[it.id].y += low - (b + (it.margin[top] orelse 0));
+        };
+    }
+
+    /// What an item adds to a row as wide as its content: its own width or its content's, which
+    /// its base size holds unless it can grow or shrink from it.
+    fn rowContribution(f: *const Flex, it: *const Item) Error!f32 {
+        const cs = f.styleOf(it);
+        const w = styled(cs, 0, null, f.inner[0]) orelse blk: {
+            const avail: [2]Avail = .{ if (f.inner_avail[0] == .min_content) .min_content else .max_content, f.inner_avail[1].minus(marginsAlong(it.margin, 1)) };
+            break :blk (try f.t.layout(it.id, .{ null, f.crossKnown(it) }, f.basis, avail, .size))[0];
+        };
+        // A percentage it cannot have yet holds nothing.
+        if (!cs.flex_basis.auto and cs.flex_basis.definite(f.basis[0]) == null) return clamp(w, it.main_mm);
+        const grown = if (cs.flex_grow == 0) @min(w, it.base) else w;
+        return clamp(if (cs.flex_shrink == 0) @max(grown, it.base) else grown, it.main_mm);
+    }
+
+    /// The cross size an item is laid out at while finding its main size: its own, or the line's
+    /// when it will stretch in a container of known cross size.
+    fn crossKnown(f: *const Flex, it: *const Item) ?f32 {
+        const cs = f.styleOf(it);
+        if (sizeAt(cs, f.ca, f.basis[f.ca], it.pb)) |c| return clamp(@max(c, along(it.pb, f.ca)), it.cross_mm);
+        if (f.alignment(it) != .stretch or f.s.flex_wrap != .nowrap) return null;
+        // A content keyword sizes it, not the line.
+        if (sizeOf(cs, f.ca).content != .none) return null;
+        if (it.margin[startSide(f.ca)] == null or it.margin[endSide(f.ca)] == null) return null;
+        // Nor does a height that is only the content's.
+        if (f.ca == 1 and f.basis[1] == null) return null;
+        const c = f.inner[f.ca] orelse return null;
+        return clamp(@max(c - marginsAlong(it.margin, f.ca), along(it.pb, f.ca)), it.cross_mm);
+    }
+
+    fn styleOf(f: *const Flex, it: *const Item) *const Computed {
+        return f.t.nodes.items(.style)[it.id];
+    }
+
+    fn alignment(f: *const Flex, it: *const Item) @FieldType(Computed, "align_items") {
+        const own = f.styleOf(it).align_self;
+        return if (own == .auto) f.s.align_items else own;
+    }
+
+    fn stretches(f: *const Flex, it: *const Item) bool {
+        return f.alignment(it) == .stretch and sizeOf(f.styleOf(it), f.ca).auto and it.margin[startSide(f.ca)] != null and it.margin[endSide(f.ca)] != null;
+    }
+
+    fn isBaseline(f: *const Flex, it: *const Item) bool {
+        return f.alignment(it) == .baseline and it.margin[top] != null and it.margin[bottom] != null;
+    }
+
+    fn reversed(f: *const Flex) bool {
+        return f.s.flex_direction == .row_reverse or f.s.flex_direction == .column_reverse;
+    }
+};
+
 pub fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
     const s = t.nodes.items(.style)[id];
     const row = s.flex_direction == .row or s.flex_direction == .row_reverse;
@@ -85,329 +461,42 @@ pub fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
     const basis: [2]?f32 = .{ inner[0], percentHeight(s, known, cb, avail, pb) };
     const gap_main = (if (ma == 0) s.column_gap else s.row_gap).of(basis[ma] orelse 0);
     const gap_cross = (if (ma == 0) s.row_gap else s.column_gap).of(basis[ca] orelse 0);
+    const f: Flex = .{ .t = t, .s = s, .row = row, .ma = ma, .ca = ca, .pb = pb, .cb = cb, .inner = inner, .inner_avail = inner_avail, .basis = basis, .gap_main = gap_main, .gap_cross = gap_cross };
 
-    var list: std.ArrayList(Item) = .empty;
-    try list.ensureTotalCapacityPrecise(t.scratch.allocator(), t.childrenOf(id).len);
-    var ordered = true;
-    for (t.childrenOf(id)) |child| {
-        const cs = t.nodes.items(.style)[child];
-        if (!inFlow(cs)) continue;
-        if (cs.order != 0) ordered = false;
-        const cpb = paddingBorder(cs, inner[0]);
-        list.appendAssumeCapacity(.{
-            .id = child,
-            .order = cs.order,
-            .margin = margins(cs, inner[0]),
-            .pb = cpb,
-            .main_mm = minMax(cs, ma, basis[ma], cpb),
-            .cross_mm = minMax(cs, ca, basis[ca], cpb),
-        });
-    }
-    const items = list.items;
-    if (!ordered) stableSort(Item, items, struct {
-        fn lt(_: void, a: Item, b: Item) bool {
-            return a.order < b.order;
-        }
-    }.lt);
-
-    const content_avail: Avail = if (inner_avail[ma] == .min_content) .min_content else .max_content;
-    for (items) |*it| {
-        const cs = t.nodes.items(.style)[it.id];
-        // In a column, an item that does not stretch is as wide as its content, which its
-        // height follows.
-        const cross_known = itemCrossKnown(t, it, s, inner, basis, ca) orelse if (row or (cs.aspect_ratio == 0 and stretches(cs, it, s, ca))) null else blk: {
-            const w = try t.shrinkToFit(it.id, basis, .{ inner_avail[0].minus(marginsAlong(it.margin, 0)), .max_content }) orelse break :blk null;
-            break :blk clamp(w, it.cross_mm);
-        };
-        it.across = cross_known;
-        var cross_size: [2]?f32 = undefined;
-        cross_size[ma] = null;
-        cross_size[ca] = cross_known;
-        var probe_avail: [2]Avail = undefined;
-        probe_avail[ma] = content_avail;
-        probe_avail[ca] = inner_avail[ca].minus(marginsAlong(it.margin, ca));
-        const from = if (!cs.flex_basis.auto) specified(cs, cs.flex_basis, ma, basis[ma], it.pb) else sizeAt(cs, ma, basis[ma], it.pb);
-        it.settled = basis[ma] != null or from != null;
-        it.base = if (from) |b|
-            @max(b, along(it.pb, ma))
-        else if (!cs.flex_basis.auto)
-            // A percentage of an unknown size is as `content`, past the item's own size.
-            try contentAlong(t, it.id, ma, cross_size, basis, probe_avail)
-        else if (limitedAlong(cs, ma) and cs.aspect_ratio == 0 and sizeOf(cs, ma).content == .none)
-            // Its limits hold what it comes to, not what it starts from.
-            try contentAlong(t, it.id, ma, cross_size, basis, probe_avail)
-        else
-            (try t.layout(it.id, cross_size, basis, probe_avail, .size))[ma];
-        // The automatic minimum of a flex item that does not clip: its min-content size, or its
-        // specified size if smaller.
-        const min_len = if (ma == 0) cs.min_width else cs.min_height;
-        const clips = (if (ma == 0) cs.overflow_x else cs.overflow_y) != .visible;
-        if (min_len.auto and !clips) {
-            probe_avail[ma] = .min_content;
-            if (sizeAt(cs, ma, basis[ma], it.pb)) |spec| {
-                // No more than its size, so it only matters once the item has to shrink.
-                if (it.base >= spec) it.min_on_shrink = spec else it.main_mm[0] = @min(spec, it.main_mm[1], try minAlong(t, it.id, ma, cross_size, basis, probe_avail));
-            } else if (content_avail == .max_content and cs.flex_basis.auto and cs.aspect_ratio == 0 and sizeOf(cs, ma).content == .none and t.nodes.items(.measure)[it.id] != null and t.nodes.items(.count)[it.id] == 0) {
-                // What is measured, as text, starts from its most, which its least is within.
-                it.min_on_shrink = inf;
-            } else it.main_mm[0] = @min(it.main_mm[1], (try t.layout(it.id, cross_size, basis, probe_avail, .size))[ma]);
-        }
-        it.main_mm[0] = @max(it.main_mm[0], along(it.pb, ma));
-        it.hypo = clamp(it.base, it.main_mm);
-    }
-
-    // The main size, when not given: the content's, fitted to what is available.
-    var main_inner = inner[ma] orelse if (!row and s.flex_wrap != .nowrap) blk: {
-        // As tall as its longest column, which its max height wraps.
-        const mm = minMax(s, ma, cb[ma], pb);
-        const limit = mm[1] - along(pb, ma);
-        var longest: f32 = 0;
-        var used: f32 = 0;
-        for (items, 0..) |*it, i| {
-            const outer = it.hypo + marginsAlong(it.margin, ma);
-            if (i > 0 and used + gap_main + outer > limit) {
-                longest = @max(longest, used);
-                used = outer;
-            } else used += outer + if (i > 0) gap_main else 0;
-        }
-        longest = @max(longest, used);
-        break :blk clamp(longest + along(pb, ma), mm) - along(pb, ma);
-    } else blk: {
-        var sum: f32 = 0;
-        var widest: f32 = 0;
-        for (items, 0..) |*it, i| {
-            const outer = marginsAlong(it.margin, ma) + if (row) try rowContribution(t, it, s, inner, basis, inner_avail) else it.hypo;
-            sum += outer + if (i > 0) gap_main else 0;
-            // A line of its own holds an item by its width or its content's least, whatever its base size.
-            const own = if (!row or s.flex_wrap == .nowrap) 0 else clamp(styled(t.nodes.items(.style)[it.id], 0, null, basis[0]) orelse
-                (try t.layout(it.id, .{ null, null }, basis, .{ .min_content, .max_content }, .size))[0], it.main_mm);
-            widest = @max(widest, own + marginsAlong(it.margin, ma));
-        }
-        const want = if (s.flex_wrap == .nowrap) sum else if (inner_avail[ma] == .min_content) widest else @max(sum, if (items.len > 0) widest else 0);
-        const fitted = if (row) @min(want, inner_avail[ma].value() orelse inf) else want;
-        break :blk clamp(fitted + along(pb, ma), minMax(s, ma, cb[ma], pb)) - along(pb, ma);
-    };
-    main_inner = @max(0, main_inner);
-
-    var lines: std.ArrayList(Line) = .empty;
-    {
-        var start: usize = 0;
-        var used: f32 = 0;
-        for (items, 0..) |*it, i| {
-            const outer = it.hypo + marginsAlong(it.margin, ma);
-            if (s.flex_wrap != .nowrap and i > start and used + gap_main + outer > main_inner + 0.001) {
-                try lines.append(t.scratch.allocator(), .{ .start = start, .end = i });
-                start = i;
-                used = outer;
-            } else used += outer + if (i > start) gap_main else 0;
-        }
-        try lines.append(t.scratch.allocator(), .{ .start = start, .end = items.len });
-    }
-
-    for (lines.items) |line| {
+    const items = try f.collect(id);
+    try f.baseSizes(items);
+    const main_inner = @max(0, try f.mainOfContent(items));
+    const lines = try f.breakLines(items, main_inner);
+    for (lines) |*line| {
         const line_items = items[line.start..line.end];
-        var hypo: f32 = gap_main * @as(f32, @floatFromInt(line_items.len -| 1));
-        for (line_items) |*it| hypo += it.hypo + marginsAlong(it.margin, ma);
-        if (hypo > main_inner) for (line_items) |*it| {
-            const spec = it.min_on_shrink orelse continue;
-            if (t.nodes.items(.style)[it.id].flex_shrink == 0) continue;
-            var cross_size: [2]?f32 = .{ null, null };
-            cross_size[ca] = it.across;
-            var room: [2]Avail = .{ .min_content, .min_content };
-            room[ca] = inner_avail[ca].minus(marginsAlong(it.margin, ca));
-            const min = @min(spec, it.main_mm[1], try minAlong(t, it.id, ma, cross_size, basis, room));
-            it.main_mm[0] = @max(min, along(it.pb, ma));
-        };
-        resolveFlexible(line_items, t, ma, main_inner, gap_main);
+        try f.shareLine(line_items, main_inner);
+        line.cross = try f.sizeAcross(line_items);
     }
-
-    // Cross sizes.
-    for (lines.items) |*line| {
-        for (items[line.start..line.end]) |*it| {
-            const cs = t.nodes.items(.style)[it.id];
-            if (sizeAt(cs, ca, basis[ca], it.pb)) |c| {
-                it.cross = clamp(@max(c, along(it.pb, ca)), it.cross_mm);
-            } else {
-                var k: [2]?f32 = undefined;
-                // Stretched to a width that is only its content's, which is not of its height.
-                k[ma] = if (!row and cs.aspect_ratio > 0 and inner[0] == null) null else it.main;
-                k[ca] = null;
-                var av: [2]Avail = undefined;
-                av[ma] = if (row or it.settled) .{ .definite = it.main } else .max_content;
-                const room = inner_avail[ca].minus(marginsAlong(it.margin, ca));
-                // In a wrapping column, a line is as wide as its items want to be.
-                if ((stretches(cs, it, s, ca) and (row or s.flex_wrap == .nowrap)) or room != .definite) {
-                    av[ca] = room;
-                    it.cross = clamp((try t.layout(it.id, k, basis, av, .size))[ca], it.cross_mm);
-                } else {
-                    // Fit-content: the content's size, within what the line offers.
-                    av[ca] = .max_content;
-                    const max_c = (try t.layout(it.id, k, basis, av, .size))[ca];
-                    av[ca] = .min_content;
-                    const fitted = if (max_c <= room.definite) max_c else @min(max_c, @max(room.definite, (try t.layout(it.id, k, basis, av, .size))[ca]));
-                    it.cross = clamp(fitted, it.cross_mm);
-                }
-            }
-            line.cross = @max(line.cross, it.cross + marginsAlong(it.margin, ca));
-        }
-        // Boxes lined up by their baselines reach as far as the most above and below it do.
-        if (ma == 0) {
-            var above: f32 = 0;
-            var below: f32 = -inf;
-            for (items[line.start..line.end]) |*it| if (isBaseline(t, s, it)) {
-                const known_item: [2]?f32 = .{ it.main, it.cross };
-                const b = try t.probeBaseline(it.id, known_item, basis, .{ .{ .definite = it.main }, if (stretches(t.nodes.items(.style)[it.id], it, s, ca)) .{ .definite = it.cross } else .max_content }) orelse it.cross;
-                above = @max(above, b + it.margin[top].?);
-                below = @max(below, it.cross - b + it.margin[bottom].?);
-            };
-            line.cross = @max(line.cross, above + below);
-        }
-    }
-    if (s.flex_wrap == .nowrap and inner[ca] != null) lines.items[0].cross = inner[ca].?;
-
-    var cross_inner = inner[ca] orelse blk: {
-        var sum: f32 = 0;
-        for (lines.items, 0..) |l, i| sum += l.cross + if (i > 0) gap_cross else 0;
-        // Columns are as narrow as one item, as browsers have it.
-        if (!row and s.flex_wrap != .nowrap and inner_avail[0] == .min_content) {
-            sum = 0;
-            for (lines.items) |l| sum = @max(sum, l.cross);
-        }
-        break :blk clamp(sum + along(pb, ca), minMax(s, ca, cb[ca], pb)) - along(pb, ca);
-    };
-    cross_inner = @max(0, cross_inner);
     // A single line takes the container's cross size, within its min and max.
-    if (s.flex_wrap == .nowrap) lines.items[0].cross = cross_inner;
-
-    // align-content: distribute the lines in the cross axis.
-    {
-        var sum: f32 = 0;
-        for (lines.items, 0..) |l, i| sum += l.cross + if (i > 0) gap_cross else 0;
-        var free = cross_inner - sum;
-        const n: f32 = @floatFromInt(lines.items.len);
-        if (s.flex_wrap == .nowrap) free = 0;
-        if (s.align_content == .stretch and free > 0) {
-            for (lines.items) |*l| l.cross += free / n;
-            free = 0;
-        }
-        const d = distribute(s.align_content, free, lines.items.len);
-        const spills = free < 0 and (s.align_content == .space_around or s.align_content == .space_evenly);
-        var pos = if (spills and s.flex_wrap == .wrap_reverse) free else d[0];
-        for (lines.items) |*l| {
-            l.pos = pos;
-            pos += l.cross + gap_cross + d[1];
-        }
-    }
-
-    for (lines.items) |line| {
+    const single = s.flex_wrap == .nowrap;
+    const cross_inner = @max(0, f.crossOfLines(lines));
+    if (single) lines[0].cross = cross_inner;
+    f.alignLines(lines, cross_inner);
+    for (lines) |line| {
         const line_items = items[line.start..line.end];
-        // Stretched items take the line's cross size.
-        for (line_items) |*it| {
-            const cs = t.nodes.items(.style)[it.id];
-            const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
-            if (al == .stretch and sizeOf(cs, ca).auto and it.margin[startSide(ca)] != null and it.margin[endSide(ca)] != null) {
-                it.cross = clamp(@max(line.cross - marginsAlong(it.margin, ca), along(it.pb, ca)), it.cross_mm);
-            }
-        }
-
-        // Main axis: auto margins, then justify-content.
-        var used: f32 = 0;
-        var autos: f32 = 0;
-        for (line_items, 0..) |*it, i| {
-            used += it.outerMain(ma) + if (i > 0) gap_main else 0;
-            if (it.margin[startSide(ma)] == null) autos += 1;
-            if (it.margin[endSide(ma)] == null) autos += 1;
-        }
-        var free = main_inner - used;
-        const auto_margin: f32 = if (free > 0 and autos > 0) free / autos else 0;
-        if (autos > 0 and free > 0) free = 0;
-        const d = distribute(s.justify_content, free, line_items.len);
-        // Reversed, an axis starts at the far side, margins and all.
-        const reverse = s.flex_direction == .row_reverse or s.flex_direction == .column_reverse;
-        const up = s.flex_wrap == .wrap_reverse;
-        const spills = free < 0 and (s.justify_content == .space_around or s.justify_content == .space_evenly);
-        // What does not fit spills past the end of the box, whichever way it runs.
-        var pos = if (spills and reverse) free else d[0];
-        for (line_items) |*it| {
-            const ms = it.margin[if (reverse) endSide(ma) else startSide(ma)] orelse auto_margin;
-            const me = it.margin[if (reverse) startSide(ma) else endSide(ma)] orelse auto_margin;
-            pos += ms;
-            it.pos_main = if (reverse) main_inner - pos - it.main else pos;
-            pos += it.main + me + gap_main + d[1];
-
-            // Cross axis: auto margins, then align-self.
-            const cs = t.nodes.items(.style)[it.id];
-            const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
-            const cfree = line.cross - it.cross - marginsAlong(it.margin, ca);
-            const cms = it.margin[if (up) endSide(ca) else startSide(ca)];
-            const cme = it.margin[if (up) startSide(ca) else endSide(ca)];
-            const off = (cms orelse 0) + (autoOffset(cms, cme, cfree) orelse switch (al) {
-                .end => cfree,
-                .center => cfree / 2,
-                else => 0,
-            });
-            it.pos_cross = if (up)
-                cross_inner - (line.pos + off) - it.cross
-            else
-                line.pos + off;
-        }
+        f.stretch(line, line_items);
+        f.alignItems(line, line_items, main_inner, cross_inner);
     }
 
     var out: [2]f32 = undefined;
     out[ma] = size[ma] orelse main_inner + along(pb, ma);
     out[ca] = size[ca] orelse cross_inner + along(pb, ca);
     if (mode == .place) {
-        for (items) |*it| {
-            var k: [2]?f32 = undefined;
-            k[ma] = it.main;
-            k[ca] = it.cross;
-            const settled = if (row) stretches(t.nodes.items(.style)[it.id], it, s, ca) else it.settled;
-            const got = try t.layout(it.id, k, basis, .{ .{ .definite = k[0].? }, if (settled) .{ .definite = k[1].? } else .max_content }, .place);
-            var r: Rect = .{ .w = got[0], .h = got[1] };
-            const xy: [2]f32 = if (ma == 0) .{ it.pos_main, it.pos_cross } else .{ it.pos_cross, it.pos_main };
-            r.x = pb[left] + xy[0];
-            r.y = pb[top] + xy[1];
-            offsetRelative(&r, t.nodes.items(.style)[it.id], .{ out[0] - along(pb, 0), basis[1] });
-            t.nodes.items(.rect)[it.id] = r;
-        }
-        // Baseline alignment in rows: items aligned to `baseline` move down so their first
-        // baselines meet the lowest one in the line.
-        if (ma == 0) for (lines.items) |line| {
-            var lowest: ?f32 = null;
-            for (items[line.start..line.end]) |*it| if (isBaseline(t, s, it)) {
-                const b = t.nodes.items(.baseline)[it.id] orelse it.cross;
-                const at = b + (it.margin[top] orelse 0);
-                lowest = if (lowest) |l| @max(l, at) else at;
-            };
-            const low = lowest orelse continue;
-            for (items[line.start..line.end]) |*it| if (isBaseline(t, s, it)) {
-                const b = t.nodes.items(.baseline)[it.id] orelse it.cross;
-                t.nodes.items(.rect)[it.id].y += low - (b + (it.margin[top] orelse 0));
-            };
-        };
+        try f.place(items, out);
+        if (row) for (lines) |line| f.meetBaselines(items[line.start..line.end]);
         // The container's baseline is its first item's, or, as CSS synthesizes one for an
         // item without, that item's bottom edge: a button holding only an icon sits on a line
         // by the icon's bottom.
-        const line = lines.items[if (s.flex_wrap == .wrap_reverse) lines.items.len - 1 else 0];
-        const reversed = s.flex_direction == .row_reverse or s.flex_direction == .column_reverse;
-        takeBaseline(t, id, if (items.len > 0) items[if (reversed) line.end - 1 else line.start].id else null);
+        const line = lines[if (s.flex_wrap == .wrap_reverse) lines.len - 1 else 0];
+        takeBaseline(t, id, if (items.len > 0) items[if (f.reversed()) line.end - 1 else line.start].id else null);
         t.setContent(id, pb, out);
     }
     return out;
-}
-
-/// What an item adds to a row as wide as its content: its own width or its content's, which
-/// its base size holds unless it can grow or shrink from it.
-fn rowContribution(t: *Tree, it: *const Item, s: *const Computed, inner: [2]?f32, basis: [2]?f32, inner_avail: [2]Avail) Error!f32 {
-    const cs = t.nodes.items(.style)[it.id];
-    const w = styled(cs, 0, null, inner[0]) orelse blk: {
-        const avail: [2]Avail = .{ if (inner_avail[0] == .min_content) .min_content else .max_content, inner_avail[1].minus(marginsAlong(it.margin, 1)) };
-        break :blk (try t.layout(it.id, .{ null, itemCrossKnown(t, it, s, inner, basis, 1) }, basis, avail, .size))[0];
-    };
-    // A percentage it cannot have yet holds nothing.
-    if (!cs.flex_basis.auto and cs.flex_basis.definite(basis[0]) == null) return clamp(w, it.main_mm);
-    const grown = if (cs.flex_grow == 0) @min(w, it.base) else w;
-    return clamp(if (cs.flex_shrink == 0) @max(grown, it.base) else grown, it.main_mm);
 }
 
 /// The smallest a sized item shrinks to on `axis`: its content, and what its size across comes
@@ -467,37 +556,10 @@ pub fn takeBaseline(t: *Tree, id: NodeId, first: ?NodeId) void {
     t.nodes.items(.last_baseline)[id] = at;
 }
 
-fn isBaseline(t: *const Tree, s: *const Computed, it: *const Item) bool {
-    const cs = t.nodes.items(.style)[it.id];
-    const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
-    return al == .baseline and it.margin[top] != null and it.margin[bottom] != null;
-}
-
 /// Whether its least or most size can hold what is in it. A least of 0 never does.
 fn limitedAlong(s: *const Computed, axis: u1) bool {
     const min, const max = if (axis == 0) .{ s.min_width, s.max_width } else .{ s.min_height, s.max_height };
     return !max.auto or !(min.auto or std.meta.eql(min, .zero));
-}
-
-fn stretches(cs: *const Computed, it: *const Item, s: *const Computed, ca: u1) bool {
-    const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
-    return al == .stretch and sizeOf(cs, ca).auto and it.margin[startSide(ca)] != null and it.margin[endSide(ca)] != null;
-}
-
-/// The cross size an item is laid out at while finding its main size: its own, or the line's
-/// when it will stretch in a container of known cross size.
-fn itemCrossKnown(t: *const Tree, it: *const Item, s: *const Computed, inner: [2]?f32, basis: [2]?f32, ca: u1) ?f32 {
-    const cs = t.nodes.items(.style)[it.id];
-    if (sizeAt(cs, ca, basis[ca], it.pb)) |c| return clamp(@max(c, along(it.pb, ca)), it.cross_mm);
-    const al = if (cs.align_self == .auto) s.align_items else cs.align_self;
-    if (al != .stretch or s.flex_wrap != .nowrap) return null;
-    // A content keyword sizes it, not the line.
-    if (sizeOf(cs, ca).content != .none) return null;
-    if (it.margin[startSide(ca)] == null or it.margin[endSide(ca)] == null) return null;
-    // Nor does a height that is only the content's.
-    if (ca == 1 and basis[1] == null) return null;
-    const c = inner[ca] orelse return null;
-    return clamp(@max(c - marginsAlong(it.margin, ca), along(it.pb, ca)), it.cross_mm);
 }
 
 /// §9.7 Resolving Flexible Lengths.
