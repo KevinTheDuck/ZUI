@@ -8,8 +8,9 @@ const depth_use = 2, mono_use = 3;
 const program_count = 6;
 const cover = 4;
 
-// `memory` returns the app's memory; `restored` is called when lost graphics are back.
-export function webgl(canvas, memory, restored) {
+// `memory` returns the app's memory; `gone` is called when the browser takes the graphics away, and
+// `restored` when they are back.
+export function webgl(canvas, memory, { gone, restored } = {}) {
   let gl;
   let open = false;
   let lost = false;
@@ -22,6 +23,7 @@ export function webgl(canvas, memory, restored) {
     // Else it never comes back.
     e.preventDefault();
     lost = true;
+    gone?.();
   });
   canvas.addEventListener("webglcontextrestored", () => restored?.());
 

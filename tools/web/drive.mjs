@@ -258,6 +258,17 @@ async function until(what, expression) {
   await expect(what, expression);
 }
 
+async function windows() {
+  const known = problems.length;
+  await page("driven.run('windows')");
+  await show("windows");
+  const button = `driven.element("windows", "button", "New note")`;
+  await page(`${button}.click()`);
+  await sleep(300);
+  await expect("a second window does not take the canvas from the first", `!driven.apps.get("windows").canvas.nextElementSibling.querySelector("[role=textbox]") && ${button} !== undefined && document.activeElement.nodeName !== "TEXTAREA"`);
+  say(problems.splice(known).some((p) => p.includes("a window could not open")), "and the app says why");
+}
+
 async function around(names) {
   const canvas = (name) => `driven.apps.get("${name}").canvas`;
   await expect("the page keeps its title", `document.title === "Driven"`);
@@ -710,6 +721,23 @@ async function started() {
   await fails("and one in a browser without WebGL 2", "page", "This app needs a newer browser", `
     const get = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind, ...how) { return kind === "webgl2" ? null : get.call(this, kind, ...how); };`);
+  // Its seconds are shorter here.
+  const lose = `
+    const [get, wait] = [HTMLCanvasElement.prototype.getContext, setTimeout];
+    window.setTimeout = (f, ms, ...how) => wait(f, ms === 1000 ? 30 : ms, ...how);
+    HTMLCanvasElement.prototype.getContext = function (kind, ...how) {
+      const gl = get.call(this, kind, ...how);
+      if (kind === "webgl2") window.graphics ??= gl.getExtension("WEBGL_lose_context");
+      return gl;
+    };`;
+  const before = problems.length;
+  await open("page", lose);
+  await page("graphics.loseContext(); new Promise((done) => setTimeout(done, 100)).then(() => graphics.restoreContext())");
+  await sleep(600);
+  await expect("a page whose graphics come back goes on", runs);
+  say(problems.splice(before).every((p) => /GPU|GpuDevice/.test(p)), "and says no more of it than that they were gone");
+  await fails("and one whose graphics stay away says so", "page", "The app has stopped", `${lose}
+    addEventListener("load", () => { const at = setInterval(() => document.querySelector("[role=switch]") && (clearInterval(at), graphics.loseContext()), 20); });`);
   await fails("and one whose app stops", "ends", "The app has stopped", `
     const run = WebAssembly.instantiateStreaming;
     WebAssembly.instantiateStreaming = async (from, imports) => {
@@ -738,6 +766,7 @@ try {
     }
   };
   await follow(plan, opts.only && [opts.only]);
+  if (!opts.only || opts.only === "windows") await windows();
   if (!opts.only) await around(names);
   if (!opts.only || opts.only === "typed") await writing();
   if (!opts.only || opts.only === "reading") await reading();

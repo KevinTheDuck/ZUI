@@ -33,6 +33,9 @@ export class Failed extends Error {
 const until_event = -1;
 const closed = -2;
 
+// Seconds without graphics after which an app has failed, as on the desktop.
+const patience = 10;
+
 // Starts the app at `url` in `canvas`, as large as the page lays it out, or else as large as the
 // app's window. Done once the app runs, with `close()`, which ends it as closing its window would,
 // and `ended`, done when it has. Both fail with `Failed`.
@@ -54,6 +57,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
   over.signal.addEventListener("abort", () => {
     cancelAnimationFrame(frame);
     clearTimeout(timer);
+    clearTimeout(awaiting);
     exports = null;
     end();
   });
@@ -101,7 +105,16 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
 
   let timer = 0;
   let frame = 0;
-  const gpu = webgl(canvas, memory, () => tell("zui_event", input.exposed));
+  const gpu = webgl(canvas, memory, { gone: () => await_graphics(patience), restored: () => tell("zui_event", input.exposed) });
+  // The app waits for its graphics, but not forever while somebody looks.
+  let awaiting = 0;
+  function await_graphics(seconds) {
+    clearTimeout(awaiting);
+    if (!exports || gpu.present()) return;
+    if (seconds > 0) return void (awaiting = setTimeout(await_graphics, 1000, document.hidden ? seconds : seconds - 1));
+    fail(new Failed("app", "the browser took the graphics away and did not give them back"));
+    over.abort();
+  }
   function turn() {
     cancelAnimationFrame(frame);
     clearTimeout(timer);
