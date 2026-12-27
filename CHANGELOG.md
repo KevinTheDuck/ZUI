@@ -30,6 +30,11 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Fixed
 
+- Grid columns are sized again once rows are, for items as wide as their height makes them, such as by `.aspect_ratio`
+- Columns that wrap: boxes were narrower, taller or in more columns than in browsers in some cases, such as with negative margins or a `.max_height`
+- A `.flex_basis` that is a percentage of an unknown height ignored `.aspect_ratio`, and percentages inside such an item were of its own `.height`
+- Boxes between a top and a bottom inset: `.aspect_ratio` with a width limit, and the width of columns that wrap
+- Margins past the bottom of a box with a `.max_height` its content does not fit in were kept
 - A dock keeps the `.height` it is given inside a scrolling column, where it took none
 - The text and arrow of a select line up with those of the other fields
 - Right-to-left text without a strong direction of its own ignored `.direction`

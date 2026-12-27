@@ -117,8 +117,8 @@ const Flex = struct {
         for (items) |*it| {
             const cs = f.styleOf(it);
             // In a column, an item that does not stretch is as wide as its content, which its
-            // height follows.
-            const cross_known = f.crossKnown(it) orelse if (f.row or (cs.aspect_ratio == 0 and f.stretches(it))) null else blk: {
+            // height follows. In one that wraps, none stretches before the columns are known.
+            const cross_known = f.crossKnown(it) orelse if (f.row or (cs.aspect_ratio == 0 and f.stretches(it) and !f.wraps())) null else blk: {
                 const w = try f.t.shrinkToFit(it.id, f.basis, .{ f.inner_avail[0].minus(marginsAlong(it.margin, 0)), .max_content }) orelse break :blk null;
                 break :blk clamp(w, it.cross_mm);
             };
@@ -128,17 +128,17 @@ const Flex = struct {
             cross_size[f.ca] = cross_known;
             var probe_avail: [2]Avail = undefined;
             probe_avail[f.ma] = content_avail;
-            probe_avail[f.ca] = f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
+            probe_avail[f.ca] = f.roomAcross(it, cross_known);
             const from = if (!cs.flex_basis.auto) specified(cs, cs.flex_basis, f.ma, f.basis[f.ma], it.pb) else sizeAt(cs, f.ma, f.basis[f.ma], it.pb);
             it.settled = f.basis[f.ma] != null or from != null;
             it.base = if (from) |b|
                 @max(b, along(it.pb, f.ma))
             else if (!cs.flex_basis.auto)
                 // A percentage of an unknown size is as `content`, past the item's own size.
-                try contentAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail)
-            else if (limitedAlong(cs, f.ma) and cs.aspect_ratio == 0 and sizeOf(cs, f.ma).content == .none)
+                try unlimitedAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail)
+            else if (limitedAlong(cs, f.ma) and sizeOf(cs, f.ma).content == .none)
                 // Its limits hold what it comes to, not what it starts from.
-                try contentAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail)
+                try unlimitedAlong(f.t, it.id, f.ma, cross_size, f.basis, probe_avail)
             else
                 (try f.t.layout(it.id, cross_size, f.basis, probe_avail, .size))[f.ma];
             // The automatic minimum of a flex item that does not clip: its min-content size, or its
@@ -165,8 +165,7 @@ const Flex = struct {
         if (f.inner[f.ma]) |v| return v;
         if (!f.row and f.s.flex_wrap != .nowrap) {
             // As tall as its longest column, which its max height wraps.
-            const mm = minMax(f.s, f.ma, f.cb[f.ma], f.pb);
-            const limit = mm[1] - along(f.pb, f.ma);
+            const limit = f.columnLimit();
             var longest: f32 = 0;
             var used: f32 = 0;
             for (items, 0..) |*it, i| {
@@ -177,7 +176,7 @@ const Flex = struct {
                 } else used += outer + if (i > 0) f.gap_main else 0;
             }
             longest = @max(longest, used);
-            return clamp(longest + along(f.pb, f.ma), mm) - along(f.pb, f.ma);
+            return clamp(longest + along(f.pb, f.ma), minMax(f.s, f.ma, f.cb[f.ma], f.pb)) - along(f.pb, f.ma);
         }
         var sum: f32 = 0;
         var widest: f32 = 0;
@@ -194,14 +193,19 @@ const Flex = struct {
         return clamp(fitted + along(f.pb, f.ma), minMax(f.s, f.ma, f.cb[f.ma], f.pb)) - along(f.pb, f.ma);
     }
 
-    /// Breaks the items into lines of `main_inner`; one, if they do not wrap.
-    fn breakLines(f: *const Flex, items: []const Item, main_inner: f32) Error![]Line {
+    /// How tall a column may be before it breaks: not only as its content is.
+    fn columnLimit(f: *const Flex) f32 {
+        return f.basis[1] orelse minMax(f.s, 1, f.cb[1], f.pb)[1] - along(f.pb, 1);
+    }
+
+    /// Breaks the items into lines no longer than `limit`; one, if they do not wrap.
+    fn breakLines(f: *const Flex, items: []const Item, limit: f32) Error![]Line {
         var lines: std.ArrayList(Line) = .empty;
         var start: usize = 0;
         var used: f32 = 0;
         for (items, 0..) |*it, i| {
             const outer = it.hypo + marginsAlong(it.margin, f.ma);
-            if (f.s.flex_wrap != .nowrap and i > start and used + f.gap_main + outer > main_inner + 0.001) {
+            if (f.s.flex_wrap != .nowrap and i > start and used + f.gap_main + outer > limit + 0.001) {
                 try lines.append(f.t.scratch.allocator(), .{ .start = start, .end = i });
                 start = i;
                 used = outer;
@@ -221,7 +225,7 @@ const Flex = struct {
             var cross_size: [2]?f32 = .{ null, null };
             cross_size[f.ca] = it.across;
             var room: [2]Avail = .{ .min_content, .min_content };
-            room[f.ca] = f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
+            room[f.ca] = f.roomAcross(it, it.across);
             const min = @min(spec, it.main_mm[1], try minAlong(f.t, it.id, f.ma, cross_size, f.basis, room));
             it.main_mm[0] = @max(min, along(it.pb, f.ma));
         };
@@ -229,7 +233,7 @@ const Flex = struct {
     }
 
     /// The size of an item across its line, before it is stretched.
-    fn crossOf(f: *const Flex, it: *const Item) Error!f32 {
+    fn crossOf(f: *const Flex, it: *const Item, offered: Avail) Error!f32 {
         const cs = f.styleOf(it);
         if (sizeAt(cs, f.ca, f.basis[f.ca], it.pb)) |c| return clamp(@max(c, along(it.pb, f.ca)), it.cross_mm);
         var known: [2]?f32 = undefined;
@@ -238,9 +242,9 @@ const Flex = struct {
         known[f.ca] = null;
         var avail: [2]Avail = undefined;
         avail[f.ma] = if (f.row or it.settled) .{ .definite = it.main } else .max_content;
-        const room = f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
+        const room = offered.minus(marginsAlong(it.margin, f.ca));
         // In a wrapping column, a line is as wide as its items want to be.
-        if ((f.stretches(it) and (f.row or f.s.flex_wrap == .nowrap)) or room != .definite) {
+        if ((f.stretches(it) and (f.row or !f.wraps())) or room != .definite) {
             avail[f.ca] = room;
             return clamp((try f.t.layout(it.id, known, f.basis, avail, .size))[f.ca], it.cross_mm);
         }
@@ -257,7 +261,7 @@ const Flex = struct {
     fn sizeAcross(f: *const Flex, items: []Item) Error!f32 {
         var most: f32 = 0;
         for (items) |*it| {
-            it.cross = try f.crossOf(it);
+            it.cross = try f.crossOf(it, f.inner_avail[f.ca]);
             most = @max(most, it.cross + marginsAlong(it.margin, f.ca));
         }
         // Boxes lined up by their baselines reach as far as the most above and below it do.
@@ -315,6 +319,14 @@ const Flex = struct {
         };
     }
 
+    /// Lets the items of a column that do not stretch be as wide as the column has room for, which
+    /// a wider one of them may have made more than the box has.
+    fn widen(f: *const Flex, line: Line, line_items: []Item) Error!void {
+        for (line_items) |*it| if (!f.stretches(it) and it.cross + marginsAlong(it.margin, f.ca) < line.cross) {
+            it.cross = try f.crossOf(it, .{ .definite = line.cross });
+        };
+    }
+
     /// Places the items of a line: along it by auto margins, then `justify-content`; across it by auto
     /// margins, then `align-self`.
     fn alignItems(f: *const Flex, line: Line, line_items: []Item, main_inner: f32, cross_inner: f32) void {
@@ -363,7 +375,7 @@ const Flex = struct {
             var k: [2]?f32 = undefined;
             k[f.ma] = it.main;
             k[f.ca] = it.cross;
-            const settled = if (f.row) f.stretches(it) else it.settled;
+            const settled = if (f.row) f.stretches(it) or sizeAt(f.styleOf(it), 1, f.basis[1], it.pb) != null else it.settled;
             const got = try f.t.layout(it.id, k, f.basis, .{ .{ .definite = k[0].? }, if (settled) .{ .definite = k[1].? } else .max_content }, .place);
             var r: Rect = .{ .w = got[0], .h = got[1] };
             const xy: [2]f32 = if (f.ma == 0) .{ it.pos_main, it.pos_cross } else .{ it.pos_cross, it.pos_main };
@@ -395,13 +407,20 @@ const Flex = struct {
     fn rowContribution(f: *const Flex, it: *const Item) Error!f32 {
         const cs = f.styleOf(it);
         const w = styled(cs, 0, null, f.inner[0]) orelse blk: {
-            const avail: [2]Avail = .{ if (f.inner_avail[0] == .min_content) .min_content else .max_content, f.inner_avail[1].minus(marginsAlong(it.margin, 1)) };
-            break :blk (try f.t.layout(it.id, .{ null, f.crossKnown(it) }, f.basis, avail, .size))[0];
+            const across = f.crossKnown(it);
+            const avail: [2]Avail = .{ if (f.inner_avail[0] == .min_content) .min_content else .max_content, f.roomAcross(it, across) };
+            break :blk (try f.t.layout(it.id, .{ null, across }, f.basis, avail, .size))[0];
         };
         // A percentage it cannot have yet holds nothing.
         if (!cs.flex_basis.auto and cs.flex_basis.definite(f.basis[0]) == null) return clamp(w, it.main_mm);
         const grown = if (cs.flex_grow == 0) @min(w, it.base) else w;
         return clamp(if (cs.flex_shrink == 0) @max(grown, it.base) else grown, it.main_mm);
+    }
+
+    /// The room across for an item, all of it its own where its height is known.
+    fn roomAcross(f: *const Flex, it: *const Item, known: ?f32) Avail {
+        if (f.row) if (known) |h| return .{ .definite = h };
+        return f.inner_avail[f.ca].minus(marginsAlong(it.margin, f.ca));
     }
 
     /// The cross size an item is laid out at while finding its main size: its own, or the line's
@@ -436,6 +455,10 @@ const Flex = struct {
         return f.alignment(it) == .baseline and it.margin[top] != null and it.margin[bottom] != null;
     }
 
+    fn wraps(f: *const Flex) bool {
+        return f.s.flex_wrap != .nowrap;
+    }
+
     fn reversed(f: *const Flex) bool {
         return f.s.flex_direction == .row_reverse or f.s.flex_direction == .column_reverse;
     }
@@ -466,7 +489,7 @@ pub fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
     const items = try f.collect(id);
     try f.baseSizes(items);
     const main_inner = @max(0, try f.mainOfContent(items));
-    const lines = try f.breakLines(items, main_inner);
+    const lines = try f.breakLines(items, if (row) main_inner else f.columnLimit());
     for (lines) |*line| {
         const line_items = items[line.start..line.end];
         try f.shareLine(line_items, main_inner);
@@ -479,6 +502,7 @@ pub fn flex(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
     f.alignLines(lines, cross_inner);
     for (lines) |line| {
         const line_items = items[line.start..line.end];
+        if (!row and f.wraps()) try f.widen(line, line_items);
         f.stretch(line, line_items);
         f.alignItems(line, line_items, main_inner, cross_inner);
     }
@@ -513,8 +537,17 @@ fn minAlong(t: *Tree, id: NodeId, axis: u1, known: [2]?f32, cb: [2]?f32, avail: 
 
 /// The size on `axis` of what is in a box, whatever size and limits its style gives it.
 pub fn contentAlong(t: *Tree, id: NodeId, axis: u1, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error!f32 {
+    return sizeWithout(t, id, axis, true, known, cb, avail);
+}
+
+/// As `contentAlong`, or by its aspect ratio if it has one.
+fn unlimitedAlong(t: *Tree, id: NodeId, axis: u1, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error!f32 {
+    return sizeWithout(t, id, axis, false, known, cb, avail);
+}
+
+fn sizeWithout(t: *Tree, id: NodeId, axis: u1, no_ratio: bool, known: [2]?f32, cb: [2]?f32, avail: [2]Avail) Error!f32 {
     const s = t.nodes.items(.style)[id];
-    if (t.nodes.items(.count)[id] == 0 and t.nodes.items(.measure)[id] == null) return along(paddingBorder(s, cb[0]), axis);
+    if ((no_ratio or s.aspect_ratio == 0) and t.nodes.items(.count)[id] == 0 and t.nodes.items(.measure)[id] == null) return along(paddingBorder(s, cb[0]), axis);
     var unsized = s.*;
     if (axis == 0) {
         unsized.width = .auto_;
@@ -523,9 +556,10 @@ pub fn contentAlong(t: *Tree, id: NodeId, axis: u1, known: [2]?f32, cb: [2]?f32,
     } else {
         unsized.height = .auto_;
         unsized.min_height = .auto_;
-        unsized.max_height = .auto_;
+        // Where its height breaks its columns, they are as tall as that makes them.
+        unsized.max_height = if (!wrapsColumns(s)) .auto_ else if (s.height.auto) s.max_height else s.height;
     }
-    unsized.aspect_ratio = 0;
+    if (no_ratio) unsized.aspect_ratio = 0;
     // What it is remembered to measure is by its own style.
     const cached = t.nodes.items(.cached)[id];
     const cache = &t.nodes.items(.cache)[id];
@@ -560,6 +594,11 @@ pub fn takeBaseline(t: *Tree, id: NodeId, first: ?NodeId) void {
 fn limitedAlong(s: *const Computed, axis: u1) bool {
     const min, const max = if (axis == 0) .{ s.min_width, s.max_width } else .{ s.min_height, s.max_height };
     return !max.auto or !(min.auto or std.meta.eql(min, .zero));
+}
+
+/// Whether how tall its content is depends on where its max height breaks it into columns.
+pub fn wrapsColumns(s: *const Computed) bool {
+    return (s.display == .flex or s.display == .inline_flex) and s.flex_wrap != .nowrap and (s.flex_direction == .column or s.flex_direction == .column_reverse);
 }
 
 /// §9.7 Resolving Flexible Lengths.
@@ -643,6 +682,8 @@ pub fn distribute(j: style.Justify, free: f32, n: usize) [2]f32 {
 
 const Length = style.Length;
 const testing = std.testing;
+const oneMargin = Tree.oneMargin;
+const px = Tree.px;
 const Words = Tree.Words;
 const expectRect = Tree.expectRect;
 const Placing = Tree.Placing;
@@ -788,4 +829,58 @@ test "what does not fit spills past the end, not the start, with space around" {
         line.grid_template_columns = &.{.{ .len = .{ .px = 160 } }};
         try expectPlacing(.{ .style = line, .at = .{ 0, 0, 100, 10 }, .kids = kids });
     }
+}
+
+const columns_wrap: Computed = .{ .display = .flex, .flex_direction = .column, .flex_wrap = .wrap };
+
+test "in a wrapping column, a box that does not stretch is as wide as its column lets it be" {
+    // The 60 wide one makes the column wide enough for the two boxes to stay on one line.
+    try expectPlacing(.{ .style = with(columns_wrap, .{ .width = px(30), .align_items = .start }), .at = .{ 0, 0, 30, 20 }, .kids = &.{
+        .{ .style = .{ .display = .flex, .flex_wrap = .wrap }, .at = .{ 0, 0, 50, 10 }, .kids = &.{
+            .{ .style = boxOf(20, 0), .at = .{ 0, 0, 20, 0 } },
+            .{ .style = boxOf(30, 10), .at = .{ 20, 0, 30, 10 } },
+        } },
+        .{ .style = boxOf(60, 10), .at = .{ 0, 10, 60, 10 } },
+    } });
+}
+
+test "in a wrapping column, a box is as tall as its own width makes it, not the column's" {
+    try expectPlacing(.{ .style = columns_wrap, .at = .{ 0, 0, 400, 0 }, .kids = &.{
+        .{ .style = .{}, .at = .{ 0, 0, 400, 0 }, .kids = &.{.{ .style = .{ .aspect_ratio = 2 }, .at = .{ 0, 0, 400, 200 } }} },
+    } });
+}
+
+test "a column as tall as its content does not break by a negative margin" {
+    try expectPlacing(.{ .style = columns_wrap, .at = .{ 0, 0, 400, 40 }, .kids = &.{
+        .{ .style = boxOf(20, 50), .at = .{ 0, 0, 20, 50 } },
+        .{ .style = with(boxOf(20, 0), .{ .margin = oneMargin(.bottom, px(-10)) }), .at = .{ 0, 50, 20, 0 } },
+    } });
+}
+
+test "a max height breaks a column into shorter ones, as tall as the tallest" {
+    const inner = with(columns_wrap, .{ .max_height = px(70) });
+    try expectPlacing(.{ .style = .{ .display = .flex, .flex_direction = .column }, .at = .{ 0, 0, 400, 40 }, .kids = &.{
+        .{ .style = inner, .at = .{ 0, 0, 400, 40 }, .kids = &.{
+            .{ .style = boxOf(20, 40), .at = .{ 0, 0, 20, 40 } },
+            .{ .style = boxOf(20, 35), .at = .{ 200, 0, 20, 35 } },
+        } },
+    } });
+}
+
+test "a flex basis that is a percentage of an unknown height is the content's" {
+    // The height by its ratio is content; percentages in it are of nothing.
+    try expectPlacing(.{ .style = .{ .display = .flex, .flex_direction = .column }, .at = .{ 0, 0, 400, 230 }, .kids = &.{
+        .{ .style = .{ .aspect_ratio = 2, .flex_basis = .{ .pct = 40 } }, .at = .{ 0, 0, 400, 200 } },
+        .{ .style = .{ .height = px(90), .flex_basis = .{ .pct = 40 } }, .at = .{ 0, 200, 400, 30 }, .kids = &.{
+            .{ .style = .{ .height = .{ .pct = 50 } }, .at = .{ 0, 0, 400, 0 } },
+            .{ .style = .{ .height = px(30) }, .at = .{ 0, 0, 400, 30 } },
+        } },
+    } });
+}
+
+test "boxes shrink from the height their ratio gives, not from its limit" {
+    try expectPlacing(.{ .style = .{ .display = .flex, .flex_direction = .column, .height = px(100) }, .at = .{ 0, 0, 400, 100 }, .kids = &.{
+        .{ .style = .{ .height = px(50) }, .at = .{ 0, 0, 400, 20 } },
+        .{ .style = .{ .aspect_ratio = 2, .min_height = .zero, .max_height = px(120) }, .at = .{ 0, 20, 400, 80 } },
+    } });
 }

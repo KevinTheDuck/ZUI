@@ -7,18 +7,14 @@
 //! What ZUI does not do as Chromium does, of which only the first is common enough to be left
 //! out unless `--all 1` asks for it:
 //!
-//! - A grid sizes its columns once: an item whose width comes from its height by its aspect
-//!   ratio does not widen them after the rows are sized.
 //! - `align-content` and `justify-self` do nothing in a block.
-//! - A negative margin takes from the widest an inline block's line can be.
 //! - `stretch` is `normal`: it leaves an item with an aspect ratio its own.
-//! - A row that wraps, sized by its content, is as wide as its items' `flex-basis`, where
-//!   Chromium takes their content when that is wider.
-//! - In a column that wraps, items with an aspect ratio, percentage widths and margins of their
-//!   own may come out another size, and its lines with them. So may a row in one that wraps
-//!   too: its items break into lines where Chromium keeps them on one.
+//! - A grid's `max-height` limits its rows, as the specification has it, where Chromium's spill.
+//! - Percentages of padding count for nothing in what a column of its content's size holds.
+//! - A box aligned between insets that leave no room starts at the edge of the box it is in.
+//! - A width that depends on a height through boxes nested several deep may come out another.
 //!
-//! The last two are rare: of 1,800 layouts, about 15 differ, by these and negative margins.
+//! All but the first are rare: about two layouts in a thousand differ by them.
 
 const std = @import("std");
 const zui = @import("zui");

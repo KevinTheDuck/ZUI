@@ -2,6 +2,8 @@
 
 const style = @import("style");
 const Tree = @import("Tree.zig");
+const Avail = Tree.Avail;
+const ratioAcross = Tree.ratioAcross;
 const Computed = style.Computed;
 
 const Error = Tree.Error;
@@ -150,6 +152,12 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
             };
         }
     }
+    // A width the ratio makes of the height between its insets, once limited, gives the height.
+    if (s.aspect_ratio > 0 and known[0] == null and s.width.content == .none and styled(s, 1, cb.h, cb.w) == null) if (known[1]) |h| {
+        const w = ratioAcross(s, h, 1, pb);
+        known[0] = clamp(w, minMax(s, 0, cb.w, pb));
+        if (known[0].? != w) known[1] = clamp(ratioAcross(s, known[0].?, 0, pb), minMax(s, 1, cb.h, pb));
+    };
     const cbs: [2]?f32 = .{ cb.w, cb.h };
     if (known[0] == null) {
         // Shrink to fit: the content's width, within what the insets leave.
@@ -161,8 +169,9 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
             break :blk if (static.alignment[0] == 0) after else if (static.alignment[0] == 1) before else 2 * @min(before, after);
         };
         const room = free - marginsAlong(m, 0);
-        const max_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .max_content, .max_content }, .size))[0];
-        const min_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .min_content, .max_content }, .size))[0];
+        const high: Avail = if (known[1]) |h| .{ .definite = h } else .max_content;
+        const max_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .max_content, high }, .size))[0];
+        const min_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .min_content, high }, .size))[0];
         known[0] = clamp(@min(max_c, @max(min_c, room)), minMax(s, 0, size[0], pb));
     }
     const got = try t.layout(id, known, cbs, .{ .{ .definite = known[0].? }, if (known[1]) |h| .{ .definite = h } else .max_content }, .place);
@@ -365,5 +374,21 @@ test "an absolute box without insets starts where it would in flow" {
         .{ .style = with(boxOf(50, 20), .{ .display = .inline_block }), .at = .{ 0, 0, 50, 20 } },
         .{ .style = with(loose, .{ .display = .inline_block }), .at = .{ 50, 0, 10, 10 } },
         .{ .style = loose, .at = .{ 0, 20, 10, 10 } },
+    } });
+}
+
+test "between insets, a width its limits hold gives the height by the aspect ratio" {
+    try expectPlacing(.{ .style = .{ .position = .relative, .height = px(200) }, .at = .{ 0, 0, 400, 200 }, .kids = &.{
+        .{ .style = .{ .position = .absolute, .inset = .{ .top = px(0), .right = .auto_, .bottom = px(0), .left = .auto_ }, .aspect_ratio = 1.5, .max_width = px(150) }, .at = .{ 0, 0, 150, 100 } },
+    } });
+}
+
+test "between insets, a box is as wide as the columns its height breaks" {
+    const pinned: Computed = .{ .display = .flex, .flex_direction = .column, .flex_wrap = .wrap, .position = .absolute, .inset = .{ .top = px(0), .right = .auto_, .bottom = px(0), .left = .auto_ } };
+    try expectPlacing(.{ .style = .{ .position = .relative, .height = px(100) }, .at = .{ 0, 0, 400, 100 }, .kids = &.{
+        .{ .style = pinned, .at = .{ 0, 0, 30, 100 }, .kids = &.{
+            .{ .style = boxOf(10, 40), .at = .{ 0, 0, 10, 40 } },
+            .{ .style = .{ .width = px(20), .height = .{ .pct = 90 } }, .at = .{ 10, 0, 20, 90 } },
+        } },
     } });
 }

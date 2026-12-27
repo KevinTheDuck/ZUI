@@ -28,6 +28,7 @@ const minMax = Tree.minMax;
 const offsetRelative = @import("block.zig").offsetRelative;
 const paddingBorder = Tree.paddingBorder;
 const percentHeight = @import("block.zig").percentHeight;
+const wrapsColumns = @import("flex.zig").wrapsColumns;
 const sizeAt = Tree.sizeAt;
 const sizeOf = Tree.sizeOf;
 const startSide = Tree.startSide;
@@ -409,11 +410,30 @@ fn growSpanned(tracks: []const GridTrack, share: []f32, open: []const bool, step
     @memset(share, 0);
     var left_over = space;
     if (flexible) {
-        var factors: f32 = 0;
-        for (tracks) |tr| factors += if (tr.flexible()) tr.max.fr else 0;
-        for (tracks, share) |tr, *x| {
-            if (tr.flexible()) x.* = if (factors > 0) space * tr.max.fr / factors else space / @as(f32, @floatFromInt(tracks.len));
+        // By their factors with what they have already, where one that has more keeps it.
+        var total = space;
+        for (tracks) |tr| total += if (tr.flexible()) tr.base else 0;
+        for (0..tracks.len) |_| {
+            var factors: f32 = 0;
+            var rest = total;
+            for (tracks, share) |tr, x| {
+                if (tr.flexible() and x == 0) factors += tr.max.fr else if (tr.flexible()) rest -= tr.base;
+            }
+            if (factors == 0) break;
+            const fr = rest / factors;
+            const over = for (tracks, share) |tr, *x| {
+                if (tr.flexible() and x.* == 0 and tr.max.fr > 0 and tr.base > fr * tr.max.fr) {
+                    x.* = -1;
+                    break true;
+                }
+            } else false;
+            if (over) continue;
+            for (tracks, share) |tr, *x| {
+                if (tr.flexible() and x.* == 0) x.* = fr * tr.max.fr - tr.base;
+            }
+            break;
         }
+        for (share) |*x| x.* = @max(0, x.*);
         return;
     }
     // Each round fills at least one up.
@@ -606,6 +626,37 @@ fn sizeTracks(t: *Tree, tracks: []GridTrack, areas: []Area, axis: u1, space: ?f3
     };
 }
 
+/// Gives the items the widths of their areas, which their percentages are of.
+fn settleWidths(t: *const Tree, areas: []Area, cols: []const GridTrack, gap: f32) void {
+    for (areas) |*a| {
+        const cs = t.nodes.items(.style)[a.id];
+        a.cb[0] = spanSize(cols, a.start[0], a.span[0], gap);
+        a.margin = margins(cs, a.cb[0]);
+        a.pb = paddingBorder(cs, a.cb[0]);
+    }
+}
+
+fn sizeRows(t: *Tree, s: *const Computed, rows: []GridTrack, areas: []Area, cols: []const GridTrack, height: ?f32, cb: [2]?f32, pb: [4]f32, avail: Avail, gaps: [2]f32) Error!void {
+    const stretch = s.align_content == .stretch;
+    try sizeTracks(t, rows, areas, 1, height, avail, gaps[1], cols, gaps[0], stretch);
+    if (height != null) return;
+    // The room a min height leaves is shared out, as a set height's is.
+    const total = spanSize(rows, 0, @intCast(rows.len), gaps[1]) + along(pb, 1);
+    const limited = clamp(total, minMax(s, 1, cb[1], pb));
+    if (limited > total) try sizeTracks(t, rows, areas, 1, limited - along(pb, 1), avail, gaps[1], cols, gaps[0], stretch);
+}
+
+/// Whether how wide its content makes a box can depend on its height: by its own style, or that
+/// of what a flex box stretches to it.
+fn widthByHeight(t: *const Tree, id: NodeId) bool {
+    const s = t.nodes.items(.style)[id];
+    if (s.aspect_ratio > 0 or s.height.relative() or wrapsColumns(s)) return true;
+    if (s.display != .flex and s.display != .inline_flex) return false;
+    return for (t.childrenOf(id)) |k| {
+        if (t.nodes.items(.style)[k].aspect_ratio > 0) break true;
+    } else false;
+}
+
 pub fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, mode: Mode) Error![2]f32 {
     const s = t.nodes.items(.style)[id];
     const pb = paddingBorder(s, cb[0]);
@@ -648,23 +699,26 @@ pub fn grid(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, 
         } else a.set_height = h;
     }
     try sizeTracks(t, cols, areas, 0, inner[0], inner_avail[0], gaps[0], null, gaps[1], s.justify_content == .stretch);
-    // Percentages in an item are of its area, whose width is known from here on.
-    for (areas) |*a| {
-        const cs = t.nodes.items(.style)[a.id];
-        a.cb[0] = spanSize(cols, a.start[0], a.span[0], gaps[0]);
-        a.margin = margins(cs, a.cb[0]);
-        a.pb = paddingBorder(cs, a.cb[0]);
-    }
+    settleWidths(t, areas, cols, gaps[0]);
     // A height that was only the content's makes the same rows again.
     const height = if (percentHeight(s, known, cb, avail, pb) != null) inner[1] else for (s.grid_template_rows) |r| {
         if (r != .fr and r != .auto and r != .min_content and r != .max_content) break inner[1];
     } else null;
-    try sizeTracks(t, rows, areas, 1, height, inner_avail[1], gaps[1], cols, gaps[0], s.align_content == .stretch);
-    if (height == null) {
-        // The room a min height leaves is shared out, as a set height's is.
-        const total = spanSize(rows, 0, @intCast(rows.len), gaps[1]) + along(pb, 1);
-        const limited = clamp(total, minMax(s, 1, cb[1], pb));
-        if (limited > total) try sizeTracks(t, rows, areas, 1, limited - along(pb, 1), inner_avail[1], gaps[1], cols, gaps[0], s.align_content == .stretch);
+    try sizeRows(t, s, rows, areas, cols, height, cb, pb, inner_avail[1], gaps);
+    // Once more where a width follows from a height, now that those are known.
+    if (for (areas) |a| {
+        if (widthByHeight(t, a.id)) break true;
+    } else false) {
+        for (areas) |*a| {
+            const cs = t.nodes.items(.style)[a.id];
+            a.cb = .{ null, spanSize(rows, a.start[1], a.span[1], gaps[1]) };
+            a.margin = margins(cs, null);
+            a.pb = paddingBorder(cs, null);
+        }
+        try sizeTracks(t, cols, areas, 0, inner[0], inner_avail[0], gaps[0], rows, gaps[1], s.justify_content == .stretch);
+        for (areas) |*a| a.cb[1] = null;
+        settleWidths(t, areas, cols, gaps[0]);
+        try sizeRows(t, s, rows, areas, cols, height, cb, pb, inner_avail[1], gaps);
     }
 
     var out: [2]f32 = undefined;
@@ -1022,5 +1076,28 @@ test "a grid shares out the room its min height leaves, and spans among flexible
     const spans: Computed = .{ .display = .grid, .width = .{ .px = 90 }, .grid_template_columns = &.{ .{ .fr = 2 }, .{ .fr = 1 } } };
     try expectPlacing(.{ .style = spans, .at = .{ 0, 0, 90, 10 }, .kids = &.{
         .{ .style = .{ .grid_column = .{ .span = 2 } }, .at = .{ 0, 0, 90, 10 }, .kids = &.{.{ .style = boxOf(120, 10), .at = .{ 0, 0, 120, 10 } }} },
+    } });
+}
+
+test "columns are sized again once rows are, for items as wide as their height makes them" {
+    const square: Computed = .{ .aspect_ratio = 1.5 };
+    // The second column has the 18 that 12 of height make, and the first the rest.
+    try expectPlacing(.{ .style = .{ .display = .grid, .grid_template_columns = &.{ .{ .fr = 1 }, .min_content } }, .at = .{ 0, 0, 400, 12 }, .kids = &.{
+        .{ .style = .{ .height = .{ .px = 12 } }, .at = .{ 0, 0, 382, 12 } },
+        .{ .style = square, .at = .{ 382, 0, 18, 12 } },
+    } });
+    try expectPlacing(.{ .style = .{ .display = .grid, .grid_template_columns = &.{ .{ .fr = 1 }, .min_content } }, .at = .{ 0, 0, 400, 12 }, .kids = &.{
+        .{ .style = .{ .height = .{ .px = 12 } }, .at = .{ 0, 0, 382, 12 } },
+        .{ .style = .{ .display = .flex }, .at = .{ 382, 0, 18, 12 }, .kids = &.{.{ .style = square, .at = .{ 0, 0, 18, 12 } }} },
+    } });
+}
+
+test "an item over flexible columns grows them to their shares, not past what one has" {
+    const columns: Computed = .{ .display = .grid, .grid_template_columns = &.{ .{ .fr = 2 }, .{ .fr = 2 } } };
+    try expectPlacing(.{ .style = .{ .display = .flex }, .at = .{ 0, 0, 400, 20 }, .kids = &.{
+        .{ .style = columns, .at = .{ 0, 0, 130, 20 }, .kids = &.{
+            .{ .style = .{ .width = px(130), .height = px(10), .grid_column = .{ .span = 2 } }, .at = .{ 0, 0, 130, 10 } },
+            .{ .style = boxOf(4, 10), .at = .{ 0, 10, 4, 10 } },
+        } },
     } });
 }

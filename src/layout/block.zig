@@ -67,9 +67,8 @@ pub fn inFlow(s: *const Computed) bool {
 /// What percentages of heights in a box are of: its height, unless that is only what its
 /// content came to, which the box is placed at with no room offered.
 pub fn percentHeight(s: *const Computed, known: [2]?f32, cb: [2]?f32, avail: [2]Avail, pb: [4]f32) ?f32 {
-    const own = styled(s, 1, cb[1], cb[0]);
-    const h = known[1] orelse own orelse return null;
-    if (own == null and avail[1] != .definite) return null;
+    if (known[1] != null and avail[1] != .definite) return null;
+    const h = known[1] orelse styled(s, 1, cb[1], cb[0]) orelse return null;
     return @max(0, h - along(pb, 1));
 }
 
@@ -190,10 +189,11 @@ pub fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail,
             if (t.nodes.items(.baseline)[id] == null) if (t.nodes.items(.baseline)[child]) |b| {
                 t.nodes.items(.baseline)[id] = r.y + b;
             };
-            // What clips has its last line at its bottom, wherever it is scrolled.
-            if (cs.overflow_x != .visible or cs.overflow_y != .visible) {
+            const clips = cs.overflow_x != .visible or cs.overflow_y != .visible;
+            // A block that clips has its last line at its bottom, wherever it is scrolled.
+            if (clips and cs.display == .block) {
                 t.nodes.items(.last_baseline)[id] = r.y + r.h + (m[bottom] orelse 0);
-            } else if (t.nodes.items(.last_baseline)[child]) |b| t.nodes.items(.last_baseline)[id] = r.y + b;
+            } else if (t.nodes.items(.last_baseline)[child]) |b| t.nodes.items(.last_baseline)[id] = r.y + if (clips) std.math.clamp(b, 0, r.h) else b;
         }
         if (through) continue;
         if (outside) passing.above = margin;
@@ -201,13 +201,15 @@ pub fn block(t: *Tree, id: NodeId, known: [2]?f32, cb: [2]?f32, avail: [2]Avail,
         margin = outerMargin(t, child, bottom, inner_w);
         outside = false;
     }
-    passing.open = percentHeight(s, known, cb, avail, pb) == null and s.aspect_ratio == 0 and clamp(y + along(pb, 1), minMax(s, 1, cb[1], pb)) == y + along(pb, 1);
+    const tall = @max(0, y) + along(pb, 1);
+    passing.open = percentHeight(s, known, cb, avail, pb) == null and s.aspect_ratio == 0 and tall >= minMax(s, 1, cb[1], pb)[0];
     t.nodes.items(.margins)[id] = passing;
     const passes = passesMargin(t, id, bottom);
-    if (passes) passing.below = margin;
+    // In a box its content is too tall for, the margins past it are lost.
+    if (passes and tall <= minMax(s, 1, cb[1], pb)[1]) passing.below = margin;
     if (outside) {
         passing.above = margin;
-        const flat = !s.height.auto and s.height.px == 0 and s.height.pct == 0 and s.padding.bottom.px == 0 and s.padding.bottom.pct == 0 and s.border.bottom == 0;
+        const flat = (if (s.aspect_ratio > 0) height else s.height.definite(cb[1])) == 0 and s.padding.bottom.px == 0 and s.padding.bottom.pct == 0 and s.border.bottom == 0;
         passing.through = (flat or passes) and s.min_height.px == 0 and s.min_height.pct == 0;
     }
     t.nodes.items(.margins)[id] = passing;
@@ -306,14 +308,16 @@ fn inlineLines(t: *Tree, id: NodeId, kids: []const NodeId, s: *const Computed, p
             const outer = it.size[0] + it.m[left] + it.m[right];
             if (end > first and line_w + outer > limit) break;
             line_w += outer;
+            // One pulled over the box before it does not make the line shorter.
+            widest.* = @max(widest.*, outer);
         }
+        widest.* = @max(widest.*, line_w);
         var asc = strut[0];
         var desc = strut[1];
         for (items.items[first..end]) |it| {
             asc = @max(asc, it.asc);
             desc = @max(desc, it.desc);
         }
-        widest.* = @max(widest.*, line_w);
         if (mode == .place) {
             var x: f32 = if (inner[0]) |w| @max(0, w - line_w) * shift else 0;
             for (items.items[first..end]) |it| {
@@ -724,5 +728,35 @@ test "an inline block is as wide as its content, and sits by its last line" {
             .{ .style = .{ .font_size = 0 }, .at = .{ 0, 10, 40, 10 }, .kids = &.{.{ .style = cell, .at = .{ 0, 0, 30, 10 } }} },
         } },
         .{ .style = cell, .at = .{ 40, 10, 30, 10 } },
+    } });
+}
+
+test "a negative margin on a line does not make a box narrower than what it pulls" {
+    try expectPlacing(.{ .style = .{ .display = .flex }, .at = .{ 0, 0, 400, 10 }, .kids = &.{
+        .{ .style = .{ .font_size = 0 }, .at = .{ 0, 0, 20, 10 }, .kids = &.{
+            .{ .style = with(boxOf(20, 10), .{ .display = .inline_block }), .at = .{ 0, 0, 20, 10 } },
+            .{ .style = with(boxOf(5, 10), .{ .display = .inline_block, .margin = oneMargin(.left, px(-10)) }), .at = .{ 10, 0, 5, 10 } },
+        } },
+    } });
+}
+
+test "margins past the bottom of a box cut short by its max height are lost" {
+    for ([_]f32{ 12, -12 }) |m| {
+        try expectPlacing(.{ .style = .{}, .at = .{ 0, 0, 400, 50 }, .kids = &.{
+            .{ .style = .{ .max_height = px(40) }, .at = .{ 0, 0, 400, 40 }, .kids = &.{
+                .{ .style = .{ .height = px(60), .margin = oneMargin(.bottom, px(m)) }, .at = .{ 0, 0, 400, 60 } },
+            } },
+            .{ .style = .{ .height = px(10) }, .at = .{ 0, 40, 400, 10 } },
+        } });
+    }
+}
+
+test "a margin passes the bottom of a box whose content is pulled above it" {
+    const pad: @FieldType(Computed, "padding") = .{ .top = px(16), .right = .zero, .bottom = .zero, .left = .zero };
+    var pulled: Computed = .{ .overflow_x = .hidden, .overflow_y = .hidden, .margin = oneMargin(.top, px(-4)) };
+    pulled.margin.bottom = px(-1);
+    try expectPlacing(.{ .style = .{}, .at = .{ 0, 0, 400, 25 }, .kids = &.{
+        .{ .style = .{ .padding = pad }, .at = .{ 0, 0, 400, 16 }, .kids = &.{.{ .style = pulled, .at = .{ 0, 12, 400, 0 } }} },
+        .{ .style = .{ .height = px(10) }, .at = .{ 0, 15, 400, 10 } },
     } });
 }

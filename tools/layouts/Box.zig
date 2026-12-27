@@ -111,6 +111,12 @@ pub fn writeHtml(b: Box, w: *std.Io.Writer) std.Io.Writer.Error!void {
     return b.writeIn(w, "block");
 }
 
+fn isAbsolute(b: Box) bool {
+    return for (b.props) |p| {
+        if (p.name == .position) break std.mem.eql(u8, p.value.word, "absolute");
+    } else false;
+}
+
 fn writeIn(b: Box, w: *std.Io.Writer, parent: []const u8) std.Io.Writer.Error!void {
     try w.writeAll("<div style=\"");
     var display: []const u8 = "block";
@@ -120,7 +126,7 @@ fn writeIn(b: Box, w: *std.Io.Writer, parent: []const u8) std.Io.Writer.Error!vo
     for (b.props) |p| {
         // Browsers take these in blocks too, which ZUI does not.
         const skip = switch (p.name) {
-            .justify_self => !std.mem.eql(u8, parent, "grid"),
+            .justify_self => !std.mem.eql(u8, parent, "grid") and !b.isAbsolute(),
             .justify_items, .align_content => std.mem.endsWith(u8, display, "block"),
             else => false,
         };
