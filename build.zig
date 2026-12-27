@@ -110,7 +110,7 @@ fn addFeatures(b: *std.Build, zui: *std.Build.Module, opts: struct { tracy: bool
         });
         for (f.deps) |dep| mod.addImport(dep, modules[indexOf(dep, i)]);
         // The page is the window and the GPU there.
-        if (f.sdl and !isWeb(target)) mod.addImport("sdl3", b.dependency("sdl", .{ .target = target, .optimize = optimize }).module("sdl3"));
+        if (f.sdl and !isWeb(target)) mod.addImport("sdl3", sdl(b, target, optimize));
         if (std.mem.eql(u8, f.name, "trace")) {
             mod.addImport("trace_options", trace_options.createModule());
             if (opts.tracy) if (b.lazyDependency("tracy", .{})) |dep| {
@@ -133,6 +133,31 @@ fn addFeatures(b: *std.Build, zui: *std.Build.Module, opts: struct { tracy: bool
     }
     zui.addImport("bundled_fonts", bundled_fonts);
     return modules;
+}
+
+/// SDL, reserving GPU memory for Vulkan in smaller blocks: a window fills little of its own.
+fn sdl(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const name = "gpu/vulkan/SDL_gpu_vulkan.c";
+    const dep = b.dependency("sdl", .{ .target = target, .optimize = optimize });
+    const lib = dep.artifact("SDL3").root_module;
+    for (lib.link_objects.items) |object| {
+        const sources = if (object == .c_source_files) object.c_source_files else continue;
+        // Gone once it was replaced: features share the dependency.
+        const at = for (sources.files, 0..) |file, i| {
+            if (std.mem.eql(u8, file, name)) break i;
+        } else continue;
+        const from = sources.root.path(b, name);
+        const run = b.addRunArtifact(b.addExecutable(.{ .name = "blocks", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/sdl_blocks.zig"),
+            .target = b.graph.host,
+        }) }));
+        run.addFileArg(from);
+        lib.addCSourceFile(.{ .file = run.addOutputFileArg("SDL_gpu_vulkan.c"), .flags = sources.flags });
+        lib.addIncludePath(sources.root.path(b, "gpu/vulkan"));
+        sources.files = std.mem.concat(b.allocator, []const u8, &.{ sources.files[0..at], sources.files[at + 1 ..] }) catch @panic("OOM");
+        break;
+    }
+    return dep.module("sdl3");
 }
 
 fn isWeb(target: std.Build.ResolvedTarget) bool {
