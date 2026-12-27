@@ -98,7 +98,7 @@ fn effects(scene: *Scene, gpa: std.mem.Allocator, atlas: zui.scene.Atlas) !void 
     for ([_]f32{ 0, 2, 12, 40 }, 0..) |blur, i| {
         const b: Bounds = .{ .x = 30 + 150 * @as(f32, @floatFromInt(i)), .y = 110, .w = 90, .h = 60 };
         const box: Scene.Box = .{ .bounds = b, .radii = .{ .top_left = 4, .top_right = 18, .bottom_right = 30 } };
-        try scene.addShadow(gpa, box, .{ .color = Color.black.withAlpha(0.6), .blur = blur, .offset_y = 6, .spread = .px(2) });
+        try scene.addShadow(gpa, box, .{ .color = Color.black.withAlpha(0.6), .blur = blur, .offset_y = 6, .spread = 2 });
         try scene.addQuad(gpa, b, .{ .background = .white, .corner_radii = box.radii });
         try scene.addShadow(gpa, box, .{ .color = .hex("#6db5ff"), .blur = blur, .offset_x = 4, .inset = true });
     }
