@@ -10,6 +10,7 @@ pub const boundaries = @import("boundaries.zig");
 
 test {
     _ = Fonts;
+    _ = @import("glyphs.zig");
     _ = Layout;
     _ = Paragraphs;
     _ = Cache;

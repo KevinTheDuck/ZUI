@@ -3,7 +3,6 @@
 //! `Document` (`svg_document.zig`): their shapes as path data, each with its own fill and stroke.
 
 const std = @import("std");
-const Color = @import("core").Color;
 const Path = @import("Path.zig");
 const stroke = @import("stroke.zig");
 

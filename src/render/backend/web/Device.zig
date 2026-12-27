@@ -2,7 +2,6 @@
 
 const std = @import("std");
 const scene = @import("scene");
-const Scene = scene.Scene;
 const shaders = @import("../../shaders.zig");
 const Atlas = @import("../../Atlas.zig");
 const options = @import("../../options.zig");

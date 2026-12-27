@@ -18,7 +18,6 @@ const ui = element.ui;
 const Element = element.Element;
 const Handler = element.Handler;
 const RenderCx = App.RenderCx;
-const EventCx = App.EventCx;
 
 pub const Options = struct {
     /// The title. Used as the accessible name. Copied.

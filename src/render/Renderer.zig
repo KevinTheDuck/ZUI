@@ -1,3 +1,5 @@
+//! Draws scenes into windows and textures with the platform's GPU backend.
+
 const std = @import("std");
 const Color = @import("core").Color;
 const trace = @import("trace");

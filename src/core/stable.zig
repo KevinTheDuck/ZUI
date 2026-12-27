@@ -1,3 +1,5 @@
+//! A stable sort: what is equal keeps its order.
+
 const std = @import("std");
 
 /// Sorts, leaving those of equal rank in order.

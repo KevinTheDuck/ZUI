@@ -1,3 +1,5 @@
+//! The curves transitions and animations follow over their time.
+
 const std = @import("std");
 
 pub const Easing = union(enum) {

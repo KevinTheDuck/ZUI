@@ -1,3 +1,5 @@
+//! A window of SDL's.
+
 const std = @import("std");
 const c = @import("sdl3");
 const WindowId = @import("core").event.WindowId;

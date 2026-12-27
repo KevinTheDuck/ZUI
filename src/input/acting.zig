@@ -6,7 +6,6 @@ const core = @import("core");
 const element = @import("element");
 const Input = @import("Input.zig");
 const editing = @import("editing.zig");
-const Element = element.Element;
 const Frame = element.Frame;
 
 pub const Act = union(enum) {

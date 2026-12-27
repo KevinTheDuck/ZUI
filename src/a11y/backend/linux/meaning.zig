@@ -5,8 +5,6 @@ const Grid = @import("../../Grid.zig");
 const Tree = @import("../../Tree.zig");
 const Node = Tree.Node;
 
-const Allocator = std.mem.Allocator;
-
 pub const Role = struct { u32, []const u8 };
 
 /// The number and the name `atspi-constants.h` gives it.

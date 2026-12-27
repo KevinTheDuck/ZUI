@@ -14,7 +14,7 @@ pub fn Handler(comptime E: type) type {
         bound: u32 = 0,
 
         /// Does nothing.
-        pub const ignore: @This() = .{ .ctx = @constCast(@ptrCast(&{})), .f = struct {
+        pub const ignore: @This() = .{ .ctx = @ptrCast(@constCast(&{})), .f = struct {
             fn call(_: *anyopaque, _: *E) void {}
         }.call };
 

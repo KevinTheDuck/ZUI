@@ -41,7 +41,6 @@ const MarkdownLink = kit.MarkdownLink;
 const markdown = kit.markdown;
 const svgView = kit.svgView;
 const use = kit.use;
-const look = kit.look;
 
 test "kit controls: bind, signal and on_change; Space toggles; arrows pick in a segmented control" {
     const testing = std.testing;

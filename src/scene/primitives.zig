@@ -1,3 +1,5 @@
+//! What the GPU draws, laid out as the shaders read it.
+
 const std = @import("std");
 const Color = @import("core").Color;
 

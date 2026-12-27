@@ -1,3 +1,5 @@
+//! An sRGB color with alpha, read from and written as CSS writes them.
+
 const std = @import("std");
 
 const Color = @This();

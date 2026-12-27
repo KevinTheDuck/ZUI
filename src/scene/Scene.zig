@@ -123,7 +123,6 @@ pub const MaskError = path_sprites.MaskError;
 pub const fillPath = path_sprites.fillPath;
 pub const strokePath = path_sprites.strokePath;
 const PathStyle = path_sprites.PathStyle;
-const path_piece = path_sprites.path_piece;
 pub const Icon = svg_sprites.Icon;
 pub const Dash = svg_sprites.Dash;
 pub const addIcon = svg_sprites.addIcon;

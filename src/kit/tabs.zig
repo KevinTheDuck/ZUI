@@ -21,7 +21,6 @@ const ui = element.ui;
 const Element = element.Element;
 const Handler = element.Handler;
 const RenderCx = App.RenderCx;
-const EventCx = App.EventCx;
 
 pub fn Tab(comptime T: type) type {
     return struct {

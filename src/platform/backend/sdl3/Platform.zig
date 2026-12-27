@@ -1,3 +1,5 @@
+//! SDL: events, clipboard, dialogs, cursors and displays.
+
 const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("sdl3");

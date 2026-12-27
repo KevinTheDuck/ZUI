@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const core = @import("core");
-const utf8 = core.utf8;
 const text = @import("text");
 const element = @import("element");
 const Keymap = @import("Keymap.zig");
