@@ -1,8 +1,9 @@
 // Runs Chromium without a window.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const browser =
   process.env.BROWSER ??
@@ -21,19 +22,51 @@ export async function drive({ software, webgpu, at, gone }, heard) {
     if (method === "Runtime.consoleAPICalled" && p.type === "error") heard.problem(p.args.map((a) => a.value ?? a.description).join(" "));
     if (method === "Runtime.consoleAPICalled" && p.type === "log") heard.line(p.args.map((a) => a.value).join(" "));
     if (method === "Page.fileChooserOpened") heard.chooser(p);
+    if (method === "Browser.downloadWillBegin") heard.download = p.suggestedFilename;
     if (!id) return;
     const { resolve, reject } = asked.get(id);
     asked.delete(id);
     error ? reject(new Error(error.message)) : resolve(result);
   });
-  function send(method, params = {}) {
+  function ask(method, params = {}) {
     browser.tell(JSON.stringify({ id: ++id, method, params, sessionId: session }));
     return new Promise((resolve, reject) => asked.set(id, { resolve, reject }));
   }
-  const { targetInfos } = await send("Target.getTargets");
-  ({ sessionId: session } = await send("Target.attachToTarget", { targetId: targetInfos.find((t) => t.type === "page").targetId, flatten: true }));
+  const send = at ? elsewhere(ask, heard) : ask;
+  const { targetInfos } = await ask("Target.getTargets");
+  ({ sessionId: session } = await ask("Target.attachToTarget", { targetId: targetInfos.find((t) => t.type === "page").targetId, flatten: true }));
   for (const part of ["Runtime", "Page", "Accessibility"]) await send(`${part}.enable`);
   return { send, close: browser.close };
+}
+
+// The files are on this machine, and the browser may be on another: the page gets their contents.
+function elsewhere(ask, heard) {
+  const read = (paths) => Promise.all(paths.map(async (p) => [basename(p), await readFile(p, "utf8")]));
+  const filled = "const held = new DataTransfer(); for (const [name, text] of files) held.items.add(new File([text], name));";
+  const does = {
+    async "DOM.setFileInputFiles"({ files, backendNodeId }) {
+      const { object } = await ask("DOM.resolveNode", { backendNodeId });
+      return ask("Runtime.callFunctionOn", { objectId: object.objectId, arguments: [{ value: await read(files) }],
+        functionDeclaration: `function (files) { ${filled} this.files = held.files; this.dispatchEvent(new Event("change", { bubbles: true })); }` });
+    },
+    async "Input.dispatchDragEvent"(how) {
+      if (!how.data.files) return ask("Input.dispatchDragEvent", how);
+      const given = JSON.stringify([how.type.toLowerCase(), how.x, how.y, await read(how.data.files)]);
+      return ask("Runtime.evaluate", { expression: `(([type, x, y, files]) => { ${filled}
+        document.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, { dataTransfer: held, clientX: x, clientY: y, bubbles: true, cancelable: true })); })(${given})` });
+    },
+    async "Browser.setDownloadBehavior"({ downloadPath }) {
+      heard.download = null;
+      await ask("Runtime.evaluate", { expression: "{ const make = URL.createObjectURL; URL.createObjectURL = (blob) => make.call(URL, (globalThis.made = blob)); }" });
+      await ask("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
+      (async () => {
+        while (!heard.download) await sleep(5);
+        const { result } = await ask("Runtime.evaluate", { expression: "made.text()", awaitPromise: true, returnByValue: true });
+        await writeFile(join(downloadPath, basename(heard.download)), result.value);
+      })();
+    },
+  };
+  return (method, params) => (does[method] ?? ((p) => ask(method, p)))(params);
 }
 
 async function start(how) {

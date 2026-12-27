@@ -19,6 +19,7 @@ const types = { html: "text/html", js: "text/javascript", wasm: "application/was
 const heard = `<script>
   window.problems = [];
   window.turns = 0;
+  if (location.hash === "#webgl2") Object.defineProperty(Navigator.prototype, "gpu", { value: undefined });
   requestAnimationFrame(function turn() { turns++, requestAnimationFrame(turn); });
   addEventListener("error", (e) => problems.push(e.message));
   addEventListener("unhandledrejection", (e) => problems.push(String(e.reason)));
@@ -45,6 +46,14 @@ async function ask(method, path, body) {
   return value;
 }
 const page = (code) => ask("POST", "/execute/sync", { script: `return (${code})`, args: [] });
+
+// What WebGL runs on.
+const graphics = `(() => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  return gl && gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+})()`;
+
+const state = "JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })";
 
 // Safari's toolbar casts shadows on the page.
 const plain = 24;
@@ -126,15 +135,25 @@ try {
   const { sessionId, capabilities } = await ask("POST", "/session", { capabilities: { alwaysMatch: wanted } });
   session = `/session/${sessionId}`;
   console.log(`${capabilities.browserName} ${capabilities.browserVersion}`);
-  const open = async (name) => {
-    await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/?${name}` });
+  const open = async (name, how = "") => {
+    await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/?${name}${how}` });
     await until(`${name} starts`, "document.title !== '' && document.querySelector('[id^=zui-]') !== null || problems.join(', ')");
   };
   for (const name of ["tasks", "views", "styles", "actions", "lists", "motion", "drawing", "jobs", "windows", "board", "forms"]) {
     await open(name);
     const count = await colors(name);
     say(count > plain, `and shows itself: ${count} colors`);
-    if (count <= plain) console.log(await page("JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })"));
+    if (count <= plain) {
+      console.log(await page(graphics).catch(String), await page(state).catch(String));
+      // Whether it is WebGPU's doing.
+      if (await page("navigator.gpu !== undefined").catch(() => false)) {
+        await ask("POST", "/url", { url: "about:blank" });
+        await open(name, "#webgl2");
+        console.log(`with WebGL 2: ${await colors(`${name} webgl2`)} colors`);
+        await ask("POST", "/url", { url: "about:blank" });
+      }
+      continue;
+    }
     if (name !== "forms") say((await page("problems")).length === 0, `without a problem: ${await page("problems.join(', ')")}`);
   }
   const focused = "document.activeElement";

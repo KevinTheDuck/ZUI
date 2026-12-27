@@ -313,15 +313,17 @@ async function around(names) {
     await show(name);
     await page(`${canvas(name)}.style.touchAction = "pan-y"`);
     const from = await page("scrollY");
+    await page(`{ window.kept = 0; window.watching = (e) => (kept += e.defaultPrevented); addEventListener("touchmove", watching); }`);
     await steps.touch({ phase: "start", at: [200, 200] });
     for (let y = 195; y >= 100; y -= 5) (await steps.touch({ phase: "move", at: [200, y] }), await sleep(16));
     await steps.touch({ phase: "end", at: [200, 100] });
     await sleep(300);
-    await page(`${canvas(name)}.style.touchAction = "none"`);
-    return (await page("scrollY")) - from;
+    await page(`{ ${canvas(name)}.style.touchAction = "none"; removeEventListener("touchmove", watching); }`);
+    return [(await page("scrollY")) - from, await page("kept")];
   };
-  const past = [await swipe("lists"), await swipe("board")];
-  say(past[0] === 0 && past[1] > 50, `a finger scrolls a list, or the page where the app has no use for it: ${past}`);
+  const [[in_list, by_app], [past, by_none]] = [await swipe("lists"), await swipe("board")];
+  // The fingers of Firefox's protocol scroll no page.
+  say(in_list === 0 && by_app > 10 && by_none === 0 && (past > 50 || opts.firefox), `a finger scrolls a list, or the page where the app has no use for it: ${[in_list, by_app, past, by_none]}`);
 
   await show("styles");
   await steps.move([60, 60]);
@@ -457,13 +459,14 @@ async function writing() {
   await press("primary-a");
   await press("primary-x");
   await says("cut", 'notes: ""');
-  await until("to the clipboard", `navigator.clipboard.readText().then((t) => t === "one\\n")`);
+  // Windows' own ends lines with two characters.
+  await until("to the clipboard", `navigator.clipboard.readText().then((t) => t.replaceAll("\\r", "") === "one\\n")`);
   await press("primary-v");
   await press("primary-v");
   await says("and pasted twice", 'notes: "one\\none\\n"');
   await press("primary-a");
   await press("primary-c");
-  await until("copied", `navigator.clipboard.readText().then((t) => t === "one\\none\\n")`);
+  await until("copied", `navigator.clipboard.readText().then((t) => t.replaceAll("\\r", "") === "one\\none\\n")`);
   await page(`navigator.clipboard.writeText("asked")`);
   await click(name);
   await clear();
@@ -564,6 +567,8 @@ async function reading() {
   await page("driven.frame()");
   await expect("a number field a reader goes past stays what it is", `document.activeElement === ${element("forms", "spinbutton", "Seats")}`);
   const seats = await page(`{ const r = ${element("forms", "spinbutton", "Seats")}.getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect(); [r.x - c.x + 10, r.y - c.y + r.height / 2] }`);
+  // The browser may have scrolled to what got the focus.
+  await find(seats);
   await steps.down({ at: seats, button: 0, clicks: 1 });
   await steps.up({ at: seats, button: 0, clicks: 1 });
   await until("until it is pressed", `document.activeElement.nodeName === "INPUT"`);
@@ -826,7 +831,7 @@ try {
   if (!opts.only || opts.only === "reading") await reading();
   if (opts.packed && (!opts.only || opts.only === "page")) await started();
   if (!opts.only || opts.only === "mac") await mac(load, follow);
-  if (!opts.only || opts.only === "phone") await phone(load);
+  if (!opts.firefox && (!opts.only || opts.only === "phone")) await phone(load);
   for (const p of problems) say(false, p);
 } catch (e) {
   for (const p of problems) say(false, p);
