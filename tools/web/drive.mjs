@@ -338,6 +338,12 @@ async function writing() {
     delete canvas.setPointerCapture;
     was + " " + ${field}.tagName === "DIV INPUT" || was + " " + ${field}.tagName;
   }`);
+  await page(`{
+    const canvas = driven.apps.get("typed").canvas;
+    for (const type of ["mousedown", "mouseup"]) canvas.dispatchEvent(new MouseEvent(type, { detail: 1, bubbles: true, cancelable: true }));
+    driven.frame();
+  }`);
+  await expect("and keeps it when the browser has the tap click as well", `${field}.tagName === "INPUT" || ${field}.tagName`);
   await click(name);
   await clear();
   await steps.type("teh");

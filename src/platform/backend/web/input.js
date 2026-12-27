@@ -54,9 +54,13 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   on(canvas, "pointerleave", (e) => {
     if (e.pointerType !== "touch") tell("zui_event", mouse_left);
   });
+  // Safari has a tap come once more as a click of the mouse.
+  let by_finger = false;
+  let again = false;
   on(canvas, "pointerdown", (e) => {
     tree.used();
-    if (e.pointerType === "touch") {
+    by_finger = e.pointerType === "touch";
+    if (by_finger) {
       // No mouse events besides.
       e.preventDefault();
       text.settle();
@@ -78,12 +82,14 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   on(canvas, "mousedown", (e) => {
     if (e.button >= sides) return;
     e.preventDefault();
+    again = by_finger;
+    if (again) return;
     text.settle();
     text.focus();
     tell("zui_button", true, ...at, e.button, e.detail, mods(e));
   });
   on(canvas, "mouseup", (e) => {
-    if (e.button < sides) tell("zui_button", false, ...at, e.button, e.detail, mods(e));
+    if (e.button < sides && !again) tell("zui_button", false, ...at, e.button, e.detail, mods(e));
   });
   // Apps have their own.
   on(canvas, "contextmenu", (e) => e.preventDefault());
