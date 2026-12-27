@@ -60,47 +60,85 @@ pub const Glide = struct {
     }
 };
 
-/// From `from` at `start_ms`, slowing down evenly from `velocity`, in pixels a second, as Chromium
-/// does on a desktop: however fast it was let go of, it goes no further than three times what
-/// shows.
+/// What is let go of, going on from `from` at `velocity`, in pixels a second, and slowing down.
 pub const Fling = struct {
     from: [2]f32,
     velocity: [2]f32,
+    how: How,
     /// How far it goes, and how long that takes, in seconds.
     far: f32,
     seconds: f32,
     start_ms: i64,
 
+    pub const How = enum {
+        /// As Chromium has it: it slows down evenly, and however fast it was let go of, it goes no
+        /// further than three times what shows.
+        even,
+        /// As iOS has it: it loses the same share of its speed each moment, so it goes further and
+        /// takes longer to come to rest.
+        apple,
+    };
+
     const slowing = 2646;
     const longest = 1.7;
     const most_boxes = 3;
+    /// The share of its speed that is lost, by e, in a second: 0.998 of it is left after each ms.
+    const loss = 2.002;
     /// Slower than this, what is let go of stays.
     const slowest = 50;
 
-    fn init(from: [2]f32, velocity: [2]f32, client: [2]f32, now_ms: i64) ?Fling {
+    fn init(from: [2]f32, velocity: [2]f32, client: [2]f32, how: How, now_ms: i64) ?Fling {
         const v = std.math.hypot(velocity[0], velocity[1]);
         if (!(v >= slowest)) return null;
         const box = if (@abs(velocity[0]) > @abs(velocity[1])) client[0] else client[1];
         return .{
             .from = from,
             .velocity = velocity,
-            .far = @min(v * v / (2 * slowing), most_boxes * box),
-            .seconds = @min(v / slowing, longest),
+            .how = how,
+            .far = switch (how) {
+                .even => @min(v * v / (2 * slowing), most_boxes * box),
+                .apple => v / loss,
+            },
+            .seconds = switch (how) {
+                .even => @min(v / slowing, longest),
+                // Until less than half a pixel is left.
+                .apple => @log(v / loss * 2) / loss,
+            },
             .start_ms = now_ms,
         };
     }
 
+    fn since(f: Fling, now_ms: i64) f32 {
+        return @as(f32, @floatFromInt(@max(0, now_ms - f.start_ms))) / 1000;
+    }
+
+    /// It starts as fast as it was let go of, unless it would be there at once.
+    fn bend(f: Fling) f32 {
+        const v = std.math.hypot(f.velocity[0], f.velocity[1]);
+        return std.math.clamp(v * f.seconds / @max(1, f.far), 2, 4);
+    }
+
     fn at(f: Fling, now_ms: i64) [2]f32 {
         const v = std.math.hypot(f.velocity[0], f.velocity[1]);
-        const t = @min(1, @as(f32, @floatFromInt(@max(0, now_ms - f.start_ms))) / 1000 / f.seconds);
-        // It starts as fast as it was let go of, unless it would be there at once.
-        const bend = std.math.clamp(v * f.seconds / @max(1, f.far), 2, 4);
-        const gone = f.far * (1 - std.math.pow(f32, 1 - t, bend));
+        const gone = f.far * switch (f.how) {
+            .even => 1 - std.math.pow(f32, 1 - @min(1, f.since(now_ms) / f.seconds), f.bend()),
+            .apple => 1 - @exp(-loss * f.since(now_ms)),
+        };
         return .{ f.from[0] + f.velocity[0] / v * gone, f.from[1] + f.velocity[1] / v * gone };
     }
 
+    /// How fast it still goes.
+    pub fn speed(f: Fling, now_ms: i64) [2]f32 {
+        if (f.over(now_ms)) return .{ 0, 0 };
+        const left = switch (f.how) {
+            .even => std.math.pow(f32, 1 - f.since(now_ms) / f.seconds, f.bend() - 1),
+            .apple => @exp(-loss * f.since(now_ms)),
+        };
+        return .{ f.velocity[0] * left, f.velocity[1] * left };
+    }
+
     fn over(f: Fling, now_ms: i64) bool {
-        return @as(f32, @floatFromInt(now_ms - f.start_ms)) / 1000 >= f.seconds;
+        return f.since(now_ms) >= f.seconds;
     }
 };
 
@@ -173,12 +211,12 @@ pub fn shift(self: *Scroll, axis: u1, d: f32) void {
 }
 
 /// Goes on from where it is at `velocity`, in pixels a second, slowing down; whether it moves.
-pub fn flingAt(self: *Scroll, velocity: [2]f32, now_ms: i64) bool {
+pub fn flingAt(self: *Scroll, velocity: [2]f32, how: Fling.How, now_ms: i64) bool {
     var v = velocity;
     for (&v, self.offset, self.max) |*d, o, m| {
         if (m <= 0 or (d.* < 0 and o <= 0) or (d.* > 0 and o >= m)) d.* = 0;
     }
-    const f = Fling.init(self.offset, v, self.client, now_ms) orelse return false;
+    const f = Fling.init(self.offset, v, self.client, how, now_ms) orelse return false;
     self.motion = null;
     self.glide = null;
     self.fling = f;
@@ -469,4 +507,22 @@ test "a bar in a box narrower than it is as narrow as the box" {
     const got = s.bar(1, .{ .x = 0, .y = 0, .w = 6, .h = 44 }, .all(2), .{ .size = 10 }).?;
     try std.testing.expectEqual(@as(f32, 2), got.track.w);
     try std.testing.expectEqual(@as(f32, 2), got.track.x);
+}
+
+test "what is let go of goes on as far and as long as on its system" {
+    const from: [2]f32 = .{ 0, 100 };
+    const client: [2]f32 = .{ 300, 200 };
+    const even = Fling.init(from, .{ 0, 1500 }, client, .even, 0).?;
+    try std.testing.expectApproxEqAbs(525, even.at(5000)[1], 1);
+    try std.testing.expectApproxEqAbs(700, Fling.init(from, .{ 0, 6000 }, client, .even, 0).?.at(5000)[1], 1);
+    const apple = Fling.init(from, .{ 0, 1500 }, client, .apple, 0).?;
+    // 1500 px/s at 0.998 a millisecond.
+    try std.testing.expectApproxEqAbs(849, apple.at(10_000)[1], 1);
+    try std.testing.expect(apple.over(3700) and !apple.over(3500));
+    for ([_]Fling{ even, apple }) |f| {
+        const moved = (f.at(104)[1] - f.at(96)[1]) / 0.008;
+        try std.testing.expectApproxEqRel(moved, f.speed(100)[1], 0.02);
+        try std.testing.expectEqual(0, f.speed(5000)[1]);
+    }
+    try std.testing.expectEqual(null, Fling.init(from, .{ 0, 20 }, client, .apple, 0));
 }

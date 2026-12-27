@@ -530,8 +530,38 @@ async function reading() {
   await page(`${element("parts", "option", "File 9")}.scrollIntoView()`);
   await until("what it has in view the app scrolls to", `{
     const row = ${element("parts", "option", "File 9")}.getBoundingClientRect(), list = ${element("parts", "listbox", "Files")}.getBoundingClientRect();
-    row.top >= list.top - 1 && row.bottom <= list.bottom + 1 && ${element("parts", "listbox", "Files")}.scrollTop === 0
+    row.top >= list.top - 1 && row.bottom <= list.bottom + 1
   }`);
+  await page("driven.frame()");
+  await pages("a reader");
+}
+
+// As a reader does with a gesture of its own: a list goes on by what shows of it, and back.
+async function pages(who) {
+  const list = `driven.element("parts", "listbox", "Files")`;
+  // The rows in sight, once what the app does is in the page.
+  const seen = () => page(`new Promise((done) => {
+    const turn = (left) => {
+      driven.frame();
+      if (left > 0) return setTimeout(turn, 60, left - 1);
+      const at = ${list}.getBoundingClientRect();
+      done([...${list}.querySelectorAll("[role=option]")].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top >= at.top - 1 && r.bottom <= at.bottom + 1;
+      }).map((el) => Number(/\\d+/.exec(el.ariaLabel ?? el.textContent)[0])));
+    };
+    turn(4);
+  })`);
+  await page(`${list}.scrollTo(0, 0)`);
+  const first = await seen();
+  await page(`${list}.scrollTop += ${list}.clientHeight`);
+  const next = await seen();
+  await page(`${list}.scrollTop += ${list}.clientHeight`);
+  const third = await seen();
+  await page(`${list}.scrollTop -= 2 * ${list}.clientHeight`);
+  const back = await seen();
+  const follows = (a, b) => a.length > 1 && b.length > 1 && b[0] - a.at(-1) >= 1 && b[0] - a.at(-1) <= 2;
+  say(follows(first, next) && follows(next, third) && String(back) === String(first), `${who} scrolls a list by pages: ${[first, next, third, back].map((r) => `${r[0]}-${r.at(-1)}`)}`);
 }
 
 // Command does on a Mac what Control does elsewhere.
@@ -591,6 +621,14 @@ async function phone(load) {
   await expect("a field's buttons bring up no keyboard", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "none" || ${field}.outerHTML`);
   await tap(seats);
   await expect("a tap on it does", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "numeric" || ${field}.outerHTML`);
+
+  await page("driven.run('parts')");
+  await show("parts");
+  await until("another app is there", `driven.element("parts", "tab", "Lists") !== undefined`);
+  await page(`driven.element("parts", "tab", "Lists").click()`);
+  await until("with its lists", `driven.element("parts", "option", "File 1") !== undefined`);
+  await pages("VoiceOver");
+  await expect("which it does to what a finger could", `getComputedStyle(driven.element("parts", "listbox", "Files")).overflowY === "auto"`);
 }
 
 try {

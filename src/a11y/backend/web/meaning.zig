@@ -189,7 +189,7 @@ pub fn look(a: Allocator, tree: *const Tree, n: *const Node) error{OutOfMemory}!
 /// Whether a node looks the same in two trees, with nothing around it that would tell.
 pub fn same(old: *const Tree, was: *const Node, new: *const Tree, n: *const Node) bool {
     inline for (@typeInfo(Node).@"struct".field_names) |name| {
-        if (comptime std.mem.eql(u8, name, "bounds") or std.mem.eql(u8, name, "selection") or std.mem.eql(u8, name, "children") or std.mem.eql(u8, name, "role")) continue;
+        if (comptime std.mem.eql(u8, name, "bounds") or std.mem.eql(u8, name, "scroll") or std.mem.eql(u8, name, "selection") or std.mem.eql(u8, name, "children") or std.mem.eql(u8, name, "role")) continue;
         const x = @field(was, name);
         const y = @field(n, name);
         if (@TypeOf(x) == []const u8) {

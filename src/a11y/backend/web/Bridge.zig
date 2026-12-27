@@ -20,6 +20,8 @@ const page = struct {
     extern "zui" fn tree_set(id: u64, attribute: meaning.Attribute, value: ?[*]const u8, len: usize) void;
     /// Where it is in its parent.
     extern "zui" fn tree_box(id: u64, x: f32, y: f32, w: f32, h: f32) void;
+    /// How far what is in it is scrolled, and can be: its children are where they are at the start.
+    extern "zui" fn tree_scroll(id: u64, x: f32, y: f32, most_x: f32, most_y: f32) void;
     /// What is in it: a piece of text before each child and one after them, as far as `ends` goes.
     extern "zui" fn tree_fill(id: u64, children: [*]const u64, count: usize, text: [*]const u8, ends: [*]const u32, pieces: usize) void;
     extern "zui" fn tree_focus(id: u64) void;
@@ -97,13 +99,14 @@ pub fn changed(self: *Bridge, w: *Window, _: Place, active: bool) error{OutOfMem
     for (new.nodes.items, refill) |*n, *fill| {
         if (n.role == .text_run) continue;
         const was = old.get(n.id);
+        if (was == null and n.role != .window) page.tree_add(n.id);
+        const roll = scrolled(n);
+        if (!near(roll, if (was) |o| scrolled(o) else @splat(0))) page.tree_scroll(n.id, roll[0], roll[1], roll[2], roll[3]);
         if (n.role == .window) {
             fill.* = .{};
         } else {
-            const parent = new.get(n.parent).?.bounds;
-            const box: [4]f32 = .{ n.bounds.x - parent.x, n.bounds.y - parent.y, n.bounds.w, n.bounds.h };
-            const before: ?[4]f32 = if (was) |o| if (old.get(o.parent)) |p| .{ o.bounds.x - p.bounds.x, o.bounds.y - p.bounds.y, o.bounds.w, o.bounds.h } else null else null;
-            if (was == null) page.tree_add(n.id);
+            const box = within(new.get(n.parent).?, n);
+            const before: ?[4]f32 = if (was) |o| if (old.get(o.parent)) |p| within(p, o) else null else null;
             if (before == null or !near(before.?, box)) page.tree_box(n.id, box[0], box[1], box[2], box[3]);
             if (was == null or !meaning.same(old, was.?, new, n)) {
                 const l = try meaning.look(a, new, n);
@@ -145,6 +148,26 @@ pub fn changed(self: *Bridge, w: *Window, _: Place, active: bool) error{OutOfMem
     };
 }
 
+/// Where a node is in what it is in, as if that were at its start.
+fn within(parent: *const Node, n: *const Node) [4]f32 {
+    const s = scrolled(parent);
+    return .{ n.bounds.x - parent.bounds.x + s[0], n.bounds.y - parent.bounds.y + s[1], n.bounds.w, n.bounds.h };
+}
+
+/// Elements get no larger than this in every browser; what scrolls further is drawn together.
+const longest = 16_000_000;
+
+/// How far it is scrolled, then how far it can be.
+fn scrolled(n: *const Node) [4]f32 {
+    const s = n.scroll orelse return @splat(0);
+    var out: [4]f32 = .{ s.at[0], s.at[1], s.max[0], s.max[1] };
+    for (0..2) |i| if (s.max[i] > longest) {
+        out[i] *= longest / s.max[i];
+        out[i + 2] = longest;
+    };
+    return out;
+}
+
 fn near(a: [4]f32, b: [4]f32) bool {
     for (a, b) |x, y| if (@abs(x - y) > 0.05) return false;
     return true;
@@ -158,6 +181,16 @@ pub fn take(self: *Bridge) ?Request {
 pub fn done(_: *Bridge, _: Request) void {}
 
 pub fn serve(_: *Bridge) void {}
+
+export fn zui_scroll(id: u64, x: f32, y: f32) void {
+    const self = current orelse return;
+    const w = self.window_ orelse return;
+    self.requests.append(self.gpa, .{
+        .window = w.id,
+        .node = if (id == Tree.window_id) input.Input.viewport_gid else id,
+        .what = .{ .scroll = .{ x, y } },
+    }) catch {};
+}
 
 export fn zui_act(id: u64, what: enum(u32) { click, focus, show }) void {
     const self = current orelse return;

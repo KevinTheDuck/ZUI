@@ -275,3 +275,53 @@ test "a Markdown table is read by row and column, and the links in its cells fol
     try h.clickOn(.link, "a.zig");
     try testing.expect(v.get(app).?.followed);
 }
+
+const Long = struct {
+    side: element.Scroll = .{},
+    short: element.Scroll = .{},
+    files: kit.List = .{},
+
+    pub fn deinit(self: *Long, app: *App) void {
+        self.files.deinit(app);
+    }
+
+    fn file(_: *Long, cx: *App.RenderCx, r: kit.Row) *element.Element {
+        return ui.text(cx, .{}, ui.fmt(cx, "File {d}", .{r.index + 1}));
+    }
+
+    pub fn render(self: *Long, cx: *App.RenderCx) *element.Element {
+        return ui.div(cx, .{}).children(.{
+            ui.div(cx, .{ .scroll = &self.side, .style = .{ .height = .px(100), .overflow = .auto } }).child(ui.div(cx, .{ .style = .{ .height = .px(400) } }).child("Side")),
+            ui.div(cx, .{ .scroll = &self.short, .style = .{ .height = .px(100), .overflow = .auto } }).child("Short"),
+            kit.list(cx, .{ .list = &self.files, .label = "Files", .count = 1000, .row_height = 20, .style = .{ .height = .px(200) } }, self, file),
+        });
+    }
+};
+
+test "a reader is told what scrolls and how far, and scrolls it" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Long, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 400, 600 });
+    defer h.deinit();
+    try h.settle();
+    const tree = try h.access();
+    const files = tree.find(.list, "Files").?;
+    try testing.expectEqual([2]f32{ 0, 0 }, files.scroll.?.at);
+    try testing.expectApproxEqAbs(19_800, files.scroll.?.max[1], 20);
+    const side = tree.find(.scroll_view, "").?;
+    try testing.expectEqual(300, side.scroll.?.max[1]);
+    // What all shows of is no place of its own.
+    var views: u32 = 0;
+    for (tree.nodes.items) |n| views += @intFromBool(n.is(.scroll_view));
+    try testing.expectEqual(1, views);
+
+    const ids: [2]u64 = .{ files.id, side.id };
+    for (ids) |id| try testing.expect(try h.window.act(id, .{ .scroll = .{ 0, 180 } }, h.now_ms));
+    try h.settle();
+    try testing.expectEqual(180, page.files.scroll.offset[1]);
+    try testing.expectEqual(180, page.side.offset[1]);
+    try testing.expectEqual(180, (try h.access()).get(ids[0]).?.scroll.?.at[1]);
+    try testing.expect(!try h.window.act(ids[1], .{ .scroll = .{ 0, -0.0 } }, h.now_ms));
+}

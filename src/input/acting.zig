@@ -15,6 +15,8 @@ pub const Act = union(enum) {
     blur,
     /// Scrolls it into view.
     show,
+    /// Scrolls what is in it by this much.
+    scroll: [2]f32,
     more,
     less,
     /// In place of all of an input's text.
@@ -27,13 +29,18 @@ pub const Act = union(enum) {
 
 /// Does `what` to the box with global id `gid`; false when it is gone or does not take it.
 pub fn act(self: *Input, frame: *Frame, gid: u64, what: Act, now_ms: i64) Input.Error!bool {
+    if (what == .scroll) {
+        const s = Input.scrollAt(frame, gid) orelse return false;
+        _ = s.wake(now_ms);
+        return s.by(what.scroll[0], what.scroll[1]);
+    }
     const i = Input.hitOf(frame, gid) orelse return false;
     const el = frame.hits.items[i].el;
     if (el.leaving) return false;
     if (what == .show) return frame.scrollIntoView(i, .nearest, null, now_ms);
     if (off(frame, i)) return false;
     switch (what) {
-        .show => unreachable,
+        .show, .scroll => unreachable,
         .blur => {
             if (self.focused != el.focusKey()) return false;
             self.blur();

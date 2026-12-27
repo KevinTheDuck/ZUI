@@ -30,7 +30,7 @@ const Press = struct {
             .y = at[1],
             .delta = .{ at[0] - from[0], at[1] - from[1] },
             .total = .{ at[0] - p.at[0], at[1] - p.at[1] },
-            .velocity = p.trail.velocity(at, now_ms),
+            .velocity = p.trail.velocity(now_ms),
         };
     }
 };
@@ -46,7 +46,9 @@ pub const Trail = struct {
 
     const Point = struct { at: [2]f32, ms: i64 };
     const apart_ms = 8;
-    const window_ms = 100;
+    const window_ms = 50;
+    /// Longer than this in place, it has come to rest.
+    const rest_ms = 40;
 
     pub fn add(t: *Trail, at: [2]f32, ms: i64) void {
         if (t.len > 1 and ms - t.points[t.len - 2].ms < apart_ms) t.len -= 1;
@@ -58,14 +60,17 @@ pub const Trail = struct {
         t.len += 1;
     }
 
-    /// In pixels a second, over the last tenth of one.
-    pub fn velocity(t: *const Trail, at: [2]f32, ms: i64) [2]f32 {
-        for (t.points[0..t.len]) |p| {
-            if (ms - p.ms > window_ms) continue;
-            const s = @as(f32, @floatFromInt(ms - p.ms)) / 1000;
-            return if (s <= 0) .{ 0, 0 } else .{ (at[0] - p.at[0]) / s, (at[1] - p.at[1]) / s };
-        }
-        return .{ 0, 0 };
+    /// In pixels a second, over the end of the way: what is flicked is fastest there. A button or a
+    /// finger comes up a little after it last moved, and that is no part of it.
+    pub fn velocity(t: *const Trail, ms: i64) [2]f32 {
+        if (t.len < 2) return .{ 0, 0 };
+        const last = t.points[t.len - 1];
+        if (ms - last.ms > rest_ms) return .{ 0, 0 };
+        const from = for (t.points[0 .. t.len - 1]) |p| {
+            if (last.ms - p.ms <= window_ms) break p;
+        } else t.points[t.len - 2];
+        const s = @as(f32, @floatFromInt(last.ms - from.ms)) / 1000;
+        return if (s <= 0) .{ 0, 0 } else .{ (last.at[0] - from.at[0]) / s, (last.at[1] - from.at[1]) / s };
     }
 };
 
@@ -177,4 +182,18 @@ test "a pan held still before the release ends at no speed" {
     var g: Gestures = .{ .press = .{ .at = .{ 0, 0 }, .since_ms = 0, .long = 0, .pan = 1, .last = .{ 0, 0 } } };
     _ = g.moved(.{ 50, 0 }, 10);
     try testing.expectEqual([2]f32{ 0, 0 }, g.released(.{ 50, 0 }, 400).pan.?.velocity);
+}
+
+test "how fast a pointer goes is how fast it last went" {
+    var t: Trail = .{};
+    // It speeds up, and lifts a frame after it last moved.
+    for ([_]f32{ 0, 5, 20, 45, 80, 120 }, 0..) |y, i| t.add(.{ 0, y }, @intCast(i * 16));
+    try std.testing.expectApproxEqAbs(2083, t.velocity(96)[1], 1);
+    // It rested before it lifted.
+    try std.testing.expectEqual(0, t.velocity(140)[1]);
+    var once: Trail = .{};
+    once.add(.{ 0, 0 }, 0);
+    try std.testing.expectEqual(0, once.velocity(10)[1]);
+    once.add(.{ 0, 60 }, 60);
+    try std.testing.expectApproxEqAbs(1000, once.velocity(70)[1], 1);
 }

@@ -258,7 +258,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.focused_before = self.focused;
             _ = self.endPan(frame);
             const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
-            _ = Touch.halt(frame, frame.hitTest(b.x, b.y));
+            _ = Touch.halt(frame, frame.hitTest(b.x, b.y), now_ms);
             if (dismissed) fx.redraw = true;
             if (b.button == .left) if (self.pressBar(frame, b.x, b.y, now_ms)) {
                 fx.redraw = true;
@@ -398,8 +398,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             fx.redraw = fx.redraw or fx.taken;
         },
         .scroll_released => if (self.coast) |*k| {
-            const v = k.trail.velocity(k.at, now_ms);
-            if (scrollAt(frame, k.gid)) |s| fx.redraw = s.flingAt(v, now_ms);
+            const v = k.trail.velocity(now_ms);
+            if (scrollAt(frame, k.gid)) |s| fx.redraw = s.flingAt(v, .even, now_ms);
             self.coast = null;
         },
         .touch => |t| fx = try Touch.handle(self, frame, t, now_ms),

@@ -24,6 +24,8 @@ since_ms: i64 = 0,
 /// What it is on shows pressed.
 shown: bool = false,
 trail: Gestures.Trail = .{},
+/// How fast what it stopped went.
+stopped: [2]f32 = .{ 0, 0 },
 /// The last click, for the next to be a double one.
 last: struct { at: [2]f32 = .{ 0, 0 }, ms: i64 = std.math.minInt(i32), clicks: u8 = 0 } = .{},
 
@@ -49,6 +51,8 @@ const slop = 10;
 const show_ms = 100;
 const hold_ms = 500;
 const double_ms = 400;
+/// Flicks shorter than this add up.
+const flick_ms = 250;
 const double_slop = 24;
 
 pub fn pressing(self: *const Touch) bool {
@@ -156,9 +160,11 @@ fn down(input: *Input, frame: *Frame, t: ev.Touch, now_ms: i64, fx: *Effects) Er
     self.trail = .{};
     self.trail.add(self.from, now_ms);
     const hit = frame.hitTest(t.x, t.y);
+    self.stopped = .{ 0, 0 };
     // A finger on what still moves stops it, and takes hold of it.
-    if (halt(frame, hit)) |gid| {
-        self.state = .{ .scrolling = gid };
+    if (halt(frame, hit, now_ms)) |h| {
+        self.state = .{ .scrolling = h.gid };
+        self.stopped = h.speed;
         fx.redraw = true;
     } else if (Input.onBar(frame, hit, t.x, t.y, now_ms) or (claims(frame, hit, 0) and claims(frame, hit, 1))) {
         try press(input, frame, .left, 1, t.mods, now_ms, fx);
@@ -221,9 +227,14 @@ fn up(input: *Input, frame: *Frame, t: ev.Touch, now_ms: i64, fx: *Effects) Erro
         .lifted => try secondary(input, frame, t.mods, now_ms, fx),
         .pressing => try release(input, frame, .left, 1, .{ t.x, t.y }, t, now_ms, fx),
         .scrolling => |gid| if (Input.scrollAt(frame, gid)) |s| {
-            const v = self.trail.velocity(.{ t.x, t.y }, now_ms);
+            const v = self.trail.velocity(now_ms);
             const free = scrolls(frame, gid);
-            if (s.flingAt(.{ if (free[0]) -v[0] else 0, if (free[1]) -v[1] else 0 }, now_ms)) fx.redraw = true;
+            var on: [2]f32 = .{ if (free[0]) -v[0] else 0, if (free[1]) -v[1] else 0 };
+            if (now_ms - self.since_ms < flick_ms and on[0] * self.stopped[0] + on[1] * self.stopped[1] > 0)
+                for (&on, self.stopped) |*o, was_on| {
+                    o.* += was_on;
+                };
+            if (s.flingAt(on, if (ev.mac()) .apple else .even, now_ms)) fx.redraw = true;
         },
         .none, .pinching, .spent => {},
     }
@@ -329,20 +340,22 @@ fn scrolls(frame: *Frame, gid: u64) [2]bool {
     return .{ Input.userScrolls(c.overflow_x), Input.userScrolls(c.overflow_y) };
 }
 
+const Halted = struct { gid: u64, speed: [2]f32 };
+
 /// Stops the innermost box around `hit`, or the page, still moving after it was let go of.
-pub fn halt(frame: *Frame, hit: ?u32) ?u64 {
+pub fn halt(frame: *Frame, hit: ?u32, now_ms: i64) ?Halted {
     var i = hit orelse Frame.no_parent;
     while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
         const el = frame.hits.items[i].el;
         if (!Frame.isScroller(el.computed)) continue;
         const s = frame.scrollOf(el);
-        if (s.fling == null) continue;
+        const f = s.fling orelse continue;
         s.fling = null;
-        return el.gid;
+        return .{ .gid = el.gid, .speed = f.speed(now_ms) };
     }
-    if (frame.viewport.fling == null) return null;
+    const f = frame.viewport.fling orelse return null;
     frame.viewport.fling = null;
-    return Input.viewport_gid;
+    return .{ .gid = Input.viewport_gid, .speed = f.speed(now_ms) };
 }
 
 fn press(input: *Input, frame: *Frame, button: ev.MouseButton, clicks: u8, mods: ev.Mods, now_ms: i64, fx: *Effects) Error!void {

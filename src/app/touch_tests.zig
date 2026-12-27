@@ -123,6 +123,30 @@ test "a finger scrolls what is under it, which goes on when let go and stops und
     try testing.expect(!page.scroll.moving());
 }
 
+test "flicks one after another add up" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    const page = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    try h.swipe(.{ 50, 180 }, .{ 50, 80 }, 96);
+    const alone = page.scroll.fling.?.velocity[1];
+    try h.advance(100);
+    try h.swipe(.{ 50, 180 }, .{ 50, 80 }, 96);
+    try testing.expect(page.scroll.fling.?.velocity[1] > alone * 1.3);
+    // Not with one the other way, nor with a slow one.
+    try h.advance(100);
+    try h.swipe(.{ 50, 80 }, .{ 50, 180 }, 96);
+    try testing.expectApproxEqRel(-alone, page.scroll.fling.?.velocity[1], 0.05);
+    page.scroll.to(0, 1000);
+    try h.swipe(.{ 50, 180 }, .{ 50, 80 }, 96);
+    try h.advance(50);
+    try h.swipe(.{ 50, 180 }, .{ 50, 20 }, 480);
+    try testing.expect(page.scroll.fling.?.velocity[1] < alone);
+}
+
 test "a finger held is a long press, a menu or a lift, and never a click" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();

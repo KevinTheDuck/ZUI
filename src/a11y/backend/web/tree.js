@@ -12,12 +12,12 @@ const click = 0, focus = 1, show = 2;
 const window_id = 1n;
 // How long what was said stays, for readers that are slow to get it.
 const said_ms = 5000;
-// How often elements are put where they are, at most: all of them move as a list scrolls.
+// How often elements are put where they are, at most.
 const place_ms = 100;
 let apps = 0;
 
 // `tell` calls a function of the app. The elements are in `area`, until `signal`.
-export function tree(canvas, { tell, memory, signal }) {
+export function tree(canvas, { tell, memory, mac, signal }) {
   const mark = `zui-${++apps}-`;
   const area = document.createElement("div");
   area.dataset.zui = "area";
@@ -52,15 +52,40 @@ export function tree(canvas, { tell, memory, signal }) {
   let passing = null;
 
   const put = (el, x, y, w, h) => Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-  // Elements that are to move, and where to.
+  // iPhones have readers scroll only what a finger could.
+  const scrolls = mac && navigator.maxTouchPoints > 1 ? "auto" : "hidden";
+  // Elements that are to move, and where to, and those that are to scroll.
   const moved = new Map();
+  const scrolled = new Map();
   let placing = 0;
   function place() {
     clearTimeout(placing);
     placing = 0;
     for (const [el, box] of moved) put(el, ...box);
     moved.clear();
+    for (const [n, [x, y, most_x, most_y]] of scrolled) {
+      const { el } = n;
+      if (most_x > 0 || most_y > 0) {
+        if (!n.end) {
+          n.end = document.createElement("div");
+          n.end.ariaHidden = "true";
+          n.end.style.cssText = "position: absolute; overflow-anchor: none";
+          el.append(n.end);
+        }
+        // It ends as far as what is in it does.
+        put(n.end, 0, 0, el.clientWidth + most_x, el.clientHeight + most_y);
+      } else if (n.end) {
+        n.end.remove();
+        n.end = null;
+      }
+      el.style.overflow = n.end ? scrolls : n.set.has("cuts") ? "hidden" : "";
+      el.scrollTo(x, y);
+      n.at = [el.scrollLeft, el.scrollTop];
+      n.most = [most_x, most_y];
+    }
+    scrolled.clear();
   }
+  const soon = () => (placing ||= setTimeout(place, place_ms));
   signal.addEventListener("abort", () => clearTimeout(placing));
 
   const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len));
@@ -69,7 +94,9 @@ export function tree(canvas, { tell, memory, signal }) {
   const active = () => canvas.getRootNode().activeElement;
 
   function write(el, name, value) {
-    if (name === "cuts") el.style.overflow = value === null ? "" : "hidden";
+    if (name === "cuts") {
+      if (!nodes.get(ids.get(el))?.end) el.style.overflow = value === null ? "" : "hidden";
+    }
     // Only one of all is in the page's order of focus, and that is not said here.
     else if (name === "tabindex") value === null ? el.removeAttribute(name) : el.tabIndex < 0 && (el.tabIndex = -1);
     else if (value === null) el.removeAttribute(name);
@@ -89,6 +116,7 @@ export function tree(canvas, { tell, memory, signal }) {
       if (pieces[i]) want.push(pieces[i]);
       if (i < n.kids.length) want.push(n.kids[i].el);
     }
+    if (n.end) want.push(n.end);
     const had_focus = area.contains(active());
     const kept = new Set(want);
     for (const c of [...n.el.children]) if (!kept.has(c)) c.remove();
@@ -116,7 +144,8 @@ export function tree(canvas, { tell, memory, signal }) {
     tree_add(id) {
       const el = document.createElement("div");
       el.id = dom_id(id);
-      el.style.cssText = "position: absolute; outline: none";
+      // A browser that keeps what shows in place as more comes in would scroll the app.
+      el.style.cssText = "position: absolute; outline: none; overflow-anchor: none";
       ids.set(el, id);
       nodes.set(id, { id, el, set: new Map(), pieces: [], kids: [] });
     },
@@ -132,7 +161,11 @@ export function tree(canvas, { tell, memory, signal }) {
       const { el } = nodes.get(id);
       if (!el.isConnected) return put(el, x, y, w, h);
       moved.set(el, [x, y, w, h]);
-      placing ||= setTimeout(place, place_ms);
+      soon();
+    },
+    tree_scroll(id, ...to) {
+      scrolled.set(nodes.get(id), to);
+      soon();
     },
     tree_fill(id, children, count, ptr, ends, pieces) {
       const n = nodes.get(id);
@@ -150,6 +183,7 @@ export function tree(canvas, { tell, memory, signal }) {
     },
     tree_drop(id) {
       moved.delete(nodes.get(id).el);
+      scrolled.delete(nodes.get(id));
       nodes.delete(id);
     },
     tree_say(ptr, len, now) {
@@ -195,14 +229,24 @@ export function tree(canvas, { tell, memory, signal }) {
     passing = null;
     if (id !== undefined && id !== window_id) tell("zui_act", id, click);
   });
-  // A reader has something scrolled into view: the app does, and nothing here moves. It is taken to
-  // be what came in nearest to the middle.
+  // A reader scrolls, or has something scrolled into view: the app does it.
   on("scroll", (e) => {
     const box = e.target;
     // A text field follows its caret, where input methods show what to pick.
     if (box === field) return;
+    const n = nodes.get(ids.get(box));
+    if (n?.end) {
+      const at = [box.scrollLeft, box.scrollTop].map((v, i) => Math.min(v, Math.ceil(n.most[i])));
+      if (at[0] < box.scrollLeft || at[1] < box.scrollTop) box.scrollTo(...at);
+      const by = at.map((v, i) => v - n.at[i]);
+      if (by.every((v) => Math.abs(v) < 1)) return;
+      n.at = at;
+      return tell("zui_scroll", n.id, ...by);
+    }
     const by = [box.scrollLeft, box.scrollTop];
     if (by[0] === 0 && by[1] === 0) return;
+    // The app does not say that this one scrolls, so nothing here moves, and what came in nearest to
+    // the middle is taken to be what is wanted.
     place();
     const seen = box.getBoundingClientRect();
     const middle = [seen.x + seen.width / 2, seen.y + seen.height / 2];

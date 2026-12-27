@@ -56,6 +56,8 @@ pub const Node = struct {
     placeholder: []const u8 = "",
     /// In window coordinates.
     bounds: scene.Bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    /// How far what is in it is scrolled, and can be; null where it cannot.
+    scroll: ?Scrolled = null,
     toggled: ?A11y.Toggled = null,
     selected: ?bool = null,
     expanded: ?bool = null,
@@ -87,6 +89,8 @@ pub const Node = struct {
         return self.role == .element and self.role.element == role;
     }
 };
+
+pub const Scrolled = struct { at: [2]f32, max: [2]f32 };
 
 /// What can be done to it.
 pub const Can = packed struct(u8) {
@@ -125,7 +129,7 @@ pub fn update(self: *Tree, from: Source) error{OutOfMemory}!void {
     self.focus = window_id;
     const a = self.arena.allocator();
     const size = from.frame.viewport_size;
-    try self.nodes.append(a, .{ .id = window_id, .role = .window, .name = try a.dupe(u8, from.title), .bounds = .{ .x = 0, .y = 0, .w = size[0], .h = size[1] } });
+    try self.nodes.append(a, .{ .id = window_id, .role = .window, .name = try a.dupe(u8, from.title), .bounds = .{ .x = 0, .y = 0, .w = size[0], .h = size[1] }, .scroll = scrolled(&from.frame.viewport) });
     var b: Builder = .{ .tree = self, .a = a, .from = from };
     if (from.frame.last_root) |root| {
         var kids: std.ArrayList(u64) = .empty;
@@ -205,6 +209,10 @@ const Within = struct {
     disabled: bool = false,
 };
 
+fn scrolled(s: *const element.Scroll) ?Scrolled {
+    return if (s.max[0] > 0 or s.max[1] > 0) .{ .at = s.offset, .max = s.max } else null;
+}
+
 const Builder = struct {
     tree: *Tree,
     a: std.mem.Allocator,
@@ -214,7 +222,9 @@ const Builder = struct {
 
     fn walk(b: *Builder, el: *const Element, in: Within) error{OutOfMemory}!void {
         if (el.kind == .none or el.leaving or el.computed.display == .none) return;
-        const role = el.role();
+        const scroll = b.scrollOf(el);
+        // What scrolls is a place of its own, but in what has a name for all that is in it.
+        const role: A11y.Role = if (el.role() == .generic and scroll != null and !in.named) .scroll_view else el.role();
         const hidden = el.computed.visibility != .visible;
         const focusable = el.focusKey() != .none;
         var inside = in;
@@ -229,6 +239,7 @@ const Builder = struct {
             .role = .{ .element = if (role != .generic) role else if (el.kind == .text or el.kind == .rich) .label else .group },
             .parent = in.parent,
             .bounds = b.boundsOf(el),
+            .scroll = scroll,
             .name = try b.a.dupe(u8, info.label orelse ""),
             .description = try b.a.dupe(u8, info.description orelse ""),
             .value = try b.a.dupe(u8, info.value_text orelse ""),
@@ -312,6 +323,11 @@ const Builder = struct {
     fn children(b: *Builder, el: *const Element, in: Within) error{OutOfMemory}!void {
         var it = el.iterator();
         while (it.next()) |c| try b.walk(c, in);
+    }
+
+    fn scrollOf(b: *Builder, el: *const Element) ?Scrolled {
+        if (el.kind == .input or !Frame.isScroller(el.computed)) return null;
+        return scrolled(el.scroll orelse &(b.from.frame.scrolls.getPtr(el.gid) orelse return null).scroll);
     }
 
     /// The border box where it paints; before its transforms if it has not painted.

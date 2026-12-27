@@ -25,6 +25,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - A click was lost when the press itself moved the button away, such as Save below a field that shows an error as it is left
 - Text fields showed their caret in windows that are not in front
 - The cursor could flicker as a window came back into sight
+- On iPhones, lists let go of by a finger stopped sooner than elsewhere on the system, and quick flicks did not add up
+- In browsers, screen readers could not scroll lists by pages, such as with three fingers in VoiceOver
 - `kit.spinner` turned around the wrong point when a column stretched it
 - The icon and text of toasts and banners were not level with their buttons
 
