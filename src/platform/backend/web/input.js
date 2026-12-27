@@ -43,9 +43,33 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   const point = (e) => (at = place(e));
   // Whether the app does something with where the finger went.
   let follows = false;
+  const touch = (phase, e, at = place(e)) => {
+    follows = tell("zui_touch", phase, e.pointerId, ...at, mods(e));
+  };
+  // VoiceOver on an iPhone clicks on an element, and before that has a finger go down and up on the
+  // middle of it, both at once. Only the click is what was asked for, so there a finger is told of
+  // when that would be over.
+  const imitates = on_mac && navigator.maxTouchPoints > 1;
+  const at_once = 8;
+  const { port1: later, port2: now } = new MessageChannel();
+  signal.addEventListener("abort", () => later.close());
+  let waits = null;
+  function down(e, at) {
+    text.settle();
+    text.focus();
+    touch(start, e, at);
+  }
+  function went() {
+    const w = waits;
+    waits = null;
+    if (w) down(w.e, w.at);
+  }
+  later.onmessage = went;
   const fingers = (phase) => (e) => {
     if (e.pointerType !== "touch") return;
-    follows = tell("zui_touch", phase, e.pointerId, ...place(e), mods(e));
+    if (phase === end && waits?.e.pointerId === e.pointerId && e.timeStamp - waits.e.timeStamp < at_once) return void (waits = null);
+    went();
+    touch(phase, e);
   };
   const moved = (e) => {
     if (e.pointerType !== "touch") tell("zui_moved", ...point(e), mods(e));
@@ -65,9 +89,10 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
     if (by_finger) {
       // No mouse events besides.
       e.preventDefault();
-      text.settle();
-      text.focus();
-      return fingers(start)(e);
+      went();
+      if (!imitates) return down(e);
+      waits = { e, at: place(e) };
+      return now.postMessage(null);
     }
     canvas.setPointerCapture(e.pointerId);
     point(e);

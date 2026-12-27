@@ -45,6 +45,9 @@ columns: u32 = 0,
 /// Whether content outside the element is inert. Focus stays inside the topmost modal element, and
 /// content behind it does not scroll.
 modal: bool = false,
+/// Whether the element is what is seen as the input inside it, so that a screen reader has its
+/// bounds for the input's.
+input_box: bool = false,
 /// Whether an element with a focusable role can receive focus. Set it to false for options of a
 /// list whose input retains focus.
 focusable: bool = true,

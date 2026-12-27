@@ -134,10 +134,9 @@ fn Number(comptime T: type) type {
         }
 
         /// The button leaves focus in the field.
-        fn pressed(self: *const Self, cx: *EventCx, e: *element.MouseEvent, n: i32) void {
+        fn pressed(self: *const Self, cx: *EventCx, e: *element.MouseEvent) void {
             e.stop();
             cx.refocus(self.input);
-            if (e.button == .left) self.by(cx, n);
         }
 
         fn plus(v: T, step: T, n: i32) T {
@@ -249,7 +248,8 @@ fn stepButton(cx: *RenderCx, comptime T: type, n: *const Number(T), by: i32, dis
         .disabled = disabled,
         // Not a Tab stop: the field's keys step it.
         .a11y = .{ .role = .button, .label = if (by > 0) "Increase" else "Decrease", .focusable = false },
-        .on_mouse_down_capture = .on(cx, n, Number(T).pressed, .{by}),
+        .on_mouse_down_capture = .on(cx, n, Number(T).pressed, .{}),
+        .on_click = .on(cx, n, Number(T).by, .{by}),
     }).child(ui.icon(cx, .{}, if (by > 0) l.up_icon else l.down_icon, 12));
 }
 

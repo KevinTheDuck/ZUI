@@ -622,6 +622,27 @@ async function phone(load) {
   await tap(seats);
   await expect("a tap on it does", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "numeric" || ${field}.outerHTML`);
 
+  // VoiceOver's double tap: a finger that goes down and up at once, then a click on the element.
+  const press = (role, name) => page(`{
+    const el = driven.element("forms", "${role}", "${name}"), r = el.getBoundingClientRect(), { canvas } = driven.apps.get("forms");
+    const at = { clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, pointerType: "touch", pointerId: 77, isPrimary: true, bubbles: true, cancelable: true };
+    for (const type of ["pointerdown", "pointerup"]) canvas.dispatchEvent(new PointerEvent(type, at));
+    el.click();
+    const now = document.activeElement.ariaLabel;
+    new Promise((done) => setTimeout(() => (driven.frame(), done(now)), 150));
+  }`);
+  const is_on = `driven.element("forms", "switch", "Email me about updates").ariaChecked`;
+  const was_on = await page(is_on);
+  await press("switch", "Email me about updates");
+  await until("VoiceOver switches a switch once", `${is_on} === "${was_on !== "true"}"`);
+  await press("button", "Decrease");
+  const seats_now = `driven.element("forms", "spinbutton", "Seats").ariaValueNow ?? document.activeElement.ariaValueNow`;
+  const count_was = Number(await page(seats_now));
+  await press("button", "Decrease");
+  await until("and steps a number once", `Number(${seats_now}) === ${count_was - 1}`);
+  say((await press("spinbutton", "Seats")) === "Seats", "a field it clicks has the focus at once, for the keyboard to come");
+  await expect("and takes digits", `${field}.nodeName === "INPUT" && ${field}.inputMode === "numeric" || ${field}.outerHTML`);
+
   await page("driven.run('parts')");
   await show("parts");
   await until("another app is there", `driven.element("parts", "tab", "Lists") !== undefined`);

@@ -17,7 +17,7 @@ const place_ms = 100;
 let apps = 0;
 
 // `tell` calls a function of the app. The elements are in `area`, until `signal`.
-export function tree(canvas, { tell, memory, mac, signal }) {
+export function tree(canvas, { tell, turn, memory, mac, signal }) {
   const mark = `zui-${++apps}-`;
   const area = document.createElement("div");
   area.dataset.zui = "area";
@@ -78,12 +78,18 @@ export function tree(canvas, { tell, memory, mac, signal }) {
         n.end.remove();
         n.end = null;
       }
-      el.style.overflow = n.end ? scrolls : n.set.has("cuts") ? "hidden" : "";
+      cut(n);
       el.scrollTo(x, y);
       n.at = [el.scrollLeft, el.scrollTop];
       n.most = [most_x, most_y];
     }
     scrolled.clear();
+  }
+  // Text here is in a font of its own. Where it is longer than what it is for, Safari would have that
+  // be as long, and click on the middle of it.
+  function cut(n) {
+    const words = n.kids.length === 0 && n.pieces.length > 0;
+    n.el.style.overflow = n.end ? scrolls : n.set.has("cuts") ? "hidden" : words ? "clip" : "";
   }
   const soon = () => (placing ||= setTimeout(place, place_ms));
   signal.addEventListener("abort", () => clearTimeout(placing));
@@ -94,9 +100,7 @@ export function tree(canvas, { tell, memory, mac, signal }) {
   const active = () => canvas.getRootNode().activeElement;
 
   function write(el, name, value) {
-    if (name === "cuts") {
-      if (!nodes.get(ids.get(el))?.end) el.style.overflow = value === null ? "" : "hidden";
-    }
+    if (name === "cuts") cut(nodes.get(ids.get(el)));
     // Only one of all is in the page's order of focus, and that is not said here.
     else if (name === "tabindex") value === null ? el.removeAttribute(name) : el.tabIndex < 0 && (el.tabIndex = -1);
     else if (value === null) el.removeAttribute(name);
@@ -172,6 +176,7 @@ export function tree(canvas, { tell, memory, mac, signal }) {
       n.kids = [...new BigInt64Array(memory().buffer, children, count)].map((k) => nodes.get(k));
       let from = 0;
       n.pieces = [...new Uint32Array(memory().buffer, ends, pieces)].map((to) => text(ptr + from, -from + (from = to)));
+      cut(n);
       fill(n);
     },
     tree_focus(id) {
@@ -227,7 +232,10 @@ export function tree(canvas, { tell, memory, mac, signal }) {
   on("click", (e) => {
     const id = node_of(e.target);
     passing = null;
-    if (id !== undefined && id !== window_id) tell("zui_act", id, click);
+    if (id === undefined || id === window_id) return;
+    tell("zui_act", id, click);
+    // A phone shows its keyboard only for a field that gets the focus while it tells of the click.
+    turn();
   });
   // A reader scrolls, or has something scrolled into view: the app does it.
   on("scroll", (e) => {

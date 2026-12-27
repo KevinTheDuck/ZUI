@@ -213,7 +213,11 @@ export function typing(canvas, { tell, tree, mac, signal }) {
       const waited = to.inputMode === "none" && mode !== "none";
       if (to.inputMode !== mode) to.inputMode = mode;
       use(to);
-      if (waited && has_focus()) navigator.virtualKeyboard?.show();
+      if (waited && has_focus()) {
+        navigator.virtualKeyboard?.show();
+        // An iPhone shows it only for a field that gets the focus anew.
+        if (pen && active() === field) quietly(finish);
+      }
       if (how & secret) [text, start, end] = ["•".repeat(count(text)), count(text.slice(0, start)), count(text.slice(0, end))];
       const go = how & multiline ? "enter" : "done";
       if (field.enterKeyHint !== go) field.enterKeyHint = go;

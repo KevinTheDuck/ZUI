@@ -141,6 +141,12 @@ test "a screen reader clicks, types, steps and picks" {
     try h.act(.slider, "Volume", .more);
     try testing.expectEqual(@as(f32, 35), p.volume);
     try h.act(.spin_button, "Copies", .less);
+    const was = p.count;
+    try h.act(.button, "Decrease", .click);
+    try testing.expectEqual(was - 1, p.count);
+    try h.act(.button, "Increase", .click);
+    // All that is seen as the field is it, not only its text.
+    try testing.expect((try h.access()).find(.text_input, "Name").?.bounds.h > 25);
     try testing.expectEqual(@as(u8, 2), p.count);
     try h.clickOn(.link, "the guide");
     try testing.expectEqual(@as(?u32, 7), p.opened);

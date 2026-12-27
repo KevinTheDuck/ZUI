@@ -191,6 +191,7 @@ pub fn build(cx: *RenderCx, opts: Options, field: *text.Field, extra: Extra) *El
     const box = ui.div(cx, .{
         .class = box_parts[0..parts],
         .disabled = opts.disabled,
+        .a11y = .{ .input_box = true },
         .on_mouse_down = .on(cx, f, Field.press, .{}),
     }).children(.{
         if (opts.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,

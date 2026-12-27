@@ -207,6 +207,8 @@ const Within = struct {
     /// Its text is the name or value of what it is in.
     named: bool = false,
     disabled: bool = false,
+    /// The bounds of what is seen as the input in it.
+    input_box: ?scene.Bounds = null,
 };
 
 fn scrolled(s: *const element.Scroll) ?Scrolled {
@@ -229,6 +231,9 @@ const Builder = struct {
         const focusable = el.focusKey() != .none;
         var inside = in;
         inside.disabled = in.disabled or el.disabled;
+        if (el.a11y) |x| if (x.input_box) {
+            inside.input_box = b.boundsOf(el);
+        };
         if (hidden or (role == .generic and !focusable and (el.kind != .text and el.kind != .rich or in.named)))
             return b.children(el, inside);
 
@@ -288,7 +293,10 @@ const Builder = struct {
 
         var kids: std.ArrayList(u64) = .empty;
         inside = .{ .kids = &kids, .parent = el.gid, .named = named or el.kind == .text or el.kind == .rich, .disabled = inside.disabled };
-        if (el.kind == .input) try b.input(el, at, &kids);
+        if (el.kind == .input) {
+            try b.input(el, at, &kids);
+            if (in.input_box) |r| b.tree.nodes.items[at].bounds = r;
+        }
         if (el.kind == .rich) try b.links(el, at, &kids);
         if (info.columns > 0) try b.rowsOf(el, info.columns, inside) else try b.children(el, inside);
         b.tree.nodes.items[at].children = kids.items;
