@@ -681,9 +681,15 @@ fn compileShader(b: *std.Build, update: *std.Build.Step.UpdateSourceFiles, src: 
     spv.addFileArg(src);
     spv.addFileInput(common);
 
-    const msl = b.addSystemCommand(&.{ "spirv-cross", "--msl", "--msl-version", "20100", "--output" });
+    const metal = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "-DMETAL", "--target-env=vulkan1.0", "-O", "-DSAMPLER=0", "-fauto-combined-image-sampler" });
+    metal.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
+    const metal_out = metal.addOutputFileArg("shader.spv");
+    metal.addFileArg(src);
+    metal.addFileInput(common);
+    // Else it numbers buffers in the order the code happens to use them.
+    const msl = b.addSystemCommand(&.{ "spirv-cross", "--msl", "--msl-version", "20100", "--msl-decoration-binding", "--output" });
     const msl_out = msl.addOutputFileArg("shader.msl");
-    msl.addFileArg(spv_out);
+    msl.addFileArg(metal_out);
 
     const dxil = b.addSystemCommand(&.{ "dxc", "-Wno-ignored-attributes", "-DSAMPLER=0", "-T", st.profile, "-E", st.entry, "-Fo" });
     const dxil_out = dxil.addOutputFileArg("shader.dxil");

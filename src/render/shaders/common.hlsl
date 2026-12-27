@@ -2,6 +2,9 @@
 // order of `frame.Table`.
 #ifdef WEBGPU
 #define TABLE(at, slot, set) at, 0
+#elif defined(METAL)
+// Buffers are numbered through there: SDL has the vertex stage's globals first.
+#define TABLE(at, slot, set) slot + (set == 0 ? 1 : 0), set
 #else
 #define TABLE(at, slot, set) slot, set
 #endif
@@ -170,6 +173,9 @@ float2 clip_point(uint base, uint j) {
 #ifndef CLIP_SLOT
 #define CLIP_SLOT 0
 #define CLIP_REGISTER t0
+#elif defined(METAL)
+#undef CLIP_SLOT
+#define CLIP_SLOT 0
 #endif
 [[vk::binding(TABLE(5, CLIP_SLOT, 2))]] StructuredBuffer<Clip> clips : register(CLIP_REGISTER, space2);
 

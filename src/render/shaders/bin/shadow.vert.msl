@@ -104,7 +104,7 @@ struct vs_main_out
     float4 gl_Position [[position]];
 };
 
-vertex vs_main_out vs_main(const device _66& _68 [[buffer(0)]], constant _187& _189 [[buffer(1)]], const device _319& _321 [[buffer(2)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+vertex vs_main_out vs_main(constant _187& _189 [[buffer(0)]], const device _319& _321 [[buffer(1)]], const device _66& _68 [[buffer(2)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
 {
     vs_main_out out = {};
     uint _712 = _189._m2 + gl_InstanceIndex;
