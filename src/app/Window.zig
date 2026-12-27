@@ -27,6 +27,8 @@ root: core.Id,
 frame: Frame,
 input: input_mod.Input,
 scene: scene_mod.Scene = .{},
+/// What the frame before drew.
+last: scene_mod.Scene.Drawn = .{},
 /// Computed styles and layout scratch, kept until the next frame for input to read.
 arena: std.heap.ArenaAllocator,
 /// Logical pixels.
@@ -148,6 +150,7 @@ pub fn deinit(self: *Window) void {
     self.drags.deinit(&self.app.graph);
     self.inspector.deinit();
     self.scene.deinit(self.app.gpa);
+    self.last.deinit(self.app.gpa);
     self.input.deinit();
     self.frame.deinit();
     self.arena.deinit();
@@ -376,7 +379,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     _ = try self.input.notePath(&self.frame);
     _ = self.arena.reset(.retain_capacity);
     _ = app.handlers.reset(.retain_capacity);
-    self.scene.clear();
+    self.scene.next(&self.last);
     self.scene.scale = self.scale;
     self.scene.view = .{ .x = 0, .y = 0, .w = self.size[0], .h = self.size[1] };
     const layouts = self.frame.layouts;
@@ -564,6 +567,30 @@ test "a reveal grows the new frame in a circle over the frozen old one" {
     try testing.expect(!h.window.wantsFreeze());
     try h.settle();
     try testing.expectEqual(null, h.window.revealing);
+}
+
+test "a frame is known to draw what the one before did until something shown changes" {
+    const View = struct {
+        width: f32 = 40,
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return ui.div(cx, .{ .style = .{ .width = .px(self.width), .height = .px(20), .background = .white } });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(View, .{});
+    var h: Headless = .init(app, view, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    const w = &h.window;
+    w.dirty = true;
+    try h.settle();
+    try testing.expect(w.scene.quads.items.len > 0);
+    try testing.expect(w.scene.same(&w.last));
+    view.get(app).?.width = 41;
+    view.notify(app);
+    try h.settle();
+    try testing.expect(!w.scene.same(&w.last));
 }
 
 test "minimized and occluded windows pause animation frames until restored or exposed" {

@@ -22,6 +22,7 @@ test {
     _ = @import("popup_windows.zig");
     _ = @import("InnerWindows.zig");
     _ = @import("placing.zig");
+    _ = @import("Presented.zig");
     _ = OnlyInstance;
     _ = App.Menus;
     _ = @import("outside.zig");

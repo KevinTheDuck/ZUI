@@ -12,6 +12,7 @@ const a11y = @import("a11y");
 const App = @import("App.zig");
 const Window = @import("Window.zig");
 const PopupWindows = @import("popup_windows.zig").PopupWindows;
+const Presented = @import("Presented.zig");
 const placing = @import("placing.zig");
 const image = @import("image");
 const outside_mod = @import("outside.zig");
@@ -488,6 +489,7 @@ const Gpu = struct {
         for (hosts) |h| {
             h.renderer = try render.Renderer.initShared(device, h.pw);
             h.device = device;
+            h.presented.forget();
             h.window.scene.reduced_effects = device.isSoftware();
             h.window.dirty = true;
             h.failures.wants_gpu = false;
@@ -530,6 +532,7 @@ const Host = struct {
     default_release: bool,
     turn: platform.FrameTurn,
     pacer: Pacer = .{},
+    presented: Presented = .{},
     failures: Failures = .{},
     /// It drew since screen readers were last told of it.
     unread: bool = true,
@@ -631,6 +634,7 @@ const Host = struct {
         h.notePlace();
         h.pw.hide();
         h.turn.forget();
+        h.presented.forget();
         h.window.setVisible(false);
     }
 
@@ -689,6 +693,11 @@ const Host = struct {
     fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
         const w = &h.window;
         h.taken = false;
+        switch (e) {
+            // The system may have let go of what the window showed.
+            .exposed, .restored, .minimized, .occluded, .resized, .scale_changed, .wake => h.presented.forget(),
+            else => {},
+        }
         switch (e) {
             .resized, .scale_changed, .moved, .restored => {
                 h.notePlace();
@@ -803,7 +812,11 @@ const Host = struct {
         if (h.pacer.waitMs(platform.Platform.ticksNs(), hz) > 0) return true;
         platform.Platform.sleepNs(h.pacer.left(platform.Platform.ticksNs(), hz));
         const renderer = &h.renderer.?;
-        if (w.wantsFreeze()) renderer.freeze(&w.scene, h.pw.sizePx(), h.background()) catch |err| {
+        const before = h.presented;
+        // Until this one is drawn whole.
+        h.presented.forget();
+        const freezes = w.wantsFreeze();
+        if (freezes) renderer.freeze(&w.scene, h.pw.sizePx(), h.background()) catch |err| {
             try h.failures.undrawn("a freeze", err);
             return true;
         };
@@ -814,17 +827,24 @@ const Host = struct {
             return true;
         };
         const start = platform.Platform.ticksNs();
+        var repeats = false;
         {
             const z = trace.zone(@src(), "render");
             defer z.end();
-            h.turn.take();
-            const presented = renderer.draw(&w.scene, h.background()) catch |err| {
-                h.turn.forget();
-                w.dirty = true;
-                try h.failures.undrawn("rendering", err);
-                return true;
-            };
-            if (!presented) h.turn.forget();
+            const with: Presented.With = .{ .size = h.pw.sizePx(), .background = h.background() };
+            // Only the swapchain paces on a display that does not say its rate; a page paces itself.
+            const paced = hz > 0 or platform.web;
+            repeats = paced and !freezes and before.lasts(with, start) and w.scene.same(&w.last) and renderer.repeat(&w.scene);
+            if (repeats) h.presented = before else {
+                h.turn.take();
+                const presented = renderer.draw(&w.scene, with.background) catch |err| {
+                    h.turn.forget();
+                    w.dirty = true;
+                    try h.failures.undrawn("rendering", err);
+                    return true;
+                };
+                if (presented) h.presented.took(with, start) else h.turn.forget();
+            }
             h.popups.show(w, h.pw, h.device) catch |err| {
                 w.dirty = true;
                 try h.failures.undrawn("a popup", err);
@@ -836,6 +856,7 @@ const Host = struct {
         w.stats.render_ns = platform.Platform.ticksNs() - start;
         const done = platform.Platform.ticksNs();
         h.pacer.drew(done, done - begun -| renderer.waited_ns);
+        h.pacer.alone = repeats;
         trace.frame();
         p.setCursor(fx.cursor);
         return h.applyPending();
@@ -852,6 +873,8 @@ const Pacer = struct {
     last_ns: u64 = 0,
     /// The work of a frame, waiting left out: the last one's, or a longer one's a little before.
     work_ns: u64 = 0,
+    /// The last frame was not given to the swapchain, whose wait holds back none after it.
+    alone: bool = false,
 
     fn drew(self: *Pacer, now_ns: u64, work_ns: u64) void {
         self.last_ns = now_ns;
@@ -859,15 +882,15 @@ const Pacer = struct {
     }
 
     /// A refresh, less a little, so the swapchain and not this sets the rhythm while it waits.
-    fn spacing(hz: f32) u64 {
+    fn spacing(self: *const Pacer, hz: f32) u64 {
         if (!(hz > 0)) return 0;
-        return @intFromFloat(1e9 / @as(f64, @max(hz, 1)) * 0.875);
+        return @intFromFloat(1e9 / @as(f64, @max(hz, 1)) * @as(f64, if (self.alone) 1 else 0.875));
     }
 
     /// Nanoseconds until the next frame may start.
     fn left(self: *const Pacer, now_ns: u64, hz: f32) u64 {
         if (self.last_ns == 0) return 0;
-        const due = self.last_ns + (spacing(hz) -| self.work_ns);
+        const due = self.last_ns + (self.spacing(hz) -| self.work_ns);
         return if (now_ns >= due) 0 else due - now_ns;
     }
 
@@ -1041,6 +1064,9 @@ test "frames after a pause are spaced a refresh apart, not drawn back to back" {
     try std.testing.expectEqual(@as(u64, 0), pacer.left(12_000_000, hz));
     // A display that does not say its rate: the swapchain alone paces.
     try std.testing.expectEqual(@as(u64, 0), pacer.left(5_000_001, 0));
+    // Nothing given to the swapchain, so nothing waits there: a whole refresh.
+    pacer.alone = true;
+    try std.testing.expectEqual(@as(u64, 6_944_444), pacer.left(5_000_000, hz));
 }
 
 test "frames that take a while to draw still make every refresh" {

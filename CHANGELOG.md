@@ -34,6 +34,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - Blurred shadows are more exact and take less GPU time
 - Text, layout and lists take less CPU time. A key typed in a text of several megabytes takes half as long
 - Frames that take longer to draw start earlier, so that they miss fewer refreshes
+- A frame that would look the same as the one before is not given to the GPU
 - On Vulkan, a window reserves about a third of the GPU memory it did
 
 ### Fixed

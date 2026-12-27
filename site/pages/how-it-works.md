@@ -15,7 +15,7 @@ A view renders again when a signal it read changes, or when `cx.notify()` is cal
 3. **Paint** into a list of quads, shadows, glyphs and paths.
 4. **Draw** the list on the GPU in batches.
 
-Frames are produced only when something changes. An idle window uses no CPU.
+Frames are produced only when something changes, and presented only when they look different. An idle window uses no CPU.
 
 ## Contexts
 

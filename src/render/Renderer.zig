@@ -204,6 +204,22 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
     return true;
 }
 
+/// Whether the window may go on showing its last frame instead of `scene`, which draws the same:
+/// not when the atlas has tiles to upload. Holds the scene's pages, as drawing it does.
+pub fn repeat(self: *Renderer, scene: *const Scene) bool {
+    if (self.device.isLost() or self.device.atlas_pages.uploads.items.len > 0) return false;
+    self.endFrame(scene);
+    self.waited_ns = 0;
+    return true;
+}
+
+fn endFrame(self: *Renderer, scene: *const Scene) void {
+    const used = atlasPages(scene);
+    self.device.atlas_pages.hold(self.held, used);
+    self.held = used;
+    self.device.atlas_pages.endFrame();
+}
+
 /// Renders `scene`, `size` device pixels, into the frame `Scene.addFrozenFrame` draws, as
 /// for the theme reveal: the window's frame before a change, kept while the next grows over
 /// it. Drawn offscreen first, as the scene may show the frozen frame itself.
@@ -333,10 +349,7 @@ fn encode(self: *Renderer, frame: *Output.Frame, scene: *const Scene, root_targe
     }
     try self.renderLayer(frame, scene, 0, root_target, .{ 0, 0 }, clear, scale);
     self.evictUnusedTargets();
-    const used = atlasPages(scene);
-    self.device.atlas_pages.hold(self.held, used);
-    self.held = used;
-    self.device.atlas_pages.endFrame();
+    self.endFrame(scene);
 }
 
 /// The atlas pages `scene` draws from.
