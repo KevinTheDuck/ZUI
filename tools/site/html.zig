@@ -3,6 +3,7 @@
 const std = @import("std");
 const markdown = @import("markdown");
 const syntax = @import("syntax");
+const fold = @import("fold.zig").fold;
 
 const Writer = std.Io.Writer;
 const Allocator = std.mem.Allocator;
@@ -52,6 +53,8 @@ pub const Page = struct {
     w: *Writer,
     /// Added to every heading's level.
     deeper: u8 = 0,
+    /// The most characters in a line of Zig.
+    columns: usize = 80,
     headings: std.ArrayList(Heading) = .empty,
     /// What its links go to, to check.
     links: std.ArrayList([]const u8) = .empty,
@@ -122,9 +125,10 @@ pub const Page = struct {
     }
 
     pub fn codeBlock(p: *Page, lang: []const u8, text: []const u8) !void {
-        try p.w.writeAll("<pre><code>");
-        try code(p.arena, p.w, lang, std.mem.trimEnd(u8, text, "\n"));
-        try p.w.writeAll("</code></pre>\n");
+        const whole = std.mem.trimEnd(u8, text, "\n");
+        try p.w.writeAll("<div class=\"code\"><pre><code>");
+        try code(p.arena, p.w, lang, if (std.mem.eql(u8, lang, "zig")) try fold(p.arena, whole, p.columns) else whole);
+        try p.w.writeAll("</code></pre></div>\n");
     }
 
     fn row(p: *Page, doc: *const markdown.Document, cells: markdown.Row, tag: []const u8) !void {

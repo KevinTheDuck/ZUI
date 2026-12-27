@@ -150,7 +150,7 @@ const Site = struct {
     /// The front page, whose `{{example file part}}` and `{{picture name alt}}` are filled in.
     fn front(s: *Site) !void {
         var w: std.Io.Writer.Allocating = .init(s.arena);
-        var p: html.Page = .{ .arena = s.arena, .w = &w.writer, .special = special, .ctx = s };
+        var p: html.Page = .{ .arena = s.arena, .w = &w.writer, .special = special, .ctx = s, .columns = 72 };
         var rest: []const u8 = try s.read("site/index.html");
         while (std.mem.find(u8, rest, "{{")) |at| {
             const end = std.mem.find(u8, rest, "}}") orelse return error.Unclosed;
@@ -182,6 +182,7 @@ const Site = struct {
             \\<link rel="stylesheet" href="style.css">
             \\<script src="theme.js"></script>
             \\<script src="search.js" defer></script>
+            \\<script src="code.js" defer></script>
             \\</head>
             \\<body class="{s}">
             \\<header class="bar">
@@ -319,5 +320,6 @@ pub fn main(init: std.process.Init) !void {
 
 test {
     _ = html;
+    _ = @import("fold.zig");
     _ = reference;
 }

@@ -31,6 +31,22 @@ code { font-size: 0.86em; }
 :not(pre) > code { background: var(--panel); border-radius: 4px; padding: 0.12em 0.34em; overflow-wrap: anywhere; }
 pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin: 20px 0; overflow-x: auto; font-size: 14px; line-height: 1.6; tab-size: 4; }
 pre code { font-size: inherit; }
+.code { position: relative; margin: 20px 0; }
+.code pre { margin: 0; }
+.copy { position: absolute; top: 9px; right: 9px; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--quiet); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.copy:hover { color: var(--ink); }
+.code:hover .copy, .copy:focus-visible { opacity: 1; }
+@media (hover: none) { .copy { opacity: 1; } }
+
+/* Scrollbars without a track or arrows. */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: none; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: light-dark(#c3cbdb, #36435f) content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: light-dark(#97a3ba, #51618a); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: light-dark(#c3cbdb, #36435f) transparent; }
+}
+
 .keyword { color: var(--keyword); } .string { color: var(--string); } .number { color: var(--number); }
 .comment { color: var(--comment); } .function { color: var(--function); } .type { color: var(--type); }
 
@@ -57,7 +73,7 @@ pre code { font-size: inherit; }
 /* A page: what there is, the text, what is on it. */
 .page { display: grid; grid-template-columns: 256px minmax(0, 1fr) 232px; grid-template-rows: auto 1fr; }
 .page .bar { grid-column: 1 / -1; }
-.side, .toc { position: sticky; top: 56px; align-self: start; max-height: calc(100vh - 56px); overflow-y: auto; padding: 24px; font-size: 15px; scrollbar-width: thin; }
+.side, .toc { position: sticky; top: 56px; align-self: start; max-height: calc(100vh - 56px); overflow-y: auto; padding: 24px; font-size: 15px; }
 .side { grid-column: 1; }
 .side ul, .toc ul { list-style: none; margin: 0; padding: 0; }
 .side summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
@@ -103,7 +119,7 @@ aside p { margin: 4px 0 0; }
 /* All of the first screen under the bar: the picture has what the words leave. */
 .hero { display: flex; flex-direction: column; min-height: calc(100vh - 56px); min-height: calc(100svh - 56px); }
 .hero img { display: block; flex: 1 1 150px; width: 100%; min-height: 150px; object-fit: cover; }
-.intro, .rest { width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 24px 72px; }
+.intro, .rest { width: 100%; max-width: 1200px; margin: 0 auto; padding: 0 24px 72px; }
 .intro { padding: 44px 24px 20px; }
 .intro > * { max-width: 760px; }
 .front h1 { font-size: clamp(36px, 5.4vw, 58px); line-height: 1.05; letter-spacing: -0.025em; }
@@ -111,11 +127,13 @@ aside p { margin: 4px 0 0; }
 .go { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0; }
 .go a { padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: 500; border: 1px solid var(--line); color: var(--ink); }
 .go a:first-child { background: var(--ink); color: var(--page); border-color: var(--ink); }
-.pair { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 40px; align-items: center; margin: 72px 0; }
+.pair { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 48px; align-items: start; margin: 88px 0; }
 .pair > * { min-width: 0; }
-.pair h2 { font-size: 30px; margin: 0 0 10px; letter-spacing: -0.01em; }
-.pair pre { margin: 0; font-size: 13px; max-height: 500px; }
+.pair h2 { font-size: 30px; margin: 4px 0 10px; letter-spacing: -0.01em; }
+.pair .code { margin: 0; }
+.pair pre { font-size: 13px; }
 .pair figure { margin: 24px 0 0; }
+.pair figure img { width: 100%; }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 40px; margin: 72px 0 0; padding-top: 44px; border-top: 1px solid var(--line); }
 .facts h3 { margin: 0 0 4px; }
 .facts p { margin: 0; color: var(--quiet); }

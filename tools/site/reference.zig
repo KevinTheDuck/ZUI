@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const html = @import("html.zig");
+const fold = @import("fold.zig").fold;
 
 const Ast = std.zig.Ast;
 const Allocator = std.mem.Allocator;
@@ -163,7 +164,7 @@ pub const Writing = struct {
 
     fn signature(self: *Writing, text: []const u8) !void {
         try self.page.w.writeAll("<pre class=\"signature\"><code>");
-        try html.code(self.arena, self.page.w, "zig", try wrapped(self.arena, text));
+        try html.code(self.arena, self.page.w, "zig", try fold(self.arena, text, 80));
         try self.page.w.writeAll("</code></pre>\n");
     }
 
@@ -250,50 +251,10 @@ fn fenced(arena: Allocator, text: []const u8) ![]const u8 {
     return out.items;
 }
 
-/// A long function's parameters each on its line.
-fn wrapped(arena: Allocator, text: []const u8) ![]const u8 {
-    if (text.len <= 88 or !std.mem.startsWith(u8, text, "fn ")) return text;
-    var out: std.ArrayList(u8) = .empty;
-    var depth: usize = 0;
-    var done = false;
-    for (text, 0..) |ch, i| {
-        const outer = !done and (depth == 1);
-        if (ch == ')' or ch == '}' or ch == ']') depth -= 1;
-        if (outer and depth == 0) {
-            try out.appendSlice(arena, ",\n");
-            done = true;
-        }
-        if (outer and ch == ' ' and text[i - 1] == ',') {
-            try out.appendSlice(arena, "\n    ");
-            continue;
-        }
-        try out.append(arena, ch);
-        if (ch == '(' or ch == '{' or ch == '[') {
-            depth += 1;
-            if (depth == 1 and !done) try out.appendSlice(arena, "\n    ");
-        }
-    }
-    return out.items;
-}
-
 test "code in a comment is fenced, and a list's lines are not" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqualStrings("Like\n\n```zig\na(b);\n\n  c;\n```\n\n- one\n  more\n", try fenced(arena.allocator(), "Like\n\n  a(b);\n\n    c;\n\n- one\n  more\n"));
-}
-
-test "a long signature is broken at its parameters" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const text = "fn list(cx: *RenderCx, opts: Options, ctx: anytype, comptime row: fn (@TypeOf(ctx), *RenderCx, Row) *Element) *Element";
-    try std.testing.expectEqualStrings(
-        \\fn list(
-        \\    cx: *RenderCx,
-        \\    opts: Options,
-        \\    ctx: anytype,
-        \\    comptime row: fn (@TypeOf(ctx), *RenderCx, Row) *Element,
-        \\) *Element
-    , try wrapped(arena.allocator(), text));
 }
 
 test "what is public shows with its comments" {
