@@ -20,6 +20,7 @@ test {
     _ = Inspector;
     _ = @import("run.zig");
     _ = @import("popup_windows.zig");
+    _ = @import("InnerWindows.zig");
     _ = @import("placing.zig");
     _ = OnlyInstance;
     _ = App.Menus;

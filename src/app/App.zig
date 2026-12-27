@@ -21,6 +21,7 @@ const element = @import("element");
 const input = @import("input");
 const OwnClipboard = @import("OwnClipboard.zig");
 const Window = @import("Window.zig");
+const InnerWindows = @import("InnerWindows.zig");
 const platform = @import("platform");
 const image_mod = @import("image");
 pub const Images = @import("Images.zig");
@@ -1089,15 +1090,15 @@ pub const EventCx = struct {
     }
 
     pub fn closeWindow(self: *const EventCx) void {
-        if (self.window) |w| w.requestWindowAction(.close);
+        if (self.app.innerOf(self.window, self.view)) |w| w.act(.close) else if (self.window) |w| w.requestWindowAction(.close);
     }
 
     pub fn minimizeWindow(self: *const EventCx) void {
-        if (self.window) |w| w.requestWindowAction(.minimize);
+        if (self.app.innerOf(self.window, self.view)) |w| w.act(.minimize) else if (self.window) |w| w.requestWindowAction(.minimize);
     }
 
     pub fn toggleMaximize(self: *const EventCx) void {
-        if (self.window) |w| w.requestWindowAction(.toggle_maximize);
+        if (self.app.innerOf(self.window, self.view)) |w| w.act(.toggle_maximize) else if (self.window) |w| w.requestWindowAction(.toggle_maximize);
     }
 
     /// Enters or leaves full screen.
@@ -1116,17 +1117,17 @@ pub const EventCx = struct {
 
     /// Moves the window, in desktop coordinates. Has no effect on Wayland.
     pub fn moveWindow(self: *const EventCx, to: [2]i32) void {
-        if (self.window) |w| w.pending.position = to;
+        if (self.app.innerOf(self.window, self.view)) |w| w.move(to) else if (self.window) |w| w.pending.position = to;
     }
 
     /// Resizes the window, in logical pixels.
     pub fn resizeWindow(self: *const EventCx, size: [2]u32) void {
-        if (self.window) |w| w.pending.size = size;
+        if (self.app.innerOf(self.window, self.view)) |w| w.resize(size) else if (self.window) |w| w.pending.size = size;
     }
 
     /// Hides the window. Use `raiseWindow` to display it again.
     pub fn hideWindow(self: *const EventCx) void {
-        if (self.window) |w| w.pending.hide = true;
+        if (self.app.innerOf(self.window, self.view)) |w| w.show(false) else if (self.window) |w| w.pending.hide = true;
     }
 
     /// Displays a system notification. See `Menus.Notification`.
@@ -1137,7 +1138,7 @@ pub const EventCx = struct {
     /// Displays the window and brings it to the front. If the system prevents this, the window
     /// requests attention instead.
     pub fn raiseWindow(self: *const EventCx) void {
-        if (self.window) |w| w.pending.raise = true;
+        if (self.app.innerOf(self.window, self.view)) |w| w.show(true) else if (self.window) |w| w.pending.raise = true;
     }
 
     /// Closes all windows and exits. See `App.quit`.
@@ -1159,7 +1160,7 @@ pub const EventCx = struct {
     }
 
     pub fn setWindowTitle(self: *const EventCx, title: []const u8) error{OutOfMemory}!void {
-        if (self.window) |w| try w.setTitle(title);
+        if (self.app.innerOf(self.window, self.view)) |w| try w.setTitle(title) else if (self.window) |w| try w.setTitle(title);
     }
 
     pub fn startTextInput(self: *const EventCx) void {
@@ -1437,6 +1438,7 @@ pub const RenderCx = struct {
 
     /// Returns the size of the window in logical pixels and subscribes the view to changes.
     pub fn windowSize(cx: *RenderCx) [2]f32 {
+        if (cx.app.innerOf(cx.app.active_window, cx.view)) |w| return w.inside.get(cx);
         return if (cx.app.active_window) |w| w.size_signal.get(cx) else .{ 0, 0 };
     }
 
@@ -1452,13 +1454,23 @@ pub const RenderCx = struct {
 
     /// Returns whether the window is maximized, for custom title bars.
     pub fn isMaximized(cx: *RenderCx) bool {
+        if (cx.app.innerOf(cx.app.active_window, cx.view)) |w| return w.maximized.get(cx);
         return if (cx.app.active_window) |w| w.maximized.get(cx) else false;
+    }
+
+    /// Returns which of the window's buttons have an effect: a page cannot be minimized or closed, for
+    /// example. See `kit.windowButtons`.
+    pub fn windowActions(cx: *RenderCx) WindowActions {
+        if (cx.app.innerOf(cx.app.active_window, cx.view) != null) return .{ .minimize = false };
+        return if (@import("platform").web) .{ .minimize = false, .maximize = false, .close = false } else .{};
     }
 
     pub fn isFullScreen(cx: *RenderCx) bool {
         return if (cx.app.active_window) |w| w.full_screen.get(cx) else false;
     }
 };
+
+pub const WindowActions = struct { minimize: bool = true, maximize: bool = true, close: bool = true };
 
 const MountedKey = struct {
     key: Element.Key,
@@ -1585,6 +1597,8 @@ const ViewNode = struct {
     root: ?*Element = null,
     dirty: bool = true,
     owner_window: u64 = 0,
+    /// The view of the window it shows in that is drawn in another: see `InnerWindows`.
+    inner: core.Id = .none,
     mounted: std.AutoHashMapUnmanaged(MountedKey, MountedEntry) = .empty,
     mount_gen: u64 = 0,
     states: std.AutoHashMapUnmanaged(MountedKey, StateEntry) = .empty,
@@ -1773,7 +1787,25 @@ fn drop(ctx: *anyopaque, ptr: *anyopaque) void {
 
 fn resolve(ctx: *anyopaque, id: u64) element.Frame.Error!?*Element {
     const app: *App = @ptrCast(@alignCast(ctx));
-    return app.rootOf(@fromBackingInt(id));
+    const view_id: core.Id = @fromBackingInt(id);
+    if (app.active_window) |w| if (w.innerWindows()) |all| if (app.views.get(view_id)) |n| {
+        const parent = app.views.get(@fromBackingInt(w.frame.view_now));
+        n.*.inner = if (all.of(view_id) != null) view_id else if (parent) |p| p.*.inner else .none;
+    };
+    return app.rootOf(view_id);
+}
+
+/// An element that shows view `id`, for the tree of view `shown`.
+pub fn viewIn(app: *App, shown: core.Id, id: core.Id) error{OutOfMemory}!*Element {
+    const el = try app.views.get(shown).?.*.memory.arena.allocator().create(Element);
+    el.* = .{ .kind = .view, .key = .of("inner windows"), .data = .{ .view = .{ .id = @backingInt(id) } } };
+    return el;
+}
+
+/// The window view `id` shows in, where it is drawn in `window`.
+fn innerOf(app: *App, window: ?*Window, id: core.Id) ?*InnerWindows.Inner {
+    const all = (window orelse return null).innerWindows() orelse return null;
+    return all.of((app.views.get(id) orelse return null).*.inner);
 }
 
 /// The tree a window of the view shows: one whose tree is another view, as one that returns a

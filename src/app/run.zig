@@ -93,11 +93,11 @@ pub fn wake() void {
     platform.Platform.wake();
 }
 
-fn allowClose(app: *App, window: *const Window, opts: Options) bool {
+pub fn allowClose(app: *App, window: *const Window, opts: Options) bool {
     return if (opts.on_close_requested) |f| f(app, window) else true;
 }
 
-fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) void {
+pub fn finishClose(app: *App, root: core.Id, opts: Options, default_release: bool) void {
     if (opts.on_closed) |f| f(app, root);
     if (opts.release_on_close orelse default_release) app.releaseId(root);
 }
@@ -248,6 +248,13 @@ const Loop = struct {
             const o = app.opening.orderedRemove(0);
             defer app.gpa.free(o.title);
             if (app.views.get(o.root) == null) continue;
+            if (platform.web and hosts.items.len > 0) {
+                hosts.items[0].window.openInner(o) catch |err| {
+                    finishClose(app, o.root, o.opts, true);
+                    return err;
+                };
+                continue;
+            }
             try hosts.ensureUnusedCapacity(app.gpa, 1);
             const h = Host.open(app, p, self.gpu.device.?, &self.readers, o.root, o.opts, o.title, true) catch |err| {
                 // The windows there are go on without it.
@@ -356,7 +363,10 @@ const Loop = struct {
 
 /// As closing each would: a window that refuses keeps them all.
 fn allowQuit(app: *App, hosts: []const *Host) bool {
-    for (hosts) |h| if (!allowClose(app, &h.window, h.opts)) return false;
+    for (hosts) |h| {
+        if (!allowClose(app, &h.window, h.opts)) return false;
+        if (h.window.innerWindows()) |w| if (!w.allowQuit()) return false;
+    }
     return true;
 }
 

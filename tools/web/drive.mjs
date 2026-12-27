@@ -259,14 +259,35 @@ async function until(what, expression) {
 }
 
 async function windows() {
-  const known = problems.length;
+  const before = problems.length;
   await page("driven.run('windows')");
   await show("windows");
-  const button = `driven.element("windows", "button", "New note")`;
-  await page(`${button}.click()`);
-  await sleep(300);
-  await expect("a second window does not take the canvas from the first", `!driven.apps.get("windows").canvas.nextElementSibling.querySelector("[role=textbox]") && ${button} !== undefined && document.activeElement.nodeName !== "TEXTAREA"`);
-  say(problems.splice(known).some((p) => p.includes("a window could not open")), "and the app says why");
+  const inside = (role, name) => `driven.element("windows", "${role}", "${name}")`;
+  await page(`${inside("button", "New note")}.focus()`);
+  await page(`${inside("button", "New note")}.click()`);
+  await until("a second window opens in the canvas, and has the focus", `${inside("dialog", "Note")} !== undefined && document.activeElement === ${inside("dialog", "Note")}`);
+  const place = async () => (await find(), await page(`{ const r = ${inside("dialog", "Note")}.getBoundingClientRect(); [r.x - ${origin.x}, r.y - ${origin.y}, r.width, r.height] }`));
+  const drag = async (from, to) => {
+    await steps.down({ at: from, button: 0, clicks: 1 });
+    await steps.move(to);
+    await steps.up({ at: to, button: 0, clicks: 1 });
+    await sleep(300);
+  };
+  const [x, y, w, h] = await place();
+  await drag([x + 30, y + 15], [x + 10, y + 25]);
+  const moved = await place();
+  say(Math.abs(moved[0] - x + 20) < 2 && Math.abs(moved[1] - y - 10) < 2, `it is moved by its title bar: ${moved}`);
+  const right = moved[0] + moved[2];
+  await drag([right, moved[1] + 60], [right - 40, moved[1] + 60]);
+  const sized = await place();
+  say(Math.abs(sized[2] - w + 40) < 2 && Math.abs(sized[3] - h) < 2, `and resized by an edge: ${sized}`);
+  await steps.down({ at: [sized[0] + 60, sized[1] + 80], button: 0, clicks: 1 });
+  await steps.up({ at: [sized[0] + 60, sized[1] + 80], button: 0, clicks: 1 });
+  await steps.type("milk");
+  await until("what is typed goes to it", `document.activeElement.value === "milk"`);
+  await page(`${inside("button", "Close")}.click()`);
+  problems.splice(before, problems.length, ...problems.slice(before).filter((p) => !p.includes("no tray icon")));
+  await until("and it closes", `${inside("dialog", "Note")} === undefined && ${inside("button", "New note")} !== undefined`);
 }
 
 async function around(names) {

@@ -1,6 +1,5 @@
 //! The canvas an app draws in. It is the one window: the page has its place and size.
 
-const std = @import("std");
 const WindowId = @import("core").event.WindowId;
 const window = @import("../../window.zig");
 
@@ -34,23 +33,14 @@ const page = struct {
     extern "zui" fn text_field(id: u32, text: ?[*]const u8, len: usize, before: usize, selected: usize, how: u32) void;
 };
 
-var is_open = false;
-
 pub fn open(opts: Options) Error!Window {
-    if (is_open) {
-        std.log.warn("a page has one window: its canvas", .{});
-        return error.WindowCreate;
-    }
-    is_open = true;
     page.canvas_open(opts.width, opts.height);
     const w: Window = .{};
     w.setTitle(opts.title);
     return w;
 }
 
-pub fn close(_: Window) void {
-    is_open = false;
-}
+pub fn close(_: Window) void {}
 
 /// The one there is.
 pub const only: WindowId = 1;

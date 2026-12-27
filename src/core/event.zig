@@ -250,7 +250,7 @@ pub fn mac() bool {
 pub var browser_on_mac = false;
 
 /// The pointer's shape, as CSS `cursor` names it.
-pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize, crosshair };
+pub const Cursor = enum { default, pointer, text, move, grab, grabbing, not_allowed, col_resize, row_resize, nwse_resize, nesw_resize, crosshair };
 
 test "events name their window, except the app's own" {
     try std.testing.expectEqual(@as(?WindowId, 3), (Event{ .resized = 3 }).window());

@@ -63,7 +63,7 @@ A content security policy must allow `script-src 'wasm-unsafe-eval'`, which WebA
 
 | Feature | In a browser |
 | --- | --- |
-| Windows | One. `cx.openWindow` logs an error and opens nothing. Menus and popups stay inside the canvas. |
+| Windows | One: the canvas. `cx.openWindow` opens windows inside it, which can be moved, resized, maximized and closed. They have no minimize button. Menus and popups stay inside the canvas. |
 | Tray icon, notifications, system menu bar | No |
 | Jobs | Run on the main thread, one after a frame. A long job blocks the page, so divide it into short ones. |
 | Opening files | The browser reads the selected files into memory. Folders cannot be selected. |

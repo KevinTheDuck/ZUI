@@ -14,6 +14,7 @@ const a11y = @import("a11y");
 const trace = @import("trace");
 const App = @import("App.zig");
 const Inspector = @import("Inspector.zig");
+const InnerWindows = @import("InnerWindows.zig");
 const Frame = element.Frame;
 
 const Window = @This();
@@ -60,6 +61,8 @@ visible: bool = true,
 /// What is around the window, for overlays that leave it; null keeps them in.
 screen: ?element.Popups.Screen = null,
 pending: PendingPlatform = .{},
+/// The windows drawn in this one, once there was one.
+inner: ?App.View(InnerWindows) = null,
 inspector: Inspector,
 /// The last frame's timings and counts, for the inspector.
 stats: Inspector.Stats = .{},
@@ -131,6 +134,7 @@ fn revealClip(self: *Window) ?scene_mod.Bounds {
 }
 
 pub fn deinit(self: *Window) void {
+    if (self.inner) |v| self.app.release(v);
     self.app.forgetWindow(self);
     self.app.texts.forget(self.id);
     if (self.pending.title) |t| self.app.gpa.free(t);
@@ -145,6 +149,24 @@ pub fn deinit(self: *Window) void {
     self.frame.deinit();
     self.arena.deinit();
     self.app.freeReleased(self.id);
+}
+
+/// Opens the window `o` asks for in this one, which must stay where it is.
+pub fn openInner(self: *Window, o: App.Opening) Error!void {
+    if (self.inner == null) self.inner = try self.app.view(InnerWindows, .{ .app = self.app, .outer = self });
+    try self.innerWindows().?.open(o);
+}
+
+pub fn innerWindows(self: *const Window) ?*InnerWindows {
+    return (self.inner orelse return null).get(self.app);
+}
+
+/// Adds the windows in this one to the tree of the view it shows.
+fn addInner(self: *Window, shown: core.Id, root: *element.Element) Error!void {
+    const v = self.inner orelse return;
+    if (root.last) |l| if (l.kind == .view and l.data.view.id == @backingInt(v.id)) return;
+    root.add(try self.app.viewIn(shown, v.id));
+    self.frame.tree_valid = false;
 }
 
 pub fn requestWindowAction(self: *Window, action: input_mod.Input.WindowAction) void {
@@ -234,7 +256,11 @@ pub fn handle(self: *Window, e: core.event.Event, now_ms: i64) Error!input_mod.I
         },
         else => {},
     }
-    const fx = try self.input.handle(&self.frame, e, now_ms);
+    var fx = try self.input.handle(&self.frame, e, now_ms);
+    if (fx.window) |action| if (self.innerWindows()) |w| if (e == .mouse_up) if (w.at(e.mouse_up.x, e.mouse_up.y)) |in| {
+        in.act(action);
+        fx.window = null;
+    };
     self.drags.set(self.app, self.input.dragging.version);
     try self.app.graph.flush();
     if (fx.redraw) self.dirty = true;
@@ -321,6 +347,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
     self.app.active_window = self;
     defer self.app.active_window = prev_window;
     const app = self.app;
+    if (self.innerWindows()) |w| w.sweep();
     app.busy += 1;
     defer app.rest();
     try app.texts.beginWindow(app.gpa, self.id);
@@ -368,6 +395,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             };
         };
         root = shown.root;
+        try self.addInner(shown.view, root);
         t1 = self.ticks();
         env = .{
             .gpa = app.gpa,
