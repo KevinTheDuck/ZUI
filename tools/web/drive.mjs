@@ -566,7 +566,10 @@ async function reading() {
   await page(`${element("forms", "spinbutton", "Seats")}.focus()`);
   await page("driven.frame()");
   await expect("a number field a reader goes past stays what it is", `document.activeElement === ${element("forms", "spinbutton", "Seats")}`);
-  const seats = await page(`{ const r = ${element("forms", "spinbutton", "Seats")}.getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect(); [r.x - c.x + 10, r.y - c.y + r.height / 2] }`);
+  const place = () => page(`{ const r = ${element("forms", "spinbutton", "Seats")}.getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect(); [r.x - c.x + 10, r.y - c.y + r.height / 2] }`);
+  // Elements follow what is drawn a moment later, here past the error that is gone.
+  let seats = await place();
+  for (let was; `${was}` !== `${seats}`; ) (await sleep(300), (was = seats), (seats = await place()));
   // The browser may have scrolled to what got the focus.
   await find(seats);
   await steps.down({ at: seats, button: 0, clicks: 1 });
