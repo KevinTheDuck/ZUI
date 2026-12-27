@@ -62,10 +62,13 @@ pub const SpinnerOptions = struct {
 
 pub fn spinner(cx: *RenderCx, opts: SpinnerOptions) *Element {
     const l = &kit.look(cx).feedback;
+    // As large as its icon wherever it is: stretched, it would turn around the middle of the row.
+    var size: style.Style = .{ .width = .px(opts.size), .height = .px(opts.size) };
+    if (opts.style) |*s| size.merge(s);
     return ui.div(cx, .{
         .key = opts.key,
         .class = classes(cx, &.{&l.spinner}, opts.class),
-        .style = opts.style,
+        .style = size,
         .a11y = .{ .role = .status, .label = opts.label, .live = .polite },
     }).child(ui.icon(cx, .{}, l.spinner_icon, opts.size));
 }

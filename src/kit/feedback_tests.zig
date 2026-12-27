@@ -193,3 +193,43 @@ test "the kit is light or dark as the app is, or as `use` has it" {
     try testing.expectEqual(&kit.Look.light, v.get(app).?.look.?);
     try testing.expect(app.shown.named.get(.background).eql8(.hex("#f7f7f8")));
 }
+
+test "a spinner in a column is no wider than its icon, and what a toast says is level with its button" {
+    const Told = struct {
+        look: *const kit.Look = undefined,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            self.look = kit.look(cx);
+            return ui.col(cx, .{ .style = .{ .height = .pct(100) } }).children(.{ kit.spinner(cx, .{ .size = 20 }), kit.toaster(cx, .{}) });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Told, .{});
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    kit.toast(app, .{ .text = "Saved", .kind = .success });
+    try h.advance(1000);
+
+    const look = v.get(app).?.look;
+    const middle = struct {
+        fn of(b: @import("scene").Bounds) f32 {
+            return b.y + b.h / 2;
+        }
+    }.of;
+    var close: ?f32 = null;
+    var icon: ?f32 = null;
+    var words: ?f32 = null;
+    for (h.window.frame.hits.items) |x| {
+        if (x.el.a11y) |a| if (a.label) |l| {
+            if (std.mem.eql(u8, l, "Loading")) try testing.expectEqual([2]f32{ 20, 20 }, .{ x.bounds.w, x.bounds.h });
+            if (std.mem.eql(u8, l, "Close")) close = middle(x.bounds);
+        };
+        for (x.el.class) |c| {
+            if (c == &look.toast_icon.success) icon = middle(x.bounds);
+            if (c == &look.toast_text) words = middle(x.bounds);
+        }
+    }
+    try testing.expectApproxEqAbs(close.?, icon.?, 0.5);
+    try testing.expectApproxEqAbs(close.?, words.?, 0.5);
+}

@@ -43,7 +43,7 @@ pub fn make(comptime p: Look.Palette) Feedback {
     for (@typeInfo(Kinds).@"struct".field_names, tints) |name, t| {
         @field(badges, name) = .{ .background = .color(ColorRef.mixed(t, 18, .transparent)), .color = .mixed(t, 80, p.text) };
         @field(banners, name) = .{ .background = .color(ColorRef.mixed(t, 9, p.surface)), .border = .all(1, ColorRef.mixed(t, 35, p.border)) };
-        @field(icons, name) = .{ .color = t, .flex_shrink = 0, .margin = .{ .top = .px(1) } };
+        @field(icons, name) = .{ .color = t, .flex_shrink = 0, .margin = .{ .top = .px(5) } };
     }
     return .{
         .progress = .{
@@ -119,14 +119,15 @@ pub fn make(comptime p: Look.Palette) Feedback {
             .display = .flex,
             .align_items = .start,
             .gap = .px(10),
-            .padding = .{ .left = .px(14), .right = .px(10), .top = .px(10), .bottom = .px(10) },
+            .padding = .{ .left = .px(14), .right = .px(10), .top = .px(6), .bottom = .px(6) },
             .radius = .px(r + 2),
             .color = p.text,
             .font_size = .px(14),
         },
         .banner_kind = banners,
         .banner_icon = icons,
-        .banner_text = .{ .display = .flex, .flex_direction = .column, .gap = .px(2), .flex_grow = 1, .min_width = .px(0), .flex_basis = .px(0) },
+        // The icon and the first line are level with the buttons, which are 28 high.
+        .banner_text = .{ .display = .flex, .flex_direction = .column, .gap = .px(2), .flex_grow = 1, .min_width = .px(0), .flex_basis = .px(0), .line_height = .{ .len = .px(20) }, .padding = .xy(.px(0), .px(4)) },
         .banner_title = .{ .weight = 600 },
     };
 }
