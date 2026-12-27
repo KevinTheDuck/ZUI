@@ -27,6 +27,7 @@ pub const topics = [_][2][]const u8{
     .{ "accessibility", "Accessibility" },
     .{ "testing", "Testing" },
     .{ "platforms", "Platforms" },
+    .{ "browser", "Web browsers" },
 };
 
 pub const Reference = struct { slug: []const u8, title: []const u8, parts: []const Part };

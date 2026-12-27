@@ -64,10 +64,10 @@ jobs:
         if: runner.os == 'Linux'
         run: zig build web test-web --summary all
 
-      # As apps are shipped: what a page loads stays small, and deep boxes fit on the stack.
-      - name: Check the size for the browser and run the tests in ReleaseSmall
+      # As apps are shipped: what a page loads stays small and quick, and deep boxes fit on the stack.
+      - name: Check the limits for the browser and run the tests in ReleaseSmall
         if: runner.os == 'Linux'
-        run: zig build test-size test-layout test-app test-web -Doptimize=ReleaseSmall --summary all
+        run: zig build test-limits test-layout test-app test-web -Doptimize=ReleaseSmall --summary all
 
       # Without a GPU, as the runner has none.
       - name: Run the renderer's tests and use the examples in Chrome
@@ -80,3 +80,36 @@ jobs:
       - name: Fuzz for a minute
         if: runner.os == 'Linux'
         run: zig build fuzz -Doptimize=ReleaseSafe -- --seconds 60 --seed ${{ github.run_number }}
+
+  safari:
+    name: Safari
+    runs-on: macos-latest
+    # Tells of Safari without holding up the rest, as nobody has it at hand to look into.
+    continue-on-error: true
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build the examples for the browser
+        run: |
+          for wait in 5 15 45; do
+            zig build -l > /dev/null && break
+            sleep $wait
+          done
+          zig build web -Doptimize=ReleaseSmall --summary all
+
+      - name: Use the examples in Safari
+        run: |
+          sudo safaridriver --enable
+          node tools/web/safari.mjs --out safari zig-out/web
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safari
+          path: safari

@@ -216,7 +216,13 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     size.addFileArg(b.path("tools/web/size.mjs"));
     size.addFileArg(page.script);
     size.addArtifactArg(all);
-    b.step("test-size", "Check how large the examples are to download, with -Doptimize=ReleaseSmall").dependOn(&size.step);
+    const speed = b.addSystemCommand(&.{ "node", "--no-warnings" });
+    speed.setName("time the examples");
+    speed.addFileArg(b.path("tools/web/speed.mjs"));
+    speed.addArtifactArg(all);
+    const limits = b.step("test-limits", "Check how large and how slow the examples are, with -Doptimize=ReleaseSmall");
+    limits.dependOn(&size.step);
+    limits.dependOn(&speed.step);
 
     const drawn = b.addSystemCommand(&.{"node"});
     drawn.setName("run the tests that draw in a browser");
