@@ -10,7 +10,6 @@ pub const Error = error{ OutOfMemory, InvalidPath };
 
 const document = @import("svg_document.zig");
 pub const Document = document.Document;
-pub const DocumentError = document.Error;
 pub const parseDocument = document.parse;
 pub const parseTransform = document.parseTransform;
 pub const transformPath = document.transformPath;

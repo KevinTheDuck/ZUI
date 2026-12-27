@@ -1,7 +1,6 @@
 //! A system whose screen readers are not told of the app yet.
 
 const std = @import("std");
-const input = @import("input");
 const Tree = @import("../Tree.zig");
 const Place = @import("../Readers.zig").Place;
 const Source = @import("../Readers.zig").Source;
@@ -9,7 +8,7 @@ const Source = @import("../Readers.zig").Source;
 const None = @This();
 
 pub const Window = struct { tree: Tree, next: Tree, place: Place = .{}, active: bool = false, fresh: bool = true };
-pub const Request = struct { window: u32, node: u64, what: input.Act };
+pub const Request = @import("../Requests.zig").Request;
 
 pub fn open(_: std.mem.Allocator, _: []const u8, _: Source) error{OutOfMemory}!None {
     return .{};

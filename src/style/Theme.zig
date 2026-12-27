@@ -9,17 +9,8 @@ const values = @import("values.zig");
 
 const Theme = @This();
 
-/// What the lists hold is not copied: it must outlive the theme's use, as constants do.
-colors: []const core.Color = &.{},
-/// Logical pixels.
-lengths: []const f32 = &.{},
-easings: []const anim.Easing = &.{},
-/// Family stacks, as `font-family` lists them.
-fonts: []const []const []const u8 = &.{},
-shadows: []const []const values.Shadow = &.{},
-paints: []const []const values.Paint = &.{},
-/// What `.color = .muted` and the like are now.
-named: std.EnumArray(values.ColorName, core.Color) = .init(.{
+/// The theme colors of an app that sets none.
+pub const light: values.Colors = .{
     .background = .hex("#f7f7f8"),
     .text = .hex("#1b1b1f"),
     .muted = .hex("#6b6b75"),
@@ -30,6 +21,34 @@ named: std.EnumArray(values.ColorName, core.Color) = .init(.{
     .danger = .hex("#c93636"),
     .success = .hex("#3fae6a"),
     .warning = .hex("#d99a2b"),
+};
+pub const dark: values.Colors = .{
+    .background = .hex("#121215"),
+    .text = .hex("#e8e8ea"),
+    .muted = .hex("#9a9aa3"),
+    .surface = .hex("#1d1d22"),
+    .border = .hex("#34343c"),
+    .accent = .hex("#4f7fe0"),
+    .on_accent = .hex("#ffffff"),
+    .danger = .hex("#d84a4a"),
+    .success = .hex("#3fae6a"),
+    .warning = .hex("#d99a2b"),
+};
+
+/// What the lists hold is not copied: it must outlive the theme's use, as constants do.
+colors: []const core.Color = &.{},
+/// Logical pixels.
+lengths: []const f32 = &.{},
+easings: []const anim.Easing = &.{},
+/// Family stacks, as `font-family` lists them.
+fonts: []const []const []const u8 = &.{},
+shadows: []const []const values.Shadow = &.{},
+paints: []const []const values.Paint = &.{},
+/// What `.color = .muted` and the like are now.
+named: std.EnumArray(values.ColorName, core.Color) = .init(blk: {
+    var out: std.enums.EnumFieldStruct(values.ColorName, core.Color, null) = undefined;
+    for (std.enums.values(values.ColorName)) |n| @field(out, @tagName(n)) = @field(light, @tagName(n)).color;
+    break :blk out;
 }),
 /// `--d`: the factor `Len.d` lengths scale by.
 density: f32 = 1,

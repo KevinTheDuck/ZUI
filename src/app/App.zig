@@ -62,32 +62,7 @@ system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
 /// Whether the app follows the system's light or dark, or has its own: see `setScheme`.
 scheme: reactive.Signal(Scheme) = .init(.system),
 /// The colors styles take by name, in light and in dark: see `setColors`.
-colors: struct { light: style.Colors, dark: style.Colors } = .{
-    .light = .{
-        .background = .hex("#f7f7f8"),
-        .text = .hex("#1b1b1f"),
-        .muted = .hex("#6b6b75"),
-        .surface = .hex("#ffffff"),
-        .border = .hex("#d4d4da"),
-        .accent = .hex("#2f63d1"),
-        .on_accent = .hex("#ffffff"),
-        .danger = .hex("#c93636"),
-        .success = .hex("#3fae6a"),
-        .warning = .hex("#d99a2b"),
-    },
-    .dark = .{
-        .background = .hex("#121215"),
-        .text = .hex("#e8e8ea"),
-        .muted = .hex("#9a9aa3"),
-        .surface = .hex("#1d1d22"),
-        .border = .hex("#34343c"),
-        .accent = .hex("#4f7fe0"),
-        .on_accent = .hex("#ffffff"),
-        .danger = .hex("#d84a4a"),
-        .success = .hex("#3fae6a"),
-        .warning = .hex("#d99a2b"),
-    },
-},
+colors: struct { light: style.Colors, dark: style.Colors } = .{ .light = style.Theme.light, .dark = style.Theme.dark },
 /// `theme` with those colors, as they are now.
 shown: style.Theme = .{},
 /// The format of dates, times and numbers. `run` initializes the date order, clock and first day of

@@ -2,26 +2,11 @@
 //! while a notification is.
 
 const std = @import("std");
+const message_window = @import("message_window.zig");
 const desktop = @import("../../desktop.zig");
 
 const Notifications = @This();
-const Handle = *opaque {};
-const Proc = *const fn (Handle, u32, usize, isize) callconv(.winapi) isize;
-
-const Class = extern struct {
-    size: u32 = @sizeOf(Class),
-    style: u32 = 0,
-    proc: Proc,
-    class_extra: i32 = 0,
-    window_extra: i32 = 0,
-    instance: ?Handle,
-    icon: ?Handle = null,
-    cursor: ?Handle = null,
-    background: ?Handle = null,
-    menu: ?[*:0]const u16 = null,
-    name: [*:0]const u16,
-    small_icon: ?Handle = null,
-};
+const Handle = message_window.Handle;
 
 const Data = extern struct {
     size: u32 = @sizeOf(Data),
@@ -41,17 +26,13 @@ const Data = extern struct {
     balloon_icon: ?Handle = null,
 };
 
-extern "user32" fn RegisterClassExW(*const Class) callconv(.winapi) u16;
-extern "user32" fn CreateWindowExW(u32, [*:0]const u16, ?[*:0]const u16, u32, i32, i32, i32, i32, ?Handle, ?Handle, ?Handle, ?*anyopaque) callconv(.winapi) ?Handle;
 extern "user32" fn DefWindowProcW(Handle, u32, usize, isize) callconv(.winapi) isize;
-extern "user32" fn DestroyWindow(Handle) callconv(.winapi) i32;
 extern "user32" fn LoadIconW(?Handle, usize) callconv(.winapi) ?Handle;
 extern "user32" fn EnumThreadWindows(u32, *const fn (Handle, *?Handle) callconv(.winapi) i32, *?Handle) callconv(.winapi) i32;
 extern "user32" fn GetClassLongPtrW(Handle, i32) callconv(.winapi) usize;
 extern "user32" fn IsWindowVisible(Handle) callconv(.winapi) i32;
 extern "user32" fn SendMessageW(Handle, u32, usize, isize) callconv(.winapi) isize;
 extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) u32;
-extern "kernel32" fn GetModuleHandleW(?[*:0]const u16) callconv(.winapi) ?Handle;
 extern "shell32" fn Shell_NotifyIconW(u32, *const Data) callconv(.winapi) i32;
 
 const add = 0;
@@ -71,17 +52,13 @@ var told: ?desktop.Told = null;
 
 pub fn open(tell: desktop.Told) ?Notifications {
     const name = std.unicode.utf8ToUtf16LeStringLiteral("ZuiNotifications");
-    const instance = GetModuleHandleW(null);
-    // Refused when it is there from before.
-    _ = RegisterClassExW(&.{ .proc = heard, .instance = instance, .name = name });
-    const messages_only: Handle = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
     told = tell;
-    return .{ .window = CreateWindowExW(0, name, null, 0, 0, 0, 0, 0, messages_only, null, instance, null) orelse return null };
+    return .{ .window = message_window.open(name, null, heard) orelse return null };
 }
 
 pub fn close(self: *Notifications) void {
     hide(self.window);
-    _ = DestroyWindow(self.window);
+    message_window.close(self.window);
 }
 
 pub fn show(self: *Notifications, n: desktop.Notification) bool {

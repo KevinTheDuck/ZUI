@@ -6,6 +6,7 @@ const std = @import("std");
 const platform = @import("platform");
 const input = @import("input");
 const Tree = @import("../../Tree.zig");
+const Requests = @import("../../Requests.zig");
 const Place = @import("../../Readers.zig").Place;
 const Source = @import("../../Readers.zig").Source;
 const answers = @import("answers.zig");
@@ -39,7 +40,7 @@ desktop: ?struct { name: []const u8, path: []const u8 } = null,
 /// The number the desktop gave the app.
 id: i32 = 0,
 windows: std.ArrayList(*Window) = .empty,
-requests: std.ArrayList(Request) = .empty,
+requests: Requests = .{},
 
 pub const Window = struct {
     id: u32,
@@ -52,11 +53,7 @@ pub const Window = struct {
     fresh: bool = true,
 };
 
-pub const Request = struct {
-    window: u32,
-    node: u64,
-    what: input.Act,
-};
+pub const Request = Requests.Request;
 
 /// A node of a window, or the app over them all.
 pub const Ref = struct { window: u32 = 0, node: u64 = 0 };
@@ -137,18 +134,15 @@ fn drop(self: *Bridge, w: *Window) void {
 
 /// The oldest thing a reader asked for that is not done yet; `done` with it after.
 pub fn take(self: *Bridge) ?Request {
-    return if (self.requests.items.len == 0) null else self.requests.orderedRemove(0);
+    return self.requests.take();
 }
 
 pub fn done(self: *Bridge, r: Request) void {
-    if (r.what == .set_text) self.gpa.free(r.what.set_text);
+    Requests.done(self.gpa, r);
 }
 
 pub fn ask(self: *Bridge, r: Request) error{OutOfMemory}!void {
-    var own = r;
-    if (r.what == .set_text) own.what = .{ .set_text = try self.gpa.dupe(u8, r.what.set_text) };
-    errdefer self.done(own);
-    try self.requests.append(self.gpa, own);
+    try self.requests.add(self.gpa, r);
 }
 
 /// Answers what came since the last time.
@@ -249,7 +243,7 @@ fn leave(self: *Bridge) void {
     self.forgetDesktop();
     for (self.windows.items) |w| self.drop(w);
     self.windows.clearRetainingCapacity();
-    while (self.take()) |r| self.done(r);
+    self.requests.drop(self.gpa);
 }
 
 /// Writes who and where `at` is, as an `(so)`; nobody for null.

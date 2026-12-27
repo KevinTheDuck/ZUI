@@ -11,6 +11,7 @@ test {
     _ = @import("Grid.zig");
     _ = @import("Text.zig");
     _ = @import("Readers.zig");
+    _ = @import("Requests.zig");
     _ = @import("backend/windows/meaning.zig");
     _ = @import("backend/windows/changes.zig");
     _ = @import("backend/web/meaning.zig");

@@ -149,14 +149,6 @@ pub fn clipboardText(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
     return std.mem.replaceOwned(u8, gpa, text, "\r\n", "\n");
 }
 
-pub fn lastError(_: *const Platform) [*:0]const u8 {
-    return c.SDL_GetError();
-}
-
-pub fn videoDriver(_: *const Platform) [*:0]const u8 {
-    return c.SDL_GetCurrentVideoDriver() orelse "none";
-}
-
 pub fn pollEvent(self: *Platform) ?Event {
     var e: c.SDL_Event = undefined;
     while (c.SDL_PollEvent(&e)) {

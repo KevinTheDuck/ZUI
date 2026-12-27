@@ -4,6 +4,7 @@
 const std = @import("std");
 const input = @import("input");
 const Tree = @import("../../Tree.zig");
+const Requests = @import("../../Requests.zig");
 const readers = @import("../../Readers.zig");
 const Place = readers.Place;
 const Source = readers.Source;
@@ -31,7 +32,7 @@ const page = struct {
 
 gpa: Allocator,
 window_: ?*Window = null,
-requests: std.ArrayList(Request) = .empty,
+requests: Requests = .{},
 
 pub const Window = struct {
     id: u32,
@@ -42,7 +43,7 @@ pub const Window = struct {
     fresh: bool = true,
 };
 
-pub const Request = struct { window: u32, node: u64, what: input.Act };
+pub const Request = Requests.Request;
 
 /// The app's own, for what the page asks.
 var current: ?*Bridge = null;
@@ -175,17 +176,19 @@ fn near(a: [4]f32, b: [4]f32) bool {
 
 /// The oldest thing a reader asked for that is not done yet; `done` with it after.
 pub fn take(self: *Bridge) ?Request {
-    return if (self.requests.items.len == 0) null else self.requests.orderedRemove(0);
+    return self.requests.take();
 }
 
-pub fn done(_: *Bridge, _: Request) void {}
+pub fn done(self: *Bridge, r: Request) void {
+    Requests.done(self.gpa, r);
+}
 
 pub fn serve(_: *Bridge) void {}
 
 export fn zui_scroll(id: u64, x: f32, y: f32) void {
     const self = current orelse return;
     const w = self.window_ orelse return;
-    self.requests.append(self.gpa, .{
+    self.requests.add(self.gpa, .{
         .window = w.id,
         .node = if (id == Tree.window_id) input.Input.viewport_gid else id,
         .what = .{ .scroll = .{ x, y } },
@@ -197,7 +200,7 @@ export fn zui_act(id: u64, what: enum(u32) { click, focus, show }) void {
     const w = self.window_ orelse return;
     const n = w.tree.get(id) orelse return;
     const link = n.link;
-    self.requests.append(self.gpa, .{
+    self.requests.add(self.gpa, .{
         .window = w.id,
         .node = if (link) |l| l[0] else n.stands_for orelse id,
         .what = switch (what) {

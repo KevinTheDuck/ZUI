@@ -6,6 +6,7 @@ const std = @import("std");
 const platform = @import("platform");
 const input = @import("input");
 const Tree = @import("../../Tree.zig");
+const Requests = @import("../../Requests.zig");
 const readers = @import("../../Readers.zig");
 const Place = readers.Place;
 const Source = readers.Source;
@@ -28,7 +29,7 @@ source: Source,
 /// What elements the system still holds reach the app through.
 link: *Link,
 windows: std.ArrayList(*Window) = .empty,
-requests: std.ArrayList(Request) = .empty,
+requests: Requests = .{},
 /// Something has asked for a window.
 asked: bool = false,
 /// Trees are not taken while readers are told of the last.
@@ -51,7 +52,7 @@ pub const Window = struct {
     heard: bool = false,
 };
 
-pub const Request = struct { window: u32, node: u64, what: input.Act };
+pub const Request = Requests.Request;
 
 pub const Link = struct {
     app: ?*Bridge,
@@ -73,7 +74,6 @@ pub fn deinit(self: *Bridge) void {
     self.link.release();
     while (self.windows.pop()) |w| self.drop(w);
     self.windows.deinit(self.gpa);
-    while (self.take()) |r| self.done(r);
     self.requests.deinit(self.gpa);
 }
 
@@ -219,18 +219,15 @@ pub fn announce(at: *com.Face, tree: *const Tree, n: *const Tree.Node) error{Out
 
 /// The oldest thing a reader asked for that is not done yet; `done` with it after.
 pub fn take(self: *Bridge) ?Request {
-    return if (self.requests.items.len == 0) null else self.requests.orderedRemove(0);
+    return self.requests.take();
 }
 
 pub fn done(self: *Bridge, r: Request) void {
-    if (r.what == .set_text) self.gpa.free(r.what.set_text);
+    Requests.done(self.gpa, r);
 }
 
 pub fn ask(self: *Bridge, r: Request) error{OutOfMemory}!void {
-    var own = r;
-    if (r.what == .set_text) own.what = .{ .set_text = try self.gpa.dupe(u8, r.what.set_text) };
-    errdefer self.done(own);
-    try self.requests.append(self.gpa, own);
+    try self.requests.add(self.gpa, r);
     platform.Platform.wake();
 }
 
