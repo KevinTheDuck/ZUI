@@ -1,11 +1,11 @@
 // Draws ZUI apps with WebGL 2: the `gpu_` functions of `page.zig`. Rows of textures run from the
 // top, as everywhere in ZUI; only the canvas counts from the bottom.
 
+const kind = 1;
 const table_width = 2048;
 const tests = 0;
 // `frame.Use`.
 const depth_use = 2, mono_use = 3;
-const program_count = 6;
 const cover = 4;
 
 // `memory` returns the app's memory; `gone` is called when the browser takes the graphics away, and
@@ -16,7 +16,7 @@ export function webgl(canvas, memory, { gone, restored } = {}) {
   let lost = false;
   let textures, free, programs, unchecked, samplers, buffers, tables, table_rows;
   // The pass under way, and what is set on the GPU.
-  let flip, has_depth, current, blends, depth_tests, depth_writes;
+  let flip, has_depth, keeps_depth, current, blends, depth_tests, depth_writes;
   const globals = new Float32Array(8);
 
   canvas.addEventListener("webglcontextlost", (e) => {
@@ -113,14 +113,14 @@ export function webgl(canvas, memory, { gone, restored } = {}) {
     gpu_open(power) {
       if (open) {
         console.error("ZUI: the page's graphics are in use by another device");
-        return false;
+        return 0;
       }
       gl ??= canvas.getContext("webgl2", {
         alpha: false,
         antialias: false,
         powerPreference: ["default", "low-power", "high-performance"][power],
       });
-      if (!gl || gl.isContextLost()) return false;
+      if (!gl || gl.isContextLost()) return 0;
       open = true;
       lost = false;
       // Number 0 is the canvas.
@@ -148,7 +148,7 @@ export function webgl(canvas, memory, { gone, restored } = {}) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthFunc(gl.LESS);
       reserve(1);
-      return true;
+      return kind;
     },
 
     gpu_close() {
@@ -269,17 +269,18 @@ export function webgl(canvas, memory, { gone, restored } = {}) {
       new Uint32Array(memory().buffer, size, 2).set([canvas.width, canvas.height]);
     },
 
-    gpu_pass(on, depth_id, clear) {
+    gpu_pass(on, depth_id, clear, keeps) {
       target(on, depth_id);
       flip = on === 0 ? -1 : 1;
       has_depth = depth_id !== 0;
+      keeps_depth = keeps;
       if (clear === 0) return;
       depth(has_depth, true);
       gl.clearColor(...new Float32Array(memory().buffer, clear, 4));
       gl.clear(gl.COLOR_BUFFER_BIT | (has_depth ? gl.DEPTH_BUFFER_BIT : 0));
     },
 
-    gpu_end(keeps_depth) {
+    gpu_end() {
       if (!has_depth || keeps_depth) return;
       gl.invalidateFramebuffer(gl.FRAMEBUFFER, [flip < 0 ? gl.DEPTH : gl.DEPTH_ATTACHMENT]);
     },
@@ -316,6 +317,10 @@ export function webgl(canvas, memory, { gone, restored } = {}) {
       gl.bufferSubData(gl.UNIFORM_BUFFER, 0, new Uint8Array(memory().buffer, box, len));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     },
+
+    // What was drawn is with the browser already.
+    gpu_submit() {},
+    gpu_cancel() {},
 
     gpu_read(from, width, height, pixels) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer(from));

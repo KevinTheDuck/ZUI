@@ -22,12 +22,12 @@ MonoSprite sprite_at(uint i) {
     return o;
 }
 #else
-[[vk::binding(0, 0)]] StructuredBuffer<MonoSprite> sprites : register(t0, space0);
+[[vk::binding(TABLE(2, 0, 0))]] StructuredBuffer<MonoSprite> sprites : register(t0, space0);
 
 MonoSprite sprite_at(uint i) { return sprites[i]; }
 #endif
 [[vk::binding(0, 2)]] Texture2D<float4> atlas : register(t0, space2);
-[[vk::binding(0, 2)]] SamplerState atlas_sampler : register(s0, space2);
+[[vk::binding(SAMPLER, 2)]] SamplerState atlas_sampler : register(s0, space2);
 
 struct VsOut {
     float4 position : SV_Position;

@@ -152,11 +152,13 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     starts.setName("start the examples (web)");
     starts.addFileArg(b.path("tools/web/start.mjs"));
     starts.expectExitCode(0);
-    const software = b.option(bool, "software", "Have test-browser draw without a GPU") orelse false;
+    const software = b.option(bool, "software", "Have the tests in a browser draw without a GPU") orelse false;
+    const webgpu = b.option(bool, "webgpu", "Have the tests in a browser draw with WebGPU, not WebGL 2") orelse false;
     const drive = b.addSystemCommand(&.{ "node", "--no-warnings" });
     drive.setName("use the examples in a browser");
     drive.addFileArg(b.path("tools/web/drive.mjs"));
     if (software) drive.addArg("--software");
+    if (webgpu) drive.addArg("--webgpu");
     drive.addArg("--out");
     _ = drive.addOutputDirectoryArg("driven");
     drive.addArg("--packed");
@@ -228,6 +230,7 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     drawn.setName("run the tests that draw in a browser");
     drawn.addFileArg(b.path("tools/web/browser.mjs"));
     if (software) drawn.addArg("--software");
+    if (webgpu) drawn.addArg("--webgpu");
     drawn.has_side_effects = true;
     const browser_step = b.step("test-browser", "Run the renderer's tests and use the examples in Chromium");
     browser_step.dependOn(&drawn.step);
@@ -239,6 +242,7 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     got.setName("draw the pictures in a browser");
     got.addFileArg(b.path("tools/web/browser.mjs"));
     if (software) got.addArg("--software");
+    if (webgpu) got.addArg("--webgpu");
     got.addArg("--out");
     const compare = b.addRunArtifact(b.addExecutable(.{ .name = "compare", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/web/compare.zig"),
@@ -282,6 +286,8 @@ fn addPage(b: *std.Build) struct { script: std.Build.LazyPath, tests: *std.Build
         "src/text/backend/web/fonts.js",
         "src/a11y/backend/web/tree.js",
         "src/render/backend/web/webgl.js",
+        "src/render/backend/web/webgpu.js",
+        "src/render/backend/web/graphics.js",
         "src/platform/backend/web/zui.js",
     }) |file| run.addFileArg(b.path(file));
     b.addNamedLazyPath("zui.js", script);
@@ -637,7 +643,7 @@ fn addPictures(b: *std.Build, zui: *std.Build.Module) *std.Build.Step.Compile {
         .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "examples", .module = picturesModule(b, zui) } },
     });
     mod.addAnonymousImport("font", .{ .root_source_file = b.path("assets/fonts/outfit/Outfit[wght].ttf") });
-    for ([_][]const u8{ "spv", "msl", "dxil", "glsl" }) |ext| {
+    for ([_][]const u8{ "spv", "msl", "dxil", "glsl", "wgsl" }) |ext| {
         mod.addAnonymousImport(b.fmt("probe.{s}", .{ext}), .{ .root_source_file = b.path(b.fmt("{s}/bin/probe.frag.{s}", .{ shader_dir, ext })) });
     }
     return b.addExecutable(.{ .name = "pictures", .root_module = mod });
@@ -669,7 +675,7 @@ const Stage = struct { ext: []const u8, entry: []const u8, profile: []const u8 }
 
 fn compileShader(b: *std.Build, update: *std.Build.Step.UpdateSourceFiles, src: std.Build.LazyPath, st: Stage, base: []const u8) void {
     const common = b.path(shader_dir ++ "/common.hlsl");
-    const spv = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "--target-env=vulkan1.0", "-O", "-fauto-combined-image-sampler" });
+    const spv = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "--target-env=vulkan1.0", "-O", "-DSAMPLER=0", "-fauto-combined-image-sampler" });
     spv.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
     const spv_out = spv.addOutputFileArg("shader.spv");
     spv.addFileArg(src);
@@ -679,13 +685,13 @@ fn compileShader(b: *std.Build, update: *std.Build.Step.UpdateSourceFiles, src: 
     const msl_out = msl.addOutputFileArg("shader.msl");
     msl.addFileArg(spv_out);
 
-    const dxil = b.addSystemCommand(&.{ "dxc", "-Wno-ignored-attributes", "-T", st.profile, "-E", st.entry, "-Fo" });
+    const dxil = b.addSystemCommand(&.{ "dxc", "-Wno-ignored-attributes", "-DSAMPLER=0", "-T", st.profile, "-E", st.entry, "-Fo" });
     const dxil_out = dxil.addOutputFileArg("shader.dxil");
     dxil.addFileArg(src);
     dxil.addFileInput(common);
 
     // For WebGL, whose stages are joined by the names of what passes between them.
-    const web = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "-DWEBGL", "--target-env=vulkan1.0", "-O", "-g", "-fauto-combined-image-sampler" });
+    const web = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "-DWEBGL", "--target-env=vulkan1.0", "-O", "-g", "-DSAMPLER=0", "-fauto-combined-image-sampler" });
     web.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
     const web_out = web.addOutputFileArg("shader.spv");
     web.addFileArg(src);
@@ -696,13 +702,24 @@ fn compileShader(b: *std.Build, update: *std.Build.Step.UpdateSourceFiles, src: 
     const glsl_out = glsl.addOutputFileArg("shader.glsl");
     glsl.addFileArg(web_out);
 
+    // For WebGPU, which has textures and samplers apart.
+    const apart = b.addSystemCommand(&.{ "glslc", "-x", "hlsl", "-DWEBGPU", "-DSAMPLER=1", "--target-env=vulkan1.0", "-O" });
+    apart.addArgs(&.{ b.fmt("-fshader-stage={s}", .{st.ext}), b.fmt("-fentry-point={s}", .{st.entry}), "-o" });
+    const apart_out = apart.addOutputFileArg("shader.spv");
+    apart.addFileArg(src);
+    apart.addFileInput(common);
+    const wgsl = b.addSystemCommand(&.{ "naga", "--keep-coordinate-space", "--compact" });
+    wgsl.addFileArg(apart_out);
+    const wgsl_out = wgsl.addOutputFileArg("shader.wgsl");
+
+    update.addCopyFileToSource(wgsl_out, b.fmt("{s}.wgsl", .{base}));
     update.addCopyFileToSource(glsl_out, b.fmt("{s}.glsl", .{base}));
     update.addCopyFileToSource(spv_out, b.fmt("{s}.spv", .{base}));
     update.addCopyFileToSource(msl_out, b.fmt("{s}.msl", .{base}));
     update.addCopyFileToSource(dxil_out, b.fmt("{s}.dxil", .{base}));
 }
 
-/// Regenerates the committed shader blobs. Needs glslc, spirv-cross and dxc on PATH.
+/// Regenerates the committed shader blobs. Needs glslc, spirv-cross, dxc and naga (of naga-cli) on PATH.
 fn addShaderStep(b: *std.Build) void {
     const stages = [_]Stage{
         .{ .ext = "vert", .entry = "vs_main", .profile = "vs_6_0" },
@@ -714,5 +731,5 @@ fn addShaderStep(b: *std.Build) void {
         for (stages) |st| compileShader(b, update, src, st, b.fmt("{s}/bin/{s}.{s}", .{ shader_dir, program, st.ext }));
     }
     for (surface_shaders) |s| compileShader(b, update, b.path(s.src), stages[1], b.fmt("{s}.frag", .{s.out}));
-    b.step("shaders", "Compile HLSL shaders to SPIR-V, MSL, DXIL and GLSL").dependOn(&update.step);
+    b.step("shaders", "Compile HLSL shaders to SPIR-V, MSL, DXIL, GLSL and WGSL").dependOn(&update.step);
 }

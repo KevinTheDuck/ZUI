@@ -76,6 +76,12 @@ jobs:
         env:
           BROWSER: google-chrome
 
+      - name: The same with WebGPU
+        if: runner.os == 'Linux'
+        run: zig build test-browser -Dsoftware -Dwebgpu --summary all
+        env:
+          BROWSER: google-chrome
+
       # Another seed each time; a failure prints the command that repeats it.
       - name: Fuzz for a minute
         if: runner.os == 'Linux'

@@ -1,7 +1,7 @@
 // One direction of a separable Gaussian over a whole target, for backdrop-filter: blur().
 
 [[vk::binding(0, 2)]] Texture2D<float4> source : register(t0, space2);
-[[vk::binding(0, 2)]] SamplerState source_sampler : register(s0, space2);
+[[vk::binding(SAMPLER, 2)]] SamplerState source_sampler : register(s0, space2);
 
 [[vk::binding(0, 3)]] cbuffer Blur : register(b0, space3) {
     float2 step; // one texel along the blur direction, in uv

@@ -1,6 +1,6 @@
 // Runs programs built for the browser in one, without a window: tests, and others that end.
 //
-//   node browser.mjs [--software] [--out <folder>] <program.wasm>...
+//   node browser.mjs [--software] [--webgpu] [--out <folder>] <program.wasm>...
 //
 // What they write goes to `--out`. Uses the browser in $BROWSER, or the Chromium it finds.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -13,6 +13,7 @@ import { scripts } from "./scripts.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const software = take("--software") !== -1;
+const webgpu = take("--webgpu") !== -1;
 const out_at = take("--out");
 const out = out_at === -1 ? null : args.splice(out_at, 1)[0];
 const programs = args;
@@ -52,8 +53,8 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const url = `http://127.0.0.1:${server.address().port}/?${programs.map((p) => encodeURIComponent(basename(p, ".wasm"))).join("&")}${out ? "#out" : ""}`;
-const browser = await open(url, { software, gone: () => finish(1) });
+const url = `http://127.0.0.1:${server.address().port}/?${programs.map((p) => encodeURIComponent(basename(p, ".wasm"))).join("&")}#${out ? "out" : ""},${webgpu ? "webgpu" : "webgl"}`;
+const browser = await open(url, { software, webgpu, gone: () => finish(1) });
 const late = setTimeout(() => {
   console.error("the browser did not finish in time");
   finish(1);

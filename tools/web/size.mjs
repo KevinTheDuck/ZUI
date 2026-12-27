@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { gzipSync } from "node:zlib";
 
 // Compressed, in thousands of bytes.
-const most = { "zui.js": 20.5, "examples.wasm": 1200 };
+const most = { "zui.js": 25, "examples.wasm": 1200 };
 
 for (const file of process.argv.slice(2)) {
   const size = gzipSync(await readFile(file), { level: 9 }).length / 1000;

@@ -18,6 +18,6 @@ fn program(comptime name: []const u8) Program {
 
 fn stage(comptime name: []const u8) Shader {
     const base = "shaders/bin/" ++ name;
-    if (web) return .{ .glsl = @embedFile(base ++ ".glsl") };
+    if (web) return .{ .glsl = @embedFile(base ++ ".glsl"), .wgsl = @embedFile(base ++ ".wgsl") };
     return .{ .spv = @embedFile(base ++ ".spv"), .msl = @embedFile(base ++ ".msl"), .dxil = @embedFile(base ++ ".dxil") };
 }

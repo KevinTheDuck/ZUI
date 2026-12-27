@@ -17,7 +17,7 @@ Cover cover_at(uint i) {
     return o;
 }
 #else
-[[vk::binding(0, 0)]] StructuredBuffer<Cover> covers : register(t0, space0);
+[[vk::binding(TABLE(7, 0, 0))]] StructuredBuffer<Cover> covers : register(t0, space0);
 
 Cover cover_at(uint i) { return covers[i]; }
 #endif

@@ -16,7 +16,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const dir = if (args.len > 1) args[1] else return error.NoFolder;
     // The same letters on every system.
-    try @import("examples").take(init, dir, .{ .bytes = .{ .data = @embedFile("font") } });
+    // A page has no window buttons.
+    try @import("examples").take(init, dir, .{ .bytes = .{ .data = @embedFile("font") } }, "title_bar");
 
     const gpa = init.gpa;
     var platform = try zui.platform.Platform.init();
@@ -63,6 +64,7 @@ const probe: zui.scene.Shader = .{
     .msl = @embedFile("probe.msl"),
     .dxil = @embedFile("probe.dxil"),
     .glsl = @embedFile("probe.glsl"),
+    .wgsl = @embedFile("probe.wgsl"),
 };
 
 /// Kept, as surfaces are read when the scene is drawn.

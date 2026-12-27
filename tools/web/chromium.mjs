@@ -13,8 +13,8 @@ if (!browser) {
 }
 
 // Opens a page to be driven by the DevTools protocol, which `send` asks and `heard` is told by.
-export async function drive({ software, gone }, heard) {
-  const browser = await open("about:blank", { software, driven: true, gone });
+export async function drive({ software, webgpu, gone }, heard) {
+  const browser = await open("about:blank", { software, webgpu, driven: true, gone });
   // JSON, each message ended by a zero.
   const [to, from] = browser.pipes;
   const asked = new Map();
@@ -46,12 +46,15 @@ export async function drive({ software, gone }, heard) {
   return { send, close: browser.close };
 }
 
-// Opens `url`, with the GPU or without. `gone` is called when the browser ends by itself. With
+// Opens `url`, with the GPU or without, and with WebGPU where that is still behind a flag. `gone` is called when the browser ends by itself. With
 // `driven`, its file descriptors 3 and 4 take and tell what the DevTools protocol has.
-export async function open(url, { software, driven = false, gone }) {
+export async function open(url, { software, webgpu = false, driven = false, gone }) {
   const profile = await mkdtemp(join(tmpdir(), "zui-browser-"));
-  const drawing = software ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--use-angle=gl-egl", "--ignore-gpu-blocklist"];
+  const drawing = software
+    ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", ...(webgpu ? ["--use-webgpu-adapter=swiftshader", "--use-vulkan=swiftshader", "--enable-features=Vulkan"] : [])]
+    : ["--ignore-gpu-blocklist", "--use-angle=gl-egl", ...(webgpu ? ["--enable-features=Vulkan"] : [])];
   const flags = ["--headless=new", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--window-size=1280,960"];
+  if (webgpu) flags.push("--enable-unsafe-webgpu");
   if (driven) flags.push("--remote-debugging-pipe", "--force-color-profile=srgb");
   const stdio = ["ignore", "ignore", "ignore", ...(driven ? ["pipe", "pipe"] : [])];
   const child = spawn(browser, [...flags, ...drawing, url], { stdio });

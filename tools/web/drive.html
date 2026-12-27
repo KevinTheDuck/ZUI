@@ -16,7 +16,7 @@
 import { locale, start, wasi } from "./zui.js";
 import { on_mac } from "./input.js";
 import { fonts } from "./fonts.js";
-import { webgl } from "./webgl.js";
+import { graphics } from "./graphics.js";
 
 // Frames asked for, to see that apps at rest ask for none.
 let frames = 0;
@@ -24,6 +24,7 @@ const ask = window.requestAnimationFrame.bind(window);
 window.requestAnimationFrame = (f) => (frames++, ask(f));
 
 const apps = new Map();
+const only = location.search.slice(1);
 let steps = [];
 let pictures = new Map();
 let trees = new Map();
@@ -33,7 +34,7 @@ async function plan() {
   const memory = () => exports.memory;
   let app;
   const zui = {
-    ...webgl(document.querySelector("#own"), memory),
+    ...(await graphics(document.querySelector("#own"), memory, { only })),
     ...fonts(memory),
     step(ptr, len) {
       const step = JSON.parse(new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len)));
@@ -62,10 +63,13 @@ async function plan() {
 }
 
 async function run(name) {
+  const before = apps.get(name)?.app;
+  before?.close();
+  await before?.ended;
   const canvas = apps.get(name)?.canvas ?? document.createElement("canvas");
   canvas.id = name;
   if (!canvas.isConnected) document.querySelector("main").append(canvas);
-  apps.set(name, { canvas, app: await start(`${name}.wasm`, { canvas, files: { "given/hello.txt": "data:,hello", "given/font.ttf": "font.ttf" } }) });
+  apps.set(name, { canvas, app: await start(`${name}.wasm`, { canvas, graphics: only, files: { "given/hello.txt": "data:,hello", "given/font.ttf": "font.ttf" } }) });
 }
 
 // How a screenshot of the app differs from its picture: null when it does not.

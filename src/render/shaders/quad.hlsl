@@ -50,7 +50,7 @@ Quad quad_at(uint i) {
     return o;
 }
 #else
-[[vk::binding(0, 0)]] StructuredBuffer<Quad> quads : register(t0, space0);
+[[vk::binding(TABLE(1, 0, 0))]] StructuredBuffer<Quad> quads : register(t0, space0);
 
 Quad quad_at(uint i) { return quads[i]; }
 #endif
@@ -63,7 +63,7 @@ Stop stop_at(uint i) {
     return o;
 }
 #else
-[[vk::binding(1, 2)]] StructuredBuffer<Stop> stops : register(t1, space2);
+[[vk::binding(TABLE(6, 1, 2))]] StructuredBuffer<Stop> stops : register(t1, space2);
 
 Stop stop_at(uint i) { return stops[i]; }
 #endif

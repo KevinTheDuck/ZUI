@@ -173,6 +173,7 @@ test "a surface shows what an app's shader colors, with its numbers" {
         .msl = @embedFile("shaders/bin/probe.frag.msl"),
         .dxil = @embedFile("shaders/bin/probe.frag.dxil"),
         .glsl = @embedFile("shaders/bin/probe.frag.glsl"),
+        .wgsl = @embedFile("shaders/bin/probe.frag.wgsl"),
     };
     var params: [scene.Shader.max_params]f32 = @splat(0);
     params[0] = 1;

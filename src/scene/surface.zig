@@ -47,13 +47,16 @@ pub const Gpu = struct {
 ///   spirv-cross --msl --msl-version 20100 waves.spv --output waves.msl
 ///   dxc -T ps_6_0 -E ps_main waves.hlsl -Fo waves.dxil
 ///   spirv-cross --version 300 --es --rename-interface-variable in 0 v0 waves.spv --output waves.glsl
+///   naga --keep-coordinate-space waves.spv waves.wgsl
 pub const Shader = struct {
-    /// The SPIR-V, MSL, DXIL and GLSL code, for Vulkan, Metal, Direct3D and the browser, such as
+    /// The SPIR-V, MSL and DXIL code, for Vulkan, Metal and Direct3D, and the GLSL and WGSL code, for
+    /// WebGL 2 and WebGPU in the browser, which has one of them, such as
     /// `@embedFile("waves.spv")`. A format can be omitted if the app does not run on that platform.
     spv: []const u8 = "",
     msl: []const u8 = "",
     dxil: []const u8 = "",
     glsl: []const u8 = "",
+    wgsl: []const u8 = "",
 
     /// The maximum number of parameters.
     pub const max_params = 16;

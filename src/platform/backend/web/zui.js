@@ -7,10 +7,10 @@ import { board } from "./clipboard.js";
 import { disk as make_disk } from "./disk.js";
 import { files as give_files } from "./files.js";
 import { fonts } from "./fonts.js";
+import { graphics as give_graphics } from "./graphics.js";
 import * as input from "./input.js";
 import { typing } from "./text.js";
 import { tree as make_tree } from "./tree.js";
-import { webgl } from "./webgl.js";
 
 // Leaves `main` with all on its stack: the page takes over its loop.
 class Held extends Error {}
@@ -21,7 +21,7 @@ class Exit extends Error {
   }
 }
 
-// What an app fails with. `reason` is "browser" where the browser lacks WebGL 2 or cannot run the
+// What an app fails with. `reason` is "browser" where the browser has no graphics or cannot run the
 // file, "download" when a file did not come, and "app" when the app itself failed.
 export class Failed extends Error {
   constructor(reason, message, cause) {
@@ -45,8 +45,9 @@ const patience = 10;
 // a `touch-action` lets the page scroll by the fingers that names. `files` are there for the app from
 // the start: `{ "fonts/arabic.ttf": "/fonts/NotoSansArabic.ttf" }` is one it opens by the first name,
 // fetched from the second. `args` are the app's arguments. `progress` is called with how many bytes
-// of the app have come and how many there are, 0 when the server does not say.
-export async function start(url, { canvas, scale, files = {}, args = [], progress }) {
+// of the app have come and how many there are, 0 when the server does not say. An app draws with
+// WebGPU, or WebGL 2 where that is missing; `graphics` is "webgpu" or "webgl" to have only that one.
+export async function start(url, { canvas, scale, files = {}, args = [], progress, graphics }) {
   let exports = null;
   const memory = () => exports.memory;
   const over = new AbortController();
@@ -105,7 +106,16 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
 
   let timer = 0;
   let frame = 0;
-  const gpu = webgl(canvas, memory, { gone: () => await_graphics(patience), restored: () => tell("zui_event", input.exposed) });
+  // The app comes while the browser is asked for its graphics.
+  const coming = get(url);
+  coming.catch(() => {});
+  const gpu = await give_graphics(canvas, memory, {
+    only: graphics,
+    signal: over.signal,
+    gone: () => await_graphics(patience),
+    restored: () => tell("zui_event", input.exposed),
+  });
+  if (!gpu) throw new Failed("browser", "WebGPU is not available");
   // The app waits for its graphics, but not forever while somebody looks.
   let awaiting = 0;
   function await_graphics(seconds) {
@@ -119,7 +129,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     frame = 0;
-    // Until the browser gives the graphics back: see `webgl`.
+    // Until the browser gives the graphics back: see `webgl.js`.
     if (!exports || !gpu.present()) return;
     place();
     const rest = call("zui_turn");
@@ -247,7 +257,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
 
   try {
     const [{ instance }] = await Promise.all([
-      run(url, { zui, wasi_snapshot_preview1: wasi(memory, { args: ["app", ...args], disk }) }, progress),
+      run(url, coming, { zui, wasi_snapshot_preview1: wasi(memory, { args: ["app", ...args], disk }) }, progress),
       ...Object.entries(files).map(async ([name, from]) => {
         const data = await (await get(from)).arrayBuffer().catch((e) => lost(from, e));
         disk.put(new URL(name, "file:///").pathname, new Uint8Array(data));
@@ -265,7 +275,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
   } catch (e) {
     if (!(e instanceof Held)) {
       over.abort();
-      if (gpu.missing()) throw new Failed("browser", "WebGL 2 is not available", e);
+      if (gpu.missing()) throw new Failed("browser", "WebGPU and WebGL 2 are not available", e);
       if (e.code !== 0) throw new Failed("app", e.message, e);
       // It ended without a window.
       return { close() {}, ended };
@@ -329,8 +339,8 @@ async function get(from) {
   return got;
 }
 
-async function run(url, imports, progress) {
-  let got = await get(url);
+async function run(url, coming, imports, progress) {
+  let got = await coming;
   const { headers } = got;
   if (progress) {
     // Of a compressed file the server says how long it is compressed.

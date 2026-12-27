@@ -36,9 +36,13 @@ pub const Frame = struct {
     /// How long it waited for the display: a page is called when it is time.
     waited_ns: u64 = 0,
 
-    /// What was drawn is with the browser already.
-    pub fn cancel(_: *Frame) void {}
-    pub fn submit(_: *Frame) Error!void {}
+    pub fn cancel(_: *Frame) void {
+        page.gpu_cancel();
+    }
+
+    pub fn submit(_: *Frame) Error!void {
+        page.gpu_submit();
+    }
 
     /// Copies `size` pixels of `from` to `pixels`, as RGBA.
     pub fn read(_: *Frame, from: Texture, size: [2]u32, pixels: []u8) Error!void {
@@ -65,8 +69,8 @@ pub const Frame = struct {
     /// Starts or, without `clear`, resumes drawing on `on`. `depth` is kept for the pass after
     /// this one only when it `resumes`.
     pub fn pass(_: *Frame, on: Texture, depth: ?Texture, clear: ?Color, resumes: bool) Error!Pass {
-        page.gpu_pass(on, depth orelse .screen, if (clear) |k| &.{ k.r * k.a, k.g * k.a, k.b * k.a, k.a } else null);
-        return .{ .resumes = resumes };
+        page.gpu_pass(on, depth orelse .screen, if (clear) |k| &.{ k.r * k.a, k.g * k.a, k.b * k.a, k.a } else null, resumes);
+        return .{};
     }
 
     /// Copies `size` pixels at `at` of `from` to the top left of `to`.
@@ -105,10 +109,8 @@ pub const Frame = struct {
 };
 
 pub const Pass = struct {
-    resumes: bool,
-
-    pub fn end(self: Pass) void {
-        page.gpu_end(self.resumes);
+    pub fn end(_: Pass) void {
+        page.gpu_end();
     }
 
     /// Draws `count` covers, those that hide something or `bare` ones, from `globals.first_instance`.

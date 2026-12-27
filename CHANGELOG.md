@@ -6,7 +6,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Added
 
-- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it
+- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it. They draw with WebGPU, or WebGL 2 where it is missing
+- `Shader.wgsl`: the code of an app's own shader for WebGPU
 - `kit.titleBar` and `kit.windowButtons`: the title bar of a window opened with `.decorated = false`
 - Diagonal resize cursors, `.nwse_resize` and `.nesw_resize`
 - `App.dataDir`: the folder for the app's own files

@@ -3,7 +3,7 @@
 > [!WARNING]
 > Browser support is experimental. It is not part of a release yet: use the `main` branch. Its interfaces can change.
 
-An app runs in a web page as WebAssembly. It draws in a `canvas` with WebGL 2, from the same source as on the desktop.
+An app runs in a web page as WebAssembly. It draws in a `canvas` with WebGPU, or with WebGL 2 in browsers without it, from the same source as on the desktop.
 
 ## Build
 
@@ -48,12 +48,13 @@ A small app is about 1 MB when the server compresses it. No special headers are 
 | `args` | The command-line arguments of the app |
 | `progress` | A function called with the number of bytes downloaded and the total, or 0 if the total is unknown |
 | `scale` | Device pixels per CSS pixel. Default: the scale of the display. |
+| `graphics` | `"webgpu"` or `"webgl"` to use only that one. Default: WebGPU if the browser has it on a GPU, otherwise WebGL 2. |
 
 `start` returns an object with two members. `close()` closes the window of the app. `ended` is a promise that resolves when the app ends.
 
 If the app cannot start, `start` throws a `Failed` error. If it stops later, `ended` rejects with one. Its `reason` is one of:
 
-- `"browser"`: the browser does not support WebGL 2 or cannot run the file.
+- `"browser"`: the browser supports neither WebGPU nor WebGL 2, or cannot run the file.
 - `"download"`: a file could not be downloaded.
 - `"app"`: the app failed.
 
@@ -71,6 +72,8 @@ A content security policy must allow `script-src 'wasm-unsafe-eval'`, which WebA
 | `App.dataDir` | Kept in the storage of the browser, about 5 MB |
 | Clipboard | Text only. Reading it outside a paste can ask the user for permission. |
 | Dragging files and text to other apps | No |
+| App shaders | `wgsl` code for WebGPU and `glsl` code for WebGL 2. An app with only one of them needs the matching `graphics` option. |
+| `RunOptions.gpu` | Used with WebGL 2 only |
 | Fonts | The browser draws characters that the fonts of the app do not have. Name fonts of your own in `files`. |
 | Screen readers | Yes |
 

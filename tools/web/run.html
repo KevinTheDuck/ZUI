@@ -6,20 +6,22 @@
 // Runs the programs `browser.mjs` serves, one after the other, and tells it how they end.
 import { disk } from "./disk.js";
 import { wasi } from "./zui.js";
-import { webgl } from "./webgl.js";
+import { graphics } from "./graphics.js";
 
 const post = (path, body) => fetch(path, { method: "POST", body });
 const canvas = document.querySelector("canvas");
 
 let failed = 0;
 const names = location.search.slice(1).split("&").map(decodeURIComponent);
+const [out, only] = location.hash.slice(1).split(",");
 // Where to write, for those that do.
-const extra = location.hash ? ["."] : [];
+const extra = out ? ["."] : [];
+let exports;
+const memory = () => exports.memory;
+const gpu = await graphics(canvas, memory, { only });
 for (const [i, name] of names.entries()) {
-  let exports;
   let log = "";
   let code = 0;
-  const memory = () => exports.memory;
   const posts = [];
   const said = console.error;
   console.error = (...parts) => (log += parts.join(" ") + "\n");
@@ -33,7 +35,7 @@ for (const [i, name] of names.entries()) {
         return calls[call];
       },
     });
-    const zui = new Proxy({ ...webgl(canvas, memory), canvas_size: () => 1 }, { get: (known, name) => known[name] ?? (() => 0) });
+    const zui = new Proxy({ ...gpu, canvas_size: () => 1 }, { get: (known, name) => known[name] ?? (() => 0) });
     ({ instance: { exports } } = await WebAssembly.instantiateStreaming(fetch(`/${i}.wasm`), { zui, wasi_snapshot_preview1: both }));
     exports._start();
   } catch (e) {

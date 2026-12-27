@@ -1,7 +1,7 @@
 // Uses the examples in Chromium as a person does, with its mouse, fingers and keys, and compares
 // what they show with what the same steps do without a browser: see `steps.zig`.
 //
-//   node drive.mjs [--software] [--firefox <address>] [--port <port>] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
+//   node drive.mjs [--software] [--webgpu] [--firefox <address>] [--port <port>] [--out <folder>] [--only <app>] <steps.wasm> <app.wasm>...
 //
 // `--firefox` uses one that listens at an address, such as ws://127.0.0.1:9222: see `firefox.mjs`.
 // Pictures that differ go to `--out`.
@@ -18,7 +18,7 @@ import { given, wanted } from "./tree.mjs";
 
 const { values: opts, positionals: programs } = parseArgs({
   allowPositionals: true,
-  options: { only: { type: "string" }, software: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, port: { type: "string", default: "0" }, packed: { type: "string" } },
+  options: { only: { type: "string" }, software: { type: "boolean", default: false }, webgpu: { type: "boolean", default: false }, out: { type: "string" }, firefox: { type: "string" }, port: { type: "string", default: "0" }, packed: { type: "string" } },
 });
 const here = dirname(fileURLToPath(import.meta.url));
 const files = {
@@ -61,6 +61,7 @@ let chooser = null;
 const { drive } = await import(opts.firefox ? "./firefox.mjs" : "./chromium.mjs");
 const browser = await drive({
   software: opts.software,
+  webgpu: opts.webgpu,
   at: opts.firefox,
   gone() {
     console.error("the browser ended");
@@ -263,6 +264,7 @@ async function windows() {
   await page("driven.run('windows')");
   await show("windows");
   const inside = (role, name) => `driven.element("windows", "${role}", "${name}")`;
+  await until("an app that opens windows is there", `${inside("button", "New note")} !== undefined`);
   await page(`${inside("button", "New note")}.focus()`);
   await page(`${inside("button", "New note")}.click()`);
   await until("a second window opens in the canvas, and has the focus", `${inside("dialog", "Note")} !== undefined && document.activeElement === ${inside("dialog", "Note")}`);
@@ -563,7 +565,7 @@ async function reading() {
   const seats = await page(`{ const r = ${element("forms", "spinbutton", "Seats")}.getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect(); [r.x - c.x + 10, r.y - c.y + r.height / 2] }`);
   await steps.down({ at: seats, button: 0, clicks: 1 });
   await steps.up({ at: seats, button: 0, clicks: 1 });
-  await expect("until it is pressed", `document.activeElement.nodeName === "INPUT"`);
+  await until("until it is pressed", `document.activeElement.nodeName === "INPUT"`);
   await press("up");
   await until("and takes keys", `document.activeElement.nodeName === "INPUT" && document.activeElement.ariaValueNow === "5"`);
   await steps.type("1");
@@ -605,14 +607,19 @@ async function pages(who) {
     };
     turn(4);
   })`);
+  // The same, but no longer `old`.
+  const after = async (old) => {
+    for (let i = 0; i < 10 && String(await seen()) === String(old); i++);
+    return seen();
+  };
   await page(`${list}.scrollTo(0, 0)`);
   const first = await seen();
   await page(`${list}.scrollTop += ${list}.clientHeight`);
-  const next = await seen();
+  const next = await after(first);
   await page(`${list}.scrollTop += ${list}.clientHeight`);
-  const third = await seen();
+  const third = await after(next);
   await page(`${list}.scrollTop -= 2 * ${list}.clientHeight`);
-  const back = await seen();
+  const back = await after(third);
   const follows = (a, b) => a.length > 1 && b.length > 1 && b[0] - a.at(-1) >= 1 && b[0] - a.at(-1) <= 2;
   say(follows(first, next) && follows(next, third) && String(back) === String(first), `${who} scrolls a list by pages: ${[first, next, third, back].map((r) => `${r[0]}-${r.at(-1)}`)}`);
 }
@@ -713,11 +720,14 @@ async function phone(load) {
 // The page that comes with ZUI, and what it says when something goes wrong.
 async function started() {
   const words = "document.querySelector('p').textContent";
+  // A page leaves WebGPU without a GPU to WebGL 2.
+  const as_fast = opts.webgpu && opts.software ? 'Object.defineProperty(GPUAdapterInfo.prototype, "isFallbackAdapter", { value: false });' : "";
   const open = async (at, before = "") => {
     const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
       document.addEventListener("securitypolicyviolation", (e) => console.error("refused by the page's policy: " + e.violatedDirective + " " + e.blockedURI));
       window.said = [];
       addEventListener("DOMContentLoaded", () => new MutationObserver(() => said.push(${words})).observe(document.querySelector("p"), { childList: true }));
+      ${as_fast}
       ${before}` });
     await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${at}/` });
     const settled = `location.pathname === "/${at}/" && document.readyState === "complete" && window.said?.length > 0 && !/^Loading/.test(${words})`;
@@ -739,13 +749,34 @@ async function started() {
   };
   await fails("a page whose app is not there says so", "gone", "The app could not be loaded");
   await fails("and one whose app comes only in part", "cut", "The app could not be loaded");
-  await fails("and one in a browser without WebGL 2", "page", "This app needs a newer browser", `
+  const without = `
     const get = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (kind, ...how) { return kind === "webgl2" ? null : get.call(this, kind, ...how); };`);
+    HTMLCanvasElement.prototype.getContext = function (kind, ...how) { return kind === "webgl2" ? null : get.call(this, kind, ...how); };`;
+  const no_webgpu = 'Object.defineProperty(Navigator.prototype, "gpu", { value: undefined });';
+  await fails("and one in a browser without WebGPU and WebGL 2", "page", "This app needs a newer browser", without + no_webgpu);
+  // As where the browser draws with another GPU.
+  const drew = `
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...how) { (window.drew ??= []).push(kind); return get.call(this, kind, ...how); };`;
+  const black = "OffscreenCanvasRenderingContext2D.prototype.getImageData = (x, y, w, h) => new ImageData(w, h);";
+  if (opts.webgpu) {
+    await open("page", drew);
+    await until("a page draws with WebGPU by itself", `${runs} && drew?.includes("webgpu") && !drew.includes("webgl2")`);
+    await open("page", drew + black);
+    await until("and with WebGL 2 where that would stay black", `${runs} && drew?.includes("webgl2")`);
+  }
   // Its seconds are shorter here.
-  const lose = `
-    const [get, wait] = [HTMLCanvasElement.prototype.getContext, setTimeout];
-    window.setTimeout = (f, ms, ...how) => wait(f, ms === 1000 ? 30 : ms, ...how);
+  const hurry = "const wait = setTimeout; window.setTimeout = (f, ms, ...how) => wait(f, ms === 1000 ? 100 : ms, ...how);";
+  const lose = opts.webgpu ? `${hurry}
+    let away = false;
+    const [adapter, device] = [GPU.prototype.requestAdapter, GPUAdapter.prototype.requestDevice];
+    GPU.prototype.requestAdapter = async function (...how) { return away ? null : adapter.call(this, ...how); };
+    GPUAdapter.prototype.requestDevice = async function (...how) {
+      const got = await device.call(this, ...how);
+      window.graphics = { loseContext: () => { away = true; got.destroy(); }, restoreContext: () => { away = false; } };
+      return got;
+    };` : `${hurry}
+    const get = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind, ...how) {
       const gl = get.call(this, kind, ...how);
       if (kind === "webgl2") window.graphics ??= gl.getExtension("WEBGL_lose_context");
@@ -755,8 +786,9 @@ async function started() {
   await open("page", lose);
   await page("graphics.loseContext(); new Promise((done) => setTimeout(done, 100)).then(() => graphics.restoreContext())");
   await sleep(600);
-  await expect("a page whose graphics come back goes on", runs);
-  say(problems.splice(before).every((p) => /GPU|GpuDevice/.test(p)), "and says no more of it than that they were gone");
+  await until("a page whose graphics come back goes on", runs);
+  const more = problems.splice(before).filter((p) => !/GPU|GpuDevice/.test(p));
+  say(more.length === 0, `and says no more of it than that they were gone${more.map((p) => `: ${p}`)}`);
   await fails("and one whose graphics stay away says so", "page", "The app has stopped", `${lose}
     addEventListener("load", () => { const at = setInterval(() => document.querySelector("[role=switch]") && (clearInterval(at), graphics.loseContext()), 20); });`);
   await fails("and one whose app stops", "ends", "The app has stopped", `
@@ -772,7 +804,7 @@ try {
   await metrics();
   await steps.system({ dark: false, still: false });
   const load = async () => {
-    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?${opts.webgpu ? "webgpu" : "webgl"}` });
     while (!(await page("window.driven !== undefined").catch(() => false))) await sleep(20);
     return page("driven.plan()");
   };

@@ -1,4 +1,4 @@
-//! The graphics of the page an app runs in, which `webgl.js` draws with.
+//! The graphics of the page an app runs in: WebGPU, or WebGL 2 where there is none.
 
 const std = @import("std");
 const scene = @import("scene");
@@ -16,6 +16,7 @@ pub const Error = options.Error;
 pub const Texture = page.Texture;
 
 gpa: std.mem.Allocator,
+graphics: page.Graphics,
 atlas_pages: Atlas,
 /// The apps' own shaders, by where they are kept.
 custom: std.AutoHashMapUnmanaged(*const scene.Shader, u32) = .empty,
@@ -24,21 +25,26 @@ restarts: u32 = 0,
 
 /// Uses the page's graphics, which one device has at a time.
 pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*Device {
-    if (!page.gpu_open(switch (opts.gpu) {
+    const graphics = page.gpu_open(switch (opts.gpu) {
         .auto => 0,
         .low_power => 1,
         .high_performance => 2,
-    })) return error.GpuDevice;
+    });
+    if (graphics == .none) return error.GpuDevice;
     errdefer page.gpu_close();
     inline for (@typeInfo(page.Program).@"enum".field_names, 0..) |name, i| {
         const p: shaders.Program = @field(shaders, name);
-        make(i, p.vert.glsl, p.frag.glsl);
+        make(i, code(graphics, &p.vert), code(graphics, &p.frag));
     }
     // Asked once all are given, so that the browser can compile them side by side.
     if (!page.gpu_programs_work()) return error.Pipeline;
     const self = try gpa.create(Device);
-    self.* = .{ .gpa = gpa, .atlas_pages = .init(gpa, self) };
+    self.* = .{ .gpa = gpa, .graphics = graphics, .atlas_pages = .init(gpa, self) };
     return self;
+}
+
+fn code(graphics: page.Graphics, shader: *const scene.Shader) []const u8 {
+    return if (graphics == .webgpu) shader.wgsl else shader.glsl;
 }
 
 fn make(id: u32, vert: []const u8, frag: []const u8) void {
@@ -57,8 +63,8 @@ pub fn isLost(_: *Device) bool {
     return page.gpu_lost();
 }
 
-pub fn driverName(_: *const Device) [*:0]const u8 {
-    return "WebGL 2";
+pub fn driverName(self: *const Device) [*:0]const u8 {
+    return if (self.graphics == .webgpu) "WebGPU" else "WebGL 2";
 }
 
 /// Browsers tell this to few.
@@ -89,9 +95,10 @@ pub fn shaderProgram(self: *Device, shader: *const scene.Shader) Error!u32 {
     const slot = try self.custom.getOrPut(self.gpa, shader);
     if (!slot.found_existing) {
         errdefer _ = self.custom.remove(shader);
-        if (shader.glsl.len == 0) return error.Shader;
+        const own = code(self.graphics, shader);
+        if (own.len == 0) return error.Shader;
         slot.value_ptr.* = @intCast(@typeInfo(page.Program).@"enum".field_names.len + self.custom.count() - 1);
-        make(slot.value_ptr.*, shaders.blur.vert.glsl, shader.glsl);
+        make(slot.value_ptr.*, code(self.graphics, &shaders.blur.vert), own);
         if (!page.gpu_programs_work()) return error.Pipeline;
     }
     return slot.value_ptr.*;

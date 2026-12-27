@@ -37,7 +37,7 @@ Shadow shadow_at(uint i) {
     return o;
 }
 #else
-[[vk::binding(0, 0)]] StructuredBuffer<Shadow> shadows : register(t0, space0);
+[[vk::binding(TABLE(0, 0, 0))]] StructuredBuffer<Shadow> shadows : register(t0, space0);
 
 Shadow shadow_at(uint i) { return shadows[i]; }
 #endif

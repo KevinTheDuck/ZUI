@@ -1,3 +1,11 @@
+// Where a table of the scene is: SDL counts those of each stage, WebGPU has all in one group, in the
+// order of `frame.Table`.
+#ifdef WEBGPU
+#define TABLE(at, slot, set) at, 0
+#else
+#define TABLE(at, slot, set) slot, set
+#endif
+
 [[vk::binding(0, 1)]] cbuffer Globals : register(b0, space1) {
     float2 viewport;
     float scale;
@@ -35,7 +43,7 @@ Transform transform_at(uint i) {
     return t;
 }
 #else
-[[vk::binding(1, 0)]] StructuredBuffer<Transform> transforms : register(t1, space0);
+[[vk::binding(TABLE(4, 1, 0))]] StructuredBuffer<Transform> transforms : register(t1, space0);
 
 Transform transform_at(uint i) { return transforms[i]; }
 #endif
@@ -163,7 +171,7 @@ float2 clip_point(uint base, uint j) {
 #define CLIP_SLOT 0
 #define CLIP_REGISTER t0
 #endif
-[[vk::binding(CLIP_SLOT, 2)]] StructuredBuffer<Clip> clips : register(CLIP_REGISTER, space2);
+[[vk::binding(TABLE(5, CLIP_SLOT, 2))]] StructuredBuffer<Clip> clips : register(CLIP_REGISTER, space2);
 
 Clip clip_at(uint i) { return clips[i]; }
 

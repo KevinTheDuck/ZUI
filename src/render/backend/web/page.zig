@@ -1,4 +1,4 @@
-//! What the page does for the renderer, in `webgl.js`.
+//! What the page does for the renderer, in `webgpu.js` or `webgl.js`.
 
 const told = @import("../../frame.zig");
 
@@ -17,7 +17,10 @@ pub const Depth = enum(u32) { tests, writes };
 
 pub const Bytes = extern struct { ptr: [*]const u8, len: usize };
 
-pub extern "zui" fn gpu_open(power: u32) bool;
+/// What a page draws with.
+pub const Graphics = enum(u32) { none, webgl, webgpu };
+
+pub extern "zui" fn gpu_open(power: u32) Graphics;
 pub extern "zui" fn gpu_close() void;
 pub extern "zui" fn gpu_lost() bool;
 pub extern "zui" fn gpu_software() bool;
@@ -30,11 +33,13 @@ pub extern "zui" fn gpu_write(t: Texture, x: u32, y: u32, w: u32, h: u32, pixels
 pub extern "zui" fn gpu_tables(tables: *const [told.table_count]Bytes) void;
 pub extern "zui" fn gpu_screen(size: *[2]u32) void;
 /// `clear` is a premultiplied color; `depth` is `screen` for none.
-pub extern "zui" fn gpu_pass(on: Texture, depth: Texture, clear: ?*const [4]f32) void;
-pub extern "zui" fn gpu_end(keeps_depth: bool) void;
+pub extern "zui" fn gpu_pass(on: Texture, depth: Texture, clear: ?*const [4]f32, keeps_depth: bool) void;
+pub extern "zui" fn gpu_end() void;
 pub extern "zui" fn gpu_draw(program: Program, globals: *const told.Globals, vertices: u32, count: u32, depth: Depth, sprites: Texture, sharp: bool) void;
 pub extern "zui" fn gpu_blit(from: Texture, x: u32, y: u32, w: u32, h: u32, to: Texture, to_w: u32, to_h: u32) void;
 /// Fills `to` with a program that takes `box` and, unless it is `screen`, reads `from`.
 pub extern "zui" fn gpu_fill(program: u32, from: Texture, to: Texture, box: [*]const u8, len: usize) void;
-/// Waits for the GPU. False when it could not.
+pub extern "zui" fn gpu_submit() void;
+pub extern "zui" fn gpu_cancel() void;
+/// Submits the frame and waits for the GPU. False when it could not.
 pub extern "zui" fn gpu_read(from: Texture, w: u32, h: u32, pixels: [*]u8) bool;
