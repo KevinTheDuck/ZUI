@@ -67,6 +67,7 @@ fn Kept(comptime T: type) type {
 fn Number(comptime T: type) type {
     return struct {
         kept: *Kept(T),
+        input: Element.Key,
         state: state.State(T),
         min: T,
         max: T,
@@ -134,6 +135,8 @@ fn Number(comptime T: type) type {
 
         /// The button leaves focus in the field.
         fn pressed(self: *const Self, cx: *EventCx, e: *element.MouseEvent, n: i32) void {
+            e.stop();
+            cx.refocus(self.input);
             if (e.button == .left) self.by(cx, n);
         }
 
@@ -195,6 +198,7 @@ pub fn numberField(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     const min = opts.min orelse if (float) -std.math.floatMax(T) else std.math.minInt(T);
     n.* = .{
         .kept = k,
+        .input = if (opts.focus != .none) opts.focus else field_mod.inputKey(k),
         .state = .of(opts),
         .min = min,
         .max = @max(min, opts.max orelse if (float) std.math.floatMax(T) else std.math.maxInt(T)),
@@ -217,7 +221,7 @@ pub fn numberField(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .disabled = opts.disabled,
         // Phones' number keys have no minus.
         .keyboard = if (n.min < 0) .text else if (@typeInfo(T) == .float) .decimal else .digits,
-        .focus = opts.focus,
+        .focus = n.input,
         .key = opts.key,
         .class = opts.class,
         .style = opts.style,
@@ -245,7 +249,7 @@ fn stepButton(cx: *RenderCx, comptime T: type, n: *const Number(T), by: i32, dis
         .disabled = disabled,
         // Not a Tab stop: the field's keys step it.
         .a11y = .{ .role = .button, .label = if (by > 0) "Increase" else "Decrease", .focusable = false },
-        .on_mouse_down = .on(cx, n, Number(T).pressed, .{by}),
+        .on_mouse_down_capture = .on(cx, n, Number(T).pressed, .{by}),
     }).child(ui.icon(cx, .{}, if (by > 0) l.up_icon else l.down_icon, 12));
 }
 

@@ -328,3 +328,34 @@ test "a time is typed, stepped, or picked from its list" {
     try testing.expectEqualStrings("9:00 AM", b.textIn("At"));
     try testing.expectEqualStrings("At", b.focused());
 }
+
+test "a field's own buttons leave an on-screen keyboard away until the field is tapped" {
+    var b: Bench = try .init();
+    defer b.deinit();
+    const input = &b.h.window.input;
+    const tap = struct {
+        fn f(bench: *Bench, at: [2]f32) !void {
+            try bench.h.tap(at[0], at[1]);
+        }
+    }.f;
+    const seats = try b.at("Seats");
+
+    try tap(&b, try b.at("Decrease"));
+    try testing.expectEqualStrings("Share", b.focused());
+    try testing.expectEqual(input.focused, input.keyboard_away);
+    try tap(&b, seats);
+    try testing.expectEqualStrings("Seats", b.focused());
+    try testing.expectEqual(.none, input.keyboard_away);
+    // It is not put away either.
+    for (b.h.window.frame.hits.items) |x| if (x.el.a11y) |a| if (a.label) |l| if (std.mem.eql(u8, l, "Increase")) {
+        try tap(&b, .{ x.bounds.x + x.bounds.w / 2, x.bounds.y + x.bounds.h / 2 });
+        break;
+    };
+    try testing.expectEqual(6, b.page().seats);
+    try testing.expectEqual(.none, input.keyboard_away);
+
+    try tap(&b, try b.at("Open times"));
+    try b.h.press("escape");
+    try testing.expectEqualStrings("At", b.focused());
+    try testing.expectEqual(input.focused, input.keyboard_away);
+}

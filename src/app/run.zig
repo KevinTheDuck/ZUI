@@ -380,6 +380,7 @@ fn editedIn(w: *const Window) ?platform.Window.TextInputField {
         .multiline = in.multiline,
         .secret = in.field.secret,
         .keyboard = @backingInt(in.keyboard),
+        .away = w.input.keyboard_away != .none and w.input.keyboard_away == w.input.focused,
     };
 }
 

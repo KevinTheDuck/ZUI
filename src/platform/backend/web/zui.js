@@ -136,7 +136,7 @@ export async function start(url, { canvas, scale, files = {} }) {
   if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
   const origin = () => shown.origin;
   const tree = make_tree(canvas, { tell, memory, signal: over.signal });
-  const typed = typing(canvas, { tell, tree, signal: over.signal });
+  const typed = typing(canvas, { tell, tree, mac: input.on_mac, signal: over.signal });
   const clipboard = board({ tell, area: tree.area, mac: input.on_mac, signal: over.signal });
   function place() {
     const size = [canvas.width / shown.scale, canvas.height / shown.scale];

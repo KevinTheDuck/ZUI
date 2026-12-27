@@ -252,6 +252,21 @@ async function around(names) {
   await sleep(300);
   await expect("one it has a use for does not", `scrollY === ${kept}`);
 
+  // Where the page lets fingers scroll it.
+  const swipe = async (name) => {
+    await show(name);
+    await page(`${canvas(name)}.style.touchAction = "pan-y"`);
+    const from = await page("scrollY");
+    await steps.touch({ phase: "start", at: [200, 200] });
+    for (let y = 195; y >= 100; y -= 5) (await steps.touch({ phase: "move", at: [200, y] }), await sleep(16));
+    await steps.touch({ phase: "end", at: [200, 100] });
+    await sleep(300);
+    await page(`${canvas(name)}.style.touchAction = "none"`);
+    return (await page("scrollY")) - from;
+  };
+  const past = [await swipe("lists"), await swipe("board")];
+  say(past[0] === 0 && past[1] > 50, `a finger scrolls a list, or the page where the app has no use for it: ${past}`);
+
   await show("styles");
   await steps.move([60, 60]);
   await until("the pointer shows what it is on", `${canvas("styles")}.style.cursor === "pointer"`);
@@ -346,6 +361,15 @@ async function writing() {
   await expect("and keeps it when the browser has the tap click as well", `${field}.tagName === "INPUT" || ${field}.tagName`);
   await click(name);
   await clear();
+  await steps.type("ab日d");
+  await page("driven.frame()");
+  await page(`${field}.setSelectionRange(1, 3)`);
+  await sleep(50);
+  await page("driven.frame()");
+  await steps.type("c");
+  told.splice(0, told.length - 1);
+  await says("what the keyboard of a phone selects is selected", 'name: "acd"');
+  await clear();
   await steps.type("teh");
   await says("keys type", 'name: "teh"');
   await page("driven.frame()");
@@ -421,6 +445,8 @@ async function writing() {
     return got;
   };
   const open = await button(45);
+  const asking = `document.querySelectorAll("body > input[type=file]").length`;
+  await expect("with an element of the page, which Safari keeps", `${asking} === 1`);
   say(open.mode === "selectMultiple", `the browser asks for files: ${open.mode}`);
   await send("DOM.setFileInputFiles", { files, backendNodeId: open.backendNodeId });
   await says("they are opened", 'opened b c.md: "zweité"');
@@ -430,6 +456,7 @@ async function writing() {
     functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); return this.accept }" });
   say(accept.result.value === ".txt,.md", `of the kinds named: ${accept.result.value}`);
   await says("or none", "opened nothing");
+  await expect("and leaves none behind", `${asking} === 0`);
 
   await click(notes);
   await clear();
@@ -523,6 +550,49 @@ async function mac(load, follow) {
   await says("a setting is there on the next visit", "count 3");
 }
 
+// Fields whose keyboard is on the screen.
+async function phone(load) {
+  await send("Emulation.setUserAgentOverride", { userAgent: "iPhone", platform: "iPhone", userAgentMetadata: {
+    platform: "iPhone", platformVersion: "", architecture: "", model: "", mobile: true } });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  console.error("as on an iPhone");
+  await load();
+  for (const name of ["typed", "forms"]) await page(`driven.run("${name}")`);
+  const field = "document.activeElement";
+  const tap = async (at) => {
+    for (const phase of ["start", "end"]) await steps.touch({ phase, at });
+    await page("driven.frame()");
+  };
+  await show("typed");
+  await tap([240, 110]);
+  await send("Input.insertText", { text: "first\nsecond one" });
+  await page("driven.frame()");
+  const caret = (at) => page(`{
+    const el = ${field};
+    el.setSelectionRange(${at}, ${at});
+    new Promise((done) => setTimeout(() => {
+      driven.frame();
+      driven.frame();
+      const r = el.getBoundingClientRect(), c = driven.apps.get("typed").canvas.getBoundingClientRect();
+      done([r.x - c.x, r.y - c.y, r.width, r.height].map(Math.round));
+    }, 50));
+  }`);
+  const [end, start] = [await caret(16), await caret(6)];
+  say(Math.abs(end[0] - start[0]) < 25 && end[1] === start[1] && end[2] > 80 && end[3] > 30, `a field is where its text is, for a finger on the keyboard: ${start}, ${end}`);
+  await expect("which moves the caret", `${field}.selectionStart === 6`);
+
+  await show("forms");
+  const place = (role, name) => page(`{
+    const r = driven.element("forms", "${role}", "${name}").getBoundingClientRect(), c = driven.apps.get("forms").canvas.getBoundingClientRect();
+    [r.x - c.x + Math.min(r.width / 2, 20), r.y - c.y + r.height / 2];
+  }`);
+  const seats = await place("spinbutton", "Seats");
+  await tap(await place("button", "Increase"));
+  await expect("a field's buttons bring up no keyboard", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "none" || ${field}.outerHTML`);
+  await tap(seats);
+  await expect("a tap on it does", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "numeric" || ${field}.outerHTML`);
+}
+
 try {
   await metrics();
   await steps.system({ dark: false, still: false });
@@ -546,6 +616,7 @@ try {
   if (!opts.only || opts.only === "typed") await writing();
   if (!opts.only || opts.only === "reading") await reading();
   if (!opts.only || opts.only === "mac") await mac(load, follow);
+  if (!opts.only || opts.only === "phone") await phone(load);
   for (const p of problems) say(false, p);
 } catch (e) {
   for (const p of problems) say(false, p);

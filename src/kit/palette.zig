@@ -171,7 +171,7 @@ const Palette = struct {
         const restore = self.dialog.restore;
         self.dialog.opened = false;
         if (cx.window) |w| {
-            w.input.focus(restore);
+            w.input.refocus(restore);
             if (c.action) |a| if (Input.hitOfKey(&w.frame, restore)) |at| {
                 _ = w.input.dispatchFrom(&w.frame, at, a);
             };

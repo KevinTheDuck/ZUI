@@ -5,7 +5,10 @@
 
 // As `element.TextInput.Keyboard` counts.
 const keyboards = ["text", "decimal", "numeric", "tel", "email", "url", "search"];
-const multiline = 1, secret = 2, keyboard_shift = 2;
+const multiline = 1, secret = 2, away = 4, keyboard_shift = 3;
+
+// Phones zoom in on text smaller than 16 px.
+const font = "16px sans-serif";
 
 const count = (text) => [...text].length;
 const joined = (text, at) => at > 0 && /^[\udc00-\udfff]/.test(text.slice(at)) && /[\ud800-\udbff]$/.test(text.slice(0, at));
@@ -17,15 +20,14 @@ function make(area, name, type) {
   field.spellcheck = false;
   field.autocomplete = "off";
   field.ariaHidden = "true";
-  // Phones zoom in on text smaller than 16 px.
   field.style.cssText = `position: absolute; left: 0; top: 0; width: 1px; height: 1em; margin: 0; border: 0; padding: 0;
-    outline: none; resize: none; overflow: hidden; white-space: pre; font: 16px sans-serif`;
+    outline: none; resize: none; overflow: hidden; white-space: pre; font: ${font}`;
   area.append(field);
   return field;
 }
 
 // `tell` calls a function of the app; `tree` has its elements. Until `signal`.
-export function typing(canvas, { tell, tree, signal }) {
+export function typing(canvas, { tell, tree, mac, signal }) {
   const lines = make(tree.area, "textarea");
   const line = make(tree.area, "input", "text");
   const hidden = make(tree.area, "input", "password");
@@ -125,6 +127,40 @@ export function typing(canvas, { tell, tree, signal }) {
     canvas.tabIndex = tab_index;
   });
 
+  // The keyboards of phones move the caret, and menus of the browser's select all.
+  function selected() {
+    if (!field || composing || dropping || active() !== field || field.value !== had.text) return;
+    const { selectionStart: start, selectionEnd: end } = field;
+    if (start === had.start && end === had.end) return;
+    const far = (from, to) => (from < to ? count(had.text.slice(from, to)) : -count(had.text.slice(to, from)));
+    const by = [far(had.start, start), far(had.end, end)];
+    had = { ...had, start, end };
+    tell("zui_selected", ...by);
+  }
+  // Some browsers tell the page of it, some the field.
+  for (const el of [document, ...fields]) el.addEventListener("selectionchange", selected, { signal });
+
+  // iPhones move the caret to where a finger on the keyboard has it, so there the field is as large
+  // as its text, with its caret at the app's.
+  const pen = mac && navigator.maxTouchPoints > 1 ? new OffscreenCanvas(1, 1).getContext("2d") : null;
+  if (pen) pen.font = font;
+  let caret = { left: 0, top: 0, height: 16 };
+  function place() {
+    let { left, top, height } = caret;
+    const style = { left, top, width: 1, height };
+    if (pen && field) {
+      const wide = (text) => pen.measureText(text).width;
+      const above = field.value.slice(0, had.end).split("\n");
+      const all = field.value.split("\n");
+      style.left -= wide(above.at(-1));
+      style.top -= (above.length - 1) * height;
+      style.width = Math.max(...all.map(wide)) + height;
+      style.height *= all.length;
+      field.style.lineHeight = `${height}px`;
+    }
+    for (const f of fields) for (const name in style) f.style[name] = `${style[name]}px`;
+  }
+
   function use(to) {
     if (field === to) return;
     const from = field;
@@ -154,13 +190,14 @@ export function typing(canvas, { tell, tree, signal }) {
     },
     // Asked for again, the user wants a keyboard they put away.
     input(on) {
-      if (on && field) navigator.virtualKeyboard?.show();
+      if (on && field && field.inputMode !== "none") navigator.virtualKeyboard?.show();
       use(on ? (field ?? lines) : null);
     },
     area(x, y, height) {
       // Out of sight, the browser would scroll to it.
       const [left, top] = [[x, tree.area.clientWidth - 1], [y, tree.area.clientHeight - height]].map(([v, most]) => Math.max(0, Math.min(v, most)));
-      for (const f of fields) Object.assign(f.style, { left: `${left}px`, top: `${top}px`, height: `${height}px` });
+      caret = { left, top, height };
+      place();
     },
     // The text the app has around the caret, with `start` to `end` selected.
     show(id, text, start, end, how) {
@@ -171,16 +208,20 @@ export function typing(canvas, { tell, tree, signal }) {
         quietly(finish);
         composing = dropping = false;
       }
-      use(how & secret ? hidden : how & multiline ? lines : line);
+      const to = how & secret ? hidden : how & multiline ? lines : line;
+      const mode = how & away ? "none" : keyboards[how >> keyboard_shift];
+      const waited = to.inputMode === "none" && mode !== "none";
+      if (to.inputMode !== mode) to.inputMode = mode;
+      use(to);
+      if (waited && has_focus()) navigator.virtualKeyboard?.show();
       if (how & secret) [text, start, end] = ["•".repeat(count(text)), count(text.slice(0, start)), count(text.slice(0, end))];
-      const mode = keyboards[how >> keyboard_shift];
-      if (field.inputMode !== mode) field.inputMode = mode;
       const go = how & multiline ? "enter" : "done";
       if (field.enterKeyHint !== go) field.enterKeyHint = go;
       had = { id, text, start, end };
       // Setting what is there already would have a keyboard start over.
       if (field.value !== text) field.value = text;
       if (field.selectionStart !== start || field.selectionEnd !== end) field.setSelectionRange(start, end);
+      if (pen) place();
     },
   };
 }

@@ -61,7 +61,7 @@ pub const Dialog = struct {
 
     pub fn deinit(self: *Dialog, app: *App) void {
         if (!self.opened) return;
-        if (app.active_window) |w| w.input.focus(self.restore);
+        if (app.active_window) |w| w.input.refocus(self.restore);
     }
 
     /// On its first render: notes what has focus and moves it to `to`. Whether it was.

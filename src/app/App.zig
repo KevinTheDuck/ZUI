@@ -962,6 +962,15 @@ pub const EventCx = struct {
         }
     }
 
+    /// Gives focus back to `key`, as when what covered it closes. Where there is an on-screen
+    /// keyboard, it stays away until the user taps the field.
+    pub fn refocus(self: *const EventCx, key: Element.Key) void {
+        if (self.window) |w| {
+            w.input.refocus(key);
+            w.dirty = true;
+        }
+    }
+
     pub fn blur(self: *const EventCx) void {
         self.focus(.none);
     }

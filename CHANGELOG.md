@@ -8,6 +8,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 - `App.dataDir`: the folder for the app's own files
 - `.keyboard` on inputs and `kit.textField`: the on-screen keyboard to show
+- `cx.refocus`: gives focus back to a field without bringing up the on-screen keyboard
 
 ### Changed
 
@@ -24,6 +25,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - A click was lost when the press itself moved the button away, such as Save below a field that shows an error as it is left
 - Text fields showed their caret in windows that are not in front
 - The cursor could flicker as a window came back into sight
+- `kit.spinner` turned around the wrong point when a column stretched it
+- The icon and text of toasts and banners were not level with their buttons
 
 ## 0.1.3 - 2026-12-25
 

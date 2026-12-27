@@ -106,8 +106,10 @@ pub const TextInputField = struct {
     secret: bool = false,
     /// Counts as `element.TextInput.Keyboard` does.
     keyboard: u32 = 0,
+    /// The keyboard is not to come up yet.
+    away: bool = false,
 };
-const How = packed struct(u32) { multiline: bool, secret: bool, keyboard: u30 };
+const How = packed struct(u32) { multiline: bool, secret: bool, away: bool, keyboard: u29 };
 
 /// How much of the text the page gets on either side of the caret.
 const around = 1000;
@@ -119,7 +121,7 @@ pub fn setTextInputField(_: Window, field: ?TextInputField) void {
     const long = b - a > 2 * around;
     const start = if (long) a else floor(f.text, a -| around);
     const end = floor(f.text, if (long) a + around else @min(b + around, f.text.len));
-    const how: How = .{ .multiline = f.multiline, .secret = f.secret, .keyboard = @intCast(f.keyboard) };
+    const how: How = .{ .multiline = f.multiline, .secret = f.secret, .away = f.away, .keyboard = @intCast(f.keyboard) };
     page.text_field(@truncate(f.id), f.text.ptr + start, end - start, a - start, @min(b, end) - a, @bitCast(how));
 }
 

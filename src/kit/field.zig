@@ -117,14 +117,13 @@ const Field = struct {
     }
 };
 
-/// When to say what is wrong, and a focus key for an input that was given none.
-const Kept = struct {
-    watch: form_mod.Watch = .{},
+/// When to say what is wrong.
+const Kept = struct { watch: form_mod.Watch = .{} };
 
-    fn input(self: *const Kept) Element.Key {
-        return @fromBackingInt(std.hash.Wyhash.hash(0x6b69742d666c64, std.mem.asBytes(&@intFromPtr(self))) & ~@as(u64, 1) | 2);
-    }
-};
+/// A focus key for an input that was given none, by the state kept for it.
+pub fn inputKey(kept: *const anyopaque) Element.Key {
+    return @fromBackingInt(std.hash.Wyhash.hash(0x6b69742d666c64, std.mem.asBytes(&@intFromPtr(kept))) & ~@as(u64, 1) | 2);
+}
 
 pub fn textField(cx: *RenderCx, opts: Options, field: *text.Field) *Element {
     return build(cx, opts, field, .{});
@@ -146,7 +145,7 @@ pub const Extra = struct {
 pub fn build(cx: *RenderCx, opts: Options, field: *text.Field, extra: Extra) *Element {
     const l = kit.look(cx);
     const kept = cx.state(Kept, opts.key);
-    const input_key = if (opts.focus != .none) opts.focus else kept.input();
+    const input_key = if (opts.focus != .none) opts.focus else inputKey(kept);
     const f = cx.build.arena.create(Field) catch {
         cx.build.failed = true;
         return @constCast(ui.none);

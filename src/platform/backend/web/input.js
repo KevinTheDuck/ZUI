@@ -41,9 +41,11 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   // Presses come as mouse events, which count clicks, and moves as pointer events, which are finer.
   let at = [0, 0];
   const point = (e) => (at = place(e));
+  // Whether the app does something with where the finger went.
+  let follows = false;
   const fingers = (phase) => (e) => {
     if (e.pointerType !== "touch") return;
-    tell("zui_touch", phase, e.pointerId, ...place(e), mods(e));
+    follows = tell("zui_touch", phase, e.pointerId, ...place(e), mods(e));
   };
   const moved = (e) => {
     if (e.pointerType !== "touch") tell("zui_moved", ...point(e), mods(e));
@@ -77,6 +79,10 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
     turn();
   });
   on(canvas, "pointercancel", fingers(cancel));
+  // Comes after the pointer's. A page that scrolls by fingers leaves alone those the app follows.
+  on(canvas, "touchmove", (e) => {
+    if (follows && e.cancelable) e.preventDefault();
+  }, { passive: false });
   // Back and forward are the browser's.
   const sides = 3;
   on(canvas, "mousedown", (e) => {

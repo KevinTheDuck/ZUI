@@ -244,19 +244,36 @@ pub fn insertText(f: *Field, gpa: std.mem.Allocator, s: []const u8, edit: Field.
 /// Selects up to `before` characters ahead of the selection and `after` behind it besides.
 pub fn widen(f: *Field, before: u32, after: u32) void {
     if (before == 0 and after == 0) return;
+    const a, const b = f.selection();
+    f.select(byChars(f, a, -@as(i64, before)), byChars(f, b, after));
+}
+
+/// Where `n` characters after `from` are, or before it when negative.
+pub fn byChars(f: *const Field, from: u32, n: i64) u32 {
     const s = f.value.items;
-    var a, var b = f.selection();
-    for (0..before) |_| {
-        if (a == 0) break;
-        a -= 1;
-        while (a > 0 and s[a] & 0xc0 == 0x80) a -= 1;
+    var at = from;
+    for (0..@as(u32, @intCast(@abs(n)))) |_| {
+        if (at == if (n < 0) 0 else s.len) break;
+        if (n < 0) at -= 1 else at += 1;
+        while (at > 0 and at < s.len and s[at] & 0xc0 == 0x80) if (n < 0) {
+            at -= 1;
+        } else {
+            at += 1;
+        };
     }
-    for (0..after) |_| {
-        if (b >= s.len) break;
-        b += 1;
-        while (b < s.len and s[b] & 0xc0 == 0x80) b += 1;
-    }
-    f.select(a, b);
+    return at;
+}
+
+test "characters are counted from a place either way, no further than the text" {
+    const gpa = std.testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    try f.set(gpa, "a日b");
+    try std.testing.expectEqual(4, byChars(&f, 1, 1));
+    try std.testing.expectEqual(5, byChars(&f, 1, 9));
+    try std.testing.expectEqual(1, byChars(&f, 5, -2));
+    try std.testing.expectEqual(0, byChars(&f, 4, -9));
+    try std.testing.expectEqual(4, byChars(&f, 4, 0));
 }
 
 /// The first `n` characters of `s`.

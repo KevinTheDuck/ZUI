@@ -101,6 +101,7 @@ pub fn handle(input: *Input, frame: *Frame, t: ev.Touch, now_ms: i64) Error!Effe
             const was = f.at;
             f.at = at;
             if (self.state == .pinching) pinch(input, frame, .move, t.mods, &fx) else if (f == &self.fingers[0].?) try moved(input, frame, t, was, now_ms, &fx);
+            fx.taken = self.takes(frame, at);
         },
         .end, .cancel => {
             const f = self.finger(t.finger) orelse return fx;
@@ -115,6 +116,31 @@ pub fn handle(input: *Input, frame: *Frame, t: ev.Touch, now_ms: i64) Error!Effe
         },
     }
     return fx;
+}
+
+/// Whether what the finger does is for something here, known from its first move on: a page around
+/// the window decides then whether to scroll.
+fn takes(self: *const Touch, frame: *Frame, at: [2]f32) bool {
+    return switch (self.state) {
+        .none, .spent => false,
+        .lifted, .pressing, .scrolling, .pinching => true,
+        .waiting => {
+            const d: [2]f32 = .{ at[0] - self.from[0], at[1] - self.from[1] };
+            if (d[0] == 0 and d[1] == 0) return false;
+            const hit = frame.hitTest(self.from[0], self.from[1]);
+            const axis = mostly(d);
+            return claims(frame, hit, axis) or Input.scrollerAt(frame, hit, along(axis, -d[axis])) != null;
+        },
+    };
+}
+
+/// The axis `d` mostly goes along.
+fn mostly(d: [2]f32) u1 {
+    return if (@abs(d[1]) >= @abs(d[0])) 1 else 0;
+}
+
+fn along(axis: u1, by: f32) [2]f32 {
+    return if (axis == 0) .{ by, 0 } else .{ 0, by };
 }
 
 fn finger(self: *Touch, id: u64) ?*Finger {
@@ -148,18 +174,14 @@ fn moved(input: *Input, frame: *Frame, t: ev.Touch, was: [2]f32, now_ms: i64, fx
     switch (self.state) {
         .waiting => if (far) {
             const hit = frame.hitTest(self.from[0], self.from[1]);
-            const axis: u1 = if (@abs(d[1]) >= @abs(d[0])) 1 else 0;
+            const axis = mostly(d);
             if (claims(frame, hit, axis)) {
                 try press(input, frame, .left, 1, t.mods, now_ms, fx);
                 return send(input, frame, .{ .mouse_moved = pointer(t) }, now_ms, fx);
             }
             try hidePressed(input, fx);
             // Along the way it mostly goes; where nothing scrolls that way, what scrolls back.
-            var way: [2]f32 = .{ 0, 0 };
-            way[axis] = -d[axis];
-            var back: [2]f32 = .{ 0, 0 };
-            back[axis] = d[axis];
-            const gid = Input.scrollerAt(frame, hit, way) orelse Input.scrollerAt(frame, hit, back);
+            const gid = Input.scrollerAt(frame, hit, along(axis, -d[axis])) orelse Input.scrollerAt(frame, hit, along(axis, d[axis]));
             self.state = if (gid) |g| .{ .scrolling = g } else .spent;
         },
         .lifted => if (far) {

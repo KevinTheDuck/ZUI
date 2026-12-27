@@ -42,7 +42,7 @@ actions.zig bind
 
 ## Focus
 
-Tab moves focus between controls. Set `.focus = .of("name")` to make any element focusable, and call `cx.focus(.of("name"))` to focus it. The `focus_visible` style applies when focus was moved with the keyboard, and always to inputs.
+Tab moves focus between controls. Set `.focus = .of("name")` to make any element focusable, and call `cx.focus(.of("name"))` to focus it. `cx.refocus` does the same without bringing up the on-screen keyboard of a phone, for example when a popup closes. The `focus_visible` style applies when focus was moved with the keyboard, and always to inputs.
 
 ## Gestures
 

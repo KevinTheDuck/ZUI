@@ -74,7 +74,7 @@ pub const Popup = struct {
         self.open = false;
         self.depth = 0;
         self.at = null;
-        if (refocus) cx.focus(if (self.button != .none) self.button else self.restore);
+        if (refocus) cx.refocus(if (self.button != .none) self.button else self.restore);
         cx.notify();
     }
 

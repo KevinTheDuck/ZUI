@@ -41,6 +41,8 @@ focused: Element.Key = .none,
 /// What had focus before the last press moved it.
 focused_before: Element.Key = .none,
 focus_visible: bool = false,
+/// The focused input for which no on-screen keyboard is to come up.
+keyboard_away: Element.Key = .none,
 /// The focus `on_focus` last went to: what `on_blur` goes to when it moves.
 focus_told: Element.Key = .none,
 /// Incremented whenever hovered, active, focused, or focus_visible changes.
@@ -155,7 +157,7 @@ pub const Effects = struct {
     window: ?WindowAction = null,
     /// The pointer's shape over what it is on, or over what it pressed.
     cursor: ev.Cursor = .default,
-    /// A key, its text, a wheel or a pinch did something here, so that it is not for a page around the window.
+    /// A key, its text, a wheel, a finger or a pinch did something here, so that it is not for a page around the window.
     taken: bool = false,
     /// The drag left the window: what the system should offer other apps, valid until it ends.
     drag_out: ?ev.DragOut = null,
@@ -452,6 +454,13 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             self.edited(el, .{ .handled = true, .changed = f.version != v });
             fx.redraw = true;
         },
+        .text_selected => |t| if (self.typedIn(frame)) |el| {
+            const f = el.data.input.field;
+            const a, const b = f.selection();
+            f.select(editing.byChars(f, a, t.start), editing.byChars(f, b, t.end));
+            self.edited(el, .{ .handled = true });
+            fx.redraw = true;
+        },
         .text_editing => |t| {
             if (self.focusTarget(frame)) |target| {
                 var te: element.TextEditingEvent = .{ .text = t.text, .start = t.start, .length = t.length };
@@ -736,6 +745,14 @@ pub fn focus(self: *Input, name: Element.Key) void {
     if (self.focused != name) self.states_version +%= 1;
     self.focused = name;
     self.reveal = true;
+    self.keyboard_away = .none;
+}
+
+/// Gives focus back to `name`, whose on-screen keyboard stays away until a finger is on it.
+pub fn refocus(self: *Input, name: Element.Key) void {
+    if (self.focused == name) return;
+    self.focus(name);
+    self.keyboard_away = name;
 }
 
 pub fn blur(self: *Input) void {
@@ -754,6 +771,7 @@ pub fn focusOn(self: *Input, frame: *Frame, i: u32) bool {
     if (self.focused != key or !self.focus_visible) self.states_version +%= 1;
     self.focused = key;
     self.focus_visible = true;
+    self.keyboard_away = .none;
     _ = frame.scrollIntoView(i, .center_if_needed, null, 0);
     return true;
 }
@@ -1360,6 +1378,7 @@ fn focusAt(self: *Input, frame: *const Frame, hit: ?u32) void {
             if (self.focused != fk or self.focus_visible != visible) self.states_version +%= 1;
             self.focused = fk;
             self.focus_visible = visible;
+            self.keyboard_away = .none;
             return;
         }
     }

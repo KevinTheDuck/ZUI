@@ -35,6 +35,8 @@ pub const Event = union(enum) {
     pasted: TextInput,
     /// Active IME composition string; `text` is valid until the next poll/wait.
     text_editing: TextEditing,
+    /// The selection was moved by something other than keys and presses, as a phone's keyboard does.
+    text_selected: TextSelected,
     /// Something dragged from another app is over the window, which tells what only on the drop.
     drop_moved: Pointer,
     /// It left the window, or was dropped with nothing in it to take.
@@ -75,6 +77,13 @@ pub const TextInput = struct {
     /// keyboard corrects a word.
     before: u32 = 0,
     after: u32 = 0,
+};
+
+/// How many characters either end of the selection moved, forward or back.
+pub const TextSelected = struct {
+    window: WindowId,
+    start: i32,
+    end: i32,
 };
 
 /// `text` points into the platform event scratch buffer and is valid until the next poll/wait.

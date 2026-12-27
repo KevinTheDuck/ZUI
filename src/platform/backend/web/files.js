@@ -44,7 +44,10 @@ export function files(canvas, { disk, tell, place, mods, signal }) {
     open(id, accept, many) {
       const input = document.createElement("input");
       Object.assign(input, { type: "file", accept, multiple: many });
-      const answer = (paths, failed) => tell("zui_chosen", id, paths, failed);
+      const answer = (paths, failed) => {
+        input.remove();
+        tell("zui_chosen", id, paths, failed);
+      };
       input.addEventListener("cancel", () => answer("", false));
       input.addEventListener("change", () => {
         take(input.files).then((paths) => answer(paths, false), (e) => {
@@ -56,6 +59,9 @@ export function files(canvas, { disk, tell, place, mods, signal }) {
         console.warn("ZUI: files can only be chosen after a click or a key");
         return answer("", true);
       }
+      // Safari forgets one that is not in the page, and what is chosen with it.
+      input.style.display = "none";
+      document.body.append(input);
       input.click();
     },
     // The path that is downloaded once written.

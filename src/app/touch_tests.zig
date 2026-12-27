@@ -165,6 +165,35 @@ test "a box that asks for the finger along an axis has it as a press" {
     try testing.expectEqual(null, h.window.input.pressed);
 }
 
+test "a finger's first move tells whether it is for something here or for a page around" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    const first = struct {
+        fn move(hh: *Headless, from: [2]f32, by: [2]f32) !bool {
+            try hh.touch(.start, from[0], from[1]);
+            const fx = try hh.window.handle(.{ .touch = .{ .window = 0, .finger = 1, .x = from[0] + by[0], .y = from[1] + by[1], .phase = .move } }, hh.now_ms);
+            try hh.touch(.cancel, from[0], from[1]);
+            return fx.taken;
+        }
+    }.move;
+    // The list scrolls on, and not back from its start.
+    try testing.expect(try first(&h, .{ 50, 150 }, .{ 0, -3 }));
+    try testing.expect(!try first(&h, .{ 50, 150 }, .{ 0, 3 }));
+    try testing.expect(!try first(&h, .{ 50, 150 }, .{ 3, 0 }));
+    // The box has asked for one axis.
+    try testing.expect(try first(&h, .{ 250, 50 }, .{ 3, 1 }));
+    try testing.expect(!try first(&h, .{ 250, 50 }, .{ 1, 3 }));
+    // What was lifted is dragged.
+    try h.touch(.start, 350, 50);
+    try h.advance(600);
+    try testing.expect((try h.window.handle(.{ .touch = .{ .window = 0, .finger = 1, .x = 352, .y = 50, .phase = .move } }, h.now_ms)).taken);
+    try h.touch(.cancel, 352, 50);
+}
+
 test "two fingers pinch where it is heard" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();

@@ -132,8 +132,8 @@ export fn zui_wheel(x: f32, y: f32, dx: f32, dy: f32, touchpad: bool, mods: u32)
 }
 
 /// `phase` counts as `event.Touch.Phase` does.
-export fn zui_touch(phase: u32, finger: u32, x: f32, y: f32, mods: u32) void {
-    _ = take(.{ .touch = .{ .window = Window.only, .finger = finger, .x = x, .y = y, .phase = switch (phase) {
+export fn zui_touch(phase: u32, finger: u32, x: f32, y: f32, mods: u32) bool {
+    return take(.{ .touch = .{ .window = Window.only, .finger = finger, .x = x, .y = y, .phase = switch (phase) {
         0 => .start,
         1 => .move,
         2 => .end,
@@ -173,6 +173,11 @@ export fn zui_text(text: [*]const u8, len: usize, before: u32, after: u32) bool 
 /// What an input method is composing, with its caret after `cursor` characters.
 export fn zui_composing(text: [*]const u8, len: usize, cursor: i32) void {
     _ = take(.{ .text_editing = .{ .window = Window.only, .text = text[0..len], .start = cursor, .length = 0 } });
+}
+
+/// The selection moved, its start by `start` characters and its end by `end`.
+export fn zui_selected(start: i32, end: i32) void {
+    _ = take(.{ .text_selected = .{ .window = Window.only, .start = start, .end = end } });
 }
 
 export fn zui_paste(text: [*]const u8, len: usize) void {
