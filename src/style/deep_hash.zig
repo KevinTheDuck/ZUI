@@ -45,6 +45,7 @@ pub const Hasher = struct {
 };
 
 /// Mixes `v` into `h`, following pointers and slices. Floats hash by value, so `-0` is `0`.
+/// A struct may do it itself with `hashInto(self, h)`.
 pub fn deep(h: *Hasher, v: anytype) void {
     const T = @TypeOf(v);
     switch (@typeInfo(T)) {
@@ -80,9 +81,12 @@ pub fn deep(h: *Hasher, v: anytype) void {
             },
             .many, .c => h.word(@intFromPtr(v)),
         },
-        .@"struct" => |s| if (s.layout == .@"packed")
+        .@"struct" => |s| if (@hasDecl(T, "hashInto"))
+            v.hashInto(h)
+        else if (s.layout == .@"packed")
             deep(h, @as(s.backing_integer.?, @bitCast(v)))
-        else inline for (s.field_names) |name| deep(h, @field(v, name)),
+        else
+            fields(h, &v, s.field_names),
         .@"union" => |u| {
             if (u.tag_type == null) @compileError("untagged union " ++ @typeName(T));
             deep(h, std.meta.activeTag(v));
@@ -92,6 +96,24 @@ pub fn deep(h: *Hasher, v: anytype) void {
         },
         else => @compileError("cannot hash " ++ @typeName(T)),
     }
+}
+
+/// Which optional fields are set, 64 to a word, then the values there are.
+fn fields(h: *Hasher, v: anytype, comptime names: []const [:0]const u8) void {
+    var set: u64 = 0;
+    comptime var n = 0;
+    inline for (names) |name| if (@typeInfo(@TypeOf(@field(v, name))) == .optional) {
+        set |= @as(u64, @intFromBool(@field(v, name) != null)) << (n % 64);
+        n += 1;
+        if (n % 64 == 0) {
+            h.word(set);
+            set = 0;
+        }
+    };
+    if (n % 64 != 0) h.word(set);
+    inline for (names) |name| if (@typeInfo(@TypeOf(@field(v, name))) == .optional) {
+        if (@field(v, name)) |x| deep(h, x);
+    } else deep(h, @field(v, name));
 }
 
 /// The deep hash of `v` alone.
@@ -127,6 +149,35 @@ test "values that look alike hash alike wherever they live; any difference shows
     try std.testing.expect(of(@as(?f32, null)) != of(@as(?f32, 0)));
     try std.testing.expect(of([2]u8{ 1, 2 }) != of([2]u8{ 2, 1 }));
     try std.testing.expect(of(@as([]const u8, "ab")) != of(@as([]const u8, "ba")));
+}
+
+test "optional fields hash by which are set, past 64 of them too" {
+    const Pair = struct { a: ?u8 = null, b: ?u8 = null };
+    const pairs = [_]Pair{ .{}, .{ .a = 0 }, .{ .b = 0 }, .{ .a = 0, .b = 0 }, .{ .a = 1 }, .{ .b = 1 } };
+    for (pairs, 0..) |a, i| for (pairs, 0..) |b, j| try std.testing.expectEqual(i == j, of128(a) == of128(b));
+
+    const Style = @import("Style.zig");
+    const none = of128(Style{});
+    var seen: std.AutoHashMapUnmanaged(u128, void) = .empty;
+    defer seen.deinit(std.testing.allocator);
+    inline for (@typeInfo(Style).@"struct".field_names) |name| if (@FieldType(Style, name) == ?f32) {
+        var s: Style = .{};
+        @field(s, name) = 0;
+        try std.testing.expect(of128(s) != none);
+        try std.testing.expect(!(try seen.getOrPut(std.testing.allocator, of128(s))).found_existing);
+    };
+}
+
+test "lengths hash by the terms they have" {
+    const Len = @import("values.zig").Len;
+    const lens = [_]Len{
+        .auto,                      .zero,                      .px(1),                  .px(2),         .d(1),
+        .em(1),                     .rem(1),                    .pct(1),                 .pct(0),        .vw(1),
+        .vh(1),                     .px(-1),                    Len.px(1).plus(.rem(1)), .fitTo(.px(1)), Len.px(1).plus(.em(1)),
+        .token(@fromBackingInt(0)), .token(@fromBackingInt(1)),
+    };
+    for (lens, 0..) |a, i| for (lens, 0..) |b, j| try std.testing.expectEqual(i == j, of128(a) == of128(b));
+    try std.testing.expectEqual(of(Len.zero), of(Len.px(-0.0)));
 }
 
 test "documents alike at two addresses are two, as copies keep them by address" {

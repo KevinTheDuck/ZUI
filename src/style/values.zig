@@ -72,6 +72,16 @@ pub const Len = union(enum) {
         token: ?LenToken = null,
         /// Whether the length has a percentage term, including `0%`.
         rel: bool = false,
+
+        /// Mixes in which terms are set, then those alone: styles hold many lengths of one term.
+        pub fn hashInto(c: Calc, h: anytype) void {
+            const terms = [_]f32{ c.px, c.d, c.em, c.rem, c.pct, c.vw, c.vh };
+            var set: u64 = @intFromBool(c.rel);
+            for (terms, 1..) |t, i| set |= @as(u64, @intFromBool(t != 0)) << @intCast(i);
+            if (c.token) |t| set |= (@as(u64, @backingInt(t)) << 16) | (1 << 15);
+            h.word(set);
+            for (terms) |t| if (t != 0) h.word(@as(u32, @bitCast(t)));
+        }
     };
 
     pub const zero: Len = .{ .calc = .{} };
