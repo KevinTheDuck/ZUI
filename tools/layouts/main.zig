@@ -15,7 +15,8 @@
 //! - A row that wraps, sized by its content, is as wide as its items' `flex-basis`, where
 //!   Chromium takes their content when that is wider.
 //! - In a column that wraps, items with an aspect ratio, percentage widths and margins of their
-//!   own may come out another size, and its lines with them.
+//!   own may come out another size, and its lines with them. So may a row in one that wraps
+//!   too: its items break into lines where Chromium keeps them on one.
 //!
 //! The last two are rare: of 1,800 layouts, about 15 differ, by these and negative margins.
 
