@@ -25,7 +25,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - Clearer compile errors for handlers that do not fit their event and for children of the wrong type
 - Rendering skips what opaque boxes hide and the empty middle of borders and shadows
 - Blurred shadows are more exact and take less GPU time
-- Text, layout and lists take less CPU time
+- Text, layout and lists take less CPU time. A key typed in a text of several megabytes takes half as long
 - Frames that take longer to draw start earlier, so that they miss fewer refreshes
 
 ### Fixed

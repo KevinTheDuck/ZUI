@@ -43,7 +43,8 @@ guess: Guess = .{},
 scratch: Layout = .{},
 
 const Paragraph = struct {
-    lines: Layout = .{},
+    /// Apart, as every edit goes through the paragraphs and few have lines.
+    lines: ?*Layout = null,
     /// Guessed at, measured, or measured with its lines kept.
     known: enum { guessed, measured, laid } = .guessed,
     /// Where it starts: its byte in the text, its first line among all, its top.
@@ -78,7 +79,7 @@ pub fn deinit(self: *Paragraphs) void {
 
 fn clear(self: *Paragraphs) void {
     const gpa = self.gpa orelse return;
-    for (self.items.items) |*p| p.lines.deinit(gpa);
+    for (self.items.items) |*p| dropLines(gpa, p);
     self.items.clearRetainingCapacity();
     self.text.clearRetainingCapacity();
     self.width = 0;
@@ -129,6 +130,7 @@ pub fn update(self: *Paragraphs, gpa_: std.mem.Allocator, fonts: *Fonts, text: [
     const piece = text[from .. text.len - past];
     const had = if (all.len > 0) last + 1 - first else 0;
     const now = std.mem.count(u8, piece, "\n") + 1;
+    const was: ?Span = if (now == had) spanOf(all[first..][0..now]) else null;
     try self.text.ensureTotalCapacity(gpa, text.len);
     if (now > had) {
         const fresh = try self.items.addManyAt(gpa, first + had, now - had);
@@ -137,7 +139,7 @@ pub fn update(self: *Paragraphs, gpa_: std.mem.Allocator, fonts: *Fonts, text: [
     } else if (now < had) {
         for (self.items.items[first + now ..][0 .. had - now]) |*p| {
             self.uncount(p);
-            p.lines.deinit(gpa);
+            dropLines(gpa, p);
         }
         self.items.replaceRangeAssumeCapacity(first + now, had - now, &.{});
     }
@@ -170,8 +172,21 @@ pub fn update(self: *Paragraphs, gpa_: std.mem.Allocator, fonts: *Fonts, text: [
         self.items.items[first + now].start = start;
         for (self.items.items[first + now + 1 ..]) |*p| p.start = @intCast(p.start + grew);
     }
-    self.place(first);
+    // An edit within its lines moves none of the others.
+    const is = spanOf(self.items.items[first..][0..now]);
+    if (was != null and was.?.rows == is.rows and was.?.height == is.height and (is.width >= self.width or was.?.width < self.width)) {
+        self.width = @max(self.width, is.width);
+        _ = self.stack(first, first + now);
+    } else self.place(first);
     self.next = @min(self.next, first);
+}
+
+const Span = struct { rows: u32 = 0, height: f64 = 0, width: f32 = 0 };
+
+fn spanOf(all: []const Paragraph) Span {
+    var s: Span = .{};
+    for (all) |p| s = .{ .rows = s.rows + p.rows, .height = s.height + p.height, .width = @max(s.width, p.width) };
+    return s;
 }
 
 fn uncount(self: *Paragraphs, p: *const Paragraph) void {
@@ -184,14 +199,28 @@ fn uncount(self: *Paragraphs, p: *const Paragraph) void {
 
 /// Lays `p`, `len` bytes long, out and keeps its lines.
 fn lay(self: *Paragraphs, p: *Paragraph, len: usize) !void {
-    try p.lines.build(self.gpa.?, self.fonts, self.text.items[p.start..][0..len], self.style, .{ .width = self.wrap, .scale = self.scale });
+    const gpa = self.gpa.?;
+    const lines = p.lines orelse blk: {
+        const new = try gpa.create(Layout);
+        new.* = .{};
+        p.lines = new;
+        break :blk new;
+    };
+    try lines.build(gpa, self.fonts, self.text.items[p.start..][0..len], self.style, .{ .width = self.wrap, .scale = self.scale });
     self.uncount(p);
     p.known = .laid;
     self.laid += 1;
     self.built += 1;
-    p.rows = @intCast(p.lines.lines.items.len);
-    p.width = p.lines.width;
-    p.height = p.lines.height;
+    p.rows = @intCast(lines.lines.items.len);
+    p.width = lines.width;
+    p.height = lines.height;
+}
+
+fn dropLines(gpa: std.mem.Allocator, p: *Paragraph) void {
+    const lines = p.lines orelse return;
+    lines.deinit(gpa);
+    gpa.destroy(lines);
+    p.lines = null;
 }
 
 /// Measures `p`, keeping no lines.
@@ -257,8 +286,7 @@ pub fn show(self: *Paragraphs, y: f32, h: f32, bytes: usize) !struct { y: f32, m
     if (changed) self.place(from);
     if (self.laid > kept) for (all, 0..) |*p, n| {
         if (p.known != .laid or (n >= from and n < i)) continue;
-        p.lines.deinit(self.gpa.?);
-        p.lines = .{};
+        dropLines(self.gpa.?, p);
         p.known = .measured;
         self.laid -= 1;
     };
@@ -273,11 +301,19 @@ fn linesOf(self: *Paragraphs, i: usize) *const Layout {
         self.lay(p, self.lenOf(i)) catch return &none;
         if (before[0] != p.rows or before[1] != p.height) self.place(i);
     }
-    return &p.lines;
+    return p.lines.?;
 }
 
 /// Puts the paragraphs from `first` on below those before them.
 fn place(self: *Paragraphs, first: usize) void {
+    const all = self.items.items;
+    self.height = @floatCast(self.stack(first, all.len));
+    self.width = 0;
+    for (all) |*p| self.width = @max(self.width, p.width);
+}
+
+/// Puts those from `first` to `end` on below one another, and returns where they end.
+fn stack(self: *Paragraphs, first: usize, end: usize) f64 {
     const all = self.items.items;
     var row: u32 = 0;
     var top: f64 = 0;
@@ -286,15 +322,13 @@ fn place(self: *Paragraphs, first: usize) void {
         row = p.row + p.rows;
         top = p.top + p.height;
     }
-    for (all[first..]) |*p| {
+    for (all[first..end]) |*p| {
         p.row = row;
         p.top = top;
         row += p.rows;
         top += p.height;
     }
-    self.height = @floatCast(top);
-    self.width = 0;
-    for (all) |*p| self.width = @max(self.width, p.width);
+    return top;
 }
 
 const Word = @Vector(32, u8);

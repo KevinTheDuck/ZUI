@@ -176,8 +176,8 @@ pub fn sizeIn(el: *const Element, env: *const Env, box: [2]f32) Error![2]f32 {
     return .{ if (v.wrap != null) 0 else v.gutter + lines.width + 1 / env.scale, @max(lines.height, line.height) };
 }
 
-/// How many bytes of a long text are measured a frame besides what shows: a few milliseconds'.
-const measured_a_frame = 32 << 10;
+/// How many bytes of a long text are measured a frame besides what shows: about two milliseconds'.
+const measured_a_frame = 12 << 10;
 
 /// Readies what shows of a text area scrolled by `s`, in a content box of size `box`: with the
 /// caret in view if it moved, and what was at the top still there as more of the text is measured.
