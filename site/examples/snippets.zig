@@ -31,8 +31,8 @@ pub const Snippets = struct {
     rows: kit.List = .{},
 
     pub fn deinit(self: *Snippets, app: *zui.App) void {
-        self.query.deinit(app.gpa);
-        self.code.deinit(app.gpa);
+        self.query.deinit(app);
+        self.code.deinit(app);
         self.rows.deinit(app);
     }
 
@@ -124,7 +124,7 @@ pub const Snippets = struct {
 
     fn structure(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         // [structure]
-        return kit.splitPane(cx, .{ .bind = &self.sidebar, .min = 120, .max = 320, .label = "Sidebar" }, ui.text(cx, .{}, "Files"), kit.tabs(cx, Section, .{ .bind = &self.section, .label = "Settings" }, switch (self.section) {
+        return kit.splitPane(cx, .{ .bind = &self.sidebar, .min = .px(120), .max = .px(320), .label = "Sidebar" }, ui.text(cx, .{}, "Files"), kit.tabs(cx, Section, .{ .bind = &self.section, .label = "Settings" }, switch (self.section) {
             .general => ui.text(cx, .{}, "General"),
             .keys => ui.text(cx, .{}, "Keys"),
             .about => ui.text(cx, .{}, "About"),
@@ -223,7 +223,7 @@ pub const Snippets = struct {
 
     // [marks]
     fn lint(self: *Snippets, cx: *zui.EventCx) !void {
-        try self.code.setMarks(cx.app.gpa, "problems", &.{
+        try self.code.setMarks(cx, "problems", &.{
             .{ .start = 0, .end = 5, .underline = .{ .shape = .wavy, .color = .danger } },
         });
         cx.notify();
@@ -258,9 +258,9 @@ pub const Snippets = struct {
         return ui.div(cx, .{}).children(.{
             kit.button(cx, .{ .text = "Details", .on_click = .on0(cx, self, ask) }),
             if (self.asking) ui.div(cx, .{
-                .overlay = .{ .gap = 4, .past_window = true },
+                .overlay = .{ .gap = .px(4), .past_window = true },
                 .on_dismiss = .on0(cx, self, cancel),
-                .style = .{ .padding = .px(12), .radius = .px(8), .background = .surface, .border = .all(1, .border) },
+                .style = .{ .padding = .px(12), .radius = .px(8), .background = .surface, .border = .all(.px(1), .border) },
             }).child("Beside the button") else null,
         });
         // [/popup]
@@ -277,7 +277,7 @@ pub const Snippets = struct {
 
     fn listed(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         // [list]
-        return kit.list(cx, .{ .count = self.names.len, .row_height = 28, .list = &self.rows }, self, nameRow);
+        return kit.list(cx, .{ .count = self.names.len, .row_height = .px(28), .list = &self.rows }, self, nameRow);
         // [/list]
     }
 
@@ -291,7 +291,7 @@ pub const Snippets = struct {
         // [images]
         return ui.row(cx, .{}).children(.{
             kit.image(cx, .{ .src = .{ .path = "cover.jpg" }, .alt = "Cover", .ratio = 16.0 / 9.0, .style = .{ .width = .px(320) } }),
-            ui.icon(cx, .{}, &icons.search, 16),
+            ui.icon(cx, .{}, &icons.search, .px(16)),
         });
         // [/images]
     }
@@ -366,7 +366,7 @@ const dark: kit.Look = .make(.{
     .danger = .hex("#f85149"),
     .on_danger = .white,
     .focus = .hex("#e0a34f"),
-    .radius = 10,
+    .radius = .px(10),
 });
 
 fn setUp(app: *zui.App) void {

@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const element = @import("element");
+const style = @import("style");
 const app_mod = @import("app");
 const kit = @import("root.zig");
 const App = app_mod.App;
@@ -37,14 +38,15 @@ const Shelf = struct {
     }
     pub fn render(self: *Shelf, cx: *App.RenderCx) *element.Element {
         const down = self.direction == .down;
+        const along: ?style.Len = if (self.size) |n| .px(n) else null;
         return ui.div(cx, .{}).child(kit.list(cx, .{
             .count = self.count,
             .groups = self.groups,
             .columns = self.columns,
             .direction = self.direction,
-            .gap = self.gap,
-            .row_height = if (down) self.size else null,
-            .row_width = if (down) null else self.size,
+            .gap = .px(self.gap),
+            .row_height = if (down) along else null,
+            .row_width = if (down) null else along,
             .list = &self.list,
             .on_select = .on0(cx, self, chose),
             .style = .{ .width = .px(self.box[0]), .height = .px(self.box[1]) },
@@ -146,7 +148,7 @@ test "rows stay in place as groups open, close and grow above them" {
 }
 
 test "a grid fits as many columns as there is room for, and keeps its place as that changes" {
-    var b: Bench = try .init(.{ .count = 10_000, .columns = .{ .at_least = 60 }, .gap = 10 });
+    var b: Bench = try .init(.{ .count = 10_000, .columns = .{ .at_least = .px(60) }, .gap = 10 });
     defer b.deinit();
     const s = b.shelf();
     // Three of 60 and two gaps in 200: each 60 wide.

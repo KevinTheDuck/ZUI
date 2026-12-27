@@ -194,7 +194,7 @@ pub const Data = union {
     text: []const u8,
     /// What an icon draws, and its size when its style sets none, as an SVG's `width` and
     /// `height` attributes give it.
-    icon: struct { what: *const scene.Icon, size: f32 },
+    icon: struct { what: *const scene.Icon, size: *const style_mod.Len },
     /// A view's id, and the root it resolved to this frame.
     view: struct { id: u64, resolved: ?*Element = null },
     input: *const TextInput,

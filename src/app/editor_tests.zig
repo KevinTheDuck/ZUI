@@ -25,7 +25,7 @@ const Editor = struct {
     const box: style.Style = .{ .width = .px(300), .height = .px(120), .padding = .px(6), .font_size = .px(14), .line_height = .{ .len = .px(20) }, .color = .hex("#eeeeee") };
 
     pub fn deinit(self: *Editor, app: *App) void {
-        self.code.deinit(app.gpa);
+        self.code.deinit(app);
     }
     fn onCaret(self: *Editor, e: *element.CaretEvent) void {
         self.caret = e.*;
@@ -54,7 +54,7 @@ const Editor = struct {
                 .on_caret = .on0(cx, self, onCaret),
                 .on_mouse_down = .on0(cx, self, onDown),
             }, &self.code),
-            if (self.completing) ui.div(cx, .{ .key = self.list, .overlay = .{ .anchor = .{ .caret = &self.code }, .gap = 2 }, .style = .{ .width = .px(80), .height = .px(40) } }) else ui.none,
+            if (self.completing) ui.div(cx, .{ .key = self.list, .overlay = .{ .anchor = .{ .caret = &self.code }, .gap = .px(2) }, .style = .{ .width = .px(80), .height = .px(40) } }) else ui.none,
         });
     }
 };
@@ -365,8 +365,8 @@ test "in a field that runs from right to left, keys and clicks go where they are
         area: text.Field = .{},
 
         pub fn deinit(self: *@This(), app: *App) void {
-            self.field.deinit(app.gpa);
-            self.area.deinit(app.gpa);
+            self.field.deinit(app);
+            self.area.deinit(app);
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
             return ui.div(cx, .{}).children(.{

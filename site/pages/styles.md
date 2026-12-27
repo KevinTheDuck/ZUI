@@ -1,8 +1,10 @@
 # Styles and layout
 
-`zui.Style` is a struct whose fields correspond to CSS properties. Property names use underscores, keywords are enum literals, and lengths are written as `.px(8)`, `.pct(50)` or `.em(1.2)`.
+`zui.Style` is a struct whose fields correspond to CSS properties. Property names use underscores and keywords are enum literals.
 
-Integers of up to 24 bits, such as `u16`, can be passed as lengths without a cast.
+Lengths are written as `.px(8)`, `.pct(50)`, `.em(1.2)` or `.rem(1)`. The options of elements and components use the same type, such as the `.row_height` of a list, the `.width` of a table column, the `.gap` of an overlay and the size of an icon. Integers of up to 24 bits, such as `u16`, can be passed without a cast. `cx.pixels(.rem(2))` returns a length in pixels.
+
+Drawing, events, and the sizes and positions of windows use numbers in logical pixels.
 
 A few names are shorter than in CSS:
 
@@ -46,8 +48,8 @@ Layout follows the CSS specifications for flexbox, grid, block layout, margin co
 
 The following cases do not match browser layout:
 
-- A grid with an aspect-ratio item, inside a flex container with a definite height
-- `wrap_reverse` columns whose children have an aspect ratio or percentage padding
+- Grid tracks sized by the content of items with percentage padding
+- Boxes whose width depends on their height through several nested containers
 - Inline blocks with negative margins
 - `.direction = .rtl` applies to text but does not mirror box layout
 

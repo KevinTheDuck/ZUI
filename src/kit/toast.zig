@@ -169,7 +169,7 @@ pub fn toaster(cx: *RenderCx, opts: ToasterOptions) *Element {
             .leave = &l.toast_leave,
             .a11y = .{ .role = if (loud) .alert else .status, .live = if (loud) .assertive else .polite },
         }).children(.{
-            ui.icon(cx, .{ .class = &.{icon_class} }, icon, 16),
+            ui.icon(cx, .{ .class = &.{icon_class} }, icon, .px(16)),
             ui.div(cx, .{ .class = &.{&l.toast_text} }).children(.{
                 t.text,
                 if (t.description.len > 0) ui.div(cx, .{ .class = &.{&l.toast_description} }).child(t.description) else null,

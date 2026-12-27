@@ -21,7 +21,7 @@ const Clock = struct {
     }
 
     pub fn render(self: *Clock, cx: *zui.RenderCx) *zui.Element {
-        return ui.textf(cx, .{ .style = .{ .font_size = .px(28), .font_features = &.{.on("tnum")} } }, "{d}:{d:0>2}", .{ self.seconds / 60, self.seconds % 60 });
+        return ui.text(cx, .{ .style = .{ .font_size = .px(28), .font_features = &.{.on("tnum")} } }, ui.fmt(cx, "{d}:{d:0>2}", .{ self.seconds / 60, self.seconds % 60 }));
     }
 };
 // [/clock]
@@ -50,7 +50,7 @@ const Product = struct {
 };
 // [/shared]
 
-const card: zui.Style = .{ .align_items = .center, .padding = .px(12), .radius = .px(8), .background = .surface, .border = .all(1, .border) };
+const card: zui.Style = .{ .align_items = .center, .padding = .px(12), .radius = .px(8), .background = .surface, .border = .all(.px(1), .border) };
 
 // [parent]
 pub const Shop = struct {
@@ -64,7 +64,7 @@ pub const Shop = struct {
         return ui.col(cx, .{ .style = .{ .padding = .px(24), .gap = .px(16) } }).children(.{
             cx.mount(.of("clock"), Clock, .{}),
             products,
-            ui.textf(cx, .{ .style = .{ .color = .muted } }, "{d} in the cart", .{self.cart.items.get(cx)}),
+            ui.text(cx, .{ .style = .{ .color = .muted } }, ui.fmt(cx, "{d} in the cart", .{self.cart.items.get(cx)})),
         });
     }
 };

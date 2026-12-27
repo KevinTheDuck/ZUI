@@ -29,9 +29,9 @@ const Page = struct {
     opened: ?u32 = null,
 
     pub fn deinit(self: *Page, app: *App) void {
-        self.name.deinit(app.gpa);
-        self.notes.deinit(app.gpa);
-        self.secret.deinit(app.gpa);
+        self.name.deinit(app);
+        self.notes.deinit(app);
+        self.secret.deinit(app);
         self.files.deinit(app);
     }
 
@@ -68,7 +68,7 @@ const Page = struct {
             kit.button(cx, .{ .text = "Save", .variant = .primary, .on_click = .on0(cx, self, save) }),
             kit.button(cx, .{ .text = "Never", .disabled = true, .on_click = .on0(cx, self, save) }),
             kit.button(cx, .{ .text = "Ask", .on_click = .on0(cx, self, ask) }),
-            kit.list(cx, .{ .list = &self.files, .label = "Files", .count = 3, .row_height = 20, .on_select = .on0(cx, self, picked) }, self, file),
+            kit.list(cx, .{ .list = &self.files, .label = "Files", .count = 3, .row_height = .px(20), .on_select = .on0(cx, self, picked) }, self, file),
             if (self.asking) kit.modal(cx, .{ .title = "Leave?", .on_close = .on0(cx, self, ask) }, "Nothing is saved.") else null,
         });
     }
@@ -231,7 +231,7 @@ test "an input without a label is named by its placeholder" {
         field: text.Field = .{},
 
         pub fn deinit(self: *@This(), app: *App) void {
-            self.field.deinit(app.gpa);
+            self.field.deinit(app);
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
             return ui.div(cx, .{}).child(ui.input(cx, .{ .placeholder = "Search", .style = .{ .width = .px(100), .height = .px(30) } }, &self.field));
@@ -300,7 +300,7 @@ const Long = struct {
         return ui.div(cx, .{}).children(.{
             ui.div(cx, .{ .scroll = &self.side, .style = .{ .height = .px(100), .overflow = .auto } }).child(ui.div(cx, .{ .style = .{ .height = .px(400) } }).child("Side")),
             ui.div(cx, .{ .scroll = &self.short, .style = .{ .height = .px(100), .overflow = .auto } }).child("Short"),
-            kit.list(cx, .{ .list = &self.files, .label = "Files", .count = 1000, .row_height = 20, .style = .{ .height = .px(200) } }, self, file),
+            kit.list(cx, .{ .list = &self.files, .label = "Files", .count = 1000, .row_height = .px(20), .style = .{ .height = .px(200) } }, self, file),
         });
     }
 };

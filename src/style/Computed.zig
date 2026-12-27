@@ -327,7 +327,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     c.padding = sides(s.padding, c.padding, em, cx);
     c.margin = sides(s.margin, c.margin, em, cx);
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
-        if (@field(s.border.width, side)) |w| @field(c.border, side) = borderWidth(w, cx.scale);
+        if (@field(s.border.width, side)) |w| @field(c.border, side) = borderWidth(pixels(w, em, cx), cx.scale);
     }
 
     set(&c.flex_direction, s.flex_direction);
@@ -353,7 +353,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
 
     if (s.overflow_x orelse s.overflow) |o| c.overflow_x = o;
     if (s.overflow_y orelse s.overflow) |o| c.overflow_y = o;
-    if (s.scrollbar) |sb| c.scrollbar = resolveScrollbar(sb, c.color, cx.theme);
+    if (s.scrollbar) |sb| c.scrollbar = resolveScrollbar(sb, c.color, em, cx);
 
     if (s.background) |*b| c.background = try fillList(b.paints(), c.color, em, cx);
     if (s.background_size) |l| c.background_size = try lengthPairs(l, em, cx);
@@ -363,15 +363,19 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         if (@field(s.border.style, side)) |st| @field(c.border_style, side) = st;
     }
     inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }, 0..) |corner, i| {
-        if (@field(s.radius, corner)) |l| c.radius[i] = length(l, em, cx);
+        if (@field(s.radius, corner)) |l| {
+            c.radius[i] = length(l, em, cx);
+            // Less than none, as `r.plus(.px(-2))` may be.
+            if (!c.radius[i].relative()) c.radius[i].px = @max(0, c.radius[i].px);
+        }
     }
-    if (s.text_shadow) |l| c.text_shadows = try shadowList(l, c.color, cx);
+    if (s.text_shadow) |l| c.text_shadows = try shadowList(l, c.color, em, cx);
     if (s.shadow) |sh| c.shadows = try shadowList(switch (sh) {
         .list => |l| l,
         .token => |t| cx.theme.shadow(t),
-    }, c.color, cx);
-    if (s.outline.width) |w| c.outline_width = @max(0, w);
-    set(&c.outline_offset, s.outline.offset);
+    }, c.color, em, cx);
+    if (s.outline.width) |w| c.outline_width = @max(0, pixels(w, em, cx));
+    if (s.outline.offset) |o| c.outline_offset = pixels(o, em, cx);
     if (s.outline.color) |col| c.outline_color = resolveColor(col, c.color, cx.theme);
     if (s.caret_color) |col| c.caret_color = resolveColor(col, c.color, cx.theme);
     if (s.placeholder_color) |col| c.placeholder_color = resolveColor(col, c.color, cx.theme);
@@ -397,7 +401,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         },
     };
     set(&c.visibility, s.visibility);
-    set(&c.backdrop_blur, s.backdrop_blur);
+    if (s.backdrop_blur) |b| c.backdrop_blur = pixels(b, em, cx);
     // Kept as long as the computed style, which may outlive the style it came from.
     if (s.transition) |t| c.transitions = try deep_copy.copy(cx.arena, t);
     if (s.transition_delay) |d| c.transition_delay = d;
@@ -418,6 +422,11 @@ fn lengthPairs(in: []const [2]v.Len, em: f32, cx: Context) error{OutOfMemory}![]
 
 fn optLength(l: ?v.Len, em: f32, cx: Context) Length {
     return if (l) |x| length(x, em, cx) else .zero;
+}
+
+/// A length that has no reference size, such as a border's: percentages of it are nothing.
+pub fn pixels(l: v.Len, em: f32, cx: Context) f32 {
+    return length(l, em, cx).px;
 }
 
 pub fn length(l: v.Len, em: f32, cx: Context) Length {
@@ -446,14 +455,15 @@ fn calc(c: v.Len.Calc, em: f32, cx: Context) Length {
 }
 
 /// Resolves a style `Scrollbar` into concrete colors and geometry.
-pub fn resolveScrollbar(sb: v.Scrollbar, current: Color, theme: *const Theme) Scrollbar {
+pub fn resolveScrollbar(sb: v.Scrollbar, current: Color, em: f32, cx: Context) Scrollbar {
+    const theme = cx.theme;
     return .{
-        .size = sb.size,
+        .size = pixels(sb.size, em, cx),
         .track = resolveColor(sb.track, current, theme),
         .thumb = resolveColor(sb.thumb, current, theme),
-        .thumb_inset = sb.thumb_inset,
-        .thumb_radius = sb.thumb_radius,
-        .buttons = sb.buttons,
+        .thumb_inset = pixels(sb.thumb_inset, em, cx),
+        .thumb_radius = pixels(sb.thumb_radius, em, cx),
+        .buttons = pixels(sb.buttons, em, cx),
         .arrow = resolveColor(sb.arrow, current, theme),
         .thumb_pressed = if (sb.thumb_pressed) |tp| resolveColor(tp, current, theme) else null,
         .arrow_pressed = if (sb.arrow_pressed) |ap| resolveColor(ap, current, theme) else null,
@@ -541,13 +551,13 @@ fn stops(list: []const v.Stop, current: Color, em: f32, cx: Context) error{OutOf
     return out;
 }
 
-fn shadowList(list: []const v.Shadow, current: Color, cx: Context) error{OutOfMemory}![]const Shadow {
+fn shadowList(list: []const v.Shadow, current: Color, em: f32, cx: Context) error{OutOfMemory}![]const Shadow {
     const out = try cx.arena.alloc(Shadow, list.len);
     for (list, out) |s, *o| o.* = .{
-        .x = s.x,
-        .y = s.y,
-        .blur = s.blur,
-        .spread = s.spread,
+        .x = pixels(s.x, em, cx),
+        .y = pixels(s.y, em, cx),
+        .blur = pixels(s.blur, em, cx),
+        .spread = pixels(s.spread, em, cx),
         .color = resolveColor(s.color, current, cx.theme),
         .inset = s.inset,
     };
@@ -886,7 +896,7 @@ test "color-mix mixes premultiplied, and percentages under 100% scale alpha" {
             .color(.{ .mix = &.{ .a = .{ .token = Tok.panel }, .a_pct = 88, .b = .{ .token = Tok.accent }, .b_pct = 5 } }),
             .color(.current),
         } },
-        .shadow = .{ .list = &.{.{ .y = 14, .blur = 34, .color = .current }} },
+        .shadow = .{ .list = &.{.{ .y = .px(14), .blur = .px(34), .color = .current }} },
     }, null, cx);
     // White at 30% over transparent keeps white, at 30% alpha.
     try testing.expect(c.background[0].solid.eql8(Color.white.withAlpha(0.3)));
@@ -956,10 +966,10 @@ test "rem lengths, font_style, text_decoration, and resolveScrollbar resolve cle
         .font_style = .italic,
         .text_decoration = .underline,
         .scrollbar = .{
-            .size = 12,
+            .size = .px(12),
             .track = .current,
             .thumb = .{ .token = Tok.accent },
-            .buttons = 14,
+            .buttons = .px(14),
             .arrow = .{ .token = Tok.panel },
             .thumb_pressed = .hex("#333333"),
             .arrow_pressed = .hex("#555555"),
@@ -985,8 +995,8 @@ test "per-side border colors resolve independently and merge per side" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const cx: Context = .{ .theme = &test_theme, .arena = arena.allocator(), .viewport = .{ 1000, 800 } };
-    const base: Style = .{ .border = .all(2, .hex("#112233")) };
-    const override: Style = .{ .border = .{ .width = .{ .left = 4 }, .color = .{ .left = .hex("#ff0000"), .bottom = .current } } };
+    const base: Style = .{ .border = .all(.px(2), .hex("#112233")) };
+    const override: Style = .{ .border = .{ .width = .{ .left = .px(4) }, .color = .{ .left = .hex("#ff0000"), .bottom = .current } } };
     const merged = Style.cascade(&.{&base}, &override, .{}, .{ 1000, 800 });
     const c = try compute(&.{ .color = .hex("#00ff00"), .border = merged.border }, null, cx);
     try testing.expectEqual(@as(f32, 2), c.border.top);

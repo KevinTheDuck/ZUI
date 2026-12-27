@@ -71,7 +71,7 @@ const Board = struct {
         }
         const shown = if (self.preview) cx.dragged(Card) else null;
         if (shown) |c|
-            _ = root.child(ui.div(cx, .{ .overlay = .{ .anchor = .pointer, .gap = 8 }, .style = .{ .width = .px(30), .height = .px(10) } }).child(ui.fmt(cx, "#{d}", .{c.id})));
+            _ = root.child(ui.div(cx, .{ .overlay = .{ .anchor = .pointer, .gap = .px(8) }, .style = .{ .width = .px(30), .height = .px(10) } }).child(ui.fmt(cx, "#{d}", .{c.id})));
         return root;
     }
 };
@@ -282,7 +282,7 @@ const Inbox = struct {
 
     pub fn deinit(self: *Inbox, app: *App) void {
         self.names.deinit(app.gpa);
-        self.note.deinit(app.gpa);
+        self.note.deinit(app);
     }
     fn add(self: *Inbox, cx: *App.EventCx, drop: *const Drop(Files)) void {
         for (drop.item.paths) |p| self.names.print(cx.app.gpa, "{s};", .{p}) catch return;

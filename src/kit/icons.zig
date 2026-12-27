@@ -1,7 +1,7 @@
 //! A set of line icons in a 24-unit grid, drawn in the text color. Use them directly or look them
 //! up by name:
 //!
-//!   ui.icon(cx, .{}, &kit.icons.search, 16)
+//!   ui.icon(cx, .{}, &kit.icons.search, .px(16))
 //!   kit.button(cx, .{ .icon = &kit.icons.trash, .label = "Delete", .variant = .ghost })
 //!   const i = kit.icons.byName(entry.icon) orelse &kit.icons.file;
 

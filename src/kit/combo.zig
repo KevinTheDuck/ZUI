@@ -103,7 +103,7 @@ const Kept = struct {
     active: ?usize = null,
 
     pub fn deinit(self: *Kept, app: *App) void {
-        self.query.deinit(app.gpa);
+        self.query.deinit(app);
     }
 
     fn key(self: *const Kept, i: usize) Element.Key {
@@ -193,7 +193,7 @@ fn Core(comptime T: type) type {
             // Several are picked in a row: the list stays, with all of them again.
             const typed = self.k.typed;
             self.k.typed = false;
-            self.k.query.set(cx.app.gpa, "") catch {};
+            self.k.query.set(cx, "") catch {};
             self.k.active = if (typed) null else i;
             cx.notify();
         }
@@ -324,7 +324,7 @@ fn build(cx: *RenderCx, comptime T: type, opts: anytype, pick: Pick(T)) error{Ou
     const picked: ?T = if (pick == .one) pick.one.get(cx) else null;
     if (pick == .one and !k.typed) {
         const now = if (picked) |v| textOf(T, options, v) orelse "" else "";
-        if (!std.mem.eql(u8, k.query.text(), now)) try k.query.set(cx.app.gpa, now);
+        if (!std.mem.eql(u8, k.query.text(), now)) try k.query.set(cx, now);
     }
     if (opts.disabled) k.open = false;
     const popup = if (k.open) try list(cx, T, opts, c, options, picked) else null;
@@ -341,7 +341,7 @@ fn build(cx: *RenderCx, comptime T: type, opts: anytype, pick: Pick(T)) error{Ou
                     .a11y = .{ .role = .button, .label = try std.fmt.allocPrint(arena, "Remove {s}", .{name}), .focusable = false },
                     .on_mouse_down_capture = .on(cx, @as(*const C, c), C.keepFocus, .{}),
                     .on_click = .on(cx, @as(*const C, c), C.remove, .{i}),
-                }).child(ui.icon(cx, .{}, all.close_icon, 12)),
+                }).child(ui.icon(cx, .{}, all.close_icon, .px(12))),
             }));
         }
         break :blk row;
@@ -365,7 +365,7 @@ fn build(cx: *RenderCx, comptime T: type, opts: anytype, pick: Pick(T)) error{Ou
         .on_focus = .on(cx, h, C.focused, .{}),
         .on_blur = .on(cx, h, C.blurred, .{}),
         .on_key_down = .on(cx, h, C.keys, .{}),
-        .end = ui.div(cx, .{ .on_mouse_down_capture = .on(cx, h, C.openerPressed, .{}) }).child(ui.icon(cx, .{}, all.down_icon, 16)),
+        .end = ui.div(cx, .{ .on_mouse_down_capture = .on(cx, h, C.openerPressed, .{}) }).child(ui.icon(cx, .{}, all.down_icon, .px(16))),
     }, &k.query, .{
         .a11y = .{ .role = .combo_box, .expanded = k.open },
         .around = chips,
@@ -422,7 +422,7 @@ fn list(cx: *RenderCx, comptime T: type, opts: anytype, c: *Core(T), options: []
 
     const h: *const C = c;
     const box = ui.div(cx, .{
-        .overlay = .{ .gap = 5, .margin = 8, .past_window = true },
+        .overlay = .{ .gap = .px(5), .margin = .px(8), .past_window = true },
         .class = &.{ &all.menu, &all.select_list },
         .a11y = .{ .role = .list_box, .label = opts.label },
         .on_dismiss = .on(cx, h, C.dismissed, .{}),
@@ -440,7 +440,7 @@ fn list(cx: *RenderCx, comptime T: type, opts: anytype, c: *Core(T), options: []
             .on_click = .on(cx, h, C.clicked, .{i}),
             .on_mouse_move = .on(cx, h, C.hovered, .{i}),
         }).children(.{
-            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(if (on) ui.icon(cx, .{}, all.check_icon, 14) else null),
+            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(if (on) ui.icon(cx, .{}, all.check_icon, .px(14)) else null),
             r.option.text,
         }));
     }
@@ -454,7 +454,7 @@ fn list(cx: *RenderCx, comptime T: type, opts: anytype, c: *Core(T), options: []
             .on_click = .on(cx, h, C.clicked, .{i}),
             .on_mouse_move = .on(cx, h, C.hovered, .{i}),
         }).children(.{
-            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(ui.icon(cx, .{}, all.zoom_in_icon, 14)),
+            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(ui.icon(cx, .{}, all.zoom_in_icon, .px(14))),
             try std.fmt.allocPrint(arena, "Add “{s}”", .{query}),
         }));
     }

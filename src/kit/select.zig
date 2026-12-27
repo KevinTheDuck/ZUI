@@ -110,7 +110,7 @@ pub fn select(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .on_key_down = .on(cx, p, popup_mod.buttonKeys, .{ start, if (at != null) start else last }),
     }).children(.{
         if (at) |i| ui.text(cx, .{}, options[i].text) else ui.text(cx, .{ .class = &.{&l.placeholder} }, opts.placeholder),
-        ui.icon(cx, .{ .class = &.{&l.placeholder} }, l.down_icon, 16),
+        ui.icon(cx, .{ .class = &.{&l.placeholder} }, l.down_icon, .px(16)),
     });
     if (p.open) button.add(listOf(cx, T, l, p, s, options, at, name));
     return if (bare) button else form_mod.around(cx, field, watch, button, null);
@@ -118,7 +118,7 @@ pub fn select(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
 
 fn listOf(cx: *RenderCx, comptime T: type, l: *const Look, p: *Popup, s: state.State(T), options: []const choice.Option(T), at: ?usize, name: []const u8) *Element {
     const list = ui.div(cx, .{
-        .overlay = .{ .gap = 4, .margin = 8, .past_window = true },
+        .overlay = .{ .gap = .px(4), .margin = .px(8), .past_window = true },
         .class = &.{ &l.menu, &l.select_list },
         .a11y = .{ .role = .list_box, .label = name },
         .on_dismiss = .on(cx, p, popup_mod.dismissed, .{@as(u8, 0)}),
@@ -135,7 +135,7 @@ fn listOf(cx: *RenderCx, comptime T: type, l: *const Look, p: *Popup, s: state.S
             .on_click = popup_mod.closing(cx, p, s.setTo(cx, o.value)),
             .on_mouse_enter = .on(cx, p, hovered, .{i}),
         }).children(.{
-            ui.div(cx, .{ .class = &.{&l.menu_lead} }).child(if (on) ui.icon(cx, .{}, l.check_icon, 14) else null),
+            ui.div(cx, .{ .class = &.{&l.menu_lead} }).child(if (on) ui.icon(cx, .{}, l.check_icon, .px(14)) else null),
             o.text,
         }));
     }

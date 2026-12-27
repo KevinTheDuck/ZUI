@@ -50,8 +50,8 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
     const numbers = try arena.create(Numbers);
     numbers.* = .{ .chart = try xy.keep(arena, opts.chart) };
     const columns = try arena.alloc(kit.Column, opts.chart.series.len + 1);
-    columns[0] = .{ .text = opts.first, .width = 120, .grow = 1 };
-    for (columns[1..], numbers.chart.series) |*c, s| c.* = .{ .text = s.name, .width = 110, .alignment = .end };
+    columns[0] = .{ .text = opts.first, .width = .px(120), .grow = 1 };
+    for (columns[1..], numbers.chart.series) |*c, s| c.* = .{ .text = s.name, .width = .px(110), .alignment = .end };
     return kit.table(cx, .{
         .columns = columns,
         .count = xy.placesIn(&numbers.chart),

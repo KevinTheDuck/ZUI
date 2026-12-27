@@ -18,8 +18,8 @@ pub const Account = struct {
     const Plan = enum { solo, team, company };
 
     pub fn deinit(self: *Account, app: *zui.App) void {
-        self.name.deinit(app.gpa);
-        self.email.deinit(app.gpa);
+        self.name.deinit(app);
+        self.email.deinit(app);
     }
     // [/state]
 

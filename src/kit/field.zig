@@ -99,7 +99,7 @@ const Field = struct {
 
     fn clear(self: *const Field, cx: *EventCx, e: *element.MouseEvent) void {
         e.stop();
-        self.field.set(cx.app.gpa, "") catch return;
+        self.field.set(cx, "") catch return;
         cx.focus(self.input);
         cx.notify();
         self.watch.changed = true;
@@ -194,7 +194,7 @@ pub fn build(cx: *RenderCx, opts: Options, field: *text.Field, extra: Extra) *El
         .a11y = .{ .input_box = true },
         .on_mouse_down = .on(cx, f, Field.press, .{}),
     }).children(.{
-        if (opts.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,
+        if (opts.icon) |icon| ui.icon(cx, .{}, icon, .px(16)) else null,
         if (extra.around) |a| a.child(input) else input,
         if (opts.clearable and field.text().len > 0 and !opts.disabled) kit.button(cx, .{
             .icon = l.close_icon,

@@ -39,7 +39,7 @@ snippets.zig inputs
 snippets.zig typed
 ```
 
-`text()` returns the content and `set(gpa, value)` replaces it. Inputs support undo and redo, platform-specific word and line navigation, and IME composition. The options `.secret`, `.read_only` and `.max_length` configure password, read-only and limited inputs. `.keyboard` selects the on-screen keyboard on touch devices, such as `.digits` or `.email`.
+`text()` returns the content and `set(cx, value)` replaces it. Inputs support undo and redo, platform-specific word and line navigation, and IME composition. The options `.secret`, `.read_only` and `.max_length` configure password, read-only and limited inputs. `.keyboard` selects the on-screen keyboard on touch devices, such as `.digits` or `.email`.
 
 `kit.textField` adds a label, an icon, a clear button and [validation](forms.html).
 

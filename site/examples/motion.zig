@@ -31,7 +31,7 @@ const note: zui.Style = .{
     .padding = .px(12),
     .radius = .px(8),
     .background = .surface,
-    .border = .all(1, .border),
+    .border = .all(.px(1), .border),
     .transition = &.{.{ .props = .{ .opacity = true, .transform = true }, .ms = 200 }},
     .starting = &gone,
 };

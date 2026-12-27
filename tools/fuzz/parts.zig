@@ -46,7 +46,7 @@ pub const Parts = struct {
         self.picked.deinit(app);
         self.tree.deinit(app);
         self.dock.deinit(app);
-        self.name.deinit(app.gpa);
+        self.name.deinit(app);
     }
 
     pub fn mounted(self: *Parts, cx: *zui.EventCx) !void {
@@ -96,8 +96,8 @@ pub const Parts = struct {
             .table = &self.table,
             .count = self.count,
             .columns = &.{
-                .{ .text = "Name", .width = 90, .grow = if (self.flags[0]) 1 else 0 },
-                .{ .text = "Size", .width = 60, .alignment = .end, .hidden = self.flags[1] },
+                .{ .text = "Name", .width = .px(90), .grow = if (self.flags[0]) 1 else 0 },
+                .{ .text = "Size", .width = .px(60), .alignment = .end, .hidden = self.flags[1] },
                 .{ .text = "Kind", .max = 80, .moves = false },
                 .{ .text = "Date", .resizes = false, .sorts = false },
             },
@@ -109,7 +109,7 @@ pub const Parts = struct {
     }
 
     fn cell(_: *Parts, cx: *zui.RenderCx, c: kit.Cell) *zui.Element {
-        return ui.textf(cx, .{}, "{d}/{d}", .{ c.row, c.column });
+        return ui.text(cx, .{}, ui.fmt(cx, "{d}/{d}", .{ c.row, c.column }));
     }
 
     fn sorted(self: *Parts, cx: *zui.EventCx, s: *kit.Sort) void {
@@ -141,7 +141,7 @@ pub const Parts = struct {
     }
 
     fn node(_: *Parts, cx: *zui.RenderCx, n: kit.Node) *zui.Element {
-        return ui.textf(cx, .{}, "node {d}", .{n.id});
+        return ui.text(cx, .{}, ui.fmt(cx, "node {d}", .{n.id}));
     }
 
     fn dockTab(_: *Parts, t: u8) kit.DockTab {

@@ -296,7 +296,7 @@ fn box(cx: *RenderCx, w: *Inner, room: [2]f32) *Element {
 
 fn button(cx: *RenderCx, label: []const u8, icon: *const scene.Icon, on_click: element.Handler(element.MouseEvent)) *Element {
     return ui.div(cx, .{ .key = .of(label), .class = &.{&look.button}, .a11y = .{ .role = .button, .label = label }, .on_click = on_click })
-        .child(ui.icon(cx, .{}, icon, 14));
+        .child(ui.icon(cx, .{}, icon, .px(14)));
 }
 
 const grips = [_][2]i2{ .{ 0, -1 }, .{ 0, 1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, -1 }, .{ 1, -1 }, .{ -1, 1 }, .{ 1, 1 } };
@@ -333,8 +333,8 @@ const look = struct {
     const window: style.Style = .{ .display = .flex, .flex_direction = .column, .background = .background, .color = .text };
     const body: style.Style = .{ .display = .flex, .flex_direction = .column, .flex_grow = 1, .min_height = .px(0), .overflow = .hidden };
     const rounded: style.Style = .{ .radius = .px(7) };
-    const floating: style.Style = .{ .border = .all(1, .border), .radius = .px(8), .shadow = .{ .list = &.{.{ .y = 12, .blur = 32, .color = .hex("#00000040") }} } };
-    const bar: style.Style = .{ .display = .flex, .align_items = .center, .flex_shrink = 0, .height = .px(bar_height), .gap = .px(2), .padding = .{ .left = .px(12), .right = .px(4) }, .background = .surface, .border = .{ .width = .{ .bottom = 1 }, .color = .all(.border) }, .font_size = .px(13), .touch_action = .none };
+    const floating: style.Style = .{ .border = .all(.px(1), .border), .radius = .px(8), .shadow = .{ .list = &.{.{ .y = .px(12), .blur = .px(32), .color = .hex("#00000040") }} } };
+    const bar: style.Style = .{ .display = .flex, .align_items = .center, .flex_shrink = 0, .height = .px(bar_height), .gap = .px(2), .padding = .{ .left = .px(12), .right = .px(4) }, .background = .surface, .border = .{ .width = .{ .bottom = .px(1) }, .color = .all(.border) }, .font_size = .px(13), .touch_action = .none };
     const title: style.Style = .{ .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .overflow = .hidden, .white_space = .nowrap, .text_overflow = .ellipsis };
     const button: style.Style = .{ .display = .flex, .align_items = .center, .justify_content = .center, .width = .px(28), .height = .px(26), .radius = .px(5), .color = .muted, .hover = &.{ .background = .border, .color = .text } };
     /// Its view fills it, and is scrolled when larger, as in a window of the system's.

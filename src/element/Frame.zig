@@ -314,6 +314,13 @@ pub const Env = struct {
     ghost: ?Ghost = null,
     /// The window's text selection, painted behind the text it covers.
     selection: ?*const @import("selecting.zig").Highlight = null,
+    /// The frame's, for `rem`: known once the root has its style.
+    root_font_size: *const f32 = &@as(f32, 16),
+
+    /// A length that has no reference size, in an element with the font size `em`.
+    pub fn pixels(env: *const Env, l: style.Len, em: f32) f32 {
+        return style.Computed.pixels(l, em, .{ .theme = env.theme, .arena = env.arena, .viewport = env.viewport, .root_font_size = env.root_font_size.*, .scale = env.scale });
+    }
 };
 
 /// The input that has focus, by global id (0 for none), and whether its caret shows now.
@@ -658,7 +665,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     const off: [2]f32 = .{ @round(o[0] * env.scale) / env.scale, @round(o[1] * env.scale) / env.scale };
     const window_box: scene.Bounds = .{ .x = 0, .y = 0, .w = env.viewport[0], .h = env.viewport[1] };
     const port: scene.Bounds = .{ .x = 0, .y = 0, .w = self.viewport.client[0], .h = self.viewport.client[1] };
-    self.place(root, .{ -off[0], -off[1] }, .{ 0, 0 }, .{ .parent = window_box, .inner = window_box, .port = port, .width = port.w }, env.scale);
+    self.place(root, .{ -off[0], -off[1] }, .{ 0, 0 }, .{ .parent = window_box, .inner = window_box, .port = port, .width = port.w }, env);
 
     self.last_root = root;
     self.last_theme = env.theme;
@@ -782,7 +789,8 @@ const Around = struct {
 /// device pixels; `laid` is where layout put the parent, nothing scrolled, which places the
 /// boxes that do not scroll along: fixed ones and overlays. An overlay goes against its anchor
 /// as it shows; a sticky box moves into its scrollport.
-fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Around, scale: f32) void {
+fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Around, env: *const Env) void {
+    const scale = env.scale;
     const parent = around.parent;
     if (el.computed.display == .none) {
         el.bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
@@ -818,7 +826,7 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Aroun
             var fitted = o.*;
             // Out of the window, it is out of sight.
             if (o.anchor == .pointer and self.pointer == null) fitted.fit = false;
-            const put = fitted.position(a, .{ r.w, r.h }, self.viewport_size, if (self.screen) |s| s.area else null);
+            const put = fitted.position(.{ .gap = env.pixels(o.gap, el.computed.font_size), .margin = env.pixels(o.margin, el.computed.font_size) }, a, .{ r.w, r.h }, self.viewport_size, if (self.screen) |s| s.area else null);
             el.bounds.x = put[0];
             el.bounds.y = put[1];
         }
@@ -865,7 +873,7 @@ fn place(self: *Frame, el: *Element, origin: [2]f32, laid: [2]f32, around: Aroun
         .transform = transform,
     };
     var it = el.iterator();
-    while (it.next()) |ch| self.place(ch, .{ b.x - off[0], b.y - off[1] }, at, within, scale);
+    while (it.next()) |ch| self.place(ch, .{ b.x - off[0], b.y - off[1] }, at, within, env);
 }
 
 /// Moves a sticky box as little as keeps it `inset` inside its scrollport, never out of its
@@ -934,13 +942,13 @@ test "a tree is styled, laid out and painted" {
     const ui = @import("ui.zig");
     var b: ui.Build = .{ .arena = arena.allocator() };
     const row: style.Style = .{ .display = .flex, .gap = .px(8), .padding = .px(10), .align_items = .center };
-    const chip: style.Style = .{ .padding = .xy(.px(10), .px(4)), .background = .hex("#1b1b1b"), .radius = .px(999), .border = .all(1, .hex("#333333")) };
+    const chip: style.Style = .{ .padding = .xy(.px(10), .px(4)), .background = .hex("#1b1b1b"), .radius = .px(999), .border = .all(.px(1), .hex("#333333")) };
     const root = ui.div(&b, .{ .style = .{ .font = .{ .stack = &.{"Outfit"} }, .font_size = .px(14), .color = .hex("#f2f2f2") } })
         .child(ui.div(&b, .{ .style = row })
         .child(ui.text(&b, .{ .class = &.{&chip} }, "Intro"))
         .child(ui.text(&b, .{ .class = &.{&chip}, .key = .of("b") }, "Pointers and references"))
-        .child(ui.icon(&b, .{}, &check, 16))
-        .child(ui.icon(&b, .{ .style = .{ .width = .px(20) } }, &check, 16)));
+        .child(ui.icon(&b, .{}, &check, .px(16)))
+        .child(ui.icon(&b, .{ .style = .{ .width = .px(20) } }, &check, .px(16))));
     try testing.expect(!b.failed);
 
     var frame: Frame = .init(gpa);
@@ -1036,7 +1044,7 @@ test "text and icon resolve percentage padding against their containing block wi
     const pad10 = style.Edges(style.Len).all(.pct(10));
     const root = ui.div(&b, .{ .style = .{ .display = .flex, .flex_direction = .column, .width = .px(200) } })
         .child(ui.text(&b, .{ .style = .{ .padding = pad10, .font = .{ .stack = &.{"Outfit"} }, .font_size = .px(14), .color = .of(.white) } }, "Hi"))
-        .child(ui.icon(&b, .{ .style = .{ .padding = pad10, .color = .of(.white) } }, &check, 56));
+        .child(ui.icon(&b, .{ .style = .{ .padding = pad10, .color = .of(.white) } }, &check, .px(56)));
     var frame: Frame = .init(gpa);
     defer frame.deinit();
     try frame.layoutTree(root, &env);
@@ -1123,7 +1131,7 @@ test "a child reaches the border around it at every display scale" {
     var b: ui.Build = .{ .arena = arena.allocator() };
     // Each starts at another part of a pixel: anywhere, then at halves.
     const root = ui.div(&b, .{ .style = .{ .display = .flex } });
-    for (0..40) |i| _ = root.child(ui.div(&b, .{ .style = .{ .width = .px(if (i < 20) 40.3 else 126), .flex_shrink = 0, .height = .px(72), .border = .all(1, .hex("#dddddd")) } })
+    for (0..40) |i| _ = root.child(ui.div(&b, .{ .style = .{ .width = .px(if (i < 20) 40.3 else 126), .flex_shrink = 0, .height = .px(72), .border = .all(.px(1), .hex("#dddddd")) } })
         .child(ui.div(&b, .{ .style = .{ .height = .px(28) } })));
     var frame: Frame = .init(gpa);
     defer frame.deinit();
@@ -1407,12 +1415,12 @@ test "rem units, text_transform, font_style, text_decoration, and theme viewport
 
     const theme: style.Theme = .{
         .viewport_scrollbar = .{
-            .size = 12,
+            .size = .px(12),
             .track = .hex("#111111"),
             .thumb = .hex("#aaaaaa"),
-            .thumb_inset = 2,
-            .thumb_radius = 4,
-            .buttons = 10,
+            .thumb_inset = .px(2),
+            .thumb_radius = .px(4),
+            .buttons = .px(10),
             .arrow = .hex("#ffffff"),
         },
     };
@@ -1600,7 +1608,7 @@ test "visibility hidden paints no outline" {
         .width = .px(50),
         .height = .px(50),
         .visibility = .hidden,
-        .outline = .{ .width = 2, .color = .hex("#ff0000") },
+        .outline = .{ .width = .px(2), .color = .hex("#ff0000") },
     } });
     var frame: Frame = .init(gpa);
     defer frame.deinit();
@@ -1615,7 +1623,7 @@ test "visibility hidden paints no outline" {
         .width = .px(50),
         .height = .px(50),
         .visibility = .visible,
-        .outline = .{ .width = 2, .color = .hex("#ff0000") },
+        .outline = .{ .width = .px(2), .color = .hex("#ff0000") },
     } });
     sc.clear();
     try frame.layoutTree(visible, &env);

@@ -200,7 +200,7 @@ test "a spinner in a column is no wider than its icon, and what a toast says is 
 
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
             self.look = kit.look(cx);
-            return ui.col(cx, .{ .style = .{ .height = .pct(100) } }).children(.{ kit.spinner(cx, .{ .size = 20 }), kit.toaster(cx, .{}) });
+            return ui.col(cx, .{ .style = .{ .height = .pct(100) } }).children(.{ kit.spinner(cx, .{ .size = .px(20) }), kit.toaster(cx, .{}) });
         }
     };
     const app = try App.create(testing.allocator, .{});

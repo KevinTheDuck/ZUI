@@ -125,7 +125,7 @@ const Boxed = struct {
         return ui.div(cx, .{ .style = .{ .height = .px(100), .overflow_y = .auto }, .scroll = &self.scroll }).children(.{
             ui.rich(cx, .{ .style = .{ .width = .px(60), .font_size = .px(10) } }, &.{
                 .{ .text = "a " },
-                .{ .text = "boxed code", .background = .hex("#ff0000"), .box = .{ .padding = .{ 6, 1 }, .border = .hex("#00ff00"), .radius = .px(4) } },
+                .{ .text = "boxed code", .background = .hex("#ff0000"), .box = .{ .padding = .{ .px(6), .px(1) }, .border = .hex("#00ff00"), .radius = .px(4) } },
             }),
             ui.div(cx, .{ .style = .{ .height = .px(400) } }),
             ui.div(cx, .{ .key = .of("target"), .style = .{ .height = .px(20) } }),
@@ -584,7 +584,7 @@ test "a text area: lines, Up and Down, Home and End by row, scrolling, wrapping 
     try testing.expect(n.body.view.scroll[1] < scrolled);
 
     // A long line wraps in the box; one sized by its content grows with its lines.
-    try n.body.set(app.gpa, "a long line of words that cannot fit in two hundred pixels");
+    try n.body.set(app, "a long line of words that cannot fit in two hundred pixels");
     h.window.dirty = true;
     try h.settle();
     try testing.expect(n.body.view.extent[1] > n.body.view.size[1] / 2 + 1);

@@ -88,9 +88,9 @@ pub const Tree = struct {
 
 pub const Options = struct {
     tree: ?*Tree = null,
-    row_height: f32 = 28,
+    row_height: style.Len = .px(28),
     /// The indentation of each level.
-    indent: f32 = 14,
+    indent: style.Len = .px(14),
     /// Displays indentation guides.
     lines: bool = true,
     /// Enables the selection of multiple nodes and stores the selected ids.
@@ -140,17 +140,17 @@ const Bound = struct {
         const all = kit.look(cx);
         const l = &all.data;
         const n = b.node(r.index, r.active, r.selected);
-        const el = ui.div(cx, .{ .class = &.{&l.node}, .style = .{ .height = .px(b.opts.row_height) } });
+        const el = ui.div(cx, .{ .class = &.{&l.node}, .style = .{ .height = b.opts.row_height } });
         for (0..n.depth) |_| el.add(ui.div(cx, .{
             .class = if (b.opts.lines) &.{&l.indent} else &.{},
-            .style = .{ .width = .px(b.opts.indent), .flex_shrink = 0, .margin = .{ .left = if (b.opts.lines) .px(8) else .px(0), .right = if (b.opts.lines) .px(-14) else .px(-6) } },
+            .style = .{ .width = b.opts.indent, .flex_shrink = 0, .margin = .{ .left = if (b.opts.lines) .px(8) else .px(0), .right = if (b.opts.lines) .px(-14) else .px(-6) } },
         }));
         _ = el.children(.{
             ui.div(cx, .{
                 .class = if (n.open) &.{ &l.arrow, &l.arrow_open } else &.{&l.arrow},
                 .on_mouse_down = if (n.branch) .on(cx, b, keep, .{}) else null,
                 .on_click = if (n.branch) .on(cx, b, arrowClicked, .{n.id}) else null,
-            }).child(if (n.branch) ui.icon(cx, .{}, all.right_icon, 14) else null),
+            }).child(if (n.branch) ui.icon(cx, .{}, all.right_icon, .px(14)) else null),
             b.methods.row(b.ctx, cx, n),
         });
         return if (b.methods.box) |f| f(b.ctx, cx, n, el) else el;

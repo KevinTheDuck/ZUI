@@ -161,11 +161,11 @@ pub const Parts = struct {
     fn lists(self: *Parts, cx: *zui.RenderCx) *zui.Element {
         const tall: zui.Style = .{ .height = .px(180) };
         return column(cx).children(.{
-            kit.list(cx, .{ .list = &self.list, .selection = &self.picked, .label = "Files", .count = 1000, .row_height = 24, .style = tall }, self, row),
+            kit.list(cx, .{ .list = &self.list, .selection = &self.picked, .label = "Files", .count = 1000, .row_height = .px(24), .style = tall }, self, row),
             kit.table(cx, .{
                 .table = &self.table,
                 .count = 500,
-                .columns = &.{ .{ .text = "Name", .width = 200, .grow = 1 }, .{ .text = "Do", .width = 100 } },
+                .columns = &.{ .{ .text = "Name", .width = .px(200), .grow = 1 }, .{ .text = "Do", .width = .px(100) } },
                 .selection = &self.rows,
                 .on_sort = .on0(cx, self, nothing),
                 .label = "Rows",

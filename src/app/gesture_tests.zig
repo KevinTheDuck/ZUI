@@ -159,8 +159,8 @@ const Page = struct {
     const field: style.Style = .{ .width = .px(200), .height = .px(20) };
 
     pub fn deinit(self: *Page, app: *App) void {
-        self.name.deinit(app.gpa);
-        self.secret.deinit(app.gpa);
+        self.name.deinit(app);
+        self.secret.deinit(app);
     }
     fn mine(self: *Page, _: *const Mine) void {
         self.taken += 1;
@@ -251,7 +251,7 @@ test "what is selected is the primary selection, which the middle button pastes 
     try testing.expectEqualStrings("st", primary.items);
 
     // A password is not given away.
-    try p.secret.set(app.gpa, "hidden");
+    try p.secret.set(app, "hidden");
     try h.pointer(2, 30, 2, .{}, .{ 2, 30 });
     try testing.expectEqualStrings("st", primary.items);
 }

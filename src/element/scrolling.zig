@@ -110,8 +110,14 @@ pub const default_viewport_scrollbar: style.Computed.Scrollbar = style.Computed.
 
 /// The page's own bars: the theme's, else Chromium's. A root's `scrollbar` styles the bars
 /// inside it, as `.app ::-webkit-scrollbar` does, not the page's.
-pub fn resolveViewportScrollbar(theme: *const style.Theme, root_comp: *const style.Computed) style.Computed.Scrollbar {
-    if (theme.viewport_scrollbar) |sb| return style.Computed.resolveScrollbar(sb, root_comp.color, theme);
+pub fn resolveViewportScrollbar(env: *const Frame.Env, root_comp: *const style.Computed) style.Computed.Scrollbar {
+    if (env.theme.viewport_scrollbar) |sb| return style.Computed.resolveScrollbar(sb, root_comp.color, root_comp.font_size, .{
+        .theme = env.theme,
+        .arena = env.arena,
+        .viewport = env.viewport,
+        .root_font_size = root_comp.font_size,
+        .scale = env.scale,
+    });
     return default_viewport_scrollbar;
 }
 

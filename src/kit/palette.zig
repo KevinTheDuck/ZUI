@@ -76,7 +76,7 @@ const Palette = struct {
     on_close: ?Handler(element.DismissEvent) = null,
 
     pub fn deinit(self: *Palette, app: *App) void {
-        self.query.deinit(app.gpa);
+        self.query.deinit(app);
         self.dialog.deinit(app);
     }
 
@@ -295,7 +295,7 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
             .on_click = .on(cx, p, Palette.clicked, .{c}),
             .on_mouse_move = .on(cx, p, Palette.hovered, .{i}),
         });
-        if (icons) row.add(ui.div(cx, .{ .class = &.{ &l.menu_lead, &l.palette_group } }).child(if (c.icon) |icon| ui.icon(cx, .{}, icon, 16) else null));
+        if (icons) row.add(ui.div(cx, .{ .class = &.{ &l.menu_lead, &l.palette_group } }).child(if (c.icon) |icon| ui.icon(cx, .{}, icon, .px(16)) else null));
         row.add(try highlighted(cx, l, c, f.at));
         if (try shortcutOf(cx, l, p, c)) |s| row.add(s);
         list.add(row);
@@ -309,7 +309,7 @@ fn build(cx: *RenderCx, opts: Options) error{OutOfMemory}!*Element {
         .on_mouse_down = .on0(cx, &p.dialog, modal.Dialog.pressIn),
     }).children(.{
         ui.div(cx, .{ .class = &.{&l.palette_search} }).children(.{
-            ui.icon(cx, .{}, l.search_icon, 16),
+            ui.icon(cx, .{}, l.search_icon, .px(16)),
             ui.input(cx, .{
                 .focus = p.inputKey(),
                 .class = &.{&l.palette_input},

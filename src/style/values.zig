@@ -48,7 +48,7 @@ pub const PaintToken = enum(u16) {
 };
 
 /// A CSS length: a sum of px, density-scaled px, em, percentage and viewport units, and at most one
-/// length token.
+/// length token. Used for all lengths of styles and of the options of elements and components.
 pub const Len = union(enum) {
     auto,
     calc: Calc,
@@ -350,10 +350,10 @@ pub const Background = union(enum) {
 };
 
 pub const Shadow = struct {
-    x: f32 = 0,
-    y: f32 = 0,
-    blur: f32 = 0,
-    spread: f32 = 0,
+    x: Len = .zero,
+    y: Len = .zero,
+    blur: Len = .zero,
+    spread: Len = .zero,
     color: ColorRef,
     inset: bool = false,
 };
@@ -510,11 +510,11 @@ pub const ClipPath = union(enum) {
 };
 
 pub const Border = struct {
-    width: Edges(f32) = .{},
+    width: Edges(Len) = .{},
     color: Edges(ColorRef) = .{},
     style: Edges(BorderStyle) = .{},
 
-    pub fn all(width: f32, color: ColorRef) Border {
+    pub fn all(width: Len, color: ColorRef) Border {
         return .{ .width = .all(width), .color = .all(color) };
     }
 };
@@ -522,9 +522,9 @@ pub const Border = struct {
 /// CSS `outline`: a ring outside the border box that does not affect layout and follows the corner
 /// radius. Defaults to the text color.
 pub const Outline = struct {
-    width: ?f32 = null,
+    width: ?Len = null,
     color: ?ColorRef = null,
-    offset: ?f32 = null,
+    offset: ?Len = null,
 };
 
 pub const LineHeight = union(enum) {
@@ -591,12 +591,12 @@ pub const Overflow = enum {
 /// `::-webkit-scrollbar`. Fields that are not set are not painted.
 pub const Scrollbar = struct {
     /// The thickness of the gutter.
-    size: f32 = 10,
+    size: Len = .px(10),
     track: ColorRef = .transparent,
     thumb: ColorRef = .of(.{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 0.5 }),
-    thumb_inset: f32 = 0,
-    thumb_radius: f32 = 0,
-    buttons: f32 = 0,
+    thumb_inset: Len = .zero,
+    thumb_radius: Len = .zero,
+    buttons: Len = .zero,
     arrow: ColorRef = .transparent,
     thumb_pressed: ?ColorRef = null,
     arrow_pressed: ?ColorRef = null,

@@ -34,9 +34,9 @@ const Screen = struct {
     zoom: f32 = 1,
 
     pub fn deinit(self: *Screen, app: *zui.App) void {
-        self.name.deinit(app.gpa);
-        self.bio.deinit(app.gpa);
-        self.code.deinit(app.gpa);
+        self.name.deinit(app);
+        self.bio.deinit(app);
+        self.code.deinit(app);
         self.list.deinit(app);
         self.grid.deinit(app);
     }
@@ -63,7 +63,7 @@ const Screen = struct {
                 .count = 100,
                 .columns = if (self.wrap) .{ .at_least = self.volume } else .{ .exactly = 3 },
                 .direction = if (self.open) .across else .down,
-                .gap = 5,
+                .gap = .px(5),
                 .row_height = if (self.fruit == .pear) 20 else null,
                 .row_width = if (self.fruit == .pear) 30 else null,
                 .list = &self.grid,
@@ -124,7 +124,7 @@ const Screen = struct {
             const at: u32 = @intCast(n * i / 7);
             m.* = .{ .start = at, .end = at + 9, .color = .hex("#ff0000"), .background = if (i % 2 == 0) .hex("#004400") else null, .whole_line = i == 4, .underline = .{ .shape = .wavy } };
         }
-        self.code.setMarks(cx.app.gpa, "some", &marks) catch {};
+        self.code.setMarks(cx, "some", &marks) catch {};
         cx.notify();
     }
 

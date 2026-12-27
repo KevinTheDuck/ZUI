@@ -40,7 +40,7 @@ pub fn make(comptime p: Look.Palette) Charts {
         .tip = p.popover,
         .tip_border = p.border,
         .chart = .{ .name = "chart", .display = .flex, .flex_direction = .column, .gap = .px(10), .height = .px(240), .min_width = .px(0), .color = p.text, .font_size = .px(12) },
-        .plot = .{ .flex_grow = 1, .flex_basis = .px(0), .min_height = .px(0), .radius = .px(4), .user_select = false, .focus_visible = &.{ .outline = .{ .width = 2, .color = p.focus, .offset = 2 } } },
+        .plot = .{ .flex_grow = 1, .flex_basis = .px(0), .min_height = .px(0), .radius = .px(4), .user_select = false, .focus_visible = &.{ .outline = .{ .width = .px(2), .color = p.focus, .offset = .px(2) } } },
         .legend = .{ .display = .flex, .flex_wrap = .wrap, .flex_shrink = 0, .gap = .px(4) },
         .legend_item = .{ .display = .flex, .align_items = .center, .gap = .px(6), .padding = .xy(.px(6), .px(2)), .radius = .px(4), .cursor = .pointer, .user_select = false, .hover = &.{ .background = .color(ColorRef.mixed(p.text, 7, .transparent)) }, .focus_visible = Look.focusRing(p) },
         .legend_off = .{ .opacity = 0.45 },

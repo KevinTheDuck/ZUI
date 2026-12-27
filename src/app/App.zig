@@ -1037,7 +1037,7 @@ const Counting = struct {
 
     pub fn render(self: *Counting, cx: *RenderCx) *Element {
         return ui.div(cx, .{ .style = .{ .width = .px(100), .height = .px(40) }, .on_click = .on(cx, self, clicked, .{}) })
-            .child(ui.textf(cx, .{}, "{d}", .{self.total}));
+            .child(ui.text(cx, .{}, ui.fmt(cx, "{d}", .{self.total})));
     }
 };
 

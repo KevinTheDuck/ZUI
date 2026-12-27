@@ -13,7 +13,7 @@ const Note = struct {
     text: zui.TextField = .{},
 
     pub fn deinit(self: *Note, app: *zui.App) void {
-        self.text.deinit(app.gpa);
+        self.text.deinit(app);
     }
 
     pub fn render(self: *Note, cx: *zui.RenderCx) *zui.Element {
@@ -52,7 +52,7 @@ pub const Notes = struct {
         }).children(.{
             kit.button(cx, .{ .text = "New note", .variant = .primary, .on_click = .on0(cx, self, open) }),
             kit.button(cx, .{ .text = "Remind me", .on_click = .on0(cx, self, remind) }),
-            ui.textf(cx, .{ .style = .{ .color = .muted } }, "{d} opened", .{self.opened}),
+            ui.text(cx, .{ .style = .{ .color = .muted } }, ui.fmt(cx, "{d} opened", .{self.opened})),
         });
     }
 };

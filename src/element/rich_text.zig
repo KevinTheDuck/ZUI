@@ -38,8 +38,8 @@ pub const Span = struct {
 /// An inline box around a span, as inline code and key caps have. One broken over lines is
 /// open where it breaks.
 pub const Box = struct {
-    /// Between the border and the text, across and down, in logical pixels.
-    padding: [2]f32 = .{ 0, 0 },
+    /// Between the border and the text, across and down.
+    padding: [2]style.Len = .{ .zero, .zero },
     /// A border 1 pixel wide.
     border: ?style.ColorRef = null,
     radius: style.Len = .zero,
@@ -87,7 +87,7 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
             out.font = try env.fonts.fontStyled(f, weight, sp.font_style orelse c.font_style);
         }
         if (sp.size) |k| out.size = k * c.font_size;
-        if (sp.box) |b| out.room = @splat(b.padding[0] + b.edge());
+        if (sp.box) |b| out.room = @splat(env.pixels(b.padding[0], (sp.size orelse 1) * c.font_size) + b.edge());
         if (sp.color) |col| out.color = style.Computed.resolveColor(col, c.color, env.theme);
     }
     return env.texts.getSpans(env.gpa, env.fonts, spans, st, .{
@@ -132,8 +132,8 @@ pub fn paintBackgrounds(el: *const Element, env: *const Env, sc: *scene.Scene, l
 fn paintBox(b: Box, el: *const Element, env: *const Env, sc: *scene.Scene, lines: *const text.Layout, origin: [2]f32, rects: []const scene.Bounds, i: usize, em: f32, fill: Color) Error!void {
     const run = lines.runs.items[i + 1];
     const ascent, const descent = text.Layout.contentMetrics(env.fonts.get(run.font), run.px);
-    const over = b.padding[1] + b.edge();
-    const radius = style.Computed.length(b.radius, em, .{ .theme = env.theme, .arena = env.arena, .viewport = env.viewport }).px;
+    const over = env.pixels(b.padding[1], em) + b.edge();
+    const radius = env.pixels(b.radius, em);
     const color = if (b.border) |col| style.Computed.resolveColor(col, el.computed.color, env.theme) else Color.transparent;
     for (rects, 0..) |r, n| {
         const line = lineAt(lines, r.y) orelse continue;

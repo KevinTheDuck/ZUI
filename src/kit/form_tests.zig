@@ -34,7 +34,7 @@ const Page = struct {
     added_len: usize = 0,
 
     pub fn deinit(self: *Page, app: *App) void {
-        self.email.deinit(app.gpa);
+        self.email.deinit(app);
         self.picks.deinit(app.gpa);
     }
 
@@ -147,7 +147,7 @@ test "a form says what is wrong once a field is left changed, or submitted" {
     try testing.expectEqual(@as(u32, 1), b.page().created);
 
     // Cleared for the next one, it says nothing until it is tried.
-    try b.page().email.set(b.app.gpa, "");
+    try b.page().email.set(b.app, "");
     b.view.notify(b.app);
     try b.h.settle();
     try testing.expect(!try b.has("Fill this in"));

@@ -33,7 +33,7 @@ pub const topics = [_][2][]const u8{
 pub const Reference = struct { slug: []const u8, title: []const u8, parts: []const Part };
 
 pub const references = [_]Reference{
-    .{ .slug = "api-ui", .title = "zui.ui", .parts = &.{.{ .file = "src/element/ui.zig", .only = &.{ "div", "row", "col", "spacer", "text", "textf", "fmt", "rich", "input", "textArea", "button", "scroll", "image", "icon", "canvas", "surface", "classes", "keep", "none", "Options" } }} },
+    .{ .slug = "api-ui", .title = "zui.ui", .parts = &.{.{ .file = "src/element/ui.zig", .only = &.{ "div", "row", "col", "spacer", "text", "fmt", "rich", "input", "textArea", "button", "scroll", "image", "icon", "canvas", "surface", "classes", "keep", "none", "Options" } }} },
     .{ .slug = "api-app", .title = "App", .parts = &.{
         .{ .file = "src/app/App.zig", .name = "App", .only_fields = &.{ "keymap", "on_error" }, .only = &.{ "create", "destroy", "run", "view", "release", "global", "setScheme", "setColors", "setTheme", "appearance", "after", "cancel", "now", "spawn", "watch", "unwatch", "openWindow", "chooseFiles", "openUrl", "clipboardText", "setClipboardText", "setMenus", "setTray", "showNotification", "setReducedMotion", "reveal", "quit", "Options", "FileDialog", "WindowOptions", "DefaultFont", "TextCache", "Scheme", "Appearance", "View" } },
         .{ .file = "src/app/run.zig", .of = "Options", .name = "RunOptions" },

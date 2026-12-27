@@ -3,7 +3,7 @@
 //! ones are measured or inserted. If `on_select` or `on_activate` is set, arrow keys, Page Up, Page
 //! Down, Home and End move the active row, and Enter or a double click activates it.
 //!
-//!   kit.list(cx, .{ .count = self.files.len, .row_height = 28, .list = &self.file_list }, self, Self.fileRow)
+//!   kit.list(cx, .{ .count = self.files.len, .row_height = .px(28), .list = &self.file_list }, self, Self.fileRow)
 //!
 //!   fn fileRow(self: *Self, cx: *RenderCx, r: kit.Row) *Element {
 //!       return ui.div(cx, .{ .class = &.{&cls.file} }).children(.{self.files[r.index].name});
@@ -98,7 +98,7 @@ pub const Direction = enum { down, across };
 pub const Columns = union(enum) {
     exactly: u32,
     /// As many columns as fit with this minimum width.
-    at_least: f32,
+    at_least: style.Len,
 };
 
 /// The state of a list: its scroll position, row heights and active row. Store it in the view to
@@ -209,15 +209,15 @@ pub const Options = struct {
     /// The number of items per row, which share the available width.
     columns: Columns = .{ .exactly = 1 },
     /// The space between rows and between columns.
-    gap: f32 = 0,
+    gap: style.Len = .zero,
     direction: Direction = .down,
     /// The height of every row. When null, rows are measured.
-    row_height: ?f32 = null,
+    row_height: ?style.Len = null,
     /// The width of every row in a horizontal list.
-    row_width: ?f32 = null,
+    row_width: ?style.Len = null,
     /// The estimated height of rows that have not been measured, or their width in a horizontal
     /// list.
-    estimate: f32 = 32,
+    estimate: style.Len = .px(32),
     list: ?*List = null,
     /// Keeps the list scrolled to the end when rows are added, unless the user scrolls away. The
     /// initial position is the end.
@@ -236,7 +236,7 @@ pub const Options = struct {
     head: bool = false,
     /// The minimum width of the rows. The list scrolls horizontally if it is narrower. In a
     /// horizontal list, the minimum height.
-    room: ?f32 = null,
+    room: ?style.Len = null,
     /// Called with key events before the list handles them. `e.stop()` prevents the list from
     /// handling the event.
     on_key_down: ?Handler(element.KeyEvent) = null,
@@ -301,7 +301,8 @@ const ListView = struct {
         const o = &p.opts;
         const ls = p.list;
         const l = kit.look(cx);
-        const v = rowsOf(cx, ls, o) orelse {
+        const sizes: Sizes = .of(cx, o);
+        const v = rowsOf(cx, ls, o, sizes) orelse {
             cx.build.failed = true;
             return @constCast(ui.none);
         };
@@ -324,7 +325,7 @@ const ListView = struct {
         const range = v.rangeFor(ls.scroll.offset[v.axis] - v.lead, client);
         v.first = range[0];
         v.end = range[1];
-        const b: Builder = .{ .cx = cx, .p = p, .v = v, .l = l, .picks = o.picks() };
+        const b: Builder = .{ .cx = cx, .p = p, .v = v, .l = l, .sizes = sizes, .picks = o.picks() };
         const root = ui.div(cx, .{
             .key = p.key,
             .focus = if (b.picks) p.key else .none,
@@ -375,16 +376,36 @@ const ListView = struct {
     }
 };
 
+/// The options' lengths in pixels.
+const Sizes = struct {
+    gap: f32,
+    /// Along the list.
+    row: ?f32,
+    estimate: f32,
+    room: ?f32,
+
+    fn of(cx: *RenderCx, o: *const Options) Sizes {
+        const row = if (o.direction == .down) o.row_height else o.row_width;
+        return .{
+            .gap = @max(0, cx.pixels(o.gap)),
+            .row = if (row) |r| cx.pixels(r) else null,
+            .estimate = cx.pixels(o.estimate),
+            .room = if (o.room) |r| cx.pixels(r) else null,
+        };
+    }
+};
+
 const Builder = struct {
     cx: *RenderCx,
     p: *const ListView.Props,
     v: *Virtual,
     l: *const kit.Look,
+    sizes: Sizes,
     picks: bool,
 
     /// `st`, as wide as the rows are asked to be.
     fn wide(b: Builder, st: style.Style) style.Style {
-        const w = b.p.opts.room orelse return st;
+        const w = b.sizes.room orelse return st;
         var out = st;
         if (b.v.axis == 1) out.min_width = .px(w) else out.min_height = .px(w);
         return out;
@@ -392,7 +413,7 @@ const Builder = struct {
 
     /// In place of lines `from` to `to`. The gap after the last line is no part of the list.
     fn spacer(b: Builder, from: u32, to: u32) *Element {
-        const gap = if (to == b.v.count and to > from) b.p.opts.gap else 0;
+        const gap = if (to == b.v.count and to > from) b.sizes.gap else 0;
         const n: f32 = @floatCast(@max(0, b.v.top(to) - b.v.top(from) - gap));
         return ui.div(b.cx, .{ .style = if (b.v.axis == 1) .{ .height = .px(n), .flex_shrink = 0 } else .{ .width = .px(n), .flex_shrink = 0 } });
     }
@@ -419,21 +440,21 @@ const Builder = struct {
 
     fn line(b: Builder, i: u32) *Element {
         const cx = b.cx;
-        const o = &b.p.opts;
         const lines = &b.p.list.lines;
         const at = lines.lineAt(i);
         const down = b.v.axis == 1;
-        const size: ?f32 = if (at.header) null else if (down) o.row_height else o.row_width;
+        const size = if (at.header) null else b.sizes.row;
+        const gap = b.sizes.gap;
         var st: style.Style = if (size) |h| (if (down) .{ .height = .px(h) } else .{ .width = .px(h) }) else .{};
         st = b.wide(st);
-        if (o.gap > 0 and i + 1 < b.v.count) st.margin = if (down) .{ .bottom = .px(o.gap) } else .{ .right = .px(o.gap) };
+        if (gap > 0 and i + 1 < b.v.count) st.margin = if (down) .{ .bottom = .px(gap) } else .{ .right = .px(gap) };
         if (at.header) {
             cx.scope = b.scope(.{ "header", at.group });
             return ui.div(cx, .{ .key = .of(.{ "header", at.group }), .style = st, .class = &.{&b.l.list_header} })
                 .child(b.p.row(b.p.ctx, cx, .{ .index = at.first, .group = at.group, .header = true }));
         }
         if (lines.across == 1) return b.row(at.first, at.group, st);
-        if (o.gap > 0) st.gap = .px(o.gap);
+        if (gap > 0) st.gap = .px(gap);
         if (!down) st.flex_direction = .column;
         const box = ui.div(cx, .{ .key = .of(.{ "line", i }), .style = st, .class = &.{&b.l.list_line} });
         const cell: style.Style = .{ .flex_grow = 1, .flex_basis = .px(0), .min_width = .px(0), .min_height = .px(0) };
@@ -487,13 +508,13 @@ fn topLine(ls: *const List, v: *const Virtual) u32 {
 }
 
 /// The list's lines and their heights, set up for this render.
-fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options) ?*Virtual {
+fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options, sizes: Sizes) ?*Virtual {
     const gpa = cx.app.gpa;
-    const size = if (o.direction == .down) o.row_height else o.row_width;
+    const size = sizes.row;
     const uniform = size != null and o.groups == null;
-    const gap = @max(0, o.gap);
+    const gap = sizes.gap;
     // Rows guessed to have no height would all show at once.
-    const est = (size orelse if (o.estimate >= 1) o.estimate else 1) + gap;
+    const est = (size orelse if (sizes.estimate >= 1) sizes.estimate else 1) + gap;
     const axis: u1 = if (o.direction == .down) 1 else 0;
     if (ls.rows) |*v| if (v.uniform != uniform or v.axis != axis or (uniform and v.estimate != est)) {
         v.deinit();
@@ -508,7 +529,7 @@ fn rowsOf(cx: *RenderCx, ls: *List, o: *const Options) ?*Virtual {
     }
     v.fit = switch (o.columns) {
         .exactly => null,
-        .at_least => |w| .{ .least = w, .gap = gap },
+        .at_least => |w| .{ .least = cx.pixels(w), .gap = gap },
     };
     const across = if (v.fit) |*f| blk: {
         f.built = f.in(if (v.room > 0) v.room else cx.windowSize()[1 - axis]);

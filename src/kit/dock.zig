@@ -319,7 +319,7 @@ pub fn Options(comptime T: type) type {
         /// Told after the user moved, closed or picked a tab, or sized a pane, as to save it.
         on_change: ?element.Handler(Dock(T)) = null,
         /// The least a pane is wide and tall.
-        min: [2]f32 = .{ 120, 80 },
+        min: [2]style.Len = .{ .px(120), .px(80) },
         key: Element.Key = .none,
         class: []const *const style.Style = &.{},
         style: ?style.Style = null,

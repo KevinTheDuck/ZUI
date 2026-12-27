@@ -5,6 +5,7 @@ const std = @import("std");
 const core = @import("core");
 const element = @import("element");
 const image_mod = @import("image");
+const style = @import("style");
 const reactive = @import("reactive");
 const App = @import("App.zig");
 const views = @import("views.zig");
@@ -199,10 +200,26 @@ pub fn windowSize(cx: *RenderCx) [2]f32 {
     return if (cx.app.active_window) |w| w.size_signal.get(cx) else .{ 0, 0 };
 }
 
+/// Returns a length in logical pixels, for code that computes sizes: `cx.pixels(.rem(2))`. `em` is
+/// `rem`, and a percentage is 0. Subscribes the view to what the length depends on.
+pub fn pixels(cx: *RenderCx, len: style.Len) f32 {
+    const c = switch (len) {
+        .calc => |c| c,
+        else => return 0,
+    };
+    const rem = if (c.em == 0 and c.rem == 0) 16 else if (cx.app.active_window) |w| w.rem_signal.get(cx) else 16;
+    return style.Computed.pixels(len, rem, .{
+        .theme = &cx.app.shown,
+        .arena = cx.build.arena,
+        .viewport = if (c.vw == 0 and c.vh == 0) .{ 0, 0 } else cx.windowSize(),
+        .root_font_size = rem,
+    });
+}
+
 /// Returns the value being dragged in this window if its type is `T`, otherwise null. Use it to
 /// display a custom preview at the pointer, with `.drag_ghost = false` on the dragged element:
 ///
-///   if (cx.dragged(CardRef)) |c| ui.div(cx, .{ .overlay = .{ .anchor = .pointer, .gap = 8 } }).child(...)
+///   if (cx.dragged(CardRef)) |c| ui.div(cx, .{ .overlay = .{ .anchor = .pointer, .gap = .px(8) } }).child(...)
 pub fn dragged(cx: *RenderCx, comptime T: type) ?*const T {
     const w = cx.app.active_window orelse return null;
     _ = w.drags.get(cx);

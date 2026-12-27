@@ -12,7 +12,7 @@ const Canvas = @import("Canvas.zig");
 const Gutter = @This();
 
 /// The width. Determined by the number of lines when null.
-width: ?f32 = null,
+width: ?style.Len = null,
 /// The color of the line numbers. The text color at half opacity when null.
 color: ?style.ColorRef = null,
 /// The color of the current line number. The text color when null.

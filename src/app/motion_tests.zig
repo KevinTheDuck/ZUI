@@ -704,8 +704,8 @@ const Ring = struct {
 
     pub fn render(self: *Ring, cx: *RenderCx) *Element {
         return ui.div(cx, .{})
-            .child(ui.icon(cx, .{ .class = &.{&check} }, &check_icon, 24))
-            .child(ui.icon(cx, .{ .class = &.{&ring}, .style = .{ .stroke_dashoffset = 100 * (1 - self.done.get(cx)) } }, &check_icon, 24));
+            .child(ui.icon(cx, .{ .class = &.{&check} }, &check_icon, .px(24)))
+            .child(ui.icon(cx, .{ .class = &.{&ring}, .style = .{ .stroke_dashoffset = 100 * (1 - self.done.get(cx)) } }, &check_icon, .px(24)));
     }
 };
 

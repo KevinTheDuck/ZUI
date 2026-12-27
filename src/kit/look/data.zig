@@ -43,7 +43,7 @@ pub fn make(comptime p: Look.Palette) Data {
     var after = drop;
     after.inset.right = .px(-1);
     return .{
-        .table = .{ .name = "kit-table", .border = .all(1, p.border), .radius = .px(r + 2), .background = .color(p.surface), .color = p.text, .font_size = .px(13) },
+        .table = .{ .name = "kit-table", .border = .all(.px(1), p.border), .radius = .all(r.plus(.px(2))), .background = .color(p.surface), .color = p.text, .font_size = .px(13) },
         .row = .{ .display = .flex, .flex_grow = 1, .align_items = .stretch, .min_width = .px(0) },
         .striped = .{ .background = .color(ColorRef.mixed(p.text, 3, .transparent)) },
         .cell = .{
@@ -60,7 +60,7 @@ pub fn make(comptime p: Look.Palette) Data {
         },
         .cell_center = .{ .justify_content = .center },
         .cell_end = .{ .justify_content = .end },
-        .titles = .{ .display = .flex, .height = .px(32), .border = .{ .width = .{ .bottom = 1 }, .color = .all(p.border) } },
+        .titles = .{ .display = .flex, .height = .px(32), .border = .{ .width = .{ .bottom = .px(1) }, .color = .all(p.border) } },
         .title = .{
             .position = .relative,
             .display = .flex,
@@ -74,7 +74,7 @@ pub fn make(comptime p: Look.Palette) Data {
             .color = p.muted,
             .white_space = .nowrap,
             .user_select = false,
-            .focus_visible = &.{ .outline = .{ .width = 2, .color = p.focus, .offset = -2 } },
+            .focus_visible = &.{ .outline = .{ .width = .px(2), .color = p.focus, .offset = .px(-2) } },
             .dragging = &.{ .opacity = 0.5 },
         },
         .title_sorts = .{ .cursor = .pointer, .hover = &.{ .color = p.text, .background = .color(ColorRef.mixed(p.text, 5, .transparent)) } },
@@ -87,6 +87,6 @@ pub fn make(comptime p: Look.Palette) Data {
         .node = .{ .display = .flex, .flex_grow = 1, .align_items = .center, .gap = .px(6), .min_width = .px(0), .padding = .{ .left = .px(4), .right = .px(8) }, .white_space = .nowrap },
         .arrow = .{ .display = .flex, .align_items = .center, .justify_content = .center, .flex_shrink = 0, .width = .px(16), .height = .px(16), .color = p.muted, .transition = &.{.{ .props = .{ .transform = true }, .ms = 120, .ease = .{ .easing = .ease_out } }} },
         .arrow_open = .{ .transform = .rotate(90) },
-        .indent = .{ .align_self = .stretch, .flex_shrink = 0, .margin = .{ .right = .px(-6) }, .border = .{ .width = .{ .left = 1 }, .color = .all(ColorRef.mixed(p.border, 70, .transparent)) } },
+        .indent = .{ .align_self = .stretch, .flex_shrink = 0, .margin = .{ .right = .px(-6) }, .border = .{ .width = .{ .left = .px(1) }, .color = .all(ColorRef.mixed(p.border, 70, .transparent)) } },
     };
 }

@@ -361,7 +361,7 @@ pub fn lenOf(cx: *Ctx, v: Lin) Error![]const u8 {
     return cx.print(".{{ .calc = .{{ {s} }} }}", .{try std.mem.join(cx.arena, ", ", parts.items)});
 }
 
-/// A length in plain px (shadow offsets, border widths).
+/// A length in plain px.
 pub fn px(cx: *Ctx, n: Node) Error!f32 {
     const v = try lin(cx, n);
     if (v.number) |x| if (x == 0 and !v.density) return 0;
@@ -651,7 +651,7 @@ pub fn shadows(cx: *Ctx, v: Value) Error![]const u8 {
     if (v.len == 1 and v[0].len == 1 and isIdent(v[0][0], "none")) return "&.{}";
     var out: std.ArrayList([]const u8) = .empty;
     for (v) |g| {
-        var nums: [4]f32 = @splat(0);
+        var lens: [4][]const u8 = @splat(".zero");
         var count: usize = 0;
         var c: ?[]const u8 = null;
         var inset = false;
@@ -660,7 +660,7 @@ pub fn shadows(cx: *Ctx, v: Value) Error![]const u8 {
                 inset = true;
             } else if (n == .num) {
                 if (count == 4) return cx.fail("shadow lengths", .{});
-                nums[count] = try px(cx, n);
+                lens[count] = try len(cx, n);
                 count += 1;
             } else {
                 c = try colorRef(cx, n);
@@ -670,7 +670,7 @@ pub fn shadows(cx: *Ctx, v: Value) Error![]const u8 {
         var s: std.ArrayList(u8) = .empty;
         try s.print(cx.arena, ".{{ ", .{});
         inline for (.{ "x", "y", "blur", "spread" }, 0..) |f, i| {
-            if (nums[i] != 0) try s.print(cx.arena, "." ++ f ++ " = {s}, ", .{try num(cx, nums[i])});
+            if (!eql(lens[i], ".zero")) try s.print(cx.arena, "." ++ f ++ " = {s}, ", .{lens[i]});
         }
         try s.print(cx.arena, ".color = {s}", .{c orelse ".current"});
         if (inset) try s.print(cx.arena, ", .inset = true", .{});
@@ -893,7 +893,7 @@ test "colors, paints and shadows" {
     );
     try testing.expectEqualStrings(".{ .token = tok.sheen }", try paint(&cx, (try parse(a, "var(--sheen)"))[0]));
     try testing.expectEqualStrings(
-        "&.{ .{ .y = 1, .color = .of(.rgba8(255, 255, 255, 0.04)), .inset = true }, .{ .y = 14, .blur = 34, .color = .of(.rgba8(0, 0, 0, 0.42)) } }",
+        "&.{ .{ .y = .px(1), .color = .of(.rgba8(255, 255, 255, 0.04)), .inset = true }, .{ .y = .px(14), .blur = .px(34), .color = .of(.rgba8(0, 0, 0, 0.42)) } }",
         try shadows(&cx, try parse(a, "inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 14px 34px rgba(0, 0, 0, 0.42)")),
     );
     try testing.expectEqualStrings("&.{ \"Outfit\", \"system-ui\", \"Segoe UI\" }", try fontStack(&cx, try parse(a, "'Outfit', system-ui, 'Segoe UI'")));

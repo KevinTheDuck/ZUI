@@ -20,7 +20,7 @@ const card: zui.Style = .{
     .padding = .px(16),
     .radius = .px(12),
     .background = .surface,
-    .border = .all(1, .border),
+    .border = .all(.px(1), .border),
     .cursor = .pointer,
     .transition = &.{.{
         .props = .{ .transform = true, .shadow = true, .border = true },
@@ -28,9 +28,9 @@ const card: zui.Style = .{
     }},
     .hover = &.{
         .transform = .translate(.zero, .px(-3)),
-        .border = .all(1, .accent),
+        .border = .all(.px(1), .accent),
         .shadow = .{ .list = &.{
-            .{ .y = 10, .blur = 24, .color = .rgba8(0, 0, 0, 0.18) },
+            .{ .y = .px(10), .blur = .px(24), .color = .rgba8(0, 0, 0, 0.18) },
         } },
     },
     .active = &.{ .transform = .scale(0.98) },

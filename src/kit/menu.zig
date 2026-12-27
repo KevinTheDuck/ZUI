@@ -75,7 +75,7 @@ pub fn menuButton(cx: *RenderCx, opts: ButtonOptions) *Element {
     b.on_click = .on(cx, p, popup_mod.toggle, .{ends[0]});
     b.on_key_down = .on(cx, p, popup_mod.buttonKeys, .{ ends[0], ends[1] });
     const el = kit.button(cx, b);
-    if (p.open) el.add(list(cx, p, opts.items, 0, .{ .side = opts.side, .alignment = opts.alignment, .gap = 4, .margin = 8, .past_window = true }));
+    if (p.open) el.add(list(cx, p, opts.items, 0, .{ .side = opts.side, .alignment = opts.alignment, .gap = .px(4), .margin = .px(8), .past_window = true }));
     return el;
 }
 
@@ -91,7 +91,7 @@ pub fn contextMenu(cx: *RenderCx, opts: ContextOptions) *Element {
     const p = cx.state(Popup, opts.key);
     p.button = .none;
     const region = ui.div(cx, .{ .key = opts.key, .class = opts.class, .style = opts.style, .on_context_menu = .on(cx, p, openAt, .{firstLast(opts.items)[0]}) });
-    if (p.open) if (p.at) |at| region.add(list(cx, p, opts.items, 0, .{ .anchor = .{ .point = at }, .margin = 8, .past_window = true }));
+    if (p.open) if (p.at) |at| region.add(list(cx, p, opts.items, 0, .{ .anchor = .{ .point = at }, .margin = .px(8), .past_window = true }));
     return region;
 }
 
@@ -161,13 +161,13 @@ fn item(cx: *RenderCx, l: *const Look, p: *Popup, it: Item, depth: u8, i: u16, l
     });
     if (lead) {
         const slot = ui.div(cx, .{ .class = &.{&l.menu_lead} });
-        if (it.checked orelse false) slot.add(ui.icon(cx, .{}, l.check_icon, 14)) else if (it.icon) |ic| slot.add(ui.icon(cx, .{}, ic, 16));
+        if (it.checked orelse false) slot.add(ui.icon(cx, .{}, l.check_icon, .px(14))) else if (it.icon) |ic| slot.add(ui.icon(cx, .{}, ic, .px(16)));
         row.add(slot);
     }
     row.add(ui.div(cx, .{ .style = .{ .flex_grow = 1 } }).child(it.text));
     if (has_sub) {
-        row.add(ui.div(cx, .{ .class = &.{&l.menu_end} }).child(ui.icon(cx, .{}, l.right_icon, 14)));
-        if (open) row.add(list(cx, p, it.submenu, depth + 1, .{ .side = .right, .gap = 6, .margin = 8, .past_window = true }));
+        row.add(ui.div(cx, .{ .class = &.{&l.menu_end} }).child(ui.icon(cx, .{}, l.right_icon, .px(14))));
+        if (open) row.add(list(cx, p, it.submenu, depth + 1, .{ .side = .right, .gap = .px(6), .margin = .px(8), .past_window = true }));
     } else if (keys) |s| row.add(ui.div(cx, .{ .class = &.{&l.menu_end} }).child(s));
     return row;
 }

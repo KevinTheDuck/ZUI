@@ -92,7 +92,7 @@ fn windowButton(cx: *RenderCx, label: []const u8, icon: *const scene.Icon, class
         .class = class,
         .a11y = .{ .role = .button, .label = label, .focusable = false },
         .on_click = .on0(cx, cx.app, click),
-    }).child(ui.icon(cx, .{}, icon, 16));
+    }).child(ui.icon(cx, .{}, icon, .px(16)));
 }
 
 pub const Crumb = struct {
@@ -140,7 +140,7 @@ pub fn breadcrumbs(cx: *RenderCx, opts: BreadcrumbsOptions) *Element {
             .on_click = c.on_click,
             .drops = if (c.drop) |d| &.{d} else &.{},
         }).children(.{
-            if (c.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,
+            if (c.icon) |icon| ui.icon(cx, .{}, icon, .px(16)) else null,
             c.text,
         }));
     }
@@ -149,7 +149,7 @@ pub fn breadcrumbs(cx: *RenderCx, opts: BreadcrumbsOptions) *Element {
 
 fn separator(cx: *RenderCx) *Element {
     const all = kit.look(cx);
-    return ui.icon(cx, .{ .class = &.{&all.structure.crumb_separator} }, all.right_icon, 14);
+    return ui.icon(cx, .{ .class = &.{&all.structure.crumb_separator} }, all.right_icon, .px(14));
 }
 
 fn more(cx: *RenderCx, items: []const Crumb) *Element {

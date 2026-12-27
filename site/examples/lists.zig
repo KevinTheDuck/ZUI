@@ -32,8 +32,8 @@ pub const Cities = struct {
             .table = &self.table,
             .count = self.rows.items.len,
             .columns = &.{
-                .{ .text = "City", .width = 200, .grow = 1 },
-                .{ .text = "People", .width = 120, .alignment = .end },
+                .{ .text = "City", .width = .px(200), .grow = 1 },
+                .{ .text = "People", .width = .px(120), .alignment = .end },
             },
             .selection = &self.picked,
             .on_sort = .on(cx, self, sort, .{}),
@@ -45,8 +45,8 @@ pub const Cities = struct {
     fn cell(self: *Cities, cx: *zui.RenderCx, c: kit.Cell) *zui.Element {
         const city = self.rows.items[c.row];
         return switch (c.column) {
-            0 => ui.textf(cx, .{}, "City {d}", .{city.id}),
-            else => ui.textf(cx, .{ .style = .{ .color = .muted } }, "{d}", .{city.people}),
+            0 => ui.text(cx, .{}, ui.fmt(cx, "City {d}", .{city.id})),
+            else => ui.text(cx, .{ .style = .{ .color = .muted } }, ui.fmt(cx, "{d}", .{city.people})),
         };
     }
 

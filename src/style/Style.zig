@@ -75,7 +75,7 @@ transform: ?v.Transform = null,
 /// The origin of the transform, relative to the border box: `.{ .pct(0), .pct(100) }` is the bottom
 /// left corner. Defaults to the center.
 transform_origin: ?[2]v.Len = null,
-backdrop_blur: ?f32 = null,
+backdrop_blur: ?v.Len = null,
 
 font: ?v.FontRef = null,
 font_size: ?v.Len = null,
@@ -196,20 +196,28 @@ pub const States = packed struct(u16) {
 
 const variants = [_][]const u8{ "hover", "group_hover", "focus_within", "focus_visible", "selected", "active", "can_drop", "drag_over", "dragging", "disabled" };
 
-/// A viewport condition, as `@media (max-width: 1280px) and (min-width: 900px)` gives it.
+/// A viewport condition, as `@media (max-width: 1280px) and (min-width: 900px)` gives it. `em` and
+/// `rem` are 16 pixels, whatever the font size.
 pub const Media = struct {
-    min_width: ?f32 = null,
-    max_width: ?f32 = null,
-    min_height: ?f32 = null,
-    max_height: ?f32 = null,
+    min_width: ?v.Len = null,
+    max_width: ?v.Len = null,
+    min_height: ?v.Len = null,
+    max_height: ?v.Len = null,
     style: *const Style,
 
     pub fn matches(m: Media, viewport: [2]f32) bool {
-        if (m.min_width) |x| if (viewport[0] < x) return false;
-        if (m.max_width) |x| if (viewport[0] > x) return false;
-        if (m.min_height) |x| if (viewport[1] < x) return false;
-        if (m.max_height) |x| if (viewport[1] > x) return false;
+        if (m.min_width) |x| if (viewport[0] < pixels(x)) return false;
+        if (m.max_width) |x| if (viewport[0] > pixels(x)) return false;
+        if (m.min_height) |x| if (viewport[1] < pixels(x)) return false;
+        if (m.max_height) |x| if (viewport[1] > pixels(x)) return false;
         return true;
+    }
+
+    fn pixels(l: v.Len) f32 {
+        return switch (l) {
+            .calc => |c| c.px + (c.em + c.rem) * 16,
+            else => 0,
+        };
     }
 };
 
@@ -346,7 +354,7 @@ test "media rules apply when the viewport matches, under state variants" {
         .display = .flex,
         .opacity = 1,
         .hover = &.{ .opacity = 0.5 },
-        .media = &.{.{ .max_width = 1280, .style = &.{ .display = .none, .opacity = 0.8 } }},
+        .media = &.{.{ .max_width = .px(1280), .style = &.{ .display = .none, .opacity = 0.8 } }},
     };
     try std.testing.expectEqual(v.Display.flex, cascade(&.{&label}, null, .{}, .{ 1281, 800 }).display.?);
     const narrow = cascade(&.{&label}, null, .{}, wide);
@@ -355,10 +363,17 @@ test "media rules apply when the viewport matches, under state variants" {
     try std.testing.expectEqual(@as(f32, 0.5), cascade(&.{&label}, null, .{ .hover = true }, wide).opacity.?);
 }
 
+test "media conditions count em as 16 pixels, and take any length" {
+    const narrow: Media = .{ .max_width = .em(40), .style = &.{} };
+    try std.testing.expect(narrow.matches(.{ 640, 100 }));
+    try std.testing.expect(!narrow.matches(.{ 641, 100 }));
+    try std.testing.expect((Media{ .min_width = .auto, .style = &.{} }).matches(.{ 1, 1 }));
+}
+
 test "starting styles of media queries and variants apply with them" {
     const wide_start: Style = .{ .starting = &.{ .opacity = 0.25 } };
     const hover_start: Style = .{ .starting = &.{ .opacity = 0.5 } };
-    const box: Style = .{ .opacity = 1, .media = &.{.{ .min_width = 1000, .style = &wide_start }}, .hover = &hover_start };
+    const box: Style = .{ .opacity = 1, .media = &.{.{ .min_width = .px(1000), .style = &wide_start }}, .hover = &hover_start };
     try std.testing.expectEqual(@as(?f32, 0.25), cascadeStarting(&.{&box}, null, .{}, .{ 1280, 800 }).?.opacity);
     try std.testing.expectEqual(@as(?f32, 0.5), cascadeStarting(&.{&box}, null, .{ .hover = true }, .{ 1280, 800 }).?.opacity);
     try std.testing.expectEqual(@as(?Style, null), cascadeStarting(&.{&box}, null, .{}, .{ 600, 800 }));
@@ -369,7 +384,7 @@ test "a media query's own states apply after the class's, and disabled still win
         .opacity = 1,
         .hover = &.{ .opacity = 0.8 },
         .disabled = &.{ .opacity = 0.4 },
-        .media = &.{.{ .max_width = 1300, .style = &.{ .hover = &.{ .opacity = 0.6 } } }},
+        .media = &.{.{ .max_width = .px(1300), .style = &.{ .hover = &.{ .opacity = 0.6 } } }},
     };
     try std.testing.expectEqual(@as(f32, 0.6), cascade(&.{&btn}, null, .{ .hover = true }, wide).opacity.?);
     try std.testing.expectEqual(@as(f32, 0.8), cascade(&.{&btn}, null, .{ .hover = true }, .{ 1400, 800 }).opacity.?);

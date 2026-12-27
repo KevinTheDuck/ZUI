@@ -114,7 +114,7 @@ pub fn menuBar(cx: *RenderCx, opts: Options) *Element {
             .on_mouse_enter = .on(cx, bar, Bar.entered, .{ i, ends[0] }),
             .on_key_down = .on(cx, bar, Bar.keys, .{ i, ends, [2]usize{ before, after }, [2]usize{ menu.firstLast(convert(cx, menus[before].items))[0], menu.firstLast(convert(cx, menus[after].items))[0] } }),
         }).child(m.text);
-        if (open) title.add(menu.list(cx, &bar.popup, items, 0, .{ .side = .bottom, .alignment = .start, .gap = 4, .margin = 8, .past_window = true }));
+        if (open) title.add(menu.list(cx, &bar.popup, items, 0, .{ .side = .bottom, .alignment = .start, .gap = .px(4), .margin = .px(8), .past_window = true }));
         box.add(title);
     }
     return box;

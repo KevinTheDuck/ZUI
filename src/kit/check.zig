@@ -52,7 +52,7 @@ pub fn checkbox(cx: *RenderCx, opts: Options) *Element {
     const on = state.State(bool).of(opts).get(cx) orelse false;
     const row = control(cx, opts, .checkbox, on, opts.mixed);
     const box = ui.div(cx, .{ .class = &.{&l.check_box}, .selected = on or opts.mixed });
-    if (opts.mixed) box.add(ui.icon(cx, .{}, l.mixed_icon, 12)) else if (on) box.add(ui.icon(cx, .{}, l.check_icon, 12));
+    if (opts.mixed) box.add(ui.icon(cx, .{}, l.mixed_icon, .px(12))) else if (on) box.add(ui.icon(cx, .{}, l.check_icon, .px(12)));
     return withText(cx, row.child(box), opts.text);
 }
 

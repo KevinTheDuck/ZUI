@@ -70,7 +70,7 @@ pub fn style(b: Box) Style {
         .left, .top, .right, .bottom => |n| set(&s.inset, side(n), p.value),
         .margin_left, .margin_top, .margin_right, .margin_bottom => |n| set(&s.margin, side(n), p.value),
         .padding_left, .padding_top, .padding_right, .padding_bottom => |n| set(&s.padding, side(n), p.value),
-        .border_width => s.border = .all(@floatFromInt(p.value.px), .of(.black)),
+        .border_width => s.border = .all(.px(@floatFromInt(p.value.px)), .of(.black)),
         .grid_column_span => s.grid_column = .{ .span = @trunc(p.value.num) },
         inline else => |n| {
             const T = @typeInfo(@TypeOf(@field(s, @tagName(n)))).optional.child;

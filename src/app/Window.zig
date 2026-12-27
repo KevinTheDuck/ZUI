@@ -44,6 +44,8 @@ drawn: bool = false,
 size: [2]f32,
 /// Per-window logical size and maximized signals.
 size_signal: reactive.Signal([2]f32) = .init(.{ 0, 0 }),
+/// The root's font size, which views that count in `rem` render by.
+rem_signal: reactive.Signal(f32) = .init(16),
 maximized: reactive.Signal(bool) = .init(false),
 full_screen: reactive.Signal(bool) = .init(false),
 /// The input's count of drags begun and ended, for the views that show one.
@@ -140,6 +142,7 @@ pub fn deinit(self: *Window) void {
     if (self.pending.title) |t| self.app.gpa.free(t);
     self.app.releaseWindowViews(self.id);
     self.size_signal.deinit(&self.app.graph);
+    self.rem_signal.deinit(&self.app.graph);
     self.maximized.deinit(&self.app.graph);
     self.full_screen.deinit(&self.app.graph);
     self.drags.deinit(&self.app.graph);
@@ -408,6 +411,7 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
             .texts = &app.texts,
             .default_family = app.default_family,
             .viewport = self.size,
+            .root_font_size = &self.frame.root_font_size,
             .scale = self.scale,
             .now_ms = self.now_ms,
             .states = self.input.states(),
@@ -446,6 +450,10 @@ pub fn draw(self: *Window, atlas: scene_mod.Atlas) Error!input_mod.Input.Effects
         }
         if (self.inspector.on) try self.inspector.paint(&self.frame, self.input.pointer, self.stats, &env, &self.scene, atlas);
         try self.scene.finish(app.gpa);
+    }
+    if (self.frame.root_font_size != self.rem_signal.peek()) {
+        self.rem_signal.set(app, self.frame.root_font_size);
+        self.dirty = true;
     }
     self.drawn = true;
     const t3 = self.ticks();

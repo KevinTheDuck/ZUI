@@ -152,7 +152,7 @@ pub fn painted(el: *const Element) ?*Paragraphs {
 
 fn gutterWidth(el: *const Element, env: *const Env) Error!f32 {
     const g = el.data.input.gutter orelse return 0;
-    if (g.width) |w| return @max(0, w);
+    if (g.width) |w| return @max(0, env.pixels(w, el.computed.font_size));
     const digits = @max(2, std.math.log10_int(el.data.input.field.lineCount()) + 1);
     return @ceil(@as(f32, @floatFromInt(digits)) * (try lineLayout(el, env, "0")).width + 2 * Gutter.pad * el.computed.font_size);
 }

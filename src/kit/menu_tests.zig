@@ -24,7 +24,7 @@ const Doc = struct {
     shown: u32 = 0,
 
     pub fn deinit(self: *Doc, app: *App) void {
-        self.field.deinit(app.gpa);
+        self.field.deinit(app);
     }
 
     fn save(self: *Doc, _: *App.EventCx, _: *const Save) void {

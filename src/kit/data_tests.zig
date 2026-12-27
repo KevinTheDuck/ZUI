@@ -39,9 +39,9 @@ const Files = struct {
     opened: ?usize = null,
 
     const columns = [_]kit.Column{
-        .{ .text = "Name", .width = 120, .grow = 1 },
-        .{ .text = "Size", .width = 80, .alignment = .end },
-        .{ .text = "Kind", .width = 60, .sorts = false },
+        .{ .text = "Name", .width = .px(120), .grow = 1 },
+        .{ .text = "Size", .width = .px(80), .alignment = .end },
+        .{ .text = "Kind", .width = .px(60), .sorts = false },
     };
 
     fn init() Files {
@@ -72,7 +72,7 @@ const Files = struct {
             .table = &self.table,
             .columns = &columns,
             .count = self.rows.len,
-            .row_height = 20,
+            .row_height = .px(20),
             .selection = &self.picked,
             .id = .of(self, idOf),
             .on_sort = .on(cx, self, sort, .{}),
@@ -215,7 +215,7 @@ const Folders = struct {
     pub fn render(self: *Folders, cx: *App.RenderCx) *element.Element {
         return ui.div(cx, .{}).child(kit.tree(cx, .{
             .tree = &self.tree,
-            .row_height = 20,
+            .row_height = .px(20),
             .label = "Folders",
             .on_activate = .on(cx, self, open, .{}),
             .on_toggle = .on(cx, self, toggled, .{}),

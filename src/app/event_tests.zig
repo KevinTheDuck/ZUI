@@ -141,7 +141,7 @@ const Fit = struct {
 
     pub fn render(self: *Fit, cx: *RenderCx) *Element {
         const row = ui.div(cx, .{
-            .style = .{ .display = .flex, .padding = .{ .left = .px(if (self.padded) 30 else 10), .right = .px(10) }, .border = .{ .width = .all(2) } },
+            .style = .{ .display = .flex, .padding = .{ .left = .px(if (self.padded) 30 else 10), .right = .px(10) }, .border = .{ .width = .px(2) } },
             .on_resize = .on(cx, self, resized, .{}),
         });
         for (0..self.cells) |_| row.add(ui.div(cx, .{ .class = &.{&cell} }));
@@ -412,7 +412,7 @@ test "an overlay sits beside its anchor above everything, outside its clip, and 
         pub fn render(self: *@This(), cx: *RenderCx) *Element {
             return ui.div(cx, .{ .style = fill }).children(.{
                 ui.div(cx, .{ .style = clip }).child(ui.div(cx, .{ .style = button, .on_click = .on0(cx, self, toggle) }).child(if (self.open)
-                    ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .gap = 4, .margin = 8 }, .style = menu, .on_dismiss = .on0(cx, self, dismiss), .on_mouse_down = .on0(cx, self, press) })
+                    ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .gap = .px(4), .margin = .px(8) }, .style = menu, .on_dismiss = .on0(cx, self, dismiss), .on_mouse_down = .on0(cx, self, press) })
                         .child(if (self.sub_open) ui.div(cx, .{ .key = .of("sub"), .overlay = .{ .side = .right }, .style = sub, .on_dismiss = .on0(cx, self, dismissSub) }) else null)
                 else
                     null)),
@@ -621,8 +621,8 @@ const Places = struct {
     scroll: element.Scroll = .{},
 
     pub fn deinit(self: *Places, app: *App) void {
-        self.tabbed.deinit(app.gpa);
-        self.notes.deinit(app.gpa);
+        self.tabbed.deinit(app);
+        self.notes.deinit(app);
     }
 
     fn linked(self: *Places, e: *element.LinkEvent) void {
@@ -646,7 +646,7 @@ const Places = struct {
             ui.div(cx, .{ .style = at(0, 40, 400, 30) }).child(ui.rich(cx, .{ .style = .{ .text_align = .center }, .on_link = .on(cx, self, linked, .{}) }, &.{.{ .text = "ClickMe", .link = 7 }})),
             ui.div(cx, .{ .key = .of("scaled"), .style = scaled }).children(.{
                 ui.rich(cx, .{ .on_link = .on(cx, self, linked, .{}) }, &.{.{ .text = "Small", .link = 9 }}),
-                ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .anchor = .parent, .side = .bottom, .alignment = .start, .gap = 0 }, .style = .{ .width = .px(50), .height = .px(20) } }),
+                ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .anchor = .parent, .side = .bottom, .alignment = .start, .gap = .px(0) }, .style = .{ .width = .px(50), .height = .px(20) } }),
                 ui.div(cx, .{ .key = .of("sheet"), .overlay = .{ .anchor = .window }, .style = .{ .width = .px(80), .height = .px(60), .inset = .{ .right = .px(0), .bottom = .px(0) } } }),
             }),
             ui.div(cx, .{ .key = .of("scroller"), .scroll = &self.scroll, .style = scroller }).children(.{
@@ -671,8 +671,8 @@ test "pointer, carets, fixed boxes and overlays are where they show" {
     defer app.destroy();
     const v = try app.view(Places, .{});
     const p = v.get(app).?;
-    try p.tabbed.set(app.gpa, "a\t\u{65e5}b");
-    try p.notes.set(app.gpa, "several words that do not fit on one line of a narrow box");
+    try p.tabbed.set(app, "a\t\u{65e5}b");
+    try p.notes.set(app, "several words that do not fit on one line of a narrow box");
     var h: Headless = .init(app, v, .{ 600, 400 });
     defer h.deinit();
     try h.settle();

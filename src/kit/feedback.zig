@@ -52,7 +52,7 @@ pub fn progress(cx: *RenderCx, opts: ProgressOptions) *Element {
 }
 
 pub const SpinnerOptions = struct {
-    size: f32 = 16,
+    size: style.Len = .px(16),
     /// The accessible name, announced when the spinner appears. Copied.
     label: []const u8 = "Loading",
     key: Element.Key = .none,
@@ -63,7 +63,7 @@ pub const SpinnerOptions = struct {
 pub fn spinner(cx: *RenderCx, opts: SpinnerOptions) *Element {
     const l = &kit.look(cx).feedback;
     // As large as its icon wherever it is: stretched, it would turn around the middle of the row.
-    var size: style.Style = .{ .width = .px(opts.size), .height = .px(opts.size) };
+    var size: style.Style = .{ .width = opts.size, .height = opts.size };
     if (opts.style) |*s| size.merge(s);
     return ui.div(cx, .{
         .key = opts.key,
@@ -152,7 +152,7 @@ pub fn banner(cx: *RenderCx, opts: BannerOptions) *Element {
         .style = opts.style,
         .a11y = .{ .role = if (loud) .alert else .status, .live = if (loud) .assertive else .polite },
     }).children(.{
-        ui.icon(cx, .{ .class = &.{icon_class} }, icon, 18),
+        ui.icon(cx, .{ .class = &.{icon_class} }, icon, .px(18)),
         ui.div(cx, .{ .class = &.{&l.banner_text} }).children(.{
             ui.div(cx, .{ .class = if (opts.description.len > 0) &.{&l.banner_title} else &.{} }).child(opts.text),
             if (opts.description.len > 0) ui.div(cx, .{}).child(opts.description) else null,

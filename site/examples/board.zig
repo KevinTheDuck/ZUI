@@ -19,10 +19,10 @@ const column: zui.Style = .{
     .flex_grow = 1,
     .flex_basis = .px(0),
     .radius = .px(10),
-    .border = .all(1, .border),
-    .drag_over = &.{ .border = .all(1, .accent) },
+    .border = .all(.px(1), .border),
+    .drag_over = &.{ .border = .all(.px(1), .accent) },
 };
-const card: zui.Style = .{ .padding = .px(10), .radius = .px(6), .background = .surface, .border = .all(1, .border), .cursor = .grab, .dragging = &.{ .opacity = 0.4 } };
+const card: zui.Style = .{ .padding = .px(10), .radius = .px(6), .background = .surface, .border = .all(.px(1), .border), .cursor = .grab, .dragging = &.{ .opacity = 0.4 } };
 
 pub const Board = struct {
     /// The column of each card.

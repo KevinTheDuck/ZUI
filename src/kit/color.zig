@@ -48,7 +48,7 @@ const Picker = struct {
     typing: bool = false,
 
     pub fn deinit(self: *Picker, app: *App) void {
-        self.hex.deinit(app.gpa);
+        self.hex.deinit(app);
     }
 
     /// Takes `c` when it is not what the picker shows already.
@@ -257,7 +257,7 @@ pub fn colorWell(cx: *RenderCx, opts: Options, content: anytype) *Element {
     inner.style = null;
     return well.child(ui.div(cx, .{
         .key = .of("popup"),
-        .overlay = .{ .gap = 8, .margin = 8, .alignment = .center, .past_window = true },
+        .overlay = .{ .gap = .px(8), .margin = .px(8), .alignment = .center, .past_window = true },
         .class = &.{&l.color_popup},
         .a11y = .{ .role = .dialog, .label = opts.label },
         .on_dismiss = .on(cx, p, popup_mod.dismissed, .{@as(u8, 0)}),

@@ -16,7 +16,7 @@ pub const Tasks = struct {
     pub fn deinit(self: *Tasks, app: *zui.App) void {
         for (self.list.items) |t| app.gpa.free(t.text);
         self.list.deinit(app.gpa);
-        self.draft.deinit(app.gpa);
+        self.draft.deinit(app);
     }
     // [/state]
 
@@ -28,9 +28,9 @@ pub const Tasks = struct {
         .padding = .xy(.px(12), .px(8)),
         .radius = .px(8),
         .background = .surface,
-        .border = .all(1, .border),
+        .border = .all(.px(1), .border),
         .transition = &.{.{ .props = .{ .opacity = true, .border = true }, .ms = 150 }},
-        .hover = &.{ .border = .all(1, .accent) },
+        .hover = &.{ .border = .all(.px(1), .accent) },
         .starting = &.{ .opacity = 0 },
     };
     const leaving: zui.Style = .{ .opacity = 0 };
@@ -68,7 +68,7 @@ pub const Tasks = struct {
         try self.list.ensureUnusedCapacity(gpa, 1);
         self.list.appendAssumeCapacity(.{ .id = self.next_id, .text = try gpa.dupe(u8, text) });
         self.next_id += 1;
-        try self.draft.set(gpa, "");
+        try self.draft.set(cx, "");
         cx.notify();
     }
 

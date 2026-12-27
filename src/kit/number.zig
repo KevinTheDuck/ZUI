@@ -59,7 +59,7 @@ fn Kept(comptime T: type) type {
         shown: ?T = null,
 
         pub fn deinit(self: *@This(), app: *App) void {
-            self.field.deinit(app.gpa);
+            self.field.deinit(app);
         }
     };
 }
@@ -86,7 +86,7 @@ fn Number(comptime T: type) type {
         fn write(self: *const Self, app: *App, v: T) void {
             var buf: [400]u8 = undefined;
             self.kept.shown = v;
-            self.kept.field.set(app.gpa, print(&buf, v, self.decimals, app.locale.decimal)) catch {};
+            self.kept.field.set(app, print(&buf, v, self.decimals, app.locale.decimal)) catch {};
         }
 
         fn by(self: *const Self, cx: *EventCx, n: i32) void {
@@ -250,7 +250,7 @@ fn stepButton(cx: *RenderCx, comptime T: type, n: *const Number(T), by: i32, dis
         .a11y = .{ .role = .button, .label = if (by > 0) "Increase" else "Decrease", .focusable = false },
         .on_mouse_down_capture = .on(cx, n, Number(T).pressed, .{}),
         .on_click = .on(cx, n, Number(T).by, .{by}),
-    }).child(ui.icon(cx, .{}, if (by > 0) l.up_icon else l.down_icon, 12));
+    }).child(ui.icon(cx, .{}, if (by > 0) l.up_icon else l.down_icon, .px(12)));
 }
 
 test "numbers print and read back, in either decimal mark" {

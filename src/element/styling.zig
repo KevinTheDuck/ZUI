@@ -104,7 +104,7 @@ pub fn syncRetained(
         if (parent == null) {
             if (new_comp.font_size != self.root_font_size) return .rebuild;
             const gutter_was = scrolling.viewportGutter(self);
-            self.viewport_scrollbar = resolveViewportScrollbar(env.theme, new_comp);
+            self.viewport_scrollbar = resolveViewportScrollbar(env, new_comp);
             if (scrolling.viewportGutter(self) != gutter_was) {
                 self.tree.markDirty(slot.node);
                 layout_dirty.* = true;
@@ -234,7 +234,7 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
     style.deep_hash.deep(&h, states);
     style.deep_hash.deep(&h, rfs);
     h.word(@as(u64, @intFromBool(parent == null)) | @as(u64, @intFromBool(el.kind == .icon)) << 1);
-    if (el.kind == .icon) style.deep_hash.deep(&h, el.data.icon.size);
+    if (el.kind == .icon) style.deep_hash.deep(&h, el.data.icon.size.*);
     var extra_buf: [2]*const style.Style = undefined;
     var extra_len: usize = 0;
     if (leaving_mode != 0) {
@@ -294,8 +294,15 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
         comp.starting = start;
     }
     if (el.kind == .icon) {
-        if (comp.width.auto) comp.width = .{ .px = el.data.icon.size };
-        if (comp.height.auto) comp.height = .{ .px = el.data.icon.size };
+        const size = style.Computed.length(el.data.icon.size.*, comp.font_size, .{
+            .theme = env.theme,
+            .arena = style_alloc,
+            .viewport = env.viewport,
+            .root_font_size = rfs,
+            .scale = env.scale,
+        });
+        if (comp.width.auto) comp.width = size;
+        if (comp.height.auto) comp.height = size;
     }
     if (!isScroller(comp)) try self.shared_styles.put(self.gpa, key, comp);
     return comp;
@@ -362,7 +369,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
 
     if (parent == null) {
         self.root_font_size = comp.font_size;
-        self.viewport_scrollbar = resolveViewportScrollbar(env.theme, comp);
+        self.viewport_scrollbar = resolveViewportScrollbar(env, comp);
     }
 
     const target = comp;

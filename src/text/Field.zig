@@ -1,6 +1,7 @@
 //! An editable string with a selection, IME composition and undo history. Used by `ui.input` and
 //! `ui.textArea`. Declare it as a field of the view, `name: zui.TextField = .{}`, read it with
-//! `name.text()` and release it with `name.deinit(gpa)`.
+//! `name.text()`, change it with `name.set(cx, "…")` and release it with `name.deinit(app)`.
+//! Functions that take `cx: anytype` accept a context, the `App` or an allocator.
 
 const std = @import("std");
 const utf8 = @import("core").utf8;
@@ -101,7 +102,19 @@ pub const Unit = enum {
     all,
 };
 
-pub fn deinit(self: *Field, gpa: std.mem.Allocator) void {
+/// The app's allocator, from a context or the app.
+fn gpaOf(cx: anytype) std.mem.Allocator {
+    if (@TypeOf(cx) == std.mem.Allocator) return cx;
+    const info = @typeInfo(@TypeOf(cx));
+    if (info == .pointer) {
+        if (@hasField(info.pointer.child, "gpa")) return cx.gpa;
+        if (@hasField(info.pointer.child, "app")) return cx.app.gpa;
+    }
+    @compileError("expected a context or the App, got " ++ @typeName(@TypeOf(cx)));
+}
+
+pub fn deinit(self: *Field, cx: anytype) void {
+    const gpa = gpaOf(cx);
     self.wiped(self.value.allocatedSlice());
     self.value.deinit(gpa);
     self.wiped(self.composing.allocatedSlice());
@@ -122,7 +135,8 @@ pub fn text(self: *const Field) []const u8 {
 }
 
 /// Replaces the text, moves the caret to the end and clears the undo history.
-pub fn set(self: *Field, gpa: std.mem.Allocator, value: []const u8) error{OutOfMemory}!void {
+pub fn set(self: *Field, cx: anytype, value: []const u8) error{OutOfMemory}!void {
+    const gpa = gpaOf(cx);
     var held: ?[]u8 = null;
     const s = try clean(gpa, value, &held);
     defer self.release(gpa, held);
@@ -139,12 +153,12 @@ pub fn set(self: *Field, gpa: std.mem.Allocator, value: []const u8) error{OutOfM
     self.moved();
 }
 
-/// Sets the marks of the layer `name`, replacing its previous marks: `field.setMarks(gpa,
+/// Sets the marks of the layer `name`, replacing its previous marks: `field.setMarks(cx,
 /// "problems", &.{.{ .start = 4, .end = 9, .underline = .{ .shape = .wavy, .color = .hex("#e5534b")
 /// } }})`. Marks can be in any order. Layers added later are drawn above earlier ones. Marks move
 /// with the text when it is edited and are removed by `set`.
-pub fn setMarks(self: *Field, gpa: std.mem.Allocator, name: []const u8, marks: []const Marks.Mark) error{OutOfMemory}!void {
-    try self.marks.set(gpa, name, marks, @intCast(self.value.items.len));
+pub fn setMarks(self: *Field, cx: anytype, name: []const u8, marks: []const Marks.Mark) error{OutOfMemory}!void {
+    try self.marks.set(gpaOf(cx), name, marks, @intCast(self.value.items.len));
 }
 
 fn clearHistory(self: *Field, gpa: std.mem.Allocator) void {
@@ -302,33 +316,34 @@ pub fn move(self: *Field, by: Unit, forward: bool, extend: bool) void {
 }
 
 /// Replaces the selection with `s`.
-pub fn insert(self: *Field, gpa: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
+pub fn insert(self: *Field, cx: anytype, s: []const u8) error{OutOfMemory}!void {
     const r = self.selection();
-    try self.replace(gpa, r[0], r[1], s, if (r[0] == r[1]) .insert else .other);
+    try self.replace(cx, r[0], r[1], s, if (r[0] == r[1]) .insert else .other);
 }
 
 /// Deletes the selection or, if it is empty, the text from the caret by the unit `by`.
-pub fn delete(self: *Field, gpa: std.mem.Allocator, by: Unit, forward: bool) error{OutOfMemory}!void {
+pub fn delete(self: *Field, cx: anytype, by: Unit, forward: bool) error{OutOfMemory}!void {
     var r = self.selection();
     if (r[0] == r[1]) {
         const to = self.step(self.head, by, forward);
         r = if (forward) .{ self.head, to } else .{ to, self.head };
         if (r[0] == r[1]) return;
     }
-    try self.replace(gpa, r[0], r[1], "", .delete);
+    try self.replace(cx, r[0], r[1], "", .delete);
 }
 
 /// Deletes the selection or, if it is empty, the text from the caret to `index`.
-pub fn deleteTo(self: *Field, gpa: std.mem.Allocator, index: u32) error{OutOfMemory}!void {
+pub fn deleteTo(self: *Field, cx: anytype, index: u32) error{OutOfMemory}!void {
     var r = self.selection();
     if (r[0] == r[1]) r = .{ @min(self.head, index), @max(self.head, index) };
     if (r[0] == r[1]) return;
-    try self.replace(gpa, r[0], r[1], "", .delete);
+    try self.replace(cx, r[0], r[1], "", .delete);
 }
 
 /// Replaces `[from, to)` with `new` and places the caret after it. Adds an undo step, or extends
 /// the last one if the edit continues it.
-pub fn replace(self: *Field, gpa: std.mem.Allocator, from: u32, to: u32, new: []const u8, edit: Edit) error{OutOfMemory}!void {
+pub fn replace(self: *Field, cx: anytype, from: u32, to: u32, new: []const u8, edit: Edit) error{OutOfMemory}!void {
+    const gpa = gpaOf(cx);
     const a = self.within(from);
     const b = @max(a, self.within(to));
     var held: ?[]u8 = null;
@@ -384,8 +399,8 @@ fn clearRedos(self: *Field, gpa: std.mem.Allocator) void {
 }
 
 /// Undoes the last edit. Returns false if there is none.
-pub fn undo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
-    const s = try self.play(gpa, &self.undos, &self.redos) orelse return false;
+pub fn undo(self: *Field, cx: anytype) error{OutOfMemory}!bool {
+    const s = try self.play(gpaOf(cx), &self.undos, &self.redos) orelse return false;
     self.put(s.at, s.at + @as(u32, @intCast(s.added.items.len)), s.removed.items);
     self.anchor = s.anchor;
     self.head = s.head;
@@ -393,8 +408,8 @@ pub fn undo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
 }
 
 /// Restores the last undone edit. Returns false if there is none.
-pub fn redo(self: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!bool {
-    const s = try self.play(gpa, &self.redos, &self.undos) orelse return false;
+pub fn redo(self: *Field, cx: anytype) error{OutOfMemory}!bool {
+    const s = try self.play(gpaOf(cx), &self.redos, &self.undos) orelse return false;
     self.put(s.at, s.at + @as(u32, @intCast(s.removed.items.len)), s.added.items);
     self.anchor = self.head;
     return true;
@@ -502,6 +517,17 @@ fn lenAt(self: *const Field, at: u32) ?u32 {
 }
 
 const testing = std.testing;
+
+test "a context, the app or an allocator gives the memory" {
+    const App = struct { gpa: std.mem.Allocator };
+    var app: App = .{ .gpa = std.testing.allocator };
+    const cx: struct { app: *App } = .{ .app = &app };
+    var f: Field = .{};
+    defer f.deinit(&app);
+    try f.set(&cx, "one");
+    try f.insert(std.testing.allocator, "!");
+    try std.testing.expectEqualStrings("one!", f.text());
+}
 
 test "a secret field shows a bullet a character, and maps carets through them" {
     const gpa = testing.allocator;

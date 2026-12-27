@@ -19,7 +19,7 @@ const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
 pub const Options = struct {
-    /// The size of the first pane. If `value`, `bind` and `signal` are null, the component stores
+    /// The size of the first pane in pixels. If `value`, `bind` and `signal` are null, the component stores
     /// the size itself, starting with `initial`.
     value: ?f32 = null,
     bind: ?*f32 = null,
@@ -28,19 +28,18 @@ pub const Options = struct {
     on_change: ?element.Handler(state.Change(f32)) = null,
     /// The initial size. Defaults to 240, or to 0.5 if `share` is true.
     initial: ?f32 = null,
-    /// Interprets the size as a fraction of the available space. `min`, `max` and `min_end` remain
-    /// in pixels.
+    /// Interprets the size as a fraction of the available space instead of in pixels.
     share: bool = false,
     /// The minimum size of the first pane.
-    min: f32 = 80,
+    min: style.Len = .px(80),
     /// The maximum size of the first pane.
-    max: f32 = std.math.inf(f32),
+    max: ?style.Len = null,
     /// The minimum size of the second pane.
-    min_end: f32 = 80,
+    min_end: style.Len = .px(80),
     /// Stacks the panes vertically.
     vertical: bool = false,
     /// The distance the arrow keys move the divider.
-    step: f32 = 16,
+    step: style.Len = .px(16),
     /// The accessible name of the divider, which should name the first pane. Copied.
     label: ?[]const u8 = null,
     key: Element.Key = .none,
@@ -132,22 +131,26 @@ pub fn splitPane(cx: *RenderCx, opts: Options, first: anytype, second: anytype) 
         return @constCast(ui.none);
     };
     const initial: f32 = opts.initial orelse if (opts.share) 0.5 else 240;
+    const min = cx.pixels(opts.min);
+    const max = if (opts.max) |m| cx.pixels(m) else std.math.inf(f32);
+    const min_end = cx.pixels(opts.min_end);
+    const step = cx.pixels(opts.step);
     const given = st.get(cx) orelse p.size orelse initial;
     const axis: u1 = @intFromBool(opts.vertical);
     const room = if (p.extent) |e| @max(0, e[axis] - 1) else 0;
     const share = std.math.clamp(given, 0, 1);
-    const size = if (opts.share) @round(share * room) else std.math.clamp(given, opts.min, @max(opts.min, opts.max));
-    h.* = .{ .split = p, .state = st, .now = size, .min = opts.min, .max = opts.max, .min_end = opts.min_end, .step = opts.step, .axis = axis, .share = opts.share };
+    const size = if (opts.share) @round(share * room) else std.math.clamp(given, min, @max(min, max));
+    h.* = .{ .split = p, .state = st, .now = size, .min = min, .max = max, .min_end = min_end, .step = step, .axis = axis, .share = opts.share };
 
     // The first pane gives way to the second's least size before going under its own.
     var first_style: style.Style = if (opts.share) .{ .flex_grow = share, .flex_basis = .px(0) } else .{ .flex_basis = .px(size), .flex_shrink = 1 };
     var second_style: style.Style = .{ .flex_grow = if (opts.share) 1 - share else 1, .flex_basis = .px(0) };
     if (opts.vertical) {
-        first_style.min_height = .px(opts.min);
-        second_style.min_height = .px(opts.min_end);
+        first_style.min_height = .px(min);
+        second_style.min_height = .px(min_end);
     } else {
-        first_style.min_width = .px(opts.min);
-        second_style.min_width = .px(opts.min_end);
+        first_style.min_width = .px(min);
+        second_style.min_width = .px(min_end);
     }
     const one = ui.div(cx, .{ .class = &.{&l.split_pane}, .style = first_style });
     const two = ui.div(cx, .{ .class = &.{&l.split_pane}, .style = second_style });
@@ -157,7 +160,7 @@ pub fn splitPane(cx: *RenderCx, opts: Options, first: anytype, second: anytype) 
     const divider = ui.div(cx, .{
         .focus = p.key(),
         .class = if (opts.vertical) &.{ &l.split_divider, &l.split_divider_vertical } else &.{&l.split_divider},
-        .a11y = .{ .role = .separator, .label = opts.label, .range = .{ .value = size, .min = opts.min, .max = if (std.math.isInf(opts.max)) size else opts.max, .step = opts.step } },
+        .a11y = .{ .role = .separator, .label = opts.label, .range = .{ .value = size, .min = min, .max = if (std.math.isInf(max)) size else max, .step = step } },
         .on_key_down = .on(cx, h, Handlers.keys, .{}),
     }).child(ui.div(cx, .{
         .class = if (opts.vertical) &.{ &l.split_handle, &l.split_handle_vertical } else &.{&l.split_handle},

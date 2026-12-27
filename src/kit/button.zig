@@ -61,9 +61,9 @@ pub fn button(cx: *RenderCx, opts: Options) *Element {
         .on_key_down = opts.on_key_down,
     });
     if (opts.icon) |i| b.add(ui.icon(cx, .{}, i, switch (opts.size) {
-        .sm => 14,
-        .md => 16,
-        .lg => 18,
+        .sm => .px(14),
+        .md => .px(16),
+        .lg => .px(18),
     }));
     if (opts.text.len > 0) b.add(ui.text(cx, .{}, opts.text));
     return b;

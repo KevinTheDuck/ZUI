@@ -75,7 +75,7 @@ const Fields = std.StringArrayHashMapUnmanaged([]const u8);
 
 const Class = struct {
     states: std.EnumArray(State, Fields) = .initFill(.empty),
-    /// Rules under `@media`, by condition as Zig fields (".max_width = 1280").
+    /// Rules under `@media`, by condition as Zig fields (".max_width = .px(1280)").
     media: std.StringArrayHashMapUnmanaged(Fields) = .empty,
     /// Rules under `@starting-style`.
     starting: Fields = .empty,
@@ -371,7 +371,7 @@ fn mediaCondition(arena: std.mem.Allocator, at: []const u8) error{OutOfMemory}!?
         const field = for ([_][]const u8{ "min-width", "max-width", "min-height", "max-height" }) |f| {
             if (std.mem.eql(u8, f, feature)) break f;
         } else return null;
-        try out.append(arena, try std.fmt.allocPrint(arena, ".{s}_{s} = {d}", .{ field[0..3], field[4..], px }));
+        try out.append(arena, try std.fmt.allocPrint(arena, ".{s}_{s} = .px({d})", .{ field[0..3], field[4..], px }));
     }
     if (out.items.len == 0) return null;
     return try std.mem.join(arena, ", ", out.items);
@@ -445,7 +445,7 @@ fn scrollbar(g: *Gen, file: []const u8, sel: []const u8, rule: css.Rule, part: [
             const single = v.len == 1 and v[0].len == 1;
             if (part.len == 0 and (eql(u8, d.name, "width") or eql(u8, d.name, "height")) and single) {
                 const px = values.px(&cx, v[0][0]) catch break :blk false;
-                try fields.put(g.arena, "scrollbar.size", try std.fmt.allocPrint(g.arena, "{d}", .{px}));
+                try fields.put(g.arena, "scrollbar.size", try std.fmt.allocPrint(g.arena, ".px({d})", .{px}));
                 break :blk true;
             }
             const color_part = eql(u8, part, "-thumb") or eql(u8, part, "-track");
@@ -457,14 +457,14 @@ fn scrollbar(g: *Gen, file: []const u8, sel: []const u8, rule: css.Rule, part: [
             if (!eql(u8, part, "-thumb")) break :blk false;
             if (eql(u8, d.name, "border-radius") and single) {
                 const px = values.px(&cx, v[0][0]) catch break :blk false;
-                try fields.put(g.arena, "scrollbar.thumb_radius", try std.fmt.allocPrint(g.arena, "{d}", .{px}));
+                try fields.put(g.arena, "scrollbar.thumb_radius", try std.fmt.allocPrint(g.arena, ".px({d})", .{px}));
                 break :blk true;
             }
             if (eql(u8, d.name, "border") and v.len == 1 and v[0].len == 3) {
                 const n = v[0];
                 if (n[2] != .ident or !eql(u8, n[2].ident, "transparent")) break :blk false;
                 const px = values.px(&cx, n[0]) catch break :blk false;
-                inset = try std.fmt.allocPrint(g.arena, "{d}", .{px});
+                inset = try std.fmt.allocPrint(g.arena, ".px({d})", .{px});
                 break :blk true;
             }
             if (eql(u8, d.name, "background-clip") and single and v[0][0] == .ident) {
@@ -707,7 +707,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "border")) return border(cx, out, v, &.{ "top", "right", "bottom", "left" });
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
         if (is(name, "border-" ++ side)) return border(cx, out, v, &.{side});
-        if (is(name, "border-" ++ side ++ "-width")) return set(cx, out, "border.width." ++ side, try values.num(cx, try values.px(cx, try one(cx, v))));
+        if (is(name, "border-" ++ side ++ "-width")) return set(cx, out, "border.width." ++ side, try values.len(cx, try one(cx, v)));
         if (is(name, "border-" ++ side ++ "-color")) return set(cx, out, "border.color." ++ side, try values.colorRef(cx, try one(cx, v)));
     }
     if (is(name, "border-width")) {
@@ -719,7 +719,7 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
             3 => .{ 0, 1, 2, 1 },
             else => .{ 0, 1, 2, 3 },
         };
-        inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| try set(cx, out, "border.width." ++ side, try values.num(cx, try values.px(cx, n[k])));
+        inline for (.{ "top", "right", "bottom", "left" }, idx) |side, k| try set(cx, out, "border.width." ++ side, try values.len(cx, n[k]));
         return;
     }
     if (is(name, "border-color")) {
@@ -790,19 +790,19 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "outline")) {
         const n = v[0];
         if (v.len != 1) return cx.fail("outline", .{});
-        if (n.len == 1 and ((n[0] == .ident and is(n[0].ident, "none")) or (n[0] == .num and n[0].num.v == 0))) return set(cx, out, "outline.width", "0");
+        if (n.len == 1 and ((n[0] == .ident and is(n[0].ident, "none")) or (n[0] == .num and n[0].num.v == 0))) return set(cx, out, "outline.width", ".zero");
         for (n) |x| {
             if (x == .num) {
-                try set(cx, out, "outline.width", try values.num(cx, try values.px(cx, x)));
+                try set(cx, out, "outline.width", try values.len(cx, x));
             } else if (x == .ident and (is(x.ident, "solid") or is(x.ident, "auto"))) {} else {
                 try set(cx, out, "outline.color", try values.colorRef(cx, x));
             }
         }
         return;
     }
-    if (is(name, "outline-offset")) return set(cx, out, "outline.offset", try values.num(cx, try values.px(cx, try one(cx, v))));
+    if (is(name, "outline-offset")) return set(cx, out, "outline.offset", try values.len(cx, try one(cx, v)));
     if (is(name, "outline-color")) return set(cx, out, "outline.color", try values.colorRef(cx, try one(cx, v)));
-    if (is(name, "outline-width")) return set(cx, out, "outline.width", try values.num(cx, try values.px(cx, try one(cx, v))));
+    if (is(name, "outline-width")) return set(cx, out, "outline.width", try values.len(cx, try one(cx, v)));
     if (is(name, "opacity")) {
         const n = try one(cx, v);
         const k = if (n == .num and is(n.num.unit, "%")) n.num.v / 100 else try values.plain(cx, n);
@@ -824,10 +824,10 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     if (is(name, "visibility")) return set(cx, out, "visibility", try keyword(cx, v, &.{ .{ "visible", ".visible" }, .{ "hidden", ".hidden" }, .{ "collapse", ".hidden" } }));
     if (is(name, "backdrop-filter") or is(name, "-webkit-backdrop-filter")) {
         const n = try one(cx, v);
-        if (n == .ident and is(n.ident, "none")) return set(cx, out, "backdrop_blur", "0");
+        if (n == .ident and is(n.ident, "none")) return set(cx, out, "backdrop_blur", ".zero");
         if (n != .func or !is(n.func.name, "blur")) return cx.fail("backdrop filter other than blur()", .{});
         if (n.func.args.len != 1 or n.func.args[0].len != 1) return cx.fail("blur() takes one length", .{});
-        return set(cx, out, "backdrop_blur", try values.num(cx, try values.px(cx, n.func.args[0][0])));
+        return set(cx, out, "backdrop_blur", try values.len(cx, n.func.args[0][0]));
     }
     if (is(name, "stroke-dasharray")) {
         if (v.len == 1 and v[0].len == 1 and v[0][0] == .ident and is(v[0][0].ident, "none")) return set(cx, out, "stroke_dasharray", "&.{}");
@@ -1013,7 +1013,7 @@ fn borderStyle(ident: []const u8) ?[]const u8 {
 
 fn border(cx: *Ctx, out: *std.ArrayList(Assign), v: Value, comptime which: []const []const u8) values.Error!void {
     if (v.len != 1) return cx.fail("border", .{});
-    var width: f32 = 3;
+    var width: []const u8 = ".px(3)";
     var none = false;
     var color: ?[]const u8 = null;
     var style: ?[]const u8 = null;
@@ -1021,15 +1021,14 @@ fn border(cx: *Ctx, out: *std.ArrayList(Assign), v: Value, comptime which: []con
         if (x == .ident and (std.mem.eql(u8, x.ident, "none") or std.mem.eql(u8, x.ident, "hidden"))) {
             none = true;
         } else if (x == .num) {
-            width = try values.px(cx, x);
+            width = try values.len(cx, x);
         } else if (x == .ident and borderStyle(x.ident) != null) {
             style = borderStyle(x.ident);
         } else {
             color = try values.colorRef(cx, x);
         }
     }
-    if (none) width = 0;
-    const w = try values.num(cx, width);
+    const w = if (none) ".zero" else width;
     inline for (which) |side| {
         try set(cx, out, "border.width." ++ side, w);
         if (color) |c| try set(cx, out, "border.color." ++ side, c);
@@ -1604,8 +1603,8 @@ test "media conditions" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectEqualStrings(".max_width = 1280", (try mediaCondition(a, "@media (max-width: 1280px)")).?);
-    try std.testing.expectEqualStrings(".min_width = 600, .max_height = 900", (try mediaCondition(a, "@media (min-width: 600px) and (max-height: 900px)")).?);
+    try std.testing.expectEqualStrings(".max_width = .px(1280)", (try mediaCondition(a, "@media (max-width: 1280px)")).?);
+    try std.testing.expectEqualStrings(".min_width = .px(600), .max_height = .px(900)", (try mediaCondition(a, "@media (min-width: 600px) and (max-height: 900px)")).?);
     try std.testing.expectEqual(null, try mediaCondition(a, "@media (prefers-reduced-motion: reduce)"));
     try std.testing.expectEqual(null, try mediaCondition(a, "@supports (display: grid)"));
 }
@@ -1621,9 +1620,9 @@ test "scrollbar parts become the class's scrollbar" {
     );
     try g.addSheet(sheet);
     const f = g.classes.get("app").?.states.get(.base);
-    try std.testing.expectEqualStrings("10", f.get("scrollbar.size").?);
-    try std.testing.expectEqualStrings("3", f.get("scrollbar.thumb_inset").?);
-    try std.testing.expectEqualStrings("10", f.get("scrollbar.thumb_radius").?);
+    try std.testing.expectEqualStrings(".px(10)", f.get("scrollbar.size").?);
+    try std.testing.expectEqualStrings(".px(3)", f.get("scrollbar.thumb_inset").?);
+    try std.testing.expectEqualStrings(".px(10)", f.get("scrollbar.thumb_radius").?);
     try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
 }
 
@@ -1661,7 +1660,7 @@ test "per-side border colors and border-color shorthand translate cleanly" {
     try std.testing.expectEqualStrings(".of(.hex(\"#333\"))", edges.get("border.color.bottom").?);
     try std.testing.expectEqualStrings(".of(.hex(\"#222\"))", edges.get("border.color.left").?);
     const top = g.classes.get("top").?.states.get(.base);
-    try std.testing.expectEqualStrings("1", top.get("border.width.top").?);
+    try std.testing.expectEqualStrings(".px(1)", top.get("border.width.top").?);
     try std.testing.expectEqualStrings(".of(.hex(\"#444\"))", top.get("border.color.top").?);
     try std.testing.expectEqual(@as(?[]const u8, null), top.get("border.color.left"));
     try std.testing.expectEqual(@as(usize, 0), g.report.items.len);
@@ -1804,7 +1803,7 @@ test "the CSS extras translate: sizes from content, ratios, border styles, text 
     try std.testing.expectEqualStrings(".dotted", base(&g, "c").get("border.style.right").?);
     try std.testing.expectEqualStrings(".solid", base(&g, "c").get("border.style.top").?);
     try std.testing.expectEqualStrings(".double", base(&g, "c").get("border.style.left").?);
-    try std.testing.expect(std.mem.indexOf(u8, base(&g, "d").get("text_shadow").?, ".blur = 8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, base(&g, "d").get("text_shadow").?, ".blur = .px(8)") != null);
     try std.testing.expectEqualStrings(".{ .circle = .{ .r = .pct(40), .at = .{ .pct(0), .pct(30) } } }", base(&g, "e").get("clip_path").?);
     try std.testing.expectEqualStrings(".{ .polygon = &.{ .{ .pct(50), .zero }, .{ .pct(100), .pct(100) }, .{ .zero, .pct(100) } } }", base(&g, "f").get("clip_path").?);
     try std.testing.expectEqualStrings(".{ .inset = .{ .edges = .sides(.px(4), .px(8), .px(4), .px(8)), .radius = .all(.px(6)) } }", base(&g, "g").get("clip_path").?);

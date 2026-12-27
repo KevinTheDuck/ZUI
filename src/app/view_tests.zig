@@ -53,7 +53,7 @@ const Label = struct {
     pub fn render(self: *Label, cx: *RenderCx) *Element {
         self.renders += 1;
         const n: f32 = @floatFromInt(self.source.get(cx));
-        return ui.div(cx, .{}).child(ui.textf(cx, .{ .style = .{ .width = .px(20 + n), .font_size = .px(10) } }, "{d}", .{n}));
+        return ui.div(cx, .{}).child(ui.text(cx, .{ .style = .{ .width = .px(20 + n), .font_size = .px(10) } }, ui.fmt(cx, "{d}", .{n})));
     }
 };
 
@@ -540,4 +540,50 @@ test "a state there is no memory for is released with what it came to hold" {
     v.get(app).?.short = null;
     v.notify(app);
     _ = try app.rootOf(v.id);
+}
+
+test "lengths in rem follow the root's font size, in styles, options and code" {
+    const Card = struct {
+        rendered: u32 = 0,
+        gap: f32 = 0,
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            self.rendered += 1;
+            self.gap = cx.pixels(.rem(1));
+            return ui.div(cx, .{ .key = .of("card"), .style = .{ .width = .px(50), .height = .px(20), .border = .all(.rem(0.25), .black) } }).children(.{
+                ui.icon(cx, .{ .key = .of("icon") }, &.{ .parts = &.{.{ .d = "M5 12l5 5L20 7" }} }, .rem(1)),
+                ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .gap = .rem(0.5) }, .style = .{ .width = .px(10), .height = .px(10) } }),
+            });
+        }
+    };
+    const Root = struct {
+        size: f32 = 16,
+        card: View(Card),
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .font_size = .px(self.size) } }).child(self.card.element(cx));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const card = try app.view(Card, .{});
+    defer app.release(card);
+    const v = try app.view(Root, .{ .card = card });
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    for ([_]f32{ 16, 32, 24 }) |size| {
+        v.get(app).?.size = size;
+        v.notify(app);
+        try h.settle();
+        try testing.expectEqual(size, card.get(app).?.gap);
+        const root = (try app.rootOf(card.id)).?;
+        try testing.expectEqual(size / 4, root.computed.border.top);
+        try testing.expectEqual(size, root.first.?.bounds.w);
+        try testing.expectEqual(20 + size / 2, root.first.?.next.?.bounds.y);
+    }
+    // Only what depends on it renders again.
+    const was = card.get(app).?.rendered;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual(was, card.get(app).?.rendered);
 }

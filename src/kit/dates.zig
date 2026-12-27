@@ -292,14 +292,14 @@ fn Kept(comptime T: type) type {
         bad: bool = false,
 
         pub fn deinit(self: *@This(), app: *App) void {
-            self.field.deinit(app.gpa);
+            self.field.deinit(app);
         }
 
         fn write(self: *@This(), app: *App, v: ?T) void {
             var buf: [64]u8 = undefined;
             var w: std.Io.Writer = .fixed(&buf);
             if (v) |x| (if (T == Date) app.locale.writeDate(&w, x) else app.locale.writeTime(&w, x, x.second != 0)) catch {};
-            self.field.set(app.gpa, w.buffered()) catch {};
+            self.field.set(app, w.buffered()) catch {};
             self.shown = v;
             self.bad = false;
         }
@@ -479,7 +479,7 @@ fn typed(cx: *RenderCx, comptime T: type, opts: FieldOptions(T)) error{OutOfMemo
         }),
     }, &k.field, .{ .popup = if (popup) |x| ui.div(cx, .{
         .key = .of("popup"),
-        .overlay = .{ .gap = 5, .margin = 8, .past_window = true },
+        .overlay = .{ .gap = .px(5), .margin = .px(8), .past_window = true },
         .on_dismiss = .on(cx, p, popup_mod.dismissed, .{@as(u8, 0)}),
         .on_mouse_down = .on(cx, h, Typed(T).stop, .{}),
         .on_click = .on(cx, h, Typed(T).stop, .{}),
@@ -516,7 +516,7 @@ fn times(cx: *RenderCx, t: *const Typed(Time), opts: TimeOptions) error{OutOfMem
             .a11y = .{ .role = .option, .toggled = if (on) .on else .off },
             .on_click = .on(cx, t, Typed(Time).clicked, .{v}),
         }).children(.{
-            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(if (on) ui.icon(cx, .{}, all.check_icon, 14) else null),
+            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(if (on) ui.icon(cx, .{}, all.check_icon, .px(14)) else null),
             w.buffered(),
         }));
         i += 1;

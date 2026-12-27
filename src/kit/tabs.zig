@@ -147,7 +147,7 @@ pub fn build(cx: *RenderCx, comptime T: type, opts: Options(T), more: anytype) *
         };
         const over: ?*Element = if (@TypeOf(more) != void) more.dress(cx, t.value, &box) else null;
         row.add(ui.div(cx, box).children(.{
-            if (t.icon) |icon| ui.icon(cx, .{}, icon, 16) else null,
+            if (t.icon) |icon| ui.icon(cx, .{}, icon, .px(16)) else null,
             t.text,
             if (closer) |c| ui.div(cx, .{
                 .class = if (on) &.{ &l.tab_close, &l.tab_close_shown } else &.{&l.tab_close},
@@ -156,7 +156,7 @@ pub fn build(cx: *RenderCx, comptime T: type, opts: Options(T), more: anytype) *
                 .a11y = .{ .role = .button, .label = "Close", .focusable = false },
                 .on_click = .on(cx, c, Closer(T).clicked, .{}),
                 .on_mouse_down_capture = .on(cx, c, Closer(T).keepFocus, .{}),
-            }).child(ui.icon(cx, .{}, l.close_icon, 14)) else null,
+            }).child(ui.icon(cx, .{}, l.close_icon, .px(14))) else null,
             over,
         }));
     }

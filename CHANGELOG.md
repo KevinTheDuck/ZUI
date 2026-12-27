@@ -6,6 +6,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Added
 
+- `cx.pixels` returns a length in logical pixels and renders the view again when it changes
 - Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it. They draw with WebGPU, or WebGL 2 where it is missing
 - `Shader.wgsl`: the code of an app's own shader for WebGPU
 - `kit.titleBar` and `kit.windowButtons`: the title bar of a window opened with `.decorated = false`
@@ -16,6 +17,10 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Changed
 
+- Breaking: all lengths are `zui.Len`, written as `.px(4)` or `.rem(1)`. This changes border and outline widths, shadows, `.backdrop_blur`, scrollbars, media conditions, the `.gap` and `.margin` of overlays, the size of `ui.icon`, the padding of a span's `.box`, gutters, and the sizes in the options of `kit.list`, `kit.table`, `kit.tree`, `kit.splitPane`, `kit.dock` and `kit.spinner`, and the `.radius` of a `kit.Look.Palette`
+- Breaking: the `.max` of `kit.splitPane` is optional instead of infinite
+- Breaking: `ui.textf` is removed. Pass `ui.fmt` to `ui.text`, or as a child: `.child(ui.fmt(cx, "{d} items", .{n}))`
+- The functions of `TextField` take a context or the `App`, like the other state of components: `self.name.set(cx, "")` and `self.name.deinit(app)`. An allocator is accepted as before
 - Breaking: `kit.select` displays its `.label` above the control, like the other fields. It also has `.description`, `.error_text`, `.check`, `.form` and `.row`, which replace a `kit.formField` around it. Without a label, the accessible name is the `.placeholder`
 - Clicking the label of `kit.formField` focuses the control
 - `.on(cx, self, handler, .{})` works in event handlers, as for the "Undo" of a toast

@@ -63,7 +63,7 @@ pub const Options = struct {
     /// leaving children are removed.
     presence: Element.Presence = .sync,
     /// Displays the element in the top layer of the window, positioned relative to its parent by
-    /// default: `.overlay = .{ .gap = 4 }`. Copied.
+    /// default: `.overlay = .{ .gap = .px(4) }`. Copied.
     overlay: ?Overlay = null,
     // Handlers, as `Element.Handlers` describes them.
     key_context: ?[]const u8 = null,
@@ -402,7 +402,7 @@ fn makeText(cx: anytype, opts: Options, s: []const u8) *Element {
 }
 
 /// Creates a text element with options. Text without options can be passed as a string child:
-/// `.child("Save")`. The string is copied.
+/// `.child("Save")`, and formatted text with `ui.fmt`. The string is copied.
 pub fn text(cx: anytype, opts: Options, s: []const u8) *Element {
     const copy = if (s.len > 0) blk: {
         const b = buildOf(cx);
@@ -434,11 +434,18 @@ fn copySpans(arena: std.mem.Allocator, spans: []const rich_text.Span) error{OutO
     return r;
 }
 
-/// Creates an icon of `size` × `size` pixels, unless its styles set a size. Drawn in the text
-/// color.
-pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: f32) *Element {
+/// Creates an icon of `size` × `size`, unless its styles set a size: `ui.icon(cx, .{},
+/// &icons.file, .px(16))`. Drawn in the text color.
+pub fn icon(cx: anytype, opts: Options, what: *const scene.Icon, size: style.Len) *Element {
     const e = make(cx, .icon, opts);
-    if (e.kind != .none) e.data = .{ .icon = .{ .what = what, .size = size } };
+    if (e.kind == .none) return e;
+    const b = buildOf(cx);
+    const kept = b.arena.create(style.Len) catch {
+        b.failed = true;
+        return @constCast(none);
+    };
+    kept.* = size;
+    e.data = .{ .icon = .{ .what = what, .size = kept } };
     return e;
 }
 
@@ -540,21 +547,11 @@ pub fn viewElement(cx: anytype, key: Element.Key, id: u64) *Element {
     return e;
 }
 
-/// Creates a text element from a format string.
-pub fn textf(cx: anytype, opts: Options, comptime f: []const u8, args: anytype) *Element {
-    const b = buildOf(cx);
-    const s = std.fmt.allocPrint(b.arena, f, args) catch {
-        b.failed = true;
-        return @constCast(none);
-    };
-    return makeText(cx, opts, s);
-}
-
 test "builders nest, skip none and survive a full arena" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var b: Build = .{ .arena = arena.allocator() };
-    const root = div(&b, .{}).child(text(&b, .{}, "a")).child(none).child(textf(&b, .{}, "{d}", .{2}));
+    const root = div(&b, .{}).child(text(&b, .{}, "a")).child(none).child(text(&b, .{}, fmt(&b, "{d}", .{2})));
     var it = root.iterator();
     try std.testing.expectEqualStrings("a", it.next().?.data.text);
     try std.testing.expectEqualStrings("2", it.next().?.data.text);
@@ -577,16 +574,14 @@ test "all builders survive OOM at element or secondary allocations without touch
     var one_el_buf: [@sizeOf(Element)]u8 = undefined;
     var handlers_oom_buf: [@sizeOf(Element) + @sizeOf(events.ActionHandler) + 16]u8 = undefined;
     for ([_][]u8{ &empty_buf, &one_el_buf }) |buf| {
-        inline for (.{ "text", "textf", "icon", "view" }) |which| {
+        inline for (.{ "text", "icon", "view" }) |which| {
             if (buf.len == 0 or !std.mem.eql(u8, which, "view")) {
                 var fba = std.heap.FixedBufferAllocator.init(buf);
                 var b: Build = .{ .arena = fba.allocator() };
                 const el = if (std.mem.eql(u8, which, "text"))
                     text(&b, .{ .style = .{} }, "hello")
-                else if (std.mem.eql(u8, which, "textf"))
-                    textf(&b, .{ .style = .{} }, "{s}", .{"hello"})
                 else if (std.mem.eql(u8, which, "icon"))
-                    icon(&b, .{ .actions = &.{noop_action} }, &sample_icon, 16)
+                    icon(&b, .{ .actions = &.{noop_action} }, &sample_icon, .px(16))
                 else
                     viewElement(&b, .none, 99);
                 try std.testing.expectEqual(Element.Kind.none, el.kind);
@@ -596,7 +591,7 @@ test "all builders survive OOM at element or secondary allocations without touch
     }
     var fba = std.heap.FixedBufferAllocator.init(&handlers_oom_buf);
     var b: Build = .{ .arena = fba.allocator() };
-    const el = icon(&b, .{ .actions = &.{noop_action} }, &sample_icon, 16);
+    const el = icon(&b, .{ .actions = &.{noop_action} }, &sample_icon, .px(16));
     try std.testing.expectEqual(Element.Kind.none, el.kind);
     try std.testing.expect(b.failed);
 }
@@ -623,7 +618,7 @@ test "optional child, add, children and semantic builders compose cleanly and su
         .child(col(&b, .{ .style = .{ .padding = .px(8) } }).child(text(&b, .{ .style = .{ .font_style = .italic } }, "Title")))
         .children(.{
         spacer(&b),
-        button(&b, .{}).child(textf(&b, .{}, "#{d}", .{7})),
+        button(&b, .{}).child(text(&b, .{}, fmt(&b, "#{d}", .{7}))),
         @as(?*Element, null),
     });
     root.add(scroll(&b, .{}));

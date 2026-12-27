@@ -207,7 +207,7 @@ const Render = struct {
         for (ls.items, 0..) |item, n| {
             const marker = if (item.task) |done|
                 ui.div(cx, .{ .class = ui.classes(cx, .{ &r.l.task, .{ done, &r.l.task_done } }), .a11y = .{ .role = .image, .label = if (done) "Done" else "To do" } })
-                    .child(if (done) ui.icon(cx, .{}, kit.look(cx).check_icon, 12) else null)
+                    .child(if (done) ui.icon(cx, .{}, kit.look(cx).check_icon, .px(12)) else null)
             else if (ls.ordered)
                 ui.text(cx, .{ .class = &.{&r.l.marker} }, ui.fmt(cx, "{d}.", .{ls.start + n}))
             else if (r.l.bullets) |*b|

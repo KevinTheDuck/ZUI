@@ -4,8 +4,8 @@
 //!   files: kit.Table = .{},   // released with `deinit`
 //!
 //!   kit.table(cx, .{ .table = &self.files, .count = self.rows.len, .columns = &.{
-//!       .{ .text = "Name", .width = 240, .grow = 1 },
-//!       .{ .text = "Size", .width = 90, .alignment = .end },
+//!       .{ .text = "Name", .width = .px(240), .grow = 1 },
+//!       .{ .text = "Size", .width = .px(90), .alignment = .end },
 //!   }, .selection = &self.picked, .on_sort = .on(cx, self, sort, .{}) }, self, .{ .cell = fileCell })
 //!
 //!   fn fileCell(self: *Self, cx: *RenderCx, c: kit.Cell) *Element { ... c.row, c.column ... }
@@ -34,9 +34,9 @@ const EventCx = App.EventCx;
 pub const Column = struct {
     text: []const u8,
     /// The initial width.
-    width: f32 = 120,
-    min: f32 = 40,
-    max: f32 = 2000,
+    width: style.Len = .px(120),
+    min: style.Len = .px(40),
+    max: style.Len = .px(2000),
     /// The share of the remaining width assigned to this column, until it is resized by the user.
     grow: f32 = 0,
     alignment: Align = .start,
@@ -120,7 +120,7 @@ pub const Options = struct {
     /// The number of rows.
     count: usize,
     table: ?*Table = null,
-    row_height: f32 = 32,
+    row_height: style.Len = .px(32),
     /// Enables the selection of multiple rows and stores the selected ids.
     selection: ?*Selection = null,
     /// Provides row ids for `selection`. Required to preserve the selection when rows are sorted.
@@ -146,16 +146,18 @@ const Title = struct { table: *const Table, column: u16 };
 const Bound = struct {
     t: *Table,
     columns: []const Column,
+    /// Their initial, least and most widths in pixels.
+    widths: []const [3]f32,
     striped: bool,
     on_sort: ?Handler(Sort),
     ctx: *anyopaque,
     cell: *const fn (*anyopaque, *RenderCx, Cell) *Element,
     box: ?*const fn (*anyopaque, *RenderCx, usize, *Element) *Element,
-    height: f32,
+    height: style.Len,
 
     fn width(b: *const Bound, i: usize) f32 {
-        const c = b.columns[i];
-        return std.math.clamp(b.t.widths.items[i] orelse c.width, c.min, @max(c.min, c.max));
+        const initial, const min, const max = b.widths[i];
+        return std.math.clamp(b.t.widths.items[i] orelse initial, min, @max(min, max));
     }
 
     /// How a cell of column `i` lies in its row.
@@ -166,7 +168,7 @@ const Bound = struct {
     fn row(b: *Bound, cx: *RenderCx, r: list_mod.Row) *Element {
         const l = &kit.look(cx).data;
         if (r.head) return b.titles(cx);
-        const el = ui.div(cx, .{ .class = if (b.striped and r.index % 2 == 1) &.{ &l.row, &l.striped } else &.{&l.row}, .style = .{ .height = .px(b.height) } });
+        const el = ui.div(cx, .{ .class = if (b.striped and r.index % 2 == 1) &.{ &l.row, &l.striped } else &.{&l.row}, .style = .{ .height = b.height } });
         for (b.t.order.items) |i| {
             const c = b.columns[i];
             if (c.hidden) continue;
@@ -217,7 +219,7 @@ const Bound = struct {
                 .on_drag_leave = .on(cx, b, draggedOff, .{}),
             }).children(.{
                 ui.text(cx, .{ .style = .{ .overflow_x = .hidden, .text_overflow = .ellipsis, .min_width = .px(0) } }, c.text),
-                if (sorted) |d| ui.icon(cx, .{ .class = &.{&l.title_arrow} }, if (d) all.down_icon else all.up_icon, 12) else null,
+                if (sorted) |d| ui.icon(cx, .{ .class = &.{&l.title_arrow} }, if (d) all.down_icon else all.up_icon, .px(12)) else null,
                 if (c.resizes) ui.div(cx, .{
                     .class = &.{&l.grip},
                     .on_mouse_down_capture = .on(cx, b, grabbed, .{i}),
@@ -239,8 +241,8 @@ const Bound = struct {
     }
 
     fn resize(b: *Bound, cx: *EventCx, i: u16, to: f32) void {
-        const c = b.columns[i];
-        const w = @round(std.math.clamp(to, c.min, @max(c.min, c.max)));
+        _, const min, const max = b.widths[i];
+        const w = @round(std.math.clamp(to, min, @max(min, max)));
         if (b.t.widths.items[i] == w) return;
         b.t.widths.items[i] = w;
         cx.notify();
@@ -364,8 +366,10 @@ fn build(
     try t.fit(cx.app.gpa, opts.columns.len);
     const columns = try arena.dupe(Column, opts.columns);
     for (columns) |*c| c.text = try arena.dupe(u8, c.text);
+    const widths = try arena.alloc([3]f32, columns.len);
+    for (columns, widths) |c, *w| w.* = .{ cx.pixels(c.width), cx.pixels(c.min), cx.pixels(c.max) };
     const b = try arena.create(Bound);
-    b.* = .{ .t = t, .columns = columns, .striped = opts.striped, .on_sort = opts.on_sort, .ctx = ctx, .cell = cell, .box = box, .height = opts.row_height };
+    b.* = .{ .t = t, .columns = columns, .widths = widths, .striped = opts.striped, .on_sort = opts.on_sort, .ctx = ctx, .cell = cell, .box = box, .height = opts.row_height };
     var room: f32 = 0;
     for (columns, 0..) |c, i| if (!c.hidden) {
         room += b.width(i);
@@ -375,7 +379,7 @@ fn build(
         .list = &t.list,
         .row_height = opts.row_height,
         .head = true,
-        .room = room,
+        .room = .px(room),
         .kind = .table,
         .selection = opts.selection,
         .id = opts.id,

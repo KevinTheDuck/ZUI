@@ -63,8 +63,8 @@ fn section(cx: *RenderCx, opts: Options, open: bool, toggle: ?element.Handler(el
             .a11y = .{ .role = .button, .label = opts.title, .expanded = open },
             .on_click = toggle,
         }).children(.{
-            ui.icon(cx, .{ .class = if (open) &.{ &l.disclosure_arrow, &l.disclosure_arrow_open } else &.{&l.disclosure_arrow} }, all.right_icon, 16),
-            if (opts.icon) |i| ui.icon(cx, .{}, i, 16) else null,
+            ui.icon(cx, .{ .class = if (open) &.{ &l.disclosure_arrow, &l.disclosure_arrow_open } else &.{&l.disclosure_arrow} }, all.right_icon, .px(16)),
+            if (opts.icon) |i| ui.icon(cx, .{}, i, .px(16)) else null,
             ui.div(cx, .{ .style = .{ .flex_grow = 1, .min_width = .px(0) } }).child(opts.title),
             opts.end,
         }),

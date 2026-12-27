@@ -643,7 +643,7 @@ test "tabs and split panes: pick, arrows, close, panel; drag, keys, limits, grou
                 open[n] = .{ .value = s, .text = @tagName(s) };
                 n += 1;
             };
-            return splitPane(cx, .{ .bind = &self.sidebar, .min = 100, .max = 300, .min_end = 200, .label = "Sidebar", .style = .{ .height = .pct(100) } }, ui.text(cx, .{}, "side"), tabs(cx, Section, .{
+            return splitPane(cx, .{ .bind = &self.sidebar, .min = .px(100), .max = .px(300), .min_end = .px(200), .label = "Sidebar", .style = .{ .height = .pct(100) } }, ui.text(cx, .{}, "side"), tabs(cx, Section, .{
                 .bind = &self.section,
                 .label = "Settings",
                 .tabs = open[0..n],
@@ -1098,8 +1098,8 @@ test "lists build only the rows in view, scroll to any, keep rows still as heigh
             self.renders += 1;
             return ui.div(cx, .{}).children(.{list(cx, .{
                 .count = self.count,
-                .row_height = if (self.varied) null else 20,
-                .estimate = 20,
+                .row_height = if (self.varied) null else .px(20),
+                .estimate = .px(20),
                 .list = &self.list,
                 .on_select = .on(cx, self, chose, .{}),
                 .on_activate = .on(cx, self, open, .{}),
@@ -1210,7 +1210,7 @@ test "a list stays at its end as rows come, and rows keep their own state as the
             self.list.deinit(app);
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
-            return list(cx, .{ .count = self.count, .row_height = 20, .list = &self.list, .stick_to_end = true, .style = .{ .height = .px(100) } }, self, row);
+            return list(cx, .{ .count = self.count, .row_height = .px(20), .list = &self.list, .stick_to_end = true, .style = .{ .height = .px(100) } }, self, row);
         }
     };
     const app = try App.create(testing.allocator, .{});
@@ -1522,7 +1522,7 @@ const Browser = struct {
     enters: u32 = 0,
 
     pub fn deinit(self: *Browser, app: *App) void {
-        self.secret.deinit(app.gpa);
+        self.secret.deinit(app);
     }
 
     fn typed(self: *Browser, _: *App.EventCx, e: *@import("element").KeyEvent) void {
@@ -1663,13 +1663,13 @@ test "a list's rows are as tall as they say, whatever is in them" {
         list: List = .{},
 
         fn row(_: *@This(), cx: *App.RenderCx, r: Row) *element.Element {
-            return ui.div(cx, .{}).child(ui.textf(cx, .{}, "{d}", .{r.index}));
+            return ui.div(cx, .{}).child(ui.text(cx, .{}, ui.fmt(cx, "{d}", .{r.index})));
         }
         pub fn deinit(self: *@This(), app: *App) void {
             self.list.deinit(app);
         }
         pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
-            return list(cx, .{ .count = 1000, .row_height = 40, .list = &self.list, .style = .{ .height = .px(300) } }, self, row);
+            return list(cx, .{ .count = 1000, .row_height = .px(40), .list = &self.list, .style = .{ .height = .px(300) } }, self, row);
         }
     };
     const app = try App.create(testing.allocator, .{});
