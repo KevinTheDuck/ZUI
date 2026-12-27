@@ -70,8 +70,8 @@ pub const Tree = struct {
     }
 
     /// Expands or collapses a node. Call `cx.notify()` afterwards.
-    pub fn setOpen(self: *Tree, gpa: std.mem.Allocator, id: u64, on: bool) error{OutOfMemory}!void {
-        if (on) return self.open.put(gpa, id, {});
+    pub fn setOpen(self: *Tree, app: *App, id: u64, on: bool) error{OutOfMemory}!void {
+        if (on) return self.open.put(app.gpa, id, {});
         _ = self.open.remove(id);
     }
 
@@ -174,7 +174,7 @@ const Bound = struct {
 
     fn toggle(b: *Bound, cx: *EventCx, n: Node, on: bool) void {
         const t = b.t;
-        t.setOpen(cx.app.gpa, n.id, on) catch return;
+        t.setOpen(cx.app, n.id, on) catch return;
         // What was active in it no longer shows.
         if (!on) if (t.active) |a| {
             var up = t.at(a);
@@ -243,7 +243,7 @@ const Bound = struct {
     }
 
     fn go(b: *Bound, cx: *EventCx, i: usize) void {
-        if (b.opts.selection) |s| s.only(cx.app.gpa, b.t.idAt(i)) catch return;
+        if (b.opts.selection) |s| s.only(cx.app, b.t.idAt(i)) catch return;
         b.t.list.active = i;
         b.t.list.scrollTo(i, .nearest);
         var e: list_mod.Event = .{ .index = i };

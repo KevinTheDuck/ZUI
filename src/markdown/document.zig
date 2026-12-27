@@ -175,7 +175,7 @@ const OlDetail = extern struct { start: c_uint, is_tight: c_int, mark_delimiter:
 const LiDetail = extern struct { is_task: c_int, task_mark: u8, task_mark_offset: c_uint };
 const HDetail = extern struct { level: c_uint };
 const CodeDetail = extern struct { info: MdAttribute, lang: MdAttribute, fence_char: u8 };
-const TdDetail = extern struct { @"align": c_int };
+const TdDetail = extern struct { alignment: c_int };
 const ADetail = extern struct { href: MdAttribute, title: MdAttribute, is_autolink: c_int };
 const ImgDetail = extern struct { src: MdAttribute, title: MdAttribute };
 const EntityC = extern struct { name: [*:0]const u8, codepoints: [2]c_uint };
@@ -295,7 +295,7 @@ const Builder = struct {
                 const table = b.parentOf(.table);
                 const tr = b.parentOf(.tr);
                 if (table.head_rows == 0 and table.in_head and tr.cells.items.len == table.columns.items.len) {
-                    try table.columns.append(b.arena, switch (d.@"align") {
+                    try table.columns.append(b.arena, switch (d.alignment) {
                         1 => .left,
                         2 => .center,
                         3 => .right,

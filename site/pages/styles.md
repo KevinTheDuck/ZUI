@@ -2,6 +2,19 @@
 
 `zui.Style` is a struct whose fields correspond to CSS properties. Property names use underscores, keywords are enum literals, and lengths are written as `.px(8)`, `.pct(50)` or `.em(1.2)`.
 
+Integers of up to 24 bits, such as `u16`, can be passed as lengths without a cast.
+
+A few names are shorter than in CSS:
+
+| CSS | `zui.Style` |
+| --- | --- |
+| `border-radius` | `radius` |
+| `box-shadow` | `shadow` |
+| `z-index` | `z` |
+| `font-family` | `font` |
+| `backdrop-filter: blur()` | `backdrop_blur` |
+| `top`, `right`, `bottom`, `left` | `inset` |
+
 ```example
 styles.zig classes
 ```

@@ -169,7 +169,7 @@ const Render = struct {
     }
 
     fn apply(o: *element.Span, in: Look.Prose.Inline) void {
-        if (in.weight) |w| o.weight = w;
+        if (in.font_weight) |w| o.font_weight = w;
         if (in.italic) o.font_style = .italic;
         if (in.font) |f| o.font = f;
         if (in.size) |s| o.size = s;

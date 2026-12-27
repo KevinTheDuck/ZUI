@@ -471,7 +471,7 @@ fn layout(c: *Canvas, s: []const u8, opts: Text) Frame.Error!*const text_mod.Lay
     const own = c.el.computed;
     if (opts.size) |px| how.size = px;
     if (opts.weight != null or opts.font != null) {
-        const weight = opts.weight orelse own.weight;
+        const weight = opts.weight orelse own.font_weight;
         const stack = if (opts.font) |f| switch (f) {
             .token => |t| c.env.theme.font(t),
             .stack => |names| names,

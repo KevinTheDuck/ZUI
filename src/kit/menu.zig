@@ -62,7 +62,7 @@ pub const ButtonOptions = struct {
     button: kit.ButtonOptions = .{},
     items: []const Item,
     side: element.Overlay.Side = .bottom,
-    @"align": element.Overlay.Align = .start,
+    alignment: element.Overlay.Align = .start,
 };
 
 pub fn menuButton(cx: *RenderCx, opts: ButtonOptions) *Element {
@@ -75,7 +75,7 @@ pub fn menuButton(cx: *RenderCx, opts: ButtonOptions) *Element {
     b.on_click = .on(cx, p, popup_mod.toggle, .{ends[0]});
     b.on_key_down = .on(cx, p, popup_mod.buttonKeys, .{ ends[0], ends[1] });
     const el = kit.button(cx, b);
-    if (p.open) el.add(list(cx, p, opts.items, 0, .{ .side = opts.side, .@"align" = opts.@"align", .gap = 4, .margin = 8, .past_window = true }));
+    if (p.open) el.add(list(cx, p, opts.items, 0, .{ .side = opts.side, .alignment = opts.alignment, .gap = 4, .margin = 8, .past_window = true }));
     return el;
 }
 

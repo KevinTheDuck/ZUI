@@ -70,7 +70,7 @@ const Pie = struct {
     const row: style.Style = .{ .flex_direction = .row, .align_items = .center, .gap = .px(24), .height = .px(180) };
     const round: style.Style = .{ .flex_grow = 0, .flex_shrink = 0, .flex_basis = .auto, .height = .pct(100), .aspect_ratio = 1 };
     const names: style.Style = .{ .display = .flex, .flex_direction = .column, .gap = .px(2), .min_width = .px(0) };
-    const share: style.Style = .{ .margin = .{ .left = .auto }, .padding = .{ .left = .px(16) }, .weight = 600 };
+    const share: style.Style = .{ .margin = .{ .left = .auto }, .padding = .{ .left = .px(16) }, .font_weight = 600 };
 
     pub fn render(self: *Pie, cx: *RenderCx) *Element {
         const o = &self.props.opts;

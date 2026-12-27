@@ -148,7 +148,7 @@ fn describe(arena: std.mem.Allocator, lines: *std.ArrayList([]const u8), el: *co
     const m = sides(c.margin, basis);
     const p = sides(c.padding, basis);
     try lines.append(arena, try std.fmt.allocPrint(arena, "margin {d} {d} {d} {d} · border {d} {d} {d} {d} · padding {d} {d} {d} {d}", .{ m[0], m[1], m[2], m[3], c.border.top, c.border.right, c.border.bottom, c.border.left, p[0], p[1], p[2], p[3] }));
-    try lines.append(arena, try std.fmt.allocPrint(arena, "font {d}px {d} · color {f} · opacity {d}", .{ c.font_size, c.weight, hex(c.color), c.opacity }));
+    try lines.append(arena, try std.fmt.allocPrint(arena, "font {d}px {d} · color {f} · opacity {d}", .{ c.font_size, c.font_weight, hex(c.color), c.opacity }));
     for (c.background) |f| switch (f) {
         .solid => |col| try lines.append(arena, try std.fmt.allocPrint(arena, "background {f}", .{hex(col)})),
         else => try lines.append(arena, try std.fmt.allocPrint(arena, "background {s}", .{@tagName(f)})),

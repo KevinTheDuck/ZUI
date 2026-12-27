@@ -1,7 +1,7 @@
 //! A text input with a label, an optional icon, a clear button and custom content, and a
 //! description or an error message. The text is stored in a `TextField`.
 //!
-//!   kit.textField(cx, .{ .label = "Email", .placeholder = "you@example.com", .@"error" = self.email_error }, &self.email)
+//!   kit.textField(cx, .{ .label = "Email", .placeholder = "you@example.com", .error_text = self.email_error }, &self.email)
 //!   kit.textField(cx, .{ .icon = &icons.search, .placeholder = "Search", .clearable = true }, &self.query)
 
 const std = @import("std");
@@ -27,7 +27,7 @@ pub const Options = struct {
     /// The text below the field. Used as the accessible description. Copied.
     description: ?[]const u8 = null,
     /// An error message. Displayed immediately, instead of the description. Copied.
-    @"error": ?[]const u8 = null,
+    error_text: ?[]const u8 = null,
     /// Validation rules: `&.{ .required, .email, .atLeast(8) }`. The error is displayed after the
     /// user changes the field and leaves it, or attempts to submit the form.
     rules: []const form_mod.Rule = &.{},
@@ -151,7 +151,7 @@ pub fn build(cx: *RenderCx, opts: Options, field: *text.Field, extra: Extra) *El
         return @constCast(ui.none);
     };
     f.* = .{ .field = field, .input = input_key, .on_change = opts.on_change, .on_blur = opts.on_blur, .on_press = extra.on_press, .watch = &kept.watch, .form = opts.form };
-    const problem = opts.@"error" orelse form_mod.textProblem(cx, &kept.watch, opts.form, field.text(), opts.rules, opts.check);
+    const problem = opts.error_text orelse form_mod.textProblem(cx, &kept.watch, opts.form, field.text(), opts.rules, opts.check);
     const required = for (opts.rules) |r| {
         if (r.is == .required) break true;
     } else false;

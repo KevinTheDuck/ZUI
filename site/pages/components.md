@@ -8,6 +8,8 @@ snippets.zig buttons
 
 Most components accept `.key`, `.class` and `.style`. Interactive components also accept `.disabled`.
 
+A component that wraps other elements, such as `kit.modal`, `kit.tooltip` or `kit.toolbar`, takes them as its last argument: an element, a string, or a tuple of them.
+
 ## Binding values
 
 The value of a control is stored in the app. There are three ways to connect it:
@@ -28,7 +30,7 @@ The handler receives a `kit.Change` of the value's type:
 snippets.zig change
 ```
 
-Controls that offer a choice between enum values derive the options from the enum's fields. The field `day` is displayed as "Day". Set `.options` to provide them explicitly.
+Controls that offer a choice between enum values derive the options from the enum's fields. The field `day` is displayed as "Day", and an optional enum adds "None". Set `.options` to provide them explicitly.
 
 ## Menus and tooltips
 

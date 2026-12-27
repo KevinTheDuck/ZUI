@@ -21,7 +21,7 @@ pub fn role(n: *const Node) Role {
         .button => if (n.toggled != null) .{ 62, "toggle button" } else .{ 43, "button" },
         .link => .{ 88, "link" },
         .checkbox => .{ 7, "check box" },
-        .@"switch" => .{ 130, "switch" },
+        .toggle_switch => .{ 130, "switch" },
         .radio => .{ 44, "radio button" },
         .radio_group => .{ 99, "grouping" },
         .tab => .{ 37, "page tab" },

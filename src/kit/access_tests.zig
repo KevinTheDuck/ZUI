@@ -92,7 +92,7 @@ test "a screen reader hears each control by role, name, value and state" {
         \\  label "Password"
         \\  text_input "Password" secret
         \\  checkbox "Wrap" on
-        \\  switch "Sound" off
+        \\  toggle_switch "Sound" off
         \\  combo_box "Theme" = "Light" closed
         \\  radio_group "Size"
         \\    radio "Small" on selected

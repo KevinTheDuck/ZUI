@@ -322,7 +322,7 @@ fn asElement(self: *Element, item: anytype) ?*const Element {
     return switch (@typeInfo(T)) {
         .pointer => item,
         .optional => |info| if (item) |v| self.asElement(@as(info.child, v)) else null,
-        else => @compileError("unsupported child type: " ++ @typeName(T)),
+        else => @compileError("a child is an element, a string, or an optional of one, not " ++ @typeName(T) ++ "; ui.fmt(cx, \"{d}\", .{n}) makes a string of a number"),
     };
 }
 

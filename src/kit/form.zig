@@ -241,7 +241,7 @@ pub const FieldOptions = struct {
     label: []const u8 = "",
     description: ?[]const u8 = null,
     /// An error message to display immediately, such as an error returned by a server.
-    @"error": ?[]const u8 = null,
+    error_text: ?[]const u8 = null,
     /// An error message, or null if the value is valid. Displayed after the user leaves the control
     /// or attempts to submit the form.
     check: ?[]const u8 = null,
@@ -276,7 +276,7 @@ pub fn formField(cx: *RenderCx, opts: FieldOptions, control: *Element) *Element 
     const l = &all.forms;
     const w = cx.state(Watch, opts.key);
     if (opts.form) |f| f.add(cx, .{ .control = control, .problem = opts.check });
-    const problem = opts.@"error" orelse if (w.due(opts.form)) opts.check else null;
+    const problem = opts.error_text orelse if (w.due(opts.form)) opts.check else null;
     const under = problem orelse opts.description;
     const leaving = cx.build.arena.create(Leaving) catch {
         cx.build.failed = true;

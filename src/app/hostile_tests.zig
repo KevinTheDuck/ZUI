@@ -23,7 +23,7 @@ const Label = struct {
     pub fn render(self: *Label, cx: *App.RenderCx) *element.Element {
         return ui.col(cx, .{ .style = .{ .width = .px(60), .text_transform = self.case } }).children(.{
             self.text,
-            ui.rich(cx, .{}, &.{ .{ .text = self.text }, .{ .text = self.text, .weight = 700 } }),
+            ui.rich(cx, .{}, &.{ .{ .text = self.text }, .{ .text = self.text, .font_weight = 700 } }),
         });
     }
 };

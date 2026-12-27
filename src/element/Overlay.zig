@@ -14,7 +14,7 @@ anchor: Anchor = .parent,
 /// The side of the anchor on which the element is placed.
 side: Side = .bottom,
 /// The alignment along that side.
-@"align": Align = .start,
+alignment: Align = .start,
 /// The distance between the anchor and the element.
 gap: f32 = 0,
 /// Keeps the element inside the window: it is moved to the opposite side if only that side has
@@ -73,7 +73,7 @@ fn positionIn(self: Overlay, anchor: scene.Bounds, size: [2]f32, area: scene.Bou
     const wants_after = self.side == .bottom or self.side == .right;
     var at: [2]f32 = undefined;
     at[main] = if (wants_after) after else before;
-    at[cross] = switch (self.@"align") {
+    at[cross] = switch (self.alignment) {
         .start => a_pos[cross],
         .center => a_pos[cross] + (a_size[cross] - size[cross]) / 2,
         .end => a_pos[cross] + a_size[cross] - size[cross],
@@ -94,7 +94,7 @@ fn positionIn(self: Overlay, anchor: scene.Bounds, size: [2]f32, area: scene.Bou
         !fits_before and (fits_after or room_after > room_before);
     at[main] = if (use_after) after else before;
     const end_aligned = a_pos[cross] + a_size[cross] - size[cross];
-    if (self.flip_align) switch (self.@"align") {
+    if (self.flip_align) switch (self.alignment) {
         .start => if (at[cross] + size[cross] > hi[cross] and end_aligned >= lo[cross]) {
             at[cross] = end_aligned;
         },
@@ -122,10 +122,10 @@ test "sides and alignments" {
     const a = box(100, 100, 80, 30);
     const s: [2]f32 = .{ 40, 20 };
     const v: [2]f32 = .{ 800, 600 };
-    try testing.expectEqual([2]f32{ 120, 78 }, (Overlay{ .side = .top, .@"align" = .center, .gap = 2 }).position(a, s, v, null));
-    try testing.expectEqual([2]f32{ 140, 130 }, (Overlay{ .side = .bottom, .@"align" = .end }).position(a, s, v, null));
-    try testing.expectEqual([2]f32{ 180, 105 }, (Overlay{ .side = .right, .@"align" = .center }).position(a, s, v, null));
-    try testing.expectEqual([2]f32{ 60, 110 }, (Overlay{ .side = .left, .@"align" = .end }).position(a, s, v, null));
+    try testing.expectEqual([2]f32{ 120, 78 }, (Overlay{ .side = .top, .alignment = .center, .gap = 2 }).position(a, s, v, null));
+    try testing.expectEqual([2]f32{ 140, 130 }, (Overlay{ .side = .bottom, .alignment = .end }).position(a, s, v, null));
+    try testing.expectEqual([2]f32{ 180, 105 }, (Overlay{ .side = .right, .alignment = .center }).position(a, s, v, null));
+    try testing.expectEqual([2]f32{ 60, 110 }, (Overlay{ .side = .left, .alignment = .end }).position(a, s, v, null));
 }
 
 test "a box with no room below flips above, and slides in from the window's edge" {

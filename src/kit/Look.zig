@@ -72,7 +72,7 @@ toast_leave: Style,
 toast_text: Style,
 toast_description: Style,
 /// The icon color for each kind of toast.
-toast_icon: struct { info: Style, success: Style, warning: Style, @"error": Style },
+toast_icon: struct { info: Style, success: Style, warning: Style, danger: Style },
 /// Added to `backdrop` for the command palette.
 palette_backdrop: Style,
 palette: Style,
@@ -263,14 +263,14 @@ pub const Prose = struct {
     rule: Style,
     image: Style,
     /// Inline text styles.
-    strong: Inline = .{ .weight = 600 },
+    strong: Inline = .{ .font_weight = 600 },
     em: Inline = .{ .italic = true },
     code: Inline,
     link: Inline,
     strike: Inline = .{ .decoration = .line_through },
 
     pub const Inline = struct {
-        weight: ?u16 = null,
+        font_weight: ?u16 = null,
         italic: bool = false,
         font: ?style.FontRef = null,
         /// A multiple of the text size.
@@ -384,7 +384,7 @@ pub const light: Look = .make(.{
 fn proseLook(comptime p: Palette) Prose {
     const r = p.radius;
     const panel: ColorRef = .mixed(p.text, 5, p.surface);
-    const heading: Style = .{ .color = p.text, .weight = 600, .line_height = .{ .factor = 1.3 }, .margin = .{ .top = .px(12) } };
+    const heading: Style = .{ .color = p.text, .font_weight = 600, .line_height = .{ .factor = 1.3 }, .margin = .{ .top = .px(12) } };
     const tints = [5]ColorRef{ p.info, p.success, p.important, p.warning, p.danger };
     var callouts: [5]Style = undefined;
     var heads: [5]Style = undefined;
@@ -433,7 +433,7 @@ fn proseLook(comptime p: Palette) Prose {
             .radius = .px(r + 2),
         },
         .callouts = callouts,
-        .callout_head = .{ .font_size = .em(0.78), .weight = 600, .letter_spacing = .em(0.06), .text_transform = .uppercase },
+        .callout_head = .{ .font_size = .em(0.78), .font_weight = 600, .letter_spacing = .em(0.06), .text_transform = .uppercase },
         .callout_heads = heads,
         .list = .{ .display = .flex, .flex_direction = .column, .gap = .px(10) },
         .list_tight = .{ .gap = .px(4) },
@@ -464,7 +464,7 @@ fn proseLook(comptime p: Palette) Prose {
             .scrollbar = bars(p, true),
         },
         .table = .{ .display = .grid, .flex_grow = 1, .font_size = .em(0.92) },
-        .head_cell = .{ .background = .color(panel), .color = p.text, .weight = 600 },
+        .head_cell = .{ .background = .color(panel), .color = p.text, .font_weight = 600 },
         .cell = .{
             .padding = .xy(.px(12), .px(8)),
             .border = .{ .width = .{ .right = 1, .bottom = 1 }, .color = .all(p.border) },
@@ -474,7 +474,7 @@ fn proseLook(comptime p: Palette) Prose {
         .cell_last_row = .{ .border = .{ .width = .{ .bottom = 0 } } },
         .rule = .{ .height = .px(1), .background = .color(p.border), .margin = .xy(.px(0), .px(6)) },
         .image = .{ .max_width = .pct(100), .radius = .px(r + 2), .align_self = .start },
-        .strong = .{ .weight = 600, .color = p.text },
+        .strong = .{ .font_weight = 600, .color = p.text },
         .code = .{ .font = p.code_font, .size = 0.88, .background = panel, .color = p.text },
         .link = .{ .color = p.accent, .decoration = .underline },
     };
@@ -568,7 +568,7 @@ pub fn make(comptime p: Palette) Look {
             .flex_shrink = 0,
             .radius = .px(r),
             .border = .all(1, .transparent),
-            .weight = 500,
+            .font_weight = 500,
             .white_space = .nowrap,
             .user_select = false,
             .cursor = .pointer,
@@ -674,7 +674,7 @@ pub fn make(comptime p: Palette) Look {
             .padding = .{ .left = .px(12), .right = .px(12) },
             .radius = .all(.px(@max(0, r - 2))),
             .color = p.muted,
-            .weight = 500,
+            .font_weight = 500,
             .white_space = .nowrap,
             .user_select = false,
             .cursor = .pointer,
@@ -720,7 +720,7 @@ pub fn make(comptime p: Palette) Look {
         .menu_lead = .{ .display = .flex, .align_items = .center, .justify_content = .center, .flex_shrink = 0, .width = .px(16), .height = .px(16) },
         .menu_end = .{ .display = .flex, .align_items = .center, .margin = .{ .left = .px(16) }, .color = p.muted, .font_size = .px(12) },
         .menu_separator = .{ .height = .px(1), .margin = .{ .top = .px(4), .bottom = .px(4), .left = .px(-4), .right = .px(-4) }, .background = .color(p.border) },
-        .menu_heading = .{ .padding = .{ .left = .px(8), .right = .px(8), .top = .px(6), .bottom = .px(4) }, .color = p.muted, .font_size = .px(12), .weight = 500 },
+        .menu_heading = .{ .padding = .{ .left = .px(8), .right = .px(8), .top = .px(6), .bottom = .px(4) }, .color = p.muted, .font_size = .px(12), .font_weight = 500 },
         .menu_bar = .{ .name = "kit-menu-bar", .display = .flex, .align_items = .center, .gap = .px(2), .color = p.text, .font_size = .px(13) },
         .menu_title = .{
             .display = .flex,
@@ -747,7 +747,7 @@ pub fn make(comptime p: Palette) Look {
             .background = .color(p.text),
             .color = p.popover,
             .font_size = .px(12),
-            .weight = 500,
+            .font_weight = 500,
             .pointer_events = false,
             .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0, .transform = .scale(0.96) } }, .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } } }, .ms = 110, .ease = .{ .easing = .ease_out } }},
         },
@@ -781,7 +781,7 @@ pub fn make(comptime p: Palette) Look {
             .animation = &.{.{ .keyframes = &.{ .{ .at = 0, .style = .{ .opacity = 0, .transform = .scale(0.96) } }, .{ .at = 1, .style = .{ .opacity = 1, .transform = .identity } } }, .ms = 160, .ease = .{ .easing = .ease_out } }},
         },
         .dialog_size = .{ .sm = .{ .width = .px(360) }, .md = .{ .width = .px(480) }, .lg = .{ .width = .px(640) } },
-        .dialog_title = .{ .font_size = .px(16), .weight = 600, .padding = .{ .right = .px(28) } },
+        .dialog_title = .{ .font_size = .px(16), .font_weight = 600, .padding = .{ .right = .px(28) } },
         .dialog_close = .{ .position = .absolute, .inset = .{ .top = .px(12), .right = .px(12) } },
         .actions = .{ .display = .flex, .justify_content = .end, .gap = .px(8), .margin = .{ .top = .px(8) } },
         .toaster = .{
@@ -816,10 +816,10 @@ pub fn make(comptime p: Palette) Look {
             .info = .{ .color = p.accent, .flex_shrink = 0, .margin = .{ .top = .px(6) } },
             .success = .{ .color = p.success, .flex_shrink = 0, .margin = .{ .top = .px(6) } },
             .warning = .{ .color = p.warning, .flex_shrink = 0, .margin = .{ .top = .px(6) } },
-            .@"error" = .{ .color = p.danger, .flex_shrink = 0, .margin = .{ .top = .px(6) } },
+            .danger = .{ .color = p.danger, .flex_shrink = 0, .margin = .{ .top = .px(6) } },
         },
         .field = .{ .display = .flex, .flex_direction = .column, .gap = .px(6), .min_width = .px(0) },
-        .field_label = .{ .display = .flex, .font_size = .px(13), .weight = 500, .color = p.text, .user_select = false },
+        .field_label = .{ .display = .flex, .font_size = .px(13), .font_weight = 500, .color = p.text, .user_select = false },
         .field_box = .{
             .name = "kit-field",
             .position = .relative,
@@ -869,7 +869,7 @@ pub fn make(comptime p: Palette) Look {
             .border = .{ .width = .{ .bottom = 2 }, .color = .all(.transparent) },
             .color = p.muted,
             .font_size = .px(14),
-            .weight = 500,
+            .font_weight = 500,
             .white_space = .nowrap,
             .user_select = false,
             .cursor = .pointer,
@@ -940,7 +940,7 @@ pub fn make(comptime p: Palette) Look {
             .display = .flex,
             .align_items = .center,
             .justify_content = .center,
-            .weight = 600,
+            .font_weight = 600,
             .color = .hex("#ffffff"),
             .letter_spacing = .px(0.2),
         },
@@ -1135,7 +1135,7 @@ pub fn make(comptime p: Palette) Look {
             .disabled = &.{ .opacity = 0.45, .cursor = .default },
         },
         .palette_group = .{ .color = p.muted },
-        .palette_match = .{ .color = p.accent, .weight = 600 },
+        .palette_match = .{ .color = p.accent, .font_weight = 600 },
         .palette_shortcut = .{ .display = .flex, .gap = .px(4), .margin = .{ .left = .auto }, .padding = .{ .left = .px(16) } },
         .palette_empty = .{ .padding = .px(20), .color = p.muted, .text_align = .center },
         .kbd = .{

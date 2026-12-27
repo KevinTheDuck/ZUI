@@ -135,7 +135,7 @@ fn anonymousItem(c: *const style.Computed, box: [2]f32, size: [2]f32) struct { a
         else => 0,
     };
     if (reverse and justify != 0.5) justify = 1 - justify;
-    const @"align": f32 = switch (c.align_items) {
+    const alignment: f32 = switch (c.align_items) {
         .center => 0.5,
         .end => 1,
         else => 0,
@@ -145,16 +145,16 @@ fn anonymousItem(c: *const style.Computed, box: [2]f32, size: [2]f32) struct { a
     if (stretched) item[cross] = box[cross];
     var at: [2]f32 = undefined;
     at[main] = (box[main] - item[main]) * justify;
-    at[cross] = (box[cross] - item[cross]) * @"align";
+    at[cross] = (box[cross] - item[cross]) * alignment;
     return .{ .at = at, .width = item[0] };
 }
 
 /// The part of a text box's lines a selection covers, snapped to device pixels, behind its
 /// glyphs.
-fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, @"align": style.TextAlign, color: @import("core").Color) Error!void {
+fn paintSelection(env: *const Env, sc: *Scene, lines: *const text.Layout, r: @import("selecting.zig").Range, origin: [2]f32, width: f32, alignment: style.TextAlign, color: @import("core").Color) Error!void {
     const len: u32 = @intCast(lines.text.items.len);
     var rects: std.ArrayList(scene.Bounds) = .empty;
-    try lines.selectionRectsAligned(@min(r.start, len), @min(r.end, len), r.continues, width, @"align", &rects, env.arena);
+    try lines.selectionRectsAligned(@min(r.start, len), @min(r.end, len), r.continues, width, alignment, &rects, env.arena);
     for (rects.items) |b| {
         const at: scene.Bounds = .{ .x = origin[0] + b.x, .y = origin[1] + b.y, .w = b.w, .h = b.h };
         try sc.addQuad(env.gpa, paint_box.snap(at, env.scale), .{ .background = color });
@@ -510,7 +510,7 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
             // Where a turned box's lines are, the pointer finds no links.
             el.data.rich.origin = if (turned != null) .{ std.math.inf(f32), 0 } else origin;
             el.data.rich.width = width;
-            el.data.rich.@"align" = c.text_align;
+            el.data.rich.alignment = c.text_align;
             try rich_text.paintBackgrounds(el, env, sc, lines, origin);
         }
         if (turned == null) if (env.selection) |h| if (h.of(el)) |r| try paintSelection(env, sc, lines, r, origin, width, c.text_align, c.selection_color orelse TextInput.default_selection);
@@ -524,8 +524,8 @@ pub fn paintElement(self: *Frame, el: *Element, env: *const Env, sc: *Scene, atl
         if (el.kind == .rich) try rich_text.paintDecorations(el, env, sc, lines, origin);
         if (c.text_decoration.any() and lines.lines.items.len > 0) {
             const thick = @max(1, @round(c.font_size / 14 * env.scale)) / env.scale;
-            const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
-            const fnt = env.fonts.get(try env.fonts.fontStyled(fam, c.weight, c.font_style));
+            const fam = try env.fonts.resolveFamily(c.font, c.font_weight, env.default_family);
+            const fnt = env.fonts.get(try env.fonts.fontStyled(fam, c.font_weight, c.font_style));
             const ascent = fnt.ascent * c.font_size / fnt.upem;
             const descent = fnt.descent * c.font_size / fnt.upem;
             for (lines.lines.items) |line| {

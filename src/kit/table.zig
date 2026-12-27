@@ -5,7 +5,7 @@
 //!
 //!   kit.table(cx, .{ .table = &self.files, .count = self.rows.len, .columns = &.{
 //!       .{ .text = "Name", .width = 240, .grow = 1 },
-//!       .{ .text = "Size", .width = 90, .@"align" = .end },
+//!       .{ .text = "Size", .width = 90, .alignment = .end },
 //!   }, .selection = &self.picked, .on_sort = .on(cx, self, sort, .{}) }, self, .{ .cell = fileCell })
 //!
 //!   fn fileCell(self: *Self, cx: *RenderCx, c: kit.Cell) *Element { ... c.row, c.column ... }
@@ -39,7 +39,7 @@ pub const Column = struct {
     max: f32 = 2000,
     /// The share of the remaining width assigned to this column, until it is resized by the user.
     grow: f32 = 0,
-    @"align": Align = .start,
+    alignment: Align = .start,
     /// Whether the table can be sorted by this column. Requires `on_sort`.
     sorts: bool = true,
     resizes: bool = true,
@@ -172,7 +172,7 @@ const Bound = struct {
             if (c.hidden) continue;
             el.add(ui.div(cx, .{
                 .key = .of(i),
-                .class = switch (c.@"align") {
+                .class = switch (c.alignment) {
                     .start => &.{&l.cell},
                     .center => &.{ &l.cell, &l.cell_center },
                     .end => &.{ &l.cell, &l.cell_end },
@@ -194,7 +194,7 @@ const Bound = struct {
             if (c.hidden) continue;
             const sorts = c.sorts and b.on_sort != null;
             const sorted: ?bool = if (t.sort) |s| (if (s.column == i) s.descending else null) else null;
-            const parts: [3]*const style.Style = .{ &l.title, switch (c.@"align") {
+            const parts: [3]*const style.Style = .{ &l.title, switch (c.alignment) {
                 .start => &.{},
                 .center => &l.cell_center,
                 .end => &l.cell_end,

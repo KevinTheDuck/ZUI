@@ -98,7 +98,7 @@ animation_delay: ?Style.Animation.Delay = null,
 // Inherited.
 font: []const []const u8 = &.{},
 font_size: f32 = 16,
-weight: u16 = 400,
+font_weight: u16 = 400,
 font_style: v.FontStyle = .normal,
 color: Color = .black,
 line_height: text.Layout.LineHeight = .normal,
@@ -252,7 +252,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
     if (parent) |p| {
         c.font = p.font;
         c.font_size = p.font_size;
-        c.weight = p.weight;
+        c.font_weight = p.font_weight;
         c.font_style = p.font_style;
         c.color = p.color;
         c.line_height = p.line_height;
@@ -284,7 +284,7 @@ pub fn compute(s: *const Style, parent: ?*const Computed, cx: Context) error{Out
         .token => |t| cx.theme.font(t),
         .stack => |stack| try deep_copy.copy(cx.arena, stack),
     };
-    if (s.weight) |w| c.weight = w;
+    if (s.font_weight) |w| c.font_weight = w;
     set(&c.font_style, s.font_style);
     // `currentColor` in `color` is the inherited color.
     if (s.color) |col| c.color = resolveColor(col, c.color, cx.theme);
@@ -700,7 +700,7 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         (a.backdrop_blur > 0) == (b.backdrop_blur > 0) and
         fontStackEql(a.font, b.font) and
         a.font_size == b.font_size and
-        a.weight == b.weight and
+        a.font_weight == b.font_weight and
         a.font_style == b.font_style and
         lineHeightEql(a.line_height, b.line_height) and
         a.letter_spacing == b.letter_spacing and
@@ -730,7 +730,7 @@ fn textShadowsEql(a: []const Shadow, b: []const Shadow) bool {
 pub fn inheritedEqual(a: *const Computed, b: *const Computed) bool {
     return fontStackEql(a.font, b.font) and
         a.font_size == b.font_size and
-        a.weight == b.weight and
+        a.font_weight == b.font_weight and
         a.font_style == b.font_style and
         colorEql(a.color, b.color) and
         lineHeightEql(a.line_height, b.line_height) and
@@ -779,8 +779,8 @@ pub fn inheritedHash(c: *const Computed) u64 {
         @backingInt(c.visibility),
         @intFromBool(bar.overlay),
         @intFromBool(bar.auto_hide),
-        @truncate(c.weight),
-        @truncate(c.weight >> 8),
+        @truncate(c.font_weight),
+        @truncate(c.font_weight >> 8),
     };
     const lens = [_]u32{ @intCast(c.font.len), @intCast(c.font_features.len), @intCast(c.text_shadows.len), @intCast(c.stroke_dasharray.len) };
     // In one go: a hash call for each field costs several times as much.

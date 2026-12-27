@@ -9,7 +9,7 @@
 [![Zig 0.17.1](https://img.shields.io/badge/zig-0.17.1-e0a34f)](https://ziglang.org/download/)
 [![Documentation](https://img.shields.io/badge/docs-online-4f7fe0)](https://kevintheduck.github.io/ZUI/)
 
-ZUI is a GPU-accelerated, declarative UI library for building desktop apps in Zig. It runs natively on Linux and Windows, with experimental support for macOS.
+ZUI is a GPU-accelerated, declarative UI library for building desktop apps in Zig. It runs natively on Linux and Windows, with experimental support for macOS and web browsers.
 
 Views are structs with a `render` function that returns a tree of elements. Elements are styled with typed equivalents of CSS properties, and views render again when their state changes.
 

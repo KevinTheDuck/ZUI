@@ -52,8 +52,8 @@ fn linesOf(ctx: *anyopaque, cx: ?*const anyopaque, width: ?f32) layout.Tree.Erro
 pub fn strut(cx: ?*const anyopaque, c: *const style.Computed) [2]f32 {
     const plain: [2]f32 = .{ c.font_size * 0.96, c.font_size * 0.24 };
     const env: *const Env = @ptrCast(@alignCast(cx orelse return plain));
-    const fam = env.fonts.resolveFamily(c.font, c.weight, env.default_family) catch return plain;
-    const id = env.fonts.fontStyled(fam, c.weight, c.font_style) catch return plain;
+    const fam = env.fonts.resolveFamily(c.font, c.font_weight, env.default_family) catch return plain;
+    const id = env.fonts.fontStyled(fam, c.font_weight, c.font_style) catch return plain;
     // Rounded in CSS pixels, at any scale: Chromium's line boxes keep the same height at 2x.
     const lh: ?f32 = switch (c.line_height) {
         .normal => null,
@@ -131,9 +131,9 @@ pub fn layoutString(el: *const Element, env: *const Env, s: []const u8, width: ?
 /// The element's own text style.
 pub fn styleOf(el: *const Element, env: *const Env, white_space: text.Layout.WhiteSpace) Error!text.Layout.Style {
     const c = el.computed;
-    const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
+    const fam = try env.fonts.resolveFamily(c.font, c.font_weight, env.default_family);
     return .{
-        .font = try env.fonts.fontStyled(fam, c.weight, c.font_style),
+        .font = try env.fonts.fontStyled(fam, c.font_weight, c.font_style),
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,

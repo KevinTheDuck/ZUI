@@ -592,7 +592,7 @@ fn activate(ls: *List, i: usize) void {
 fn pressed(ls: *List, cx: *EventCx, e: *element.MouseEvent, i: usize) void {
     const s = ls.selection orelse return;
     if (i >= ls.count or e.mods.shift or e.mods.primary() or s.has(ls.idOf(i))) return;
-    s.only(cx.app.gpa, ls.idOf(i)) catch return;
+    s.only(cx.app, ls.idOf(i)) catch return;
     pick(ls, cx, i);
     cx.notify();
 }
@@ -601,9 +601,9 @@ fn clicked(ls: *List, cx: *EventCx, e: *element.MouseEvent, i: usize) void {
     if (i >= ls.count) return;
     if (ls.selection) |s| {
         if (e.mods.shift) extend(ls, s, cx, i, e.mods.primary()) else if (e.mods.primary())
-            s.toggle(cx.app.gpa, ls.idOf(i)) catch return
+            s.toggle(cx.app, ls.idOf(i)) catch return
         else
-            s.only(cx.app.gpa, ls.idOf(i)) catch return;
+            s.only(cx.app, ls.idOf(i)) catch return;
         cx.notify();
     }
     pick(ls, cx, i);
@@ -612,14 +612,13 @@ fn clicked(ls: *List, cx: *EventCx, e: *element.MouseEvent, i: usize) void {
 
 /// Picks from the anchor's row to `i`, and nothing else unless `keep`.
 fn extend(ls: *const List, s: *Selection, cx: *EventCx, i: usize, keep: bool) void {
-    const gpa = cx.app.gpa;
     const anchor = s.anchor orelse if (ls.active) |a| ls.idOf(@min(a, ls.count - 1)) else ls.idOf(i);
     const from = for (0..ls.count) |k| {
         if (ls.idOf(k) == anchor) break k;
     } else i;
     if (!keep) s.ids.clearRetainingCapacity();
     s.anchor = ls.idOf(from);
-    for (@min(from, i)..@max(from, i) + 1) |k| s.add(gpa, ls.idOf(k)) catch return;
+    for (@min(from, i)..@max(from, i) + 1) |k| s.add(cx.app, ls.idOf(k)) catch return;
 }
 
 fn keyed(ls: *List, cx: *EventCx, e: *element.KeyEvent, first: ?Handler(element.KeyEvent)) void {
@@ -631,12 +630,12 @@ fn keyed(ls: *List, cx: *EventCx, e: *element.KeyEvent, first: ?Handler(element.
         if (ls.count == 0) return;
         if (e.mods.primary() and e.code == KeyCode.char('a')) {
             e.stop();
-            for (0..ls.count) |i| s.add(cx.app.gpa, ls.idOf(i)) catch return;
+            for (0..ls.count) |i| s.add(cx.app, ls.idOf(i)) catch return;
             return cx.notify();
         }
         if (e.code == KeyCode.char(' ') and !e.mods.shift and !e.mods.alt) if (ls.active) |a| {
             e.stop();
-            s.toggle(cx.app.gpa, ls.idOf(@min(a, ls.count - 1))) catch return;
+            s.toggle(cx.app, ls.idOf(@min(a, ls.count - 1))) catch return;
             return cx.notify();
         };
     }
@@ -688,7 +687,7 @@ fn keys(ls: *List, cx: *EventCx, e: *element.KeyEvent) void {
     e.stop();
     if (ls.selection) |s| {
         switch (how) {
-            .only => s.only(cx.app.gpa, ls.idOf(to)) catch return,
+            .only => s.only(cx.app, ls.idOf(to)) catch return,
             .extend => extend(ls, s, cx, to, false),
             .move => {},
         }

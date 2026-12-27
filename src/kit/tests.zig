@@ -96,7 +96,7 @@ test "kit controls: bind, signal and on_change; Space toggles; arrows pick in a 
     const dump = try h.dumpAlloc(testing.allocator);
     defer testing.allocator.free(dump);
     try testing.expect(std.mem.indexOf(u8, dump, "[checkbox on]") != null);
-    try testing.expect(std.mem.indexOf(u8, dump, "[switch off]") != null);
+    try testing.expect(std.mem.indexOf(u8, dump, "[toggle_switch off]") != null);
     try testing.expect(std.mem.indexOf(u8, dump, "[radio_group \"Range\"]") != null);
 
     // A click on the text toggles it too: the line after the checkbox's is its box, then its
@@ -519,7 +519,7 @@ test "text fields and sliders: label focus, clear, error, focus within; press, d
                 textField(cx, .{
                     .label = "Name",
                     .clearable = true,
-                    .@"error" = if (self.name.text().len > 4) "Too long" else null,
+                    .error_text = if (self.name.text().len > 4) "Too long" else null,
                     .focus = .of("name"),
                     .on_change = .on(cx, self, changed, .{}),
                     .style = .{ .width = .px(300) },

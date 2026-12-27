@@ -22,7 +22,7 @@ const Popup = popup_mod.Popup;
 
 pub fn Options(comptime T: type) type {
     return struct {
-        /// The options in display order. For an enum, null uses its fields.
+        /// The options in display order. For an enum, null uses its fields, and for an optional one "None" and its fields.
         options: ?[]const choice.Option(T) = null,
         /// The text displayed when no value is selected.
         placeholder: []const u8 = "Select",

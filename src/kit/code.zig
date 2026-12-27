@@ -134,7 +134,7 @@ fn tokenSpan(c: *const Look.Syntax, kind: syntax.Kind, s: []const u8) element.Sp
         .string => .{ .text = s, .color = c.string },
         .number => .{ .text = s, .color = c.number },
         .comment => .{ .text = s, .color = c.comment, .font_style = .italic },
-        .function => .{ .text = s, .color = c.function, .weight = 500 },
+        .function => .{ .text = s, .color = c.function, .font_weight = 500 },
         .attribute => .{ .text = s, .color = c.attribute },
         .preprocessor => .{ .text = s, .color = c.preprocessor },
     };

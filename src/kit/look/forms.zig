@@ -58,7 +58,7 @@ pub fn make(comptime p: Look.Palette) Forms {
     const picked: Style = .{ .background = .color(p.accent), .color = p.on_accent };
     return .{
         .group = .{ .name = "kit-field-group", .display = .flex, .flex_direction = .column, .gap = .px(14), .min_width = .px(0) },
-        .group_title = .{ .font_size = .px(15), .weight = 600, .color = p.text },
+        .group_title = .{ .font_size = .px(15), .font_weight = 600, .color = p.text },
         .group_description = .{ .font_size = .px(13), .color = p.muted, .margin = .{ .top = .px(-8) } },
         .group_fields = .{ .display = .flex, .flex_direction = .column, .gap = .px(14), .min_width = .px(0) },
         .row = .{ .display = .flex, .align_items = .center, .justify_content = .space_between, .gap = .px(24), .min_width = .px(0) },
@@ -136,7 +136,7 @@ pub fn make(comptime p: Look.Palette) Forms {
             .cursor = .default,
         },
         .calendar_head = .{ .display = .flex, .align_items = .center, .justify_content = .space_between },
-        .calendar_title = .{ .font_size = .px(14), .weight = 600 },
+        .calendar_title = .{ .font_size = .px(14), .font_weight = 600 },
         .calendar_grid = .{ .display = .flex, .flex_direction = .column, .radius = .px(r), .focus_visible = Look.focusRing(p) },
         .calendar_week = .{ .display = .flex },
         .calendar_weekday = .{ .width = .px(36), .height = .px(24), .display = .flex, .align_items = .center, .justify_content = .center, .color = p.muted, .font_size = .px(12) },
@@ -153,7 +153,7 @@ pub fn make(comptime p: Look.Palette) Forms {
             .disabled = &.{ .opacity = 0.3, .cursor = .default, .background = .color(.transparent) },
         },
         .day_other = .{ .color = .mixed(p.muted, 70, .transparent) },
-        .day_today = .{ .weight = 700, .border = .all(1, p.border) },
+        .day_today = .{ .font_weight = 700, .border = .all(1, p.border) },
         .day_active = .{ .outline = .{ .width = 2, .color = p.focus, .offset = -2 } },
         .months = .{ .display = .grid, .grid_template_columns = &.{ .{ .fr = 1 }, .{ .fr = 1 }, .{ .fr = 1 } }, .gap = .px(4) },
         .month = .{

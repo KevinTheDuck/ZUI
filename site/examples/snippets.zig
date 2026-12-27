@@ -164,7 +164,7 @@ pub const Snippets = struct {
         return ui.col(cx, .{ .style = .{ .gap = .px(8), .font_size = .px(16) } }).children(.{
             "A string is a child.",
             ui.fmt(cx, "So is a formatted one: {d}", .{42}),
-            ui.text(cx, .{ .style = .{ .weight = 600, .color = .accent } }, "Text with a style"),
+            ui.text(cx, .{ .style = .{ .font_weight = 600, .color = .accent } }, "Text with a style"),
             ui.text(cx, .{ .style = .{ .width = .px(160), .white_space = .nowrap, .overflow = .hidden, .text_overflow = .ellipsis } }, "One line that ends in an ellipsis"),
             ui.rich(cx, .{ .on_link = .on(cx, self, follow, .{}) }, &.{
                 .{ .text = "Spans mix styles, and " },

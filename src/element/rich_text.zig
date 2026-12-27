@@ -18,7 +18,7 @@ const Error = Frame.Error;
 /// A styled range of text in a paragraph. Null fields inherit the style of the element.
 pub const Span = struct {
     text: []const u8,
-    weight: ?u16 = null,
+    font_weight: ?u16 = null,
     font_style: ?style.FontStyle = null,
     /// The font family, such as `.{ .stack = &.{"monospace"} }`.
     font: ?style.FontRef = null,
@@ -55,16 +55,16 @@ pub const Rich = struct {
     spans: []const Span,
     origin: [2]f32 = .{ 0, 0 },
     width: f32 = 0,
-    @"align": style.TextAlign = .left,
+    alignment: style.TextAlign = .left,
 };
 
 /// The element's spans laid out at `width`, through the text cache.
 pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const text.Layout {
     const c = el.computed;
     const rich = el.data.rich;
-    const fam = try env.fonts.resolveFamily(c.font, c.weight, env.default_family);
+    const fam = try env.fonts.resolveFamily(c.font, c.font_weight, env.default_family);
     const st: text.Layout.Style = .{
-        .font = try env.fonts.fontStyled(fam, c.weight, c.font_style),
+        .font = try env.fonts.fontStyled(fam, c.font_weight, c.font_style),
         .size = c.font_size,
         .line_height = c.line_height,
         .letter_spacing = c.letter_spacing,
@@ -77,8 +77,8 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
     var caser = text_boxes.caserOf(c.text_transform);
     for (rich.spans, spans) |sp, *out| {
         out.* = .{ .text = if (caser) |*k| try k.apply(env.arena, sp.text) else sp.text };
-        if (sp.weight != null or sp.font_style != null or sp.font != null) {
-            const weight = sp.weight orelse c.weight;
+        if (sp.font_weight != null or sp.font_style != null or sp.font != null) {
+            const weight = sp.font_weight orelse c.font_weight;
             const stack = if (sp.font) |f| switch (f) {
                 .token => |t| env.theme.font(t),
                 .stack => |s| s,
@@ -116,7 +116,7 @@ pub fn paintBackgrounds(el: *const Element, env: *const Env, sc: *scene.Scene, l
         const em = (sp.size orelse 1) * c.font_size;
         const pad = 0.2 * em;
         rects.clearRetainingCapacity();
-        try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.@"align", &rects, env.arena);
+        try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.alignment, &rects, env.arena);
         if (sp.box) |b| {
             try paintBox(b, el, env, sc, lines, origin, rects.items, i, em, fill);
             continue;
@@ -171,7 +171,7 @@ pub fn paintDecorations(el: *const Element, env: *const Env, sc: *scene.Scene, l
         const em = (sp.size orelse 1) * c.font_size;
         const color = if (sp.color) |col| style.Computed.resolveColor(col, c.color, env.theme) else c.color;
         rects.clearRetainingCapacity();
-        try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.@"align", &rects, env.arena);
+        try lines.selectionRectsAligned(r[0], r[1], false, el.data.rich.width, el.data.rich.alignment, &rects, env.arena);
         for (rects.items) |b| {
             const line = lineAt(lines, b.y) orelse continue;
             const base_y = origin[1] + line.baseline;
@@ -202,7 +202,7 @@ pub fn boundsOf(el: *const Element, arena: std.mem.Allocator, i: usize) error{Ou
     const r = range(lines, i) orelse return null;
     var rects: std.ArrayList(scene.Bounds) = .empty;
     defer rects.deinit(arena);
-    try lines.selectionRectsAligned(r[0], r[1], false, rich.width, rich.@"align", &rects, arena);
+    try lines.selectionRectsAligned(r[0], r[1], false, rich.width, rich.alignment, &rects, arena);
     if (rects.items.len == 0) return null;
     var out = rects.items[0];
     for (rects.items[1..]) |b| {
@@ -229,7 +229,7 @@ pub fn linkAt(el: *const Element, gpa: std.mem.Allocator, x: f32, y: f32) ?u32 {
         const id = sp.link orelse continue;
         const r = range(lines, i) orelse continue;
         rects.clearRetainingCapacity();
-        lines.selectionRectsAligned(r[0], r[1], false, rich.width, rich.@"align", &rects, gpa) catch return null;
+        lines.selectionRectsAligned(r[0], r[1], false, rich.width, rich.alignment, &rects, gpa) catch return null;
         for (rects.items) |b| if (px >= b.x and px < b.x + b.w and py >= b.y and py < b.y + b.h) return id;
     }
     return null;

@@ -106,7 +106,7 @@ pub fn controlType(n: *const Node) struct { ControlType, ?[]const u8 } {
         .button => .{ .button, null },
         .link => .{ .hyperlink, null },
         .checkbox => .{ .check_box, null },
-        .@"switch" => .{ .button, "switch" },
+        .toggle_switch => .{ .button, "switch" },
         .radio => .{ .radio_button, null },
         .tab => .{ .tab_item, null },
         .tab_list => .{ .tab, null },

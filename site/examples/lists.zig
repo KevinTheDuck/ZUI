@@ -33,7 +33,7 @@ pub const Cities = struct {
             .count = self.rows.items.len,
             .columns = &.{
                 .{ .text = "City", .width = 200, .grow = 1 },
-                .{ .text = "People", .width = 120, .@"align" = .end },
+                .{ .text = "People", .width = 120, .alignment = .end },
             },
             .selection = &self.picked,
             .on_sort = .on(cx, self, sort, .{}),

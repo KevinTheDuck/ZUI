@@ -2178,7 +2178,7 @@ fn tab(self: *Input, frame: *Frame, back: bool) bool {
 
 /// How a box asked for by key comes into view.
 pub const Reveal = struct {
-    @"align": Frame.Align = .nearest,
+    alignment: Frame.Align = .nearest,
     /// Scrolls there smoothly rather than at once.
     smooth: bool = false,
 };
@@ -2199,7 +2199,7 @@ pub fn revealFocus(self: *Input, frame: *Frame, now_ms: i64) bool {
         self.reveal_key = .none;
         for (frame.hits.items, 0..) |h, i| if (h.el.key == key or h.el.focusKey() == key) {
             const how = self.reveal_how;
-            moved = frame.scrollIntoView(@intCast(i), how.@"align", if (how.smooth and self.smooth_scroll) .keyboard else null, now_ms) or moved;
+            moved = frame.scrollIntoView(@intCast(i), how.alignment, if (how.smooth and self.smooth_scroll) .keyboard else null, now_ms) or moved;
             break;
         };
     }

@@ -17,7 +17,7 @@ pub const Editor = struct {
     fn titleBar(self: *Editor, cx: *zui.RenderCx) *zui.Element {
         return kit.titleBar(cx, .{ .style = .{ .background = .surface } }, .{
             kit.button(cx, .{ .icon = &kit.icons.sidebar, .label = "Sidebar", .variant = .ghost, .size = .sm, .on_click = .on0(cx, self, toggle) }),
-            ui.text(cx, .{ .style = .{ .weight = 500 } }, "Release notes"),
+            ui.text(cx, .{ .style = .{ .font_weight = 500 } }, "Release notes"),
             ui.spacer(cx),
             kit.button(cx, .{ .text = "Share", .variant = .ghost, .size = .sm }),
         });

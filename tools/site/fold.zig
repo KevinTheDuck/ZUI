@@ -161,13 +161,13 @@ test "long lines break at their longest list, others stay" {
     );
     try expectFold(60,
         \\return ui.col(cx, .{ .style = .{ .padding = .px(24), .gap = .px(20) } }).children(.{
-        \\}).child(ui.text(cx, .{ .style = .{ .color = .muted, .weight = 600 } }, title));
+        \\}).child(ui.text(cx, .{ .style = .{ .color = .muted, .font_weight = 600 } }, title));
     ,
         \\return ui.col(cx, .{
         \\    .style = .{ .padding = .px(24), .gap = .px(20) },
         \\}).children(.{
         \\}).child(ui.text(cx, .{
-        \\    .style = .{ .color = .muted, .weight = 600 },
+        \\    .style = .{ .color = .muted, .font_weight = 600 },
         \\}, title));
     );
 }

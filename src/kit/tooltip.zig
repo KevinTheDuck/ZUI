@@ -23,7 +23,7 @@ pub const Options = struct {
     /// A shortcut displayed after the text, such as "Ctrl+S".
     shortcut: []const u8 = "",
     side: Overlay.Side = .top,
-    @"align": Overlay.Align = .center,
+    alignment: Overlay.Align = .center,
     /// The delay in milliseconds before the tooltip is displayed.
     delay_ms: i64 = 600,
     key: Element.Key = .none,
@@ -119,7 +119,7 @@ pub fn tooltip(cx: *RenderCx, opts: Options, anchor: anytype) *Element {
         .on_key_down = .on(cx, t, Tip.keys, .{}),
     }).children(anchor);
     if (t.shown) box.add(ui.div(cx, .{
-        .overlay = .{ .side = opts.side, .@"align" = opts.@"align", .gap = 6, .margin = 8, .past_window = true },
+        .overlay = .{ .side = opts.side, .alignment = opts.alignment, .gap = 6, .margin = 8, .past_window = true },
         .class = &.{&l.tooltip},
         .a11y = .{ .role = .tooltip },
     }).children(.{

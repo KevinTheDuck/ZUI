@@ -2156,7 +2156,7 @@ const Static = struct {
     at: [2]f32,
     room: [2]f32 = .{ 0, 0 },
     /// The fraction of the room left over that goes before the box, per axis.
-    @"align": [2]f32 = .{ 0, 0 },
+    alignment: [2]f32 = .{ 0, 0 },
 };
 
 fn staticPosition(t: *const Tree, parent: NodeId, child: NodeId, origin: [2]f32, pb: [4]f32, containing: ?Rect) Static {
@@ -2173,7 +2173,7 @@ fn staticPosition(t: *const Tree, parent: NodeId, child: NodeId, origin: [2]f32,
                 if (cs.justify_self == .auto) s.justify_items else cs.justify_self,
                 if (cs.align_self == .auto) s.align_items else cs.align_self,
             };
-            for (selves, &out.@"align") |al, *a| a.* = switch (al) {
+            for (selves, &out.alignment) |al, *a| a.* = switch (al) {
                 .center => 0.5,
                 .end => 1,
                 else => 0,
@@ -2193,13 +2193,13 @@ fn staticPosition(t: *const Tree, parent: NodeId, child: NodeId, origin: [2]f32,
         .end => 1,
         else => 0,
     };
-    out.@"align"[ma] = if (reverse) 1 - main else main;
+    out.alignment[ma] = if (reverse) 1 - main else main;
     const across: f32 = switch (if (cs.align_self == .auto) s.align_items else cs.align_self) {
         .center => 0.5,
         .end => 1,
         else => 0,
     };
-    out.@"align"[1 - ma] = if (s.flex_wrap == .wrap_reverse) 1 - across else across;
+    out.alignment[1 - ma] = if (s.flex_wrap == .wrap_reverse) 1 - across else across;
     return out;
 }
 
@@ -2226,10 +2226,10 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
         // Shrink to fit: the content's width, within what the insets leave.
         const free = if (insets[left] != null or insets[right] != null) size[0] - (insets[left] orelse 0) - (insets[right] orelse 0) else blk: {
             // From where it would start in flow to the far side.
-            const x = static.at[0] + static.@"align"[0] * static.room[0];
+            const x = static.at[0] + static.alignment[0] * static.room[0];
             const before = x - cb.x;
             const after = cb.x + cb.w - x;
-            break :blk if (static.@"align"[0] == 0) after else if (static.@"align"[0] == 1) before else 2 * @min(before, after);
+            break :blk if (static.alignment[0] == 0) after else if (static.alignment[0] == 1) before else 2 * @min(before, after);
         };
         const room = free - marginsAlong(m, 0);
         const max_c = (try t.layout(id, .{ null, known[1] }, cbs, .{ .max_content, .max_content }, .size))[0];
@@ -2256,7 +2256,7 @@ fn absolute(t: *Tree, id: NodeId, cb: Rect, static: Static, parent_origin: [2]f3
         } else if (insets[endSide(a)]) |en|
             start + size[i] - en - got[i] - (me orelse 0)
         else
-            static.at[i] + static.@"align"[i] * (static.room[i] - outer) + (ms orelse 0);
+            static.at[i] + static.alignment[i] * (static.room[i] - outer) + (ms orelse 0);
     }
     t.nodes.items(.rect)[id] = .{ .x = pos[0] - parent_origin[0], .y = pos[1] - parent_origin[1], .w = got[0], .h = got[1] };
 }

@@ -40,7 +40,7 @@ const Files = struct {
 
     const columns = [_]kit.Column{
         .{ .text = "Name", .width = 120, .grow = 1 },
-        .{ .text = "Size", .width = 80, .@"align" = .end },
+        .{ .text = "Size", .width = 80, .alignment = .end },
         .{ .text = "Kind", .width = 60, .sorts = false },
     };
 

@@ -82,10 +82,10 @@ pub const CaretEvent = element.CaretEvent;
 pub const editing = input.editing;
 pub const app = @import("app");
 pub const App = app.App;
-/// Components: buttons, checkboxes, switches, radio groups, segmented controls.
 pub const Date = core.Date;
 pub const Time = core.Time;
 pub const Locale = core.Locale;
+/// Components: buttons, fields, menus, dialogs, lists, tables and more.
 pub const kit = @import("kit");
 pub const View = app.App.View;
 pub const RenderCx = app.App.RenderCx;

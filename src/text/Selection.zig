@@ -31,7 +31,7 @@ pub const Item = struct {
     transform: Transform = .identity,
     /// Lines are where `align` puts them in `width`, as `Layout.drawAligned` draws them.
     width: f32 = 0,
-    @"align": Layout.Align = .left,
+    alignment: Layout.Align = .left,
 
     /// A point in the window, from the layout's top-left.
     pub fn local(it: Item, point: [2]f32) [2]f32 {
@@ -89,7 +89,7 @@ pub fn hit(self: *const Selection, point: [2]f32) ?Pos {
         const d = dx * dx + dy * dy;
         if (d < best_d) {
             best_d = d;
-            best = .{ .item = @intCast(i), .index = it.layout.indexAtAligned(p[0], p[1], it.width, it.@"align") };
+            best = .{ .item = @intCast(i), .index = it.layout.indexAtAligned(p[0], p[1], it.width, it.alignment) };
         }
     }
     return best;
@@ -113,7 +113,7 @@ pub fn itemBox(it: Item) Bounds {
 
 /// The lines' box from the layout's top-left: across `width` when they are aligned in it.
 fn localBox(it: Item) Bounds {
-    const w = if (it.@"align" != .left) @max(it.width, it.layout.width) else it.layout.width;
+    const w = if (it.alignment != .left) @max(it.width, it.layout.width) else it.layout.width;
     return .{ .x = 0, .y = 0, .w = w, .h = it.layout.height };
 }
 
@@ -269,7 +269,7 @@ fn nearest(self: *const Selection, from: Bounds, x: f32, down: bool) ?u32 {
 fn inRow(self: *const Selection, item: u32, row: usize, point: [2]f32) Pos {
     const it = self.items.items[item];
     const line = it.layout.lines.items[row];
-    return .{ .item = item, .index = it.layout.indexAtAligned(it.local(point)[0], line.top + line.height / 2, it.width, it.@"align") };
+    return .{ .item = item, .index = it.layout.indexAtAligned(it.local(point)[0], line.top + line.height / 2, it.width, it.alignment) };
 }
 
 fn rowAt(layout: *const Layout, index: u32) usize {
@@ -289,7 +289,7 @@ pub fn focusCaret(self: *const Selection) ?Bounds {
     const it = self.items.items[p.item];
     if (it.layout.lines.items.len == 0) return null;
     const line = it.layout.lines.items[rowAt(it.layout, p.index)];
-    const at = it.layout.caretAligned(p.index, it.width, it.@"align");
+    const at = it.layout.caretAligned(p.index, it.width, it.alignment);
     return .{ .x = it.origin[0] + at[0], .y = it.origin[1] + line.top, .w = 1, .h = line.height };
 }
 
@@ -356,7 +356,7 @@ pub fn rects(self: *const Selection, gpa: std.mem.Allocator, out: *std.ArrayList
         const a = if (i == r[0].item) r[0].index else 0;
         const b = if (i == r[1].item) r[1].index else len;
         const first = out.items.len;
-        try it.layout.selectionRectsAligned(a, b, i != r[1].item, it.width, it.@"align", out, gpa);
+        try it.layout.selectionRectsAligned(a, b, i != r[1].item, it.width, it.alignment, out, gpa);
         for (out.items[first..]) |*rect| {
             rect.* = it.transform.mapBounds(.{ .x = rect.x + it.origin[0], .y = rect.y + it.origin[1], .w = rect.w, .h = rect.h });
         }

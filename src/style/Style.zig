@@ -79,7 +79,7 @@ backdrop_blur: ?f32 = null,
 
 font: ?v.FontRef = null,
 font_size: ?v.Len = null,
-weight: ?u16 = null,
+font_weight: ?u16 = null,
 font_style: ?v.FontStyle = null,
 color: ?v.ColorRef = null,
 line_height: ?v.LineHeight = null,

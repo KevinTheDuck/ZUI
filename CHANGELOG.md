@@ -16,6 +16,12 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Changed
 
+- Breaking: names in the API no longer need Zig's `@"…"` quotes. `.@"align"` is `.alignment`, `.@"error"` of a field is `.error_text`, `.kind = .@"error"` of a toast or banner is `.danger`, and the role `.@"switch"` is `.toggle_switch`
+- Breaking: `Style.weight` and `Span.weight` are `font_weight`, as in CSS
+- Breaking: `kit.Selection.only`, `add` and `toggle` and `kit.Tree.setOpen` take the `App` instead of an allocator, like the other state of components
+- Breaking: setting a signal in `render` is a compile error
+- Controls for an optional enum offer "None" before its fields. A control without options for any other type panics instead of showing none
+- Clearer compile errors for handlers that do not fit their event and for children of the wrong type
 - Rendering skips what opaque boxes hide and the empty middle of borders and shadows
 - Blurred shadows are more exact and take less GPU time
 - Text, layout and lists take less CPU time

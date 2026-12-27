@@ -60,7 +60,7 @@ pub fn checkbox(cx: *RenderCx, opts: Options) *Element {
 pub fn toggleSwitch(cx: *RenderCx, opts: SwitchOptions) *Element {
     const l = kit.look(cx);
     const on = state.State(bool).of(opts).get(cx) orelse false;
-    const row = control(cx, opts, .@"switch", on, false);
+    const row = control(cx, opts, .toggle_switch, on, false);
     const track = ui.div(cx, .{ .class = &.{&l.switch_track}, .selected = on })
         .child(ui.div(cx, .{ .class = &.{&l.switch_thumb}, .selected = on }));
     return withText(cx, row.child(track), opts.text);

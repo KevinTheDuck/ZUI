@@ -860,8 +860,8 @@ fn property(cx: *Ctx, out: *std.ArrayList(Assign), name: []const u8, text: []con
     }));
     if (is(name, "font-weight")) {
         const n = try one(cx, v);
-        if (n == .ident) return set(cx, out, "weight", if (is(n.ident, "normal")) "400" else if (is(n.ident, "bold")) "700" else return cx.fail("font weight", .{}));
-        return set(cx, out, "weight", try values.num(cx, try values.plain(cx, n)));
+        if (n == .ident) return set(cx, out, "font_weight", if (is(n.ident, "normal")) "400" else if (is(n.ident, "bold")) "700" else return cx.fail("font weight", .{}));
+        return set(cx, out, "font_weight", try values.num(cx, try values.plain(cx, n)));
     }
     if (is(name, "color")) return set(cx, out, "color", try values.colorRef(cx, try one(cx, v)));
     if (is(name, "line-height")) {

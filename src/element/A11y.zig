@@ -64,7 +64,7 @@ pub const Role = enum {
     button,
     link,
     checkbox,
-    @"switch",
+    toggle_switch,
     radio,
     radio_group,
     tab,
@@ -111,7 +111,7 @@ pub const Role = enum {
     /// Returns whether elements with this role are focusable by default.
     pub fn focusable(r: Role) bool {
         return switch (r) {
-            .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .text_input, .multiline_text_input, .search_input, .spin_button, .slider, .tree_item => true,
+            .button, .link, .checkbox, .toggle_switch, .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .text_input, .multiline_text_input, .search_input, .spin_button, .slider, .tree_item => true,
             else => false,
         };
     }
@@ -121,7 +121,7 @@ pub const Role = enum {
         return switch (r) {
             .button, .tab, .option, .menu_item, .menu_item_checkbox, .menu_item_radio, .combo_box, .column_header => true,
             .link => key == .enter,
-            .checkbox, .@"switch", .radio => key == .space,
+            .checkbox, .toggle_switch, .radio => key == .space,
             else => false,
         };
     }
@@ -129,7 +129,7 @@ pub const Role = enum {
     /// Returns whether elements with this role are named by their text content.
     pub fn namedByContent(r: Role) bool {
         return switch (r) {
-            .button, .link, .checkbox, .@"switch", .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .heading, .tooltip, .column_header, .cell, .tree_item => true,
+            .button, .link, .checkbox, .toggle_switch, .radio, .tab, .menu_item, .menu_item_checkbox, .menu_item_radio, .option, .combo_box, .heading, .tooltip, .column_header, .cell, .tree_item => true,
             else => false,
         };
     }

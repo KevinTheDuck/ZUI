@@ -351,6 +351,13 @@ fn unlink(g: *Graph, id: Id) void {
 
 /// The graph of a context: a `*Graph`, a pointer with `graph: Graph` or `graph: *Graph`,
 /// or a pointer with `app: *App` (such as `*EventCx`).
+/// The graph to change signals in.
+fn writeTo(cx: anytype) *Graph {
+    if (@typeInfo(@TypeOf(cx)) == .pointer and @hasDecl(@typeInfo(@TypeOf(cx)).pointer.child, "only_reads"))
+        @compileError("signals change in event handlers, not in render: a view that changes what it reads would render forever");
+    return graphOf(cx);
+}
+
 fn graphOf(cx: anytype) *Graph {
     if (@TypeOf(cx) == *Graph) return cx;
     const Child = @typeInfo(@TypeOf(cx)).pointer.child;
@@ -441,12 +448,12 @@ pub fn Signal(comptime T: type) type {
         pub fn set(self: *Self, cx: anytype, value: T) void {
             if (same(T, self.value, value)) return;
             self.value = value;
-            graphOf(cx).changed(self.node);
+            writeTo(cx).changed(self.node);
         }
 
         /// Notifies subscribers unconditionally. Use it after modifying the value in place.
         pub fn notify(self: *Self, cx: anytype) void {
-            graphOf(cx).changed(self.node);
+            writeTo(cx).changed(self.node);
         }
 
         /// Sets the value to `f(value)`.

@@ -737,12 +737,12 @@ pub fn indexAt(self: *const Layout, x: f32, y: f32) u32 {
 
 /// As `indexAt`, with lines drawn where `align` puts them in `width`, as `drawAligned` draws
 /// them.
-pub fn indexAtAligned(self: *const Layout, x: f32, y: f32, width: f32, @"align": Align) u32 {
+pub fn indexAtAligned(self: *const Layout, x: f32, y: f32, width: f32, alignment: Align) u32 {
     if (self.lines.items.len == 0) return 0;
     var row: usize = 0;
     while (row + 1 < self.lines.items.len and y >= self.lines.items[row + 1].top) row += 1;
     const line = self.lines.items[row];
-    const lx = x - shift(line, width, @"align");
+    const lx = x - shift(line, width, alignment);
     if (self.levels.items.len == 0) {
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (g.cluster >= line.text_end) break;
@@ -786,9 +786,9 @@ fn stopsOf(self: *const Layout, line: Line) Stops {
 }
 
 /// How far `drawAligned` moves `line` across, for `align` in `width`.
-pub fn shift(line: Line, width: f32, @"align": Align) f32 {
+pub fn shift(line: Line, width: f32, alignment: Align) f32 {
     const room = width - line.width;
-    return switch (@"align") {
+    return switch (alignment) {
         .left => 0,
         .center => @max(0, room) * 0.5,
         .right => @max(0, room),
@@ -804,10 +804,10 @@ pub fn caret(self: *const Layout, index: u32) [2]f32 {
 }
 
 /// As `caret`, with lines where `indexAtAligned` has them.
-pub fn caretAligned(self: *const Layout, index: u32, width: f32, @"align": Align) [2]f32 {
+pub fn caretAligned(self: *const Layout, index: u32, width: f32, alignment: Align) [2]f32 {
     if (self.lines.items.len == 0) return .{ 0, 0 };
     const line = self.lines.items[self.rowOf(index)];
-    return .{ self.edge(line, self.glyphFrom(line, index)) + shift(line, width, @"align"), line.top };
+    return .{ self.edge(line, self.glyphFrom(line, index)) + shift(line, width, alignment), line.top };
 }
 
 fn rowOf(self: *const Layout, index: u32) usize {
@@ -879,7 +879,7 @@ pub fn selectionRects(self: *const Layout, start: u32, end: u32, continues: bool
 }
 
 /// As `selectionRects`, with lines where `indexAtAligned` has them.
-pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continues: bool, width: f32, @"align": Align, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
+pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continues: bool, width: f32, alignment: Align, out: *std.ArrayList(scene_mod.Bounds), gpa: std.mem.Allocator) !void {
     const len: u32 = @intCast(self.text.items.len);
     for (self.lines.items, 0..) |line, i| {
         if (start > line.text_end or end < line.text_start) continue;
@@ -888,7 +888,7 @@ pub fn selectionRectsAligned(self: *const Layout, start: u32, end: u32, continue
         const newline = (hard and end > line.text_end) or (last and continues);
         const a = @max(start, line.text_start);
         const b = @min(end, line.text_end);
-        const dx = shift(line, width, @"align");
+        const dx = shift(line, width, alignment);
         const space = if (newline) self.runs.items[self.runAt(line.text_end)].space else 0;
         if (self.levels.items.len == 0) {
             const x0 = self.xIn(line, a);
@@ -967,13 +967,13 @@ pub const Tints = struct {
 };
 
 /// As `draw`, in the colors `tints` gives.
-pub fn drawTinted(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align, tints: Tints) !void {
-    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, tints);
+pub fn drawTinted(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, alignment: Align, tints: Tints) !void {
+    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, alignment, null, tints);
 }
 
 /// As `draw`, with each line where `align` puts it in `width`, as `text-align` does.
-pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align) !void {
-    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, @"align", null, null);
+pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, alignment: Align) !void {
+    return self.drawGlyphs(fonts, scene, gpa, atlas, origin, color, width, alignment, null, null);
 }
 
 /// A shadow of the text: its glyphs blurred by a Gaussian of `blur` / 2 and moved by
@@ -981,12 +981,12 @@ pub fn drawAligned(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.m
 pub const Shadow = struct { offset: [2]f32, blur: f32, color: Color };
 
 /// Draws `shadow` of the text `drawAligned` would draw with the same arguments.
-pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, shadow: Shadow, width: f32, @"align": Align) !void {
+pub fn drawShadow(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, shadow: Shadow, width: f32, alignment: Align) !void {
     if (shadow.color.a <= 0) return;
-    return self.drawGlyphs(fonts, scene, gpa, atlas, .{ origin[0] + shadow.offset[0], origin[1] + shadow.offset[1] }, shadow.color, width, @"align", shadow.blur, null);
+    return self.drawGlyphs(fonts, scene, gpa, atlas, .{ origin[0] + shadow.offset[0], origin[1] + shadow.offset[1] }, shadow.color, width, alignment, shadow.blur, null);
 }
 
-fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, @"align": Align, blur: ?f32, tints: ?Tints) !void {
+fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Allocator, atlas: Atlas, origin: [2]f32, color: Color, width: f32, alignment: Align, blur: ?f32, tints: ?Tints) !void {
     const s = self.scale;
     if (!(s > 0) or !std.math.isFinite(s)) return;
     // A blurred glyph reaches three sigmas past its own.
@@ -1007,7 +1007,7 @@ fn drawGlyphs(self: *const Layout, fonts: *Fonts, scene: *Scene, gpa: std.mem.Al
         // A line's glyphs may reach past its box by about its height.
         const top = origin[1] + line.top;
         if (top + 2 * line.height + reach < vis.y or top - line.height - reach > vis.y + vis.h) continue;
-        const dx = shift(line, width, @"align");
+        const dx = shift(line, width, alignment);
         var masks = try scene.maskRun(gpa) orelse return;
         for (self.glyphs.items[line.glyph_start..line.glyph_end]) |g| {
             if (tints) |t| {

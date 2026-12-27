@@ -259,7 +259,7 @@ fn FieldOptions(comptime T: type) type {
         max: ?T = null,
         label: ?[]const u8 = null,
         description: ?[]const u8 = null,
-        @"error": ?[]const u8 = null,
+        error_text: ?[]const u8 = null,
         /// See `TextFieldOptions.check`.
         check: ?[]const u8 = null,
         form: ?*form_mod.Form = null,
@@ -455,7 +455,7 @@ fn typed(cx: *RenderCx, comptime T: type, opts: FieldOptions(T)) error{OutOfMemo
         .label = opts.label,
         .placeholder = opts.placeholder orelse try pattern(T, arena, &cx.app.locale),
         .description = opts.description,
-        .@"error" = opts.@"error" orelse if (k.bad) opts.wrong else null,
+        .error_text = opts.error_text orelse if (k.bad) opts.wrong else null,
         .check = opts.check orelse if (k.bad) opts.wrong else null,
         .form = opts.form,
         .size = opts.size,

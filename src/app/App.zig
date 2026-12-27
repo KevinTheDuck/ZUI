@@ -1014,7 +1014,7 @@ pub const EventCx = struct {
     }
 
     /// Scrolls the element with this key into view with the given alignment and animation:
-    /// `cx.scrollIntoView(.of("check"), .{ .@"align" = .center, .smooth = true })`.
+    /// `cx.scrollIntoView(.of("check"), .{ .alignment = .center, .smooth = true })`.
     pub fn scrollIntoView(self: *const EventCx, key: Element.Key, how: input.Input.Reveal) void {
         if (self.window) |w| {
             w.input.reveal_key = key;
@@ -1199,11 +1199,15 @@ fn Binding(comptime f: anytype, comptime P: type, comptime Args: type) type {
     const args_len = @typeInfo(Args).@"struct".field_names.len;
     const with_cx = pt.len > 1 and pt[1] == *EventCx;
     const at: usize = if (with_cx) 2 else 1;
-    if (pt.len < at + args_len or pt.len > at + args_len + 1)
-        @compileError("handler " ++ @typeName(F) ++ " does not take (ptr, [*EventCx,] [event,] args...) for these args");
+    if (pt.len < at + args_len or pt.len > at + args_len + 1) @compileError(std.fmt.comptimePrint(
+        "handler {s} does not match its {d} bound argument(s): a handler takes (self, [*EventCx,] [event,] arguments...), and .on(cx, self, handler, .{{ arguments }}) binds them",
+        .{ @typeName(F), args_len },
+    ));
     const with_event = pt.len == at + args_len + 1;
-    if (with_event and pt[at] != P)
-        @compileError("handler " ++ @typeName(F) ++ " takes " ++ @typeName(pt[at].?) ++ " where it is given " ++ @typeName(P));
+    if (with_event and pt[at] != P) @compileError(if (@typeInfo(pt[at].?) == .pointer)
+        "handler " ++ @typeName(F) ++ " takes " ++ @typeName(pt[at].?) ++ ", but this event gives it " ++ @typeName(P)
+    else
+        "handler " ++ @typeName(F) ++ " takes a " ++ @typeName(pt[at].?) ++ " that is not bound: give its value in .on(cx, self, handler, .{value})");
     return struct {
         fn Bound(comptime Ptr: type) type {
             return struct {
@@ -1250,6 +1254,9 @@ fn Given(comptime f: anytype) ?type {
 /// The context passed to `render`. Signals read with it subscribe the view, and elements created
 /// with it are allocated in the arena of the view.
 pub const RenderCx = struct {
+    /// Signals cannot be set with it.
+    pub const only_reads = {};
+
     app: *App,
     graph: *reactive.Graph,
     build: *ui.Build,
@@ -3530,7 +3537,7 @@ const Prose = struct {
                 .{ .text = "the guide", .link = 7, .decoration = .underline, .color = .of(.hex("#2255ff")) },
                 .{ .text = " or run " },
                 .{ .text = "zig build", .font = .{ .stack = &.{"monospace"} }, .background = .of(.hex("#eeeeee")) },
-                .{ .text = " and then keep reading until this wraps onto a second line.", .weight = 700 },
+                .{ .text = " and then keep reading until this wraps onto a second line.", .font_weight = 700 },
             }),
         });
     }
@@ -3556,7 +3563,7 @@ const Boxed = struct {
     }
 
     fn jump(_: *Boxed, cx: *EventCx) void {
-        cx.scrollIntoView(.of("target"), .{ .@"align" = .center, .smooth = true });
+        cx.scrollIntoView(.of("target"), .{ .alignment = .center, .smooth = true });
     }
 };
 
@@ -3639,7 +3646,7 @@ const Reading = struct {
         return ui.div(cx, .{ .style = .{ .user_select = false } }).children(.{
             ui.div(cx, .{ .key = .of("reader"), .style = .{ .user_select = true, .padding = .px(10) }, .on_select = .on(cx, self, selected, .{}) }).children(.{
                 ui.text(cx, .{ .class = &.{&para} }, "First paragraph here."),
-                ui.rich(cx, .{ .class = &.{&para} }, &.{ .{ .text = "Second " }, .{ .text = "one", .weight = 700 }, .{ .text = " follows." } }),
+                ui.rich(cx, .{ .class = &.{&para} }, &.{ .{ .text = "Second " }, .{ .text = "one", .font_weight = 700 }, .{ .text = " follows." } }),
                 ui.text(cx, .{ .class = &.{&centered} }, "Centered line"),
             }),
             ui.text(cx, .{ .class = &.{&para}, .style = .{ .margin = .{ .top = .px(20) } } }, "Chrome, not selectable."),
@@ -5042,7 +5049,7 @@ const Places = struct {
             ui.div(cx, .{ .style = at(0, 40, 400, 30) }).child(ui.rich(cx, .{ .style = .{ .text_align = .center }, .on_link = .on(cx, self, linked, .{}) }, &.{.{ .text = "ClickMe", .link = 7 }})),
             ui.div(cx, .{ .key = .of("scaled"), .style = scaled }).children(.{
                 ui.rich(cx, .{ .on_link = .on(cx, self, linked, .{}) }, &.{.{ .text = "Small", .link = 9 }}),
-                ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .anchor = .parent, .side = .bottom, .@"align" = .start, .gap = 0 }, .style = .{ .width = .px(50), .height = .px(20) } }),
+                ui.div(cx, .{ .key = .of("menu"), .overlay = .{ .anchor = .parent, .side = .bottom, .alignment = .start, .gap = 0 }, .style = .{ .width = .px(50), .height = .px(20) } }),
                 ui.div(cx, .{ .key = .of("sheet"), .overlay = .{ .anchor = .window }, .style = .{ .width = .px(80), .height = .px(60), .inset = .{ .right = .px(0), .bottom = .px(0) } } }),
             }),
             ui.div(cx, .{ .key = .of("scroller"), .scroll = &self.scroll, .style = scroller }).children(.{

@@ -27,7 +27,7 @@ wrap: ?f32 = null,
 scale: f32 = 1,
 /// Where its lines go: as `align` puts them in `room`.
 room: f32 = 0,
-@"align": Layout.Align = .left,
+alignment: Layout.Align = .left,
 /// The widest line known, and all of them together.
 width: f32 = 0,
 height: f32 = 0,
@@ -432,7 +432,7 @@ pub fn caret(self: *Paragraphs, index: u32) [2]f32 {
     const i = self.paragraphAt(index);
     const laid = self.linesOf(i);
     const p = &self.items.items[i];
-    const at = laid.caretAligned(index - p.start, self.room, self.@"align");
+    const at = laid.caretAligned(index - p.start, self.room, self.alignment);
     return .{ at[0], @floatCast(p.top + at[1]) };
 }
 
@@ -442,7 +442,7 @@ pub fn indexAt(self: *Paragraphs, x: f32, y: f32) u32 {
     const i = self.paragraphUnder(y);
     const laid = self.linesOf(i);
     const p = &self.items.items[i];
-    return p.start + laid.indexAtAligned(x, @floatCast(y - p.top), self.room, self.@"align");
+    return p.start + laid.indexAtAligned(x, @floatCast(y - p.top), self.room, self.alignment);
 }
 
 /// Where the caret goes to the right or the left on its line, as `Layout.beside`.
@@ -474,7 +474,7 @@ pub fn selectionRects(self: *Paragraphs, start: u32, end: u32, band: [2]f32, out
         const a = start -| p.start;
         if (a > len) continue;
         const from = out.items.len;
-        try laid.selectionRectsAligned(a, @min(end - p.start, len), end - p.start > len, self.room, self.@"align", out, gpa);
+        try laid.selectionRectsAligned(a, @min(end - p.start, len), end - p.start > len, self.room, self.alignment, out, gpa);
         for (out.items[from..]) |*r| r.y = @floatCast(p.top + r.y);
     }
 }
@@ -496,8 +496,8 @@ pub fn draw(self: *Paragraphs, fonts: *Fonts, scene: *scene_mod.Scene, gpa: std.
         if (tints) |t| {
             var own = t;
             own.base += p.start;
-            try laid.drawTinted(fonts, scene, gpa, atlas, at, color, self.room, self.@"align", own);
-        } else try laid.drawAligned(fonts, scene, gpa, atlas, at, color, self.room, self.@"align");
+            try laid.drawTinted(fonts, scene, gpa, atlas, at, color, self.room, self.alignment, own);
+        } else try laid.drawAligned(fonts, scene, gpa, atlas, at, color, self.room, self.alignment);
     }
 }
 

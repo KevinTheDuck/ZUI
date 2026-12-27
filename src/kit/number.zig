@@ -42,7 +42,7 @@ pub fn Options(comptime T: type) type {
         label: ?[]const u8 = null,
         placeholder: []const u8 = "",
         description: ?[]const u8 = null,
-        @"error": ?[]const u8 = null,
+        error_text: ?[]const u8 = null,
         size: Look.Size = .md,
         disabled: bool = false,
         focus: Element.Key = .none,
@@ -215,7 +215,7 @@ pub fn numberField(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .label = opts.label,
         .placeholder = opts.placeholder,
         .description = opts.description,
-        .@"error" = opts.@"error",
+        .error_text = opts.error_text,
         .size = opts.size,
         .disabled = opts.disabled,
         // Phones' number keys have no minus.

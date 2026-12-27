@@ -6,12 +6,12 @@ const ui = zui.ui;
 const kit = zui.kit;
 
 // [actions]
-const Zoom = struct { by: i32 };
+const Zoom = struct { by: i16 };
 const ResetZoom = struct {};
 // [/actions]
 
 pub const Reader = struct {
-    size: i32 = 16,
+    size: i16 = 16,
 
     // [handlers]
     fn zoom(self: *Reader, cx: *zui.EventCx, a: *const Zoom) void {
@@ -31,7 +31,7 @@ pub const Reader = struct {
             .style = .{ .height = .pct(100) },
         }).children(.{
             kit.menuBar(cx, .{}),
-            ui.text(cx, .{ .style = .{ .padding = .px(24), .font_size = .px(@floatFromInt(self.size)) } }, "Actions name what can be done. Keys, menus and the command palette all send the same ones."),
+            ui.text(cx, .{ .style = .{ .padding = .px(24), .font_size = .px(self.size) } }, "Actions name what can be done. Keys, menus and the command palette all send the same ones."),
         });
     }
     // [/handlers]

@@ -87,7 +87,7 @@ pub const Items = struct {
         if (el.computed.display == .none) return;
         if (selectable(frame, el)) |at| {
             if (frame.hits.items[el.hit].inverse.invert()) |t| {
-                try self.sel.addItem(gpa, .{ .layout = el.lines.?, .origin = .{ at[0], at[1] }, .transform = t, .width = at[2], .@"align" = el.computed.text_align });
+                try self.sel.addItem(gpa, .{ .layout = el.lines.?, .origin = .{ at[0], at[1] }, .transform = t, .width = at[2], .alignment = el.computed.text_align });
                 try self.gids.append(gpa, el.gid);
             }
         }

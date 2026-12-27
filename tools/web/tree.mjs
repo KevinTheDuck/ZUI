@@ -4,7 +4,7 @@ const roles = {
   text_input: "textbox", multiline_text_input: "textbox", search_input: "searchbox", spin_button: "spinbutton", combo_box: "combobox",
   radio_group: "radiogroup", tab_list: "tablist", tab_panel: "tabpanel", menu_bar: "menubar", menu_item: "menuitem",
   menu_item_checkbox: "menuitemcheckbox", menu_item_radio: "menuitemradio", list_box: "listbox", alert_dialog: "alertdialog",
-  progress_indicator: "progressbar", list_item: "listitem", column_header: "columnheader", tree_item: "treeitem", image: "img",
+  progress_indicator: "progressbar", list_item: "listitem", column_header: "columnheader", tree_item: "treeitem", image: "img", toggle_switch: "switch",
 };
 const plain = (s) => s.replace(/\s+/g, " ").trim();
 

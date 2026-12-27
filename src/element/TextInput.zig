@@ -140,7 +140,7 @@ fn shownLayout(el: *const Element, env: *const Env, fit: Fit, width: ?f32) Error
 /// Aligns a text area's lines in `w`.
 fn place(el: *const Element, lines: *Paragraphs, w: f32) void {
     if (!el.data.input.multiline) return;
-    lines.@"align" = el.computed.text_align;
+    lines.alignment = el.computed.text_align;
     lines.room = @max(w, lines.width);
 }
 
@@ -275,14 +275,14 @@ pub fn paint(frame: *Frame, el: *Element, env: *const Env, sc: *scene.Scene, atl
     v.extent = extent;
     v.size = .{ box.w, box.h };
     const rtl = lines.rtlAt(0);
-    const @"align": f32 = if (self.multiline) 0 else switch (c.text_align) {
+    const alignment: f32 = if (self.multiline) 0 else switch (c.text_align) {
         .left => 0,
         .center => 0.5,
         .right => 1,
         .start => if (rtl) 1 else 0,
         .end => if (rtl) 0 else 1,
     };
-    const dx = @max(0, box.w - extent[0]) * @"align";
+    const dx = @max(0, box.w - extent[0]) * alignment;
     const ox = @round((box.x - v.scroll[0] + dx) * env.scale) / env.scale;
     const top = if (self.multiline) box.y - v.scroll[1] else box.y + (box.h - line.height) / 2;
     const oy = @round(top * env.scale) / env.scale;

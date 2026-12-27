@@ -70,7 +70,7 @@ pub fn make(comptime p: Look.Palette) Data {
             .min_width = .px(0),
             .padding = .xy(.px(10), .px(0)),
             .font_size = .px(12),
-            .weight = 500,
+            .font_weight = 500,
             .color = p.muted,
             .white_space = .nowrap,
             .user_select = false,

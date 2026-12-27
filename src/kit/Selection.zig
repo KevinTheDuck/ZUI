@@ -35,14 +35,14 @@ pub fn clear(self: *Selection) void {
 }
 
 /// Selects only `id`.
-pub fn only(self: *Selection, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!void {
+pub fn only(self: *Selection, app: *App, id: u64) error{OutOfMemory}!void {
     self.ids.clearRetainingCapacity();
-    try self.ids.put(gpa, id, {});
+    try self.ids.put(app.gpa, id, {});
     self.anchor = id;
 }
 
-pub fn add(self: *Selection, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!void {
-    try self.ids.put(gpa, id, {});
+pub fn add(self: *Selection, app: *App, id: u64) error{OutOfMemory}!void {
+    try self.ids.put(app.gpa, id, {});
 }
 
 /// Deselects `id`. Call it when a row is deleted.
@@ -51,7 +51,7 @@ pub fn remove(self: *Selection, id: u64) void {
     if (self.anchor == id) self.anchor = null;
 }
 
-pub fn toggle(self: *Selection, gpa: std.mem.Allocator, id: u64) error{OutOfMemory}!void {
-    if (!self.ids.orderedRemove(id)) try self.ids.put(gpa, id, {});
+pub fn toggle(self: *Selection, app: *App, id: u64) error{OutOfMemory}!void {
+    if (!self.ids.orderedRemove(id)) try self.ids.put(app.gpa, id, {});
     self.anchor = id;
 }

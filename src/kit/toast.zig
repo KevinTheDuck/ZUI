@@ -17,7 +17,7 @@ const MouseEvent = element.MouseEvent;
 const RenderCx = App.RenderCx;
 const EventCx = App.EventCx;
 
-pub const Kind = enum { info, success, warning, @"error" };
+pub const Kind = enum { info, success, warning, danger };
 
 pub const Toast = struct {
     /// Copied.
@@ -153,12 +153,12 @@ pub fn toaster(cx: *RenderCx, opts: ToasterOptions) *Element {
     const stack = ui.div(cx, .{ .overlay = .{ .anchor = .window }, .class = &.{&l.toaster}, .style = opts.style });
     for (ts.items.items) |e| {
         const t = e.toast;
-        const loud = t.kind == .@"error";
+        const loud = t.kind == .danger;
         const icon = switch (t.kind) {
             .info => l.info_icon,
             .success => l.success_icon,
             .warning => l.warning_icon,
-            .@"error" => l.error_icon,
+            .danger => l.error_icon,
         };
         const icon_class = switch (t.kind) {
             inline else => |k| &@field(l.toast_icon, @tagName(k)),

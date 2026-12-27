@@ -109,7 +109,7 @@ pub fn make(comptime p: Look.Palette) Feedback {
             .padding = .xy(.px(7), .px(0)),
             .radius = .px(10),
             .font_size = .px(12),
-            .weight = 500,
+            .font_weight = 500,
             .white_space = .nowrap,
         },
         .badge_kind = badges,
@@ -128,6 +128,6 @@ pub fn make(comptime p: Look.Palette) Feedback {
         .banner_icon = icons,
         // The icon and the first line are level with the buttons, which are 28 high.
         .banner_text = .{ .display = .flex, .flex_direction = .column, .gap = .px(2), .flex_grow = 1, .min_width = .px(0), .flex_basis = .px(0), .line_height = .{ .len = .px(20) }, .padding = .xy(.px(0), .px(4)) },
-        .banner_title = .{ .weight = 600 },
+        .banner_title = .{ .font_weight = 600 },
     };
 }

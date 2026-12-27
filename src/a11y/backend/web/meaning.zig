@@ -70,7 +70,7 @@ pub fn roleOf(tree: *const Tree, n: *const Node) ?[]const u8 {
         .button => "button",
         .link => "link",
         .checkbox => "checkbox",
-        .@"switch" => "switch",
+        .toggle_switch => "switch",
         .radio => "radio",
         .radio_group => "radiogroup",
         .tab => "tab",

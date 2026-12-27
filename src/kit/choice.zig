@@ -27,7 +27,7 @@ pub fn Option(comptime T: type) type {
 pub fn Options(comptime T: type) type {
     return struct {
         /// The options in display order. For an enum, null uses its fields, with names converted to
-        /// text: `last_week` is displayed as "Last week".
+        /// text: `last_week` is displayed as "Last week". For an optional enum, "None" comes first.
         options: ?[]const Option(T) = null,
         /// The accessible name of the group. Copied.
         label: ?[]const u8 = null,
@@ -91,14 +91,17 @@ const radio_group: style.Style = .{ .display = .flex, .flex_direction = .column,
 const radio_row: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .column_gap = .px(16), .row_gap = .px(8) };
 const round: style.Style = .{ .radius = .px(8) };
 
-/// Returns `given`, or the fields of the enum if it is null.
+/// Returns `given`, or if it is null the fields of the enum, after "None" for an optional one.
 pub fn optionsOf(comptime T: type, given: ?[]const Option(T)) []const Option(T) {
     if (given) |g| return g;
-    if (@typeInfo(T) != .@"enum") return &.{};
+    const none = @typeInfo(T) == .optional;
+    const Named = if (none) @typeInfo(T).optional.child else T;
+    if (@typeInfo(Named) != .@"enum") @panic("a control for " ++ @typeName(T) ++ " needs .options: only those of an enum have names of their own");
     return comptime blk: {
-        const names = @typeInfo(T).@"enum".field_names;
-        var out: [names.len]Option(T) = undefined;
-        for (names, 0..) |name, i| out[i] = .{ .value = @field(T, name), .text = title(name) };
+        const names = @typeInfo(Named).@"enum".field_names;
+        var out: [names.len + @intFromBool(none)]Option(T) = undefined;
+        if (none) out[0] = .{ .value = null, .text = "None" };
+        for (names, out[@intFromBool(none)..]) |name, *o| o.* = .{ .value = @field(Named, name), .text = title(name) };
         const all = out;
         break :blk &all;
     };
@@ -121,4 +124,10 @@ test "an enum's fields name its options" {
     try std.testing.expectEqualStrings("Last week", o[1].text);
     try std.testing.expectEqual(Range.last_week, o[1].value);
     try std.testing.expectEqual(@as(usize, 0), optionsOf(Range, &.{}).len);
+
+    const maybe = optionsOf(?Range, null);
+    try std.testing.expectEqual(@as(usize, 3), maybe.len);
+    try std.testing.expectEqualStrings("None", maybe[0].text);
+    try std.testing.expectEqual(null, maybe[0].value);
+    try std.testing.expectEqual(Range.day, maybe[1].value);
 }

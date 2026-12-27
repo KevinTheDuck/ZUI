@@ -37,7 +37,7 @@ pub fn Toggle(comptime T: type) type {
 
 pub fn Options(comptime T: type) type {
     return struct {
-        /// The options in display order. For an enum, null uses its fields.
+        /// The options in display order. For an enum, null uses its fields, and for an optional one "None" and its fields.
         options: ?[]const choice.Option(T) = null,
         value: ?T = null,
         bind: ?*T = null,
@@ -48,7 +48,7 @@ pub fn Options(comptime T: type) type {
         label: ?[]const u8 = null,
         placeholder: []const u8 = "Select",
         description: ?[]const u8 = null,
-        @"error": ?[]const u8 = null,
+        error_text: ?[]const u8 = null,
         /// See `TextFieldOptions.check`.
         check: ?[]const u8 = null,
         form: ?*form_mod.Form = null,
@@ -65,7 +65,7 @@ pub fn Options(comptime T: type) type {
 
 pub fn MultiOptions(comptime T: type) type {
     return struct {
-        /// The options in display order. For an enum, null uses its fields.
+        /// The options in display order. For an enum, null uses its fields, and for an optional one "None" and its fields.
         options: ?[]const choice.Option(T) = null,
         /// The selected values in the order of selection. Modified in place with `app.gpa`. Use
         /// `value` and `on_change` to store them in another way.
@@ -77,7 +77,7 @@ pub fn MultiOptions(comptime T: type) type {
         label: ?[]const u8 = null,
         placeholder: []const u8 = "Select",
         description: ?[]const u8 = null,
-        @"error": ?[]const u8 = null,
+        error_text: ?[]const u8 = null,
         /// See `TextFieldOptions.check`.
         check: ?[]const u8 = null,
         form: ?*form_mod.Form = null,
@@ -352,7 +352,7 @@ fn build(cx: *RenderCx, comptime T: type, opts: anytype, pick: Pick(T)) error{Ou
         .label = opts.label,
         .placeholder = if (pick == .many and pick.many.items.len > 0) "" else opts.placeholder,
         .description = opts.description,
-        .@"error" = opts.@"error",
+        .error_text = opts.error_text,
         .check = opts.check,
         .form = opts.form,
         .size = if (@hasField(@TypeOf(opts), "size")) opts.size else .md,
