@@ -569,6 +569,10 @@ test "a reveal grows the new frame in a circle over the frozen old one" {
     try testing.expectEqual(null, h.window.revealing);
 }
 
+fn changes(w: *const Window) scene_mod.Changes {
+    return .between(&w.scene, &w.last, .{ 300, 200 });
+}
+
 test "a frame is known to draw what the one before did until something shown changes" {
     const View = struct {
         width: f32 = 40,
@@ -586,11 +590,12 @@ test "a frame is known to draw what the one before did until something shown cha
     w.dirty = true;
     try h.settle();
     try testing.expect(w.scene.quads.items.len > 0);
-    try testing.expect(w.scene.same(&w.last));
+    try testing.expect(changes(w).none());
     view.get(app).?.width = 41;
     view.notify(app);
     try h.settle();
-    try testing.expect(!w.scene.same(&w.last));
+    const c = changes(w);
+    try testing.expect(!c.everywhere and c.touch(.{ .x0 = 40, .y0 = 0, .x1 = 41, .y1 = 20 }) and !c.touch(.{ .x0 = 0, .y0 = 100, .x1 = 300, .y1 = 200 }));
 }
 
 test "minimized and occluded windows pause animation frames until restored or exposed" {

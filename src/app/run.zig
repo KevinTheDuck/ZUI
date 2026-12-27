@@ -6,6 +6,7 @@ const std = @import("std");
 const core = @import("core");
 const platform = @import("platform");
 const render = @import("render");
+const scene = @import("scene");
 const trace = @import("trace");
 const input = @import("input");
 const a11y = @import("a11y");
@@ -693,11 +694,7 @@ const Host = struct {
     fn handle(h: *Host, p: *platform.Platform, e: core.event.Event) !bool {
         const w = &h.window;
         h.taken = false;
-        switch (e) {
-            // The system may have let go of what the window showed.
-            .exposed, .restored, .minimized, .occluded, .resized, .scale_changed, .wake => h.presented.forget(),
-            else => {},
-        }
+        h.presented.saw(e);
         switch (e) {
             .resized, .scale_changed, .moved, .restored => {
                 h.notePlace();
@@ -834,10 +831,11 @@ const Host = struct {
             const with: Presented.With = .{ .size = h.pw.sizePx(), .background = h.background() };
             // Only the swapchain paces on a display that does not say its rate; a page paces itself.
             const paced = hz > 0 or platform.web;
-            repeats = paced and !freezes and before.lasts(with, start) and w.scene.same(&w.last) and renderer.repeat(&w.scene);
+            const changes: scene.Changes = if (freezes or !before.matches(with)) .everything else .between(&w.scene, &w.last, with.size);
+            repeats = paced and changes.none() and before.recent(start) and renderer.repeat(&w.scene);
             if (repeats) h.presented = before else {
                 h.turn.take();
-                const presented = renderer.draw(&w.scene, with.background) catch |err| {
+                const presented = renderer.drawChanges(&w.scene, with.background, &changes) catch |err| {
                     h.turn.forget();
                     w.dirty = true;
                     try h.failures.undrawn("rendering", err);

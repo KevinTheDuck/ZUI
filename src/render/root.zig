@@ -11,5 +11,6 @@ test {
     _ = Renderer;
     _ = @import("ShelfPacker.zig");
     _ = @import("Atlas.zig");
+    _ = @import("Shown.zig");
     _ = Device;
 }

@@ -5,8 +5,10 @@ const Color = @import("core").Color;
 const trace = @import("trace");
 const scene_mod = @import("scene");
 const Scene = scene_mod.Scene;
+const Changes = scene_mod.Changes;
 const Window = @import("platform").Window;
 const Atlas = @import("Atlas.zig");
+const Shown = @import("Shown.zig");
 const Surfaces = @import("Surfaces.zig");
 const root = @import("root.zig");
 const told = @import("frame.zig");
@@ -24,6 +26,7 @@ out: Output,
 held: Atlas.Pages = 0,
 frame: Target = .{},
 frame_last_used: u64 = 0,
+shown: Shown = .{},
 frozen: Target = .{},
 frozen_last_used: u64 = 0,
 frame_index: u64 = 0,
@@ -179,6 +182,11 @@ fn hasRootBackdrop(scene: *const Scene) bool {
 /// Draws a finished scene to the window at `scene.scale` and presents it; false when the window
 /// has no room to draw in.
 pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
+    return self.drawChanges(scene, clear, &.everything);
+}
+
+/// `draw` of a scene that differs from the last one drawn to the window by no more than `changes`.
+pub fn drawChanges(self: *Renderer, scene: *const Scene, clear: Color, changes: *const Changes) Error!bool {
     if (self.device.isLost()) return error.GpuDevice;
     var frame = try self.out.begin();
     errdefer frame.cancel();
@@ -190,18 +198,24 @@ pub fn draw(self: *Renderer, scene: *const Scene, clear: Color) Error!bool {
         frame.cancel();
         return false;
     };
-    if (hasRootBackdrop(scene)) {
-        try self.frame.ensure(&self.out, on.size[0], on.size[1]);
-        self.frame_last_used = self.frame_index + 1;
-        try self.encode(&frame, scene, &self.frame, clear, true);
-        frame.show(self.frame.texture.?, on.texture, on.size);
-    } else {
-        const window: Target = .{ .texture = on.texture, .w = on.size[0], .h = on.size[1] };
-        try self.encode(&frame, scene, &window, clear, true);
-    }
+    try self.update(&frame, scene, &.{ .texture = on.texture, .w = on.size[0], .h = on.size[1] }, on.age, clear, changes);
+    errdefer self.shown.forget();
     try frame.submit();
     self.waited_ns = frame.waited_ns;
     return true;
+}
+
+/// Draws `scene` on `image`, one of the window's, which shows what it did `age` frames ago or, at 0,
+/// nothing: only what changed since, when that is little.
+fn update(self: *Renderer, frame: *Output.Frame, scene: *const Scene, image: *const Target, age: u32, clear: Color, changes: *const Changes) Error!void {
+    const since = self.shown.since(age, .{ image.w, image.h }, self.device.atlas_pages.given_up, scene, changes);
+    errdefer self.shown.forget();
+    if (since.everywhere and hasRootBackdrop(scene)) {
+        try self.frame.ensure(&self.out, image.w, image.h);
+        self.frame_last_used = self.frame_index + 1;
+        try self.encode(frame, scene, &self.frame, clear, true, &since);
+        frame.show(self.frame.texture.?, image.texture.?, .{ 0, 0 }, .{ image.w, image.h });
+    } else try self.encode(frame, scene, image, clear, true, &since);
 }
 
 /// Whether the window may go on showing its last frame instead of `scene`, which draws the same:
@@ -239,7 +253,7 @@ fn offscreen(self: *Renderer, scene: *const Scene, size: [2]u32, clear: Color, k
     errdefer frame.cancel();
     try self.frame.ensure(&self.out, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
-    try self.encode(&frame, scene, &self.frame, clear, !keep);
+    try self.encode(&frame, scene, &self.frame, clear, !keep, &.everything);
     if (keep) {
         try self.frozen.ensure(&self.out, size[0], size[1]);
         self.frozen_last_used = self.frame_index + 1;
@@ -265,7 +279,7 @@ pub fn read(self: *Renderer, gpa: std.mem.Allocator, scene: *const Scene, size: 
     errdefer frame.cancel();
     try self.frame.ensure(&self.out, size[0], size[1]);
     self.frame_last_used = self.frame_index + 1;
-    try self.encode(&frame, scene, &self.frame, clear, true);
+    try self.encode(&frame, scene, &self.frame, clear, true, &.everything);
     try frame.read(self.frame.texture.?, size, pixels);
     return pixels;
 }
@@ -317,9 +331,9 @@ fn evictUnusedTargets(self: *Renderer) void {
     }
 }
 
-/// Renders the scene into `root_target`, layers first. Unless `fresh`, its surfaces show what
-/// they last did: what fills them may be gone since the scene was built.
-fn encode(self: *Renderer, frame: *Output.Frame, scene: *const Scene, root_target: *const Target, clear: Color, fresh: bool) Error!void {
+/// Renders the scene into `root_target`, layers first, and only `changes` of it. Unless `fresh`,
+/// its surfaces show what they last did: what fills them may be gone since the scene was built.
+fn encode(self: *Renderer, frame: *Output.Frame, scene: *const Scene, root_target: *const Target, clear: Color, fresh: bool, changes: *const Changes) Error!void {
     const scale = scene.scale;
     try frame.upload(scene);
     if (self.device.isLost()) return error.GpuDevice;
@@ -342,12 +356,23 @@ fn encode(self: *Renderer, frame: *Output.Frame, scene: *const Scene, root_targe
         if (!(fw >= 1 and fh >= 1 and fw <= max_target and fh <= max_target)) continue;
         const w: u32 = @intFromFloat(fw);
         const h: u32 = @intFromFloat(fh);
+        const x = edge(b.x * scale, max_target);
+        const y = edge(b.y * scale, max_target);
+        if (!changes.touch(.{ .x0 = x, .y0 = y, .x1 = x + w, .y1 = y + h })) continue;
         const slot = try self.acquireTarget(w, h);
         self.layer_slots.items[l] = slot;
         const tgt: Target = .{ .texture = self.pool.entries.items[slot].texture, .w = w, .h = h };
-        try self.renderLayer(frame, scene, @intCast(l), &tgt, .{ b.x, b.y }, .transparent, scale);
+        try self.renderLayer(frame, scene, @intCast(l), &tgt, .{ b.x, b.y }, .transparent, scale, null);
     }
-    try self.renderLayer(frame, scene, 0, root_target, .{ 0, 0 }, clear, scale);
+    if (changes.everywhere) try self.renderLayer(frame, scene, 0, root_target, .{ 0, 0 }, clear, scale, null);
+    // Each by itself, as a layer is, then put in its place.
+    for (changes.slice()) |r| {
+        const size = [2]u32{ r.x1 - r.x0, r.y1 - r.y0 };
+        const slot = try self.acquireTarget(size[0], size[1]);
+        const part: Target = .{ .texture = self.pool.entries.items[slot].texture, .w = size[0], .h = size[1] };
+        try self.renderLayer(frame, scene, 0, &part, .{ @as(f32, @floatFromInt(r.x0)) / scale, @as(f32, @floatFromInt(r.y0)) / scale }, clear, scale, r);
+        frame.show(part.texture.?, root_target.texture.?, .{ r.x0, r.y0 }, size);
+    }
     self.evictUnusedTargets();
     self.endFrame(scene);
 }
@@ -423,7 +448,8 @@ fn notBefore(order: u64, cover: scene_mod.Cover) bool {
     return cover.order >= order;
 }
 
-fn renderLayer(self: *Renderer, frame: *Output.Frame, scene: *const Scene, layer: u32, target: *const Target, origin: [2]f32, clear: Color, scale: f32) Error!void {
+/// Draws `layer` on `target`, which shows it from `origin` on: `area` of the window, if not all.
+fn renderLayer(self: *Renderer, frame: *Output.Frame, scene: *const Scene, layer: u32, target: *const Target, origin: [2]f32, clear: Color, scale: f32, area: ?Changes.Rect) Error!void {
     var from = @as(u64, layer) << Scene.layer_shift;
     const last = from + (1 << Scene.layer_shift);
     var next: ?u32 = nextBackdrop(scene, scene.batches.items, layer);
@@ -438,8 +464,9 @@ fn renderLayer(self: *Renderer, frame: *Output.Frame, scene: *const Scene, layer
     }
     const drawn = scene.lowestDrawn(layer);
     drawCovers(pass, scene, &globals, from, next orelse last, drawn);
-    for (scene.batches.items, 1..) |batch, after| {
-        if (batch.layer != layer) continue;
+    for (scene.batches.items, 1..) |whole, after| {
+        if (whole.layer != layer) continue;
+        const batch = if (area) |a| Changes.trim(scene, whole, a) else whole;
         if (isBackdrop(batch)) {
             pass.end();
             try self.blurBackdrop(frame, scene, batch.texture & ~ids.backdrop, target, origin, scale);
@@ -448,6 +475,7 @@ fn renderLayer(self: *Renderer, frame: *Output.Frame, scene: *const Scene, layer
             pass = try frame.pass(target.texture.?, depth, null, next != null);
             drawCovers(pass, scene, &globals, from, next orelse last, drawn);
         }
+        if (batch.count == 0) continue;
         if (batch.kind == .poly_sprite and batch.texture == ids.frozen) self.frozen_last_used = self.frame_index + 1;
         const sprites: ?Texture = switch (batch.kind) {
             .shadow, .quad => null,
@@ -744,6 +772,102 @@ test "single renderer can evict its own previous frame's full atlas pages on the
     try s2.finish(gpa);
     try r.render(&s2, .{ 8, 8 }, .black);
     try std.testing.expect(a2.get(.{ .kind = .mono, .id = 2008 }) != null);
+}
+
+/// A box of a scene that changes, for the test after it.
+const Changing = struct {
+    b: scene_mod.Bounds,
+    color: Color,
+    radius: f32,
+    /// What it has, by bit: a clip, a turn, a layer, a blur under it, a gradient, or nothing at all.
+    has: u6,
+
+    fn random(r: std.Random, scale: f32) Changing {
+        const whole = r.boolean();
+        return .{
+            .b = .{ .x = spot(r, 560, whole, scale), .y = spot(r, 400, whole, scale), .w = 8 + spot(r, 120, whole, scale), .h = 8 + spot(r, 80, whole, scale) },
+            .color = .{ .r = r.float(f32), .g = r.float(f32), .b = r.float(f32), .a = if (r.boolean()) 1 else 0.5 },
+            .radius = if (r.boolean()) 0 else r.float(f32) * 16,
+            // Most are plain.
+            .has = r.int(u6) & r.int(u6) & r.int(u6),
+        };
+    }
+
+    fn add(self: Changing, gpa: std.mem.Allocator, sc: *Scene) !void {
+        const b = self.b;
+        const has = @as([6]u1, @bitCast(self.has));
+        if (has[5] == 1) return;
+        if (has[0] == 1) try sc.pushClip(gpa, b.outset(-3), .all(self.radius));
+        if (has[1] == 1) try sc.pushTransform(gpa, scene_mod.Transform.rotate(0.3).around(b.x, b.y));
+        if (has[2] == 1) try sc.pushLayer(gpa, b.outset(40), 0.7);
+        try sc.addShadow(gpa, .{ .bounds = b, .radii = .all(self.radius) }, .{ .color = .black, .blur = 8, .offset_y = 2 });
+        if (has[3] == 1) try sc.addBackdropBlur(gpa, b, .all(self.radius), 4);
+        const stops = [_]Scene.ColorStop{ .{ .offset = 0, .color = self.color }, .{ .offset = 1, .color = .white } };
+        try sc.addQuad(gpa, b, .{ .background = self.color, .corner_radii = .all(self.radius), .border_widths = .all(1), .gradient = if (has[4] == 1) .linear(30, b.w, b.h, &stops) else null });
+        if (has[2] == 1) try sc.popLayer(gpa);
+        if (has[1] == 1) sc.popTransform();
+        if (has[0] == 1) sc.popClip();
+    }
+};
+
+test "drawing only what changed changes no pixel" {
+    // A canvas keeps nothing to draw a part over.
+    if (@import("builtin").cpu.arch.isWasm()) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var plat = @import("platform").Platform.init() catch return error.SkipZigTest;
+    defer plat.deinit();
+    const device = Device.create(gpa, .{}) catch return error.SkipZigTest;
+    defer device.destroy();
+    var partly = try initShared(device, null);
+    defer partly.deinit();
+    var whole = try initShared(device, null);
+    defer whole.deinit();
+    const near: u8 = if (partly.isSoftware()) 8 else 2;
+    var prng: std.Random.DefaultPrng = .init(11);
+    const r = prng.random();
+    const size = [2]u32{ 700, 500 };
+    const got = try gpa.alloc(u8, size[0] * size[1] * 4);
+    defer gpa.free(got);
+    // By turns, as a window has them.
+    var images: [3]Target = @splat(.{});
+    defer for (&images) |*image| image.release(device);
+    for (&images) |*image| try image.ensure(&partly.out, size[0], size[1]);
+    var parts: usize = 0;
+    var frames: usize = 0;
+    for ([_]f32{ 1, 1.25, 1.5 }) |scale| {
+        var sc: Scene = .{};
+        defer sc.deinit(gpa);
+        var last: Scene.Drawn = .{};
+        defer last.deinit(gpa);
+        var boxes: [40]Changing = undefined;
+        for (&boxes) |*box| box.* = .random(r, scale);
+        for (0..40) |step| {
+            for (0..r.uintLessThan(u8, 2)) |_| boxes[r.uintLessThan(usize, boxes.len)] = .random(r, scale);
+            sc.next(&last);
+            sc.scale = scale;
+            sc.view = .{ .x = 0, .y = 0, .w = size[0] / scale, .h = size[1] / scale };
+            for (boxes) |box| try box.add(gpa, &sc);
+            try sc.finish(gpa);
+            const changes: Changes = .between(&sc, &last, size);
+            if (step == 0) try std.testing.expect(changes.everywhere) else parts += @intFromBool(!changes.everywhere);
+
+            var frame = try partly.out.begin();
+            errdefer frame.cancel();
+            const image = &images[frames % images.len];
+            const age: u32 = if (frames < images.len) 0 else images.len;
+            frames += 1;
+            try partly.update(&frame, &sc, image, age, .white, &changes);
+            try frame.read(image.texture.?, size, got);
+            const want = try whole.read(gpa, &sc, size, .white);
+            defer gpa.free(want);
+            for (want, got, 0..) |a, b, at| if (a -| b > near or b -| a > near) {
+                std.debug.print("scale {d} step {d} pixel {d},{d}: {d}, not {d}\n", .{ scale, step, at / 4 % size[0], at / 4 / size[0], b, a });
+                return error.Differs;
+            };
+        }
+    }
+    // Enough of the steps changed little.
+    try std.testing.expect(parts > 30);
 }
 
 test "skipping what covers hide changes no pixel" {

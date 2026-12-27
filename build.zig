@@ -135,7 +135,7 @@ fn addFeatures(b: *std.Build, zui: *std.Build.Module, opts: struct { tracy: bool
     return modules;
 }
 
-/// SDL, reserving GPU memory for Vulkan in smaller blocks: a window fills little of its own.
+/// SDL with its Vulkan backend altered: see `tools/sdl_vulkan.zig`.
 fn sdl(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const name = "gpu/vulkan/SDL_gpu_vulkan.c";
     const dep = b.dependency("sdl", .{ .target = target, .optimize = optimize });
@@ -147,8 +147,8 @@ fn sdl(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Op
             if (std.mem.eql(u8, file, name)) break i;
         } else continue;
         const from = sources.root.path(b, name);
-        const run = b.addRunArtifact(b.addExecutable(.{ .name = "blocks", .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/sdl_blocks.zig"),
+        const run = b.addRunArtifact(b.addExecutable(.{ .name = "sdl_vulkan", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/sdl_vulkan.zig"),
             .target = b.graph.host,
         }) }));
         run.addFileArg(from);

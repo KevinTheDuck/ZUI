@@ -117,7 +117,7 @@ pub const Frame = struct {
 
     /// The window's next image and its size, or null when it has no room to draw in. Waits for the
     /// display's refresh, and the frame before last done on the GPU.
-    pub fn screen(self: *Frame) Error!?struct { texture: Texture, size: [2]u32 } {
+    pub fn screen(self: *Frame) Error!?struct { texture: Texture, size: [2]u32, age: u32 } {
         const z = trace.zone(@src(), "acquire");
         defer z.end();
         var target: ?Texture = null;
@@ -127,7 +127,9 @@ pub const Frame = struct {
         self.waited_ns += c.SDL_GetTicksNS() - asked;
         if (!acquired) return error.Frame;
         self.taken = true;
-        return .{ .texture = target orelse return null, .size = size };
+        // Only Vulkan's images keep what they showed (see tools/sdl_vulkan.zig).
+        const age = c.SDL_GetNumberProperty(c.SDL_GetWindowProperties(self.out.window), "zui.image_age", 0);
+        return .{ .texture = target orelse return null, .size = size, .age = @intCast(age) };
     }
 
     /// Uploads the atlas's new tiles and the scene.
@@ -205,12 +207,13 @@ pub const Frame = struct {
         c.SDL_BlitGPUTexture(self.cmd, &blit);
     }
 
-    /// Shows `from`, as large as the window, in `to`, its image.
-    pub fn show(self: *Frame, from: Texture, to: Texture, size: [2]u32) void {
+    /// Puts all of `from`, which is `size`, at `at` of `to`, the window's image, and leaves the rest
+    /// of that as it is.
+    pub fn show(self: *Frame, from: Texture, to: Texture, at: [2]u32, size: [2]u32) void {
         var blit = std.mem.zeroes(c.SDL_GPUBlitInfo);
         blit.source = region(from, .{ 0, 0 }, size);
-        blit.destination = region(to, .{ 0, 0 }, size);
-        blit.load_op = c.SDL_GPU_LOADOP_DONT_CARE;
+        blit.destination = region(to, at, size);
+        blit.load_op = c.SDL_GPU_LOADOP_LOAD;
         blit.filter = c.SDL_GPU_FILTER_NEAREST;
         c.SDL_BlitGPUTexture(self.cmd, &blit);
     }

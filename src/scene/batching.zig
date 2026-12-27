@@ -30,7 +30,7 @@ fn items(self: *const Scene, comptime kind: Kind) []Item(kind) {
 /// Sorts primitives by draw order and groups them into batches. Call once after the last add.
 pub fn finish(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
     inline for (kinds) |kind| try sortItems(self, gpa, kind);
-    std.mem.sortUnstable(p.Cover, self.covers.items, {}, inFront);
+    try sortCovers(self, gpa);
     try partCovers(self, gpa);
     self.batches.clearRetainingCapacity();
     var next: [kinds.len]usize = @splat(0);
@@ -75,18 +75,7 @@ pub fn sortItems(self: *Scene, gpa: std.mem.Allocator, comptime kind: Kind) erro
     if (sorted) return;
     // Layers make orders large, and a few primitives are not worth counting for.
     if (list.len < 32 or highest >= 4 * list.len) return std.mem.sortUnstable(T, list, {}, less(T));
-    self.sort_starts.clearRetainingCapacity();
-    try self.sort_starts.appendNTimes(gpa, 0, highest + 2);
-    const starts = self.sort_starts.items;
-    for (list) |*item| starts[item.order + 1] += 1;
-    for (starts[1..], starts[0 .. starts.len - 1]) |*at, before| at.* += before;
-    try self.sort_space.resize(gpa, list.len * @sizeOf(T));
-    const space: []align(sort_align) T = @ptrCast(self.sort_space.items);
-    for (list) |*item| {
-        space[starts[item.order]] = item.*;
-        starts[item.order] += 1;
-    }
-    @memcpy(list, space);
+    const starts = try countSort(self, gpa, T, list, highest, false);
     if (!@hasField(T, "texture")) return;
     // Counted as far as the end of their order now.
     var start: usize = 0;
@@ -98,6 +87,34 @@ pub fn sortItems(self: *Scene, gpa: std.mem.Allocator, comptime kind: Kind) erro
             break;
         };
     }
+}
+
+/// Moves each of `list` once, to the place counted for its order, the highest first when
+/// `falling`. Gives where each order ends.
+fn countSort(self: *Scene, gpa: std.mem.Allocator, comptime T: type, list: []T, highest: u32, comptime falling: bool) error{OutOfMemory}![]u32 {
+    self.sort_starts.clearRetainingCapacity();
+    try self.sort_starts.appendNTimes(gpa, 0, highest + 2);
+    const starts = self.sort_starts.items;
+    for (list) |*item| starts[(if (falling) highest - item.order else item.order) + 1] += 1;
+    for (starts[1..], starts[0 .. starts.len - 1]) |*at, before| at.* += before;
+    try self.sort_space.resize(gpa, list.len * @sizeOf(T));
+    const space: []align(sort_align) T = @ptrCast(self.sort_space.items);
+    for (list) |*item| {
+        const at = &starts[if (falling) highest - item.order else item.order];
+        space[at.*] = item.*;
+        at.* += 1;
+    }
+    @memcpy(list, space);
+    return starts;
+}
+
+/// Front to back. Those of one order do not lie on each other.
+fn sortCovers(self: *Scene, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+    const list = self.covers.items;
+    var highest: u32 = 0;
+    for (list) |*cover| highest = @max(highest, cover.order);
+    if (list.len < 32 or highest >= 4 * list.len) return std.mem.sortUnstable(p.Cover, list, {}, inFront);
+    _ = try countSort(self, gpa, p.Cover, list, highest, true);
 }
 
 pub const sort_align = 16;
@@ -340,6 +357,18 @@ test "covers with nothing drawn under them are told apart" {
     try std.testing.expectEqual(@as(u32, 3), scene.lowestDrawn(0));
     try std.testing.expectEqual(@as(u32, 4), scene.covers.items[0].order);
     try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), scene.lowestDrawn(1));
+}
+
+test "many covers are front to back too" {
+    const gpa = std.testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    // Three piles, each over the last.
+    for (0..90) |i| try scene.addQuad(gpa, .{ .x = @floatFromInt(i % 3 * 200 + i), .y = 0, .w = 100, .h = 100 }, .{ .background = .white });
+    try scene.finish(gpa);
+    const covers = scene.covers.items;
+    try std.testing.expect(covers.len >= 32);
+    for (covers[1..], covers[0 .. covers.len - 1]) |after, before| try std.testing.expect(after.order <= before.order);
 }
 
 test "covers are the whole pixels opaque quads fill, front to back" {

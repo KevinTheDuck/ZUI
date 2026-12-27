@@ -1,6 +1,7 @@
 const primitives = @import("primitives.zig");
 
 pub const Scene = @import("Scene.zig");
+pub const Changes = @import("Changes.zig");
 pub const Transform = @import("Transform.zig").Transform;
 pub const Atlas = @import("Atlas.zig");
 pub const Path = @import("Path.zig");
@@ -29,6 +30,7 @@ pub const Stop = primitives.Stop;
 test {
     _ = primitives;
     _ = Scene;
+    _ = Changes;
     _ = @import("clipping.zig");
     _ = @import("path_sprites.zig");
     _ = @import("svg_sprites.zig");

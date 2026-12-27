@@ -50,10 +50,10 @@ pub const Frame = struct {
     }
 
     /// The canvas and its size, or null when it has no room to draw in.
-    pub fn screen(_: *Frame) Error!?struct { texture: Texture, size: [2]u32 } {
+    pub fn screen(_: *Frame) Error!?struct { texture: Texture, size: [2]u32, age: u32 } {
         var size: [2]u32 = undefined;
         page.gpu_screen(&size);
-        return if (size[0] == 0 or size[1] == 0) null else .{ .texture = .screen, .size = size };
+        return if (size[0] == 0 or size[1] == 0) null else .{ .texture = .screen, .size = size, .age = 0 };
     }
 
     /// Uploads the atlas's new tiles and the scene.
@@ -83,8 +83,9 @@ pub const Frame = struct {
         page.gpu_blit(from, at[0], at[1], size[0], size[1], to, to_size[0], to_size[1]);
     }
 
-    /// Shows `from`, as large as the canvas, on it.
-    pub fn show(_: *Frame, from: Texture, to: Texture, size: [2]u32) void {
+    /// Shows `from`, as large as the canvas, on it: a canvas keeps nothing to draw a part over.
+    pub fn show(_: *Frame, from: Texture, to: Texture, at: [2]u32, size: [2]u32) void {
+        std.debug.assert(at[0] == 0 and at[1] == 0);
         page.gpu_blit(from, 0, 0, size[0], size[1], to, size[0], size[1]);
     }
 

@@ -38,6 +38,8 @@ tiles: std.AutoHashMapUnmanaged(Key, Tile) = .empty,
 uploads: std.ArrayList(Upload) = .empty,
 staging: std.ArrayList(u8) = .empty,
 frame: u64 = 2,
+/// How many pages were given to other tiles: what drew from one may show those now.
+given_up: u32 = 0,
 
 const Page = struct {
     kind: Kind,
@@ -172,6 +174,7 @@ fn place(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
         if (entry.value_ptr.texture == v) self.tiles.removeByPtr(entry.key_ptr);
     }
     self.pages.items[v].packer.reset();
+    self.given_up += 1;
     const xy = try self.pages.items[v].packer.alloc(self.gpa, w, h) orelse return error.AtlasFull;
     return self.use(v, xy);
 }
@@ -207,6 +210,7 @@ fn placeSolo(self: *Atlas, kind: Kind, w: u32, h: u32) Error!Spot {
             if (entry.value_ptr.texture == v) self.tiles.removeByPtr(entry.key_ptr);
         }
         const page = &self.pages.items[v];
+        self.given_up += 1;
         self.device.release(page.texture);
         page.packer.deinit(self.gpa);
         page.* = fresh;

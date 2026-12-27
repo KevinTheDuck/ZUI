@@ -163,9 +163,9 @@ pub fn deinit(self: *Scene, gpa: std.mem.Allocator) void {
 }
 
 /// The lists that say what a finished scene draws.
-const drawn_lists = .{ "quads", "shadows", "mono_sprites", "poly_sprites", "stops", "transforms", "clips", "covers", "cover_parts", "batches", "layers", "backdrops" };
+const drawn_lists = .{ "quads", "shadows", "mono_sprites", "poly_sprites", "stops", "transforms", "clips", "covers", "cover_parts", "batches", "clip_rects", "layers", "backdrops" };
 
-/// What a finished scene drew, to tell whether the next draws the same.
+/// What a finished scene drew, to tell what the next draws differently: see `Changes`.
 pub const Drawn = struct {
     quads: std.ArrayList(p.Quad) = .empty,
     shadows: std.ArrayList(p.Shadow) = .empty,
@@ -177,6 +177,7 @@ pub const Drawn = struct {
     covers: std.ArrayList(p.Cover) = .empty,
     cover_parts: std.ArrayList(p.Cover) = .empty,
     batches: std.ArrayList(Batch) = .empty,
+    clip_rects: std.ArrayList(p.Bounds) = .empty,
     layers: std.ArrayList(Layer) = .empty,
     backdrops: std.ArrayList(Backdrop) = .empty,
     scale: f32 = 0,
@@ -191,21 +192,6 @@ pub fn next(self: *Scene, last: *Drawn) void {
     inline for (drawn_lists) |name| std.mem.swap(@TypeOf(@field(self, name)), &@field(self, name), &@field(last, name));
     last.scale = self.scale;
     self.clear();
-}
-
-/// Whether this finished scene draws what `last` did. What fills surfaces is not known, so one
-/// with any never does.
-pub fn same(self: *const Scene, last: *const Drawn) bool {
-    if (self.scale != last.scale or self.surfaces.items.len > 0) return false;
-    inline for (drawn_lists) |name| if (@field(self, name).items.len != @field(last, name).items.len) return false;
-    inline for (drawn_lists) |name| {
-        const a = @field(self, name).items;
-        const b = @field(last, name).items;
-        if (@typeInfo(@TypeOf(a[0])).@"struct".layout == .@"extern") {
-            if (!std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b))) return false;
-        } else for (a, b) |x, y| if (!std.meta.eql(x, y)) return false;
-    }
-    return true;
 }
 
 pub fn clear(self: *Scene) void {
@@ -1021,45 +1007,6 @@ test "what a transform flattens is not drawn, turned or not" {
     try scene.pushTransform(gpa, Transform.rotate(0.8).mul(.scale(1, 0)));
     try scene.addQuad(gpa, .{ .x = 0, .y = 0, .w = 50, .h = 50 }, .{ .background = .white });
     try std.testing.expectEqual(@as(usize, 0), scene.quads.items.len);
-}
-
-test "a scene draws the same as the last one until something in it differs" {
-    const gpa = std.testing.allocator;
-    var scene: Scene = .{};
-    defer scene.deinit(gpa);
-    var last: Drawn = .{};
-    defer last.deinit(gpa);
-    const Add = struct {
-        fn all(s: *Scene, x: f32, blur: f32, opacity: f32) !void {
-            const b: p.Bounds = .{ .x = x, .y = 0, .w = 40, .h = 40 };
-            try s.addQuad(testing_gpa, b, .{ .background = .white });
-            try s.addShadow(testing_gpa, .{ .bounds = b }, .{ .color = .black, .blur = blur });
-            try s.pushLayer(testing_gpa, b, opacity);
-            try s.addBackdropBlur(testing_gpa, b, .{}, 6);
-            try s.popLayer(testing_gpa);
-            try s.finish(testing_gpa);
-        }
-        const testing_gpa = std.testing.allocator;
-    };
-    try Add.all(&scene, 0, 4, 0.5);
-    try std.testing.expect(!scene.same(&last));
-    scene.next(&last);
-    try Add.all(&scene, 0, 4, 0.5);
-    try std.testing.expect(scene.same(&last));
-    for ([_][3]f32{ .{ 1, 4, 0.5 }, .{ 0, 5, 0.5 }, .{ 0, 4, 0.6 } }) |with| {
-        scene.clear();
-        try Add.all(&scene, with[0], with[1], with[2]);
-        try std.testing.expect(!scene.same(&last));
-    }
-    scene.clear();
-    scene.scale = 2;
-    try Add.all(&scene, 0, 4, 0.5);
-    try std.testing.expect(!scene.same(&last));
-    // One that draws nothing is not the last one either.
-    scene.clear();
-    scene.scale = 1;
-    try scene.finish(gpa);
-    try std.testing.expect(!scene.same(&last));
 }
 
 /// Remembers what is put in it, as the GPU atlas does.
