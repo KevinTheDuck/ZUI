@@ -8,6 +8,7 @@ const Transform = @import("Transform.zig").Transform;
 const BoundsGrid = @import("BoundsGrid.zig");
 const Atlas = @import("Atlas.zig");
 const Surface = @import("surface.zig").Surface;
+const max_surface = @import("surface.zig").max_size;
 const Path = @import("Path.zig");
 const svg = @import("svg.zig");
 
@@ -865,6 +866,18 @@ pub fn addPolySprite(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, til
         .order = try self.place(gpa, bounds) orelse return,
         .texture = tile.texture,
     });
+}
+
+/// A texture the app fills, stretched over `bounds`; whether any of it shows.
+pub fn addSurface(self: *Scene, gpa: std.mem.Allocator, bounds: p.Bounds, s: Surface, opts: ImageOptions) error{OutOfMemory}!bool {
+    if (s.size[0] == 0 or s.size[1] == 0 or s.size[0] > max_surface or s.size[1] > max_surface) return false;
+    const index: u32 = @intCast(self.surfaces.items.len);
+    try self.surfaces.ensureUnusedCapacity(gpa, 1);
+    const before = self.poly_sprites.items.len;
+    try self.addPolySprite(gpa, bounds, .{ .kind = .poly, .texture = texture_ids.surface | index, .uv = .{ 0, 0, 1, 1 }, .size = s.size, .origin = .{ 0, 0 } }, opts);
+    if (self.poly_sprites.items.len == before) return false;
+    self.surfaces.appendAssumeCapacity(s);
+    return true;
 }
 
 test "a shadow ends where it no longer shows" {
