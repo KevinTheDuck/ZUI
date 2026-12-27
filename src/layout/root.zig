@@ -6,4 +6,8 @@ pub const Measure = Tree.Measure;
 
 test {
     _ = Tree;
+    _ = @import("block.zig");
+    _ = @import("flex.zig");
+    _ = @import("grid.zig");
+    _ = @import("absolute.zig");
 }
