@@ -29,6 +29,10 @@ pub const Stop = primitives.Stop;
 test {
     _ = primitives;
     _ = Scene;
+    _ = @import("clipping.zig");
+    _ = @import("path_sprites.zig");
+    _ = @import("svg_sprites.zig");
+    _ = @import("batching.zig");
     _ = @import("Transform.zig");
     _ = @import("BoundsGrid.zig");
     _ = Path;
