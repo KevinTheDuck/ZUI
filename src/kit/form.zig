@@ -5,8 +5,7 @@
 //!   form: kit.Form = .{},
 //!
 //!   kit.textField(cx, .{ .label = "Email", .form = &self.form, .rules = &.{ .required, .email } }, &self.email),
-//!   kit.formField(cx, .{ .label = "Plan", .form = &self.form, .check = if (self.plan == null) "Pick a plan" else null },
-//!       kit.select(cx, Plan, .{ ... })),
+//!   kit.select(cx, ?Plan, .{ .label = "Plan", .bind = &self.plan, .form = &self.form, .check = if (self.plan == null) "Pick a plan" else null }),
 //!   kit.button(cx, .{ .text = "Create", .on_click = self.form.submit(cx, .on0(cx, self, create)) }),
 
 const std = @import("std");
@@ -259,6 +258,13 @@ const Leaving = struct {
     watch: *Watch,
     form: ?*Form,
     box: *const Element,
+    control: *const Element,
+
+    /// The label's click, which focuses the control as a browser's label does.
+    fn focus(self: *const Leaving, cx: *EventCx) void {
+        const key = focusOf(self.control);
+        if (key != .none) cx.focus(key);
+    }
 
     fn out(self: *const Leaving, cx: *EventCx) void {
         const w = cx.window orelse return;
@@ -272,12 +278,26 @@ const Leaving = struct {
 
 /// Adds a label, a description and an error message to a control.
 pub fn formField(cx: *RenderCx, opts: FieldOptions, control: *Element) *Element {
+    const w = cx.state(Watch, opts.key);
+    return around(cx, opts, w, control, .{
+        .role = .group,
+        .label = if (opts.label.len > 0) opts.label else null,
+        .description = problemOf(opts, w) orelse opts.description,
+    });
+}
+
+/// What to say of a control now, if anything.
+pub fn problemOf(opts: FieldOptions, w: *const Watch) ?[]const u8 {
+    return opts.error_text orelse if (w.due(opts.form)) opts.check else null;
+}
+
+/// As `formField`, for a control that tells screen readers its label and description itself if
+/// `a11y` is null.
+pub fn around(cx: *RenderCx, opts: FieldOptions, w: *Watch, control: *Element, a11y: ?element.A11y) *Element {
     const all = kit.look(cx);
     const l = &all.forms;
-    const w = cx.state(Watch, opts.key);
     if (opts.form) |f| f.add(cx, .{ .control = control, .problem = opts.check });
-    const problem = opts.error_text orelse if (w.due(opts.form)) opts.check else null;
-    const under = problem orelse opts.description;
+    const problem = problemOf(opts, w);
     const leaving = cx.build.arena.create(Leaving) catch {
         cx.build.failed = true;
         return control;
@@ -286,21 +306,21 @@ pub fn formField(cx: *RenderCx, opts: FieldOptions, control: *Element) *Element 
         .key = opts.key,
         .class = classes(cx, &.{if (opts.row) &l.row else &all.field}, opts.class),
         .style = opts.style,
-        .a11y = .{ .role = .group, .label = if (opts.label.len > 0) opts.label else null, .description = under },
+        .a11y = a11y,
         .on_focus_out = .on(cx, @as(*const Leaving, leaving), Leaving.out, .{}),
     });
-    leaving.* = .{ .watch = w, .form = opts.form, .box = box };
-    const title = if (opts.label.len > 0) labelOf(cx, opts.label, opts.required) else null;
-    const words = if (under) |s| message(cx, s, problem != null) else null;
+    leaving.* = .{ .watch = w, .form = opts.form, .box = box, .control = control };
+    const title = if (opts.label.len > 0) labelOf(cx, opts.label, opts.required, .on(cx, @as(*const Leaving, leaving), Leaving.focus, .{})) else null;
+    const words = if (problem orelse opts.description) |s| message(cx, s, problem != null) else null;
     return if (opts.row)
         box.children(.{ ui.div(cx, .{ .class = &.{&l.row_text} }).children(.{ title, words }), control })
     else
         box.children(.{ title, control, words });
 }
 
-pub fn labelOf(cx: *RenderCx, label: []const u8, required: bool) *Element {
+pub fn labelOf(cx: *RenderCx, label: []const u8, required: bool, on_click: ?Handler(element.MouseEvent)) *Element {
     const l = kit.look(cx);
-    return ui.div(cx, .{ .class = &.{&l.field_label} }).children(.{
+    return ui.div(cx, .{ .class = &.{&l.field_label}, .on_click = on_click }).children(.{
         ui.text(cx, .{}, label),
         if (required) ui.text(cx, .{ .class = &.{&l.forms.required} }, "*") else null,
     });

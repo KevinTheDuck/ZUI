@@ -53,7 +53,7 @@ const Page = struct {
     pub fn render(self: *Page, cx: *App.RenderCx) *element.Element {
         return ui.div(cx, .{ .style = .{ .display = .flex, .flex_direction = .column, .gap = .px(8), .width = .px(300) } }).children(.{
             kit.textField(cx, .{ .label = "Email", .form = &self.form, .rules = &.{ .required, .email } }, &self.email),
-            kit.formField(cx, .{ .label = "Plan", .form = &self.form, .check = if (self.plan == null) "Pick a plan" else null }, kit.select(cx, Plan, .{ .label = "Plans", .value = self.plan, .on_change = .on(cx, self, choose, .{}) })),
+            kit.select(cx, Plan, .{ .label = "Plans", .description = "Billed monthly", .form = &self.form, .check = if (self.plan == null) "Pick a plan" else null, .value = self.plan, .on_change = .on(cx, self, choose, .{}) }),
             kit.button(cx, .{ .text = "Create", .label = "Create", .on_click = self.form.submit(cx, .on0(cx, self, create)) }),
             kit.numberField(cx, u8, .{ .label = "Seats", .bind = &self.seats, .min = 2, .max = 40, .unit = "seats" }),
             kit.numberField(cx, f32, .{ .label = "Share", .bind = &self.share, .min = 0, .max = 1, .step = 0.1 }),
@@ -135,9 +135,14 @@ test "a form says what is wrong once a field is left changed, or submitted" {
     try testing.expectEqual(@as(u32, 0), b.page().created);
     try testing.expect(try b.has("Pick a plan"));
     try testing.expectEqualStrings("Plans", b.focused());
+    // Its label focuses it.
+    try b.h.press("tab");
+    const plans = try b.at("Plans");
+    try b.h.click(plans[0], plans[1] - 30);
+    try testing.expectEqualStrings("Plans", b.focused());
     try b.h.press("enter down enter");
     try testing.expectEqual(@as(?Plan, .team), b.page().plan);
-    try testing.expect(!try b.has("Pick a plan"));
+    try testing.expect(!try b.has("Pick a plan") and try b.has("Billed monthly"));
     try b.click("Create");
     try testing.expectEqual(@as(u32, 1), b.page().created);
 
@@ -156,9 +161,9 @@ test "opening a select in a form does not say yet that nothing is picked" {
     var b: Bench = try .init();
     defer b.deinit();
     try b.click("Plans");
-    try testing.expect(!try b.has("Pick a plan"));
+    try testing.expect(!try b.has("Pick a plan") and try b.has("Billed monthly"));
     try b.h.press("escape");
-    try testing.expect(!try b.has("Pick a plan"));
+    try testing.expect(!try b.has("Pick a plan") and try b.has("Billed monthly"));
     try b.h.press("tab");
     try testing.expect(try b.has("Pick a plan"));
 }

@@ -16,6 +16,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Changed
 
+- Breaking: `kit.select` displays its `.label` above the control, like the other fields. It also has `.description`, `.error_text`, `.check`, `.form` and `.row`, which replace a `kit.formField` around it. Without a label, the accessible name is the `.placeholder`
+- Clicking the label of `kit.formField` focuses the control
 - `.on(cx, self, handler, .{})` works in event handlers, as for the "Undo" of a toast
 - Breaking: names in the API no longer need Zig's `@"…"` quotes. `.@"align"` is `.alignment`, `.@"error"` of a field is `.error_text`, `.kind = .@"error"` of a toast or banner is `.danger`, and the role `.@"switch"` is `.toggle_switch`
 - Breaking: `Style.weight` and `Span.weight` are `font_weight`, as in CSS

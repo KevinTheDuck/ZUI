@@ -26,4 +26,4 @@ An error is displayed after the user changes a field and leaves it, or attempts 
 
 `kit.formField` adds a label, a description and an error message to any control. `kit.fieldGroup` adds a title to a group of controls.
 
-[`numberField`](kit-number.html), [`comboBox` and `multiSelect`](kit-combo.html), and [`dateField` and `timeField`](kit-dates.html) can also be used in forms.
+[`select`](kit-select.html), [`numberField`](kit-number.html), [`comboBox` and `multiSelect`](kit-combo.html), and [`dateField` and `timeField`](kit-dates.html) can also be used in forms.
