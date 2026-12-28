@@ -9,6 +9,7 @@ const kit = zui.kit;
 /// Animates changes of `width`.
 const panel: zui.Style = .{
     .height = .px(120),
+    .max_width = .pct(100),
     .radius = .px(10),
     .background = .accent,
     .transition = &.{.{ .props = .{ .width = true }, .ms = 320, .ease = .{ .easing = .ease_out } }},
