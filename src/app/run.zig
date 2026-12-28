@@ -539,6 +539,7 @@ const Host = struct {
     unread: bool = true,
     /// Its size and place when neither maximized nor full screen, to remember.
     place: placing.Place,
+    back: placing.Back = .{},
 
     fn open(app: *App, p: *platform.Platform, device: *render.Device, readers: *a11y.Readers, root: core.Id, opts: Options, title: [:0]const u8, default_release: bool) !*Host {
         const h = try app.gpa.create(Host);
@@ -697,7 +698,12 @@ const Host = struct {
         h.presented.saw(e);
         switch (e) {
             .resized, .scale_changed, .moved, .restored => {
+                const was = h.place;
                 h.notePlace();
+                if (@import("builtin").os.tag == .macos) if (h.back.changed(was, h.place)) |to| {
+                    h.pw.setSize(to.size[0], to.size[1]);
+                    if (to.at) |at| h.pw.setPosition(at);
+                };
                 if (h.pw.isMaximized() != w.maximized.peek()) w.setMaximized(h.pw.isMaximized());
                 if (h.pw.isFullscreen() != w.full_screen.peek()) w.setFullScreen(h.pw.isFullscreen());
             },
@@ -750,9 +756,15 @@ const Host = struct {
         w.pending.full_screen = null;
         if (w.pending.always_on_top) |on| h.pw.setAlwaysOnTop(on);
         w.pending.always_on_top = null;
-        if (w.pending.size) |s| h.pw.setSize(s[0], s[1]);
+        if (w.pending.size) |s| {
+            h.back.resized(s);
+            h.pw.setSize(s[0], s[1]);
+        }
         w.pending.size = null;
-        if (w.pending.position) |at| h.pw.setPosition(at);
+        if (w.pending.position) |at| {
+            h.back.moved(at);
+            h.pw.setPosition(at);
+        }
         w.pending.position = null;
         if (w.pending.hide) h.hide();
         w.pending.hide = false;

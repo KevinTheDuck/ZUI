@@ -11,6 +11,31 @@ pub const Place = struct {
     state: platform.Window.State = .normal,
 };
 
+/// Where a window goes back to from full screen, for macOS, which puts it where someone last had
+/// it and not where the app did.
+pub const Back = struct {
+    to: ?Place = null,
+
+    /// The window was at `was` and is at `now`: where it is to be instead.
+    pub fn changed(self: *Back, was: Place, now: Place) ?Place {
+        if (now.state == .full_screen) {
+            if (was.state == .normal) self.to = was;
+            return null;
+        }
+        defer self.to = null;
+        return if (now.state == .normal) self.to else null;
+    }
+
+    /// The app gave it a new size, which in full screen is for afterwards.
+    pub fn resized(self: *Back, size: [2]u32) void {
+        if (self.to) |*t| t.size = size;
+    }
+
+    pub fn moved(self: *Back, at: [2]i32) void {
+        if (self.to) |*t| t.at = at;
+    }
+};
+
 const header = "zui-window 1";
 const longest = 256;
 
@@ -93,4 +118,28 @@ test "a place reads back as written, and what is not one is refused" {
     }) |bad| try std.testing.expectEqual(@as(?Place, null), parse(bad));
     // What a later version adds is passed over.
     try std.testing.expectEqual(Place{ .size = .{ 5, 6 } }, parse(header ++ "\r\nmood fine\r\nsize 5 6\r\n").?);
+}
+
+test "a window goes back from full screen to where it was, or where the app put it since" {
+    const before: Place = .{ .size = .{ 580, 440 }, .at = .{ 192, 64 } };
+    const older: Place = .{ .size = .{ 640, 480 }, .at = .{ 192, 64 } };
+    var full = before;
+    full.state = .full_screen;
+    var back: Back = .{};
+    try std.testing.expectEqual(null, back.changed(older, before));
+    try std.testing.expectEqual(null, back.changed(before, full));
+    try std.testing.expectEqual(null, back.changed(full, full));
+    try std.testing.expectEqual(before, back.changed(full, older).?);
+    try std.testing.expectEqual(null, back.changed(older, before));
+
+    try std.testing.expectEqual(null, back.changed(before, full));
+    back.resized(.{ 300, 200 });
+    back.moved(.{ 5, 6 });
+    try std.testing.expectEqual(Place{ .size = .{ 300, 200 }, .at = .{ 5, 6 } }, back.changed(full, older).?);
+
+    // From maximized, it goes back to that.
+    var maximized = before;
+    maximized.state = .maximized;
+    try std.testing.expectEqual(null, back.changed(maximized, full));
+    try std.testing.expectEqual(null, back.changed(full, maximized));
 }

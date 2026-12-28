@@ -41,6 +41,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Fixed
 
+- macOS: a window goes back from full screen to the size and place it had. One the app had resized went back to its earlier size
 - On touch screens, what is tapped shows its `.active` style briefly. Short taps did not show it
 - Menu items, list rows, tabs and segments of the component kit react to fingers, with an `.active` style
 - Grid columns are sized again once rows are, for items as wide as their height makes them, such as by `.aspect_ratio`
