@@ -33,6 +33,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - Rendering skips what opaque boxes hide and the empty middle of borders and shadows
 - Blurred shadows are more exact and take less GPU time
 - Text, layout and lists take less CPU time. A key typed in a text of several megabytes takes half as long
+- A view that renders again lays out only what changed. A form of 360 controls takes less than a third of the time
 - Frames that take longer to draw start earlier, so that they miss fewer refreshes
 - A frame that would look the same as the one before is not given to the GPU
 - On Vulkan, a frame that changes a small part of the window draws only that part

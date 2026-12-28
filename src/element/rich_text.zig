@@ -98,6 +98,13 @@ pub fn layout(el: *const Element, env: *const Env, width: ?f32) Error!*const tex
     });
 }
 
+/// Mixes what `layout` takes from the spans into `h`.
+pub fn sign(h: *style.deep_hash.Hasher, spans: []const Span, env: *const Env) void {
+    // The fonts and lengths a theme names, and what lengths are of.
+    style.deep_hash.deep(h, .{ env.theme_version, env.viewport, env.root_font_size.* });
+    for (spans) |sp| style.deep_hash.deep(h, .{ sp.text, sp.font_weight, sp.font_style, sp.font, sp.size, if (sp.box) |b| b.padding else null, if (sp.box) |b| b.edge() else 0 });
+}
+
 /// Span `i`'s piece of the laid-out text: its run, past the paragraph's own first one.
 fn range(lines: *const text.Layout, i: usize) ?[2]u32 {
     if (i + 1 >= lines.runs.items.len) return null;

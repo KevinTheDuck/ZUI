@@ -12,6 +12,7 @@ const Frame = @import("Frame.zig");
 const in_motion = @import("in_motion.zig");
 const scrolling = @import("scrolling.zig");
 const image_boxes = @import("image_boxes.zig");
+const rich_text = @import("rich_text.zig");
 const text_boxes = @import("text_boxes.zig");
 const TextInput = @import("TextInput.zig");
 
@@ -24,12 +25,24 @@ const setGutter = scrolling.setGutter;
 const Env = Frame.Env;
 const Error = Frame.Error;
 
+/// A computed style with its hashes, for the boxes that share it.
+pub const Shared = struct {
+    computed: *style.Computed,
+    inherited: u64,
+    layout: u128,
+
+    fn of(c: *style.Computed) Shared {
+        return .{ .computed = c, .inherited = c.inheritedHash(), .layout = c.layoutHash() };
+    }
+};
+
 pub const CachedStyle = struct {
     computed: *style.Computed,
     states: style.Style.States,
     gid: u64,
     parent_inh_hash: u64,
     own_inh_hash: u64,
+    layout_hash: u128,
     root_font_size: f32,
     node: layout.NodeId,
     /// 0 = normal, 1 = leaving descendant, 2 = leaving root (with `inert` overlay).
@@ -93,7 +106,8 @@ pub fn syncRetained(
     var child_inh_hash = slot.own_inh_hash;
     if (!std.meta.eql(states, slot.states) or parent_inh_hash != slot.parent_inh_hash) {
         const rfs: f32 = if (parent == null) 16 else self.root_font_size;
-        const new_comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, 0);
+        const shared = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, 0);
+        const new_comp = shared.computed;
         // Its children appear or go, or it starts or stops scrolling them: style it afresh.
         if ((new_comp.display == .none) != (slot.computed.display == .none) or isScroller(new_comp) != isScroller(slot.computed)) {
             const p = parent orelse return .rebuild;
@@ -119,7 +133,8 @@ pub fn syncRetained(
         slot.computed = new_comp;
         slot.states = states;
         slot.parent_inh_hash = parent_inh_hash;
-        slot.own_inh_hash = new_comp.inheritedHash();
+        slot.own_inh_hash = shared.inherited;
+        slot.layout_hash = shared.layout;
         slot.root_font_size = rfs;
         child_inh_hash = slot.own_inh_hash;
     }
@@ -222,14 +237,15 @@ pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, in
     const view_was = self.view_now;
     defer self.view_now = view_was;
     self.view_now = c.data.view.id;
-    _ = try styleTree(self, new, parent, index, env, c.key, inh_hash, false);
+    const now = try styleTree(self, new, parent, index, env, c.key, inh_hash, false);
+    try self.tree.keep(&self.tree, was.node, now);
     return true;
 }
 
 /// The computed style of `el`, shared with every box whose style comes from the same: its
 /// classes and own style (by value, as they are made again each render), states, inherited
 /// values and root font size. A scroll container gets its own, as its gutter is set in it.
-pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, states: style.Style.States, env: *const Env, rfs: f32, parent_inh_hash: u64, leaving_mode: u2) Error!*style.Computed {
+pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, states: style.Style.States, env: *const Env, rfs: f32, parent_inh_hash: u64, leaving_mode: u2) Error!Shared {
     var h: style.deep_hash.Hasher = .init(parent_inh_hash);
     style.deep_hash.deep(&h, states);
     style.deep_hash.deep(&h, rfs);
@@ -304,8 +320,9 @@ pub fn computeShared(self: *Frame, el: *const Element, parent: ?*const Element, 
         if (comp.width.auto) comp.width = size;
         if (comp.height.auto) comp.height = size;
     }
-    if (!isScroller(comp)) try self.shared_styles.put(self.gpa, key, comp);
-    return comp;
+    const shared: Shared = .of(comp);
+    if (!isScroller(comp)) try self.shared_styles.put(self.gpa, key, shared);
+    return shared;
 }
 
 /// Room past twice the full tree's size, so a small tree is not rebuilt for every view that
@@ -332,6 +349,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     const rfs: f32 = if (parent == null) 16 else self.root_font_size;
     var comp: *style.Computed = undefined;
     var own_inh_hash: u64 = 0;
+    var layout_hash: u128 = 0;
 
     // A box not styled yet may sit in an old one's memory: its slot is not its own.
     const cached = if (el.styled) self.cached_styles.getPtr(el) else null;
@@ -340,26 +358,33 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         if (slot.gid == gid and std.meta.eql(slot.states, states) and slot.parent_inh_hash == parent_inh_hash and slot.root_font_size == rfs and slot.leaving_mode == leaving_mode) {
             comp = slot.computed;
             own_inh_hash = slot.own_inh_hash;
+            layout_hash = slot.layout_hash;
         } else {
-            comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, leaving_mode);
-            own_inh_hash = comp.inheritedHash();
+            const shared = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, leaving_mode);
+            comp = shared.computed;
+            own_inh_hash = shared.inherited;
+            layout_hash = shared.layout;
             slot.computed = comp;
             slot.states = states;
             slot.gid = gid;
             slot.parent_inh_hash = parent_inh_hash;
             slot.own_inh_hash = own_inh_hash;
+            slot.layout_hash = layout_hash;
             slot.root_font_size = rfs;
             slot.leaving_mode = leaving_mode;
         }
     } else {
-        comp = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, leaving_mode);
-        own_inh_hash = comp.inheritedHash();
+        const shared = try computeShared(self, el, parent, states, env, rfs, parent_inh_hash, leaving_mode);
+        comp = shared.computed;
+        own_inh_hash = shared.inherited;
+        layout_hash = shared.layout;
         try self.cached_styles.put(self.gpa, el, .{
             .computed = comp,
             .states = states,
             .gid = gid,
             .parent_inh_hash = parent_inh_hash,
             .own_inh_hash = own_inh_hash,
+            .layout_hash = layout_hash,
             .root_font_size = rfs,
             .node = 0,
             .leaving_mode = leaving_mode,
@@ -374,7 +399,10 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
 
     const target = comp;
     comp = (try motion(self, el, gid, target, index, env, rfs)).computed;
-    if (comp != target) own_inh_hash = comp.inheritedHash();
+    if (comp != target) {
+        own_inh_hash = comp.inheritedHash();
+        layout_hash = comp.layoutHash();
+    }
     el.computed = comp;
     el.styled = true;
     el.lines = null;
@@ -387,6 +415,7 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
             slot.node = el.node;
             slot.hidden = true;
         }
+        self.tree.sign(el.node, .init(@backingInt(comp.display)));
         return el.node;
     }
     if (isScroller(comp)) {
@@ -453,5 +482,31 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
         id.* = try styleTree(self, k.el, el, k.index, env, k.key, own_inh_hash, k.leaving);
     }
     try self.tree.setChildren(el.node, ids);
+    self.tree.sign(el.node, signOf(el, parent, layout_hash, env));
     return el.node;
+}
+
+/// All that `el`'s layout comes from but its children and the room it gets; null when its size
+/// may change without its being styled again.
+fn signOf(el: *const Element, parent: ?*const Element, layout_hash: u128, env: *const Env) ?style.deep_hash.Hasher {
+    var h: style.deep_hash.Hasher = .init(@truncate(layout_hash));
+    h.word(@truncate(layout_hash >> 64));
+    style.deep_hash.deep(&h, .{
+        // Whether margins pass a block's edges is by what is around it.
+        if (parent) |p| p.computed.display else null,
+        el.computed.gutter,
+        el.kind,
+        if (el.overlay) |o| o.past_window else null,
+    });
+    switch (el.kind) {
+        .text => h.bytes(el.data.text),
+        .rich => rich_text.sign(&h, el.data.rich.spans, env),
+        .input => {
+            if (el.computed.field_sizing == .content) return null;
+            style.deep_hash.deep(&h, el.data.input.multiline);
+        },
+        .image => style.deep_hash.deep(&h, .{ el.data.image.ratio, el.data.image.entry.size() }),
+        else => {},
+    }
+    return h;
 }

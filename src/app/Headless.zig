@@ -234,10 +234,13 @@ pub fn dump(self: *Headless, w: *std.Io.Writer) (Error || std.Io.Writer.Error)!v
     try dumpElement(shown.root, 0, w);
 }
 
-pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) (Error || std.Io.Writer.Error)![]u8 {
+pub fn dumpAlloc(self: *Headless, gpa: std.mem.Allocator) Error![]u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    try self.dump(&out.writer);
+    self.dump(&out.writer) catch |e| switch (e) {
+        error.WriteFailed => return error.OutOfMemory,
+        else => |other| return other,
+    };
     return out.toOwnedSlice();
 }
 

@@ -5,8 +5,8 @@
 //! boxes in block flow are laid out as blocks that shrink to fit; inline formatting is the text
 //! system's.
 //!
-//! The tree is rebuilt each frame; sizes asked of a node more than once within one `compute` are
-//! cached on it.
+//! Sizes asked of a node more than once are cached on it, and a tree made again takes those of
+//! the boxes that stay as they were (`keep.zig`).
 
 const std = @import("std");
 const style = @import("style");
@@ -17,6 +17,7 @@ const block_mod = @import("block.zig");
 const flex_mod = @import("flex.zig");
 const grid_mod = @import("grid.zig");
 const absolute_mod = @import("absolute.zig");
+const keep_mod = @import("keep.zig");
 
 const Tree = @This();
 
@@ -29,6 +30,8 @@ cx: ?*const anyopaque = null,
 /// The strut of a block's lines, for inline-level boxes: the ascent and descent its own font
 /// and line height give a line, from `cx`. Without it, from the font size alone.
 strut: ?*const fn (cx: ?*const anyopaque, s: *const Computed) [2]f32 = null,
+/// Kept for its memory: see `keep`.
+known: keep_mod.Known = .empty,
 
 pub const NodeId = u32;
 pub const no_node: NodeId = std.math.maxInt(NodeId);
@@ -104,6 +107,10 @@ const Node = struct {
     has_abs: bool = false,
     /// Placed against the viewport, whatever it is in: see `setTopLayer`.
     top_layer: TopLayer = .none,
+    /// Of all its layout comes from, 0 when that is not known: see `keep`.
+    sign: u128 = 0,
+    /// How many nodes it and those in it are, when signed.
+    span: u32 = 0,
 };
 
 pub const cache_slots = 8;
@@ -124,6 +131,8 @@ const contentAlong = flex_mod.contentAlong;
 pub const takeBaseline = flex_mod.takeBaseline;
 const grid = grid_mod.grid;
 const placeAbsolute = absolute_mod.placeAbsolute;
+pub const sign = keep_mod.sign;
+pub const keep = keep_mod.keep;
 const TopLayer = absolute_mod.TopLayer;
 
 pub fn init(gpa: std.mem.Allocator) Tree {
@@ -134,6 +143,7 @@ pub fn deinit(t: *Tree) void {
     t.nodes.deinit(t.gpa);
     t.children.deinit(t.gpa);
     t.scratch.deinit();
+    t.known.deinit(t.gpa);
 }
 
 /// Empties the tree, keeping its memory for the next frame.
@@ -184,9 +194,11 @@ pub fn markDirty(t: *Tree, id: NodeId) void {
     const cached = t.nodes.items(.cached);
     const cache_next = t.nodes.items(.cache_next);
     const placed = t.nodes.items(.placed);
+    const signs = t.nodes.items(.sign);
     var cur = id;
     while (cur != no_node) : (cur = parents[cur]) {
-        if (dirty[cur] and cached[cur] == 0 and !placed[cur].valid) break;
+        if (dirty[cur] and cached[cur] == 0 and !placed[cur].valid and signs[cur] == 0) break;
+        signs[cur] = 0;
         dirty[cur] = true;
         cached[cur] = 0;
         cache_next[cur] = 0;

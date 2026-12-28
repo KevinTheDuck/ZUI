@@ -564,6 +564,7 @@ test "retained and motion passes style and lay out a tree as a full pass does, t
         retained.clearRetainingCapacity();
         try Board.fingerprint(&h, &retained.writer);
         f.tree_valid = false;
+        f.laid = null;
         h.window.dirty = true;
         try h.settle();
         full.clearRetainingCapacity();
@@ -572,6 +573,92 @@ test "retained and motion passes style and lay out a tree as a full pass does, t
     }
     try testing.expect(f.passes.get(.retained) > 20);
     try testing.expect(f.passes.get(.motion) > 10);
+}
+
+/// A view that makes all its boxes again whenever a part of it changes.
+const Sheet = struct {
+    n: reactive.Signal([5]u32) = .init(@splat(0)),
+    words: text.Field = .{},
+
+    const box: style.Style = .{ .padding = .px(3), .hover = &.{ .padding = .px(5) }, .transition = &.{.{ .props = .{ .padding = true }, .ms = 80 }} };
+    const pane: style.Style = .{ .width = .px(70), .height = .px(30), .overflow_y = .auto };
+    const pinned: style.Style = .{ .position = .absolute, .inset = .{ .right = .px(2), .bottom = .px(1) } };
+    const around = [_]style.Style{ .{}, .{ .display = .flex, .align_items = .baseline }, .{ .display = .flex, .flex_direction = .column }, .{ .display = .grid, .grid_template_columns = &.{ .auto, .{ .fr = 1 } } }, .{ .position = .relative } };
+
+    pub fn deinit(self: *Sheet, app: *App) void {
+        self.words.deinit(app);
+    }
+
+    pub fn render(self: *Sheet, cx: *RenderCx) *Element {
+        const root = ui.div(cx, .{ .style = .{ .width = .px(300) } });
+        for (self.n.get(cx), 0..) |n, i| if (n % 11 > 0) {
+            const el = ui.div(cx, .{ .key = .of(i), .class = &.{ &around[n % 5], &box } });
+            _ = root.child(el.children(.{
+                ui.fmt(cx, "{d} of it", .{n % 7}),
+                // Its margin passes the box around it in a block, not in others.
+                ui.div(cx, .{}).child(ui.div(cx, .{ .style = .{ .margin = .{ .top = .px(@floatFromInt(4 + n % 3)) } } }).child("a line that may break")),
+                ui.rich(cx, .{}, &.{ .{ .text = "rich " }, .{ .text = "text", .font_weight = if (n % 2 == 0) 700 else null, .size = if (n % 4 == 1) 1.5 else null } }),
+                if (n % 3 == 1) ui.div(cx, .{ .class = &.{&pane} }).children(.{ "one two", if (n % 2 == 0) "three four five six" else null, "seven" }) else null,
+                if (n % 5 > 2) ui.div(cx, .{ .class = &.{&pinned} }).child("pinned") else null,
+                if (n % 5 == 3) ui.input(cx, .{ .style = .{ .field_sizing = if (n % 2 == 0) .content else .fixed } }, &self.words) else null,
+                if (n % 7 == 6) ui.div(cx, .{ .overlay = .{ .past_window = n % 2 == 0 } }).child("over it") else null,
+            }));
+        };
+        return root;
+    }
+};
+
+test "a view that renders again keeps the layouts of what stays, as if all were laid out" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Sheet, .{});
+    var h: Headless = .init(app, v, .{ 400, 300 });
+    defer h.deinit();
+    try h.settle();
+    const f = &h.window.frame;
+    var prng: std.Random.DefaultPrng = .init(0x5eed);
+    const rand = prng.random();
+    for (0..150) |_| {
+        switch (rand.uintLessThan(u8, 6)) {
+            0 => try h.move(rand.float(f32) * 400, rand.float(f32) * 300),
+            1 => try h.advance(rand.intRangeAtMost(i64, 5, 60)),
+            2 => {
+                try v.get(app).?.words.set(app, "wide words"[0..rand.uintLessThan(usize, 11)]);
+                h.window.resize(.{ 200 + rand.float(f32) * 200, 300 }, 1);
+                try h.settle();
+            },
+            else => {
+                var n = v.get(app).?.n.peek();
+                n[rand.uintLessThan(usize, n.len)] = rand.uintLessThan(u32, 200);
+                if (rand.boolean()) std.mem.swap(u32, &n[0], &n[3]);
+                v.get(app).?.n.set(app, n);
+                try h.settle();
+            },
+        }
+        const kept = try h.dumpAlloc(testing.allocator);
+        defer testing.allocator.free(kept);
+        f.tree_valid = false;
+        f.laid = null;
+        h.window.dirty = true;
+        try h.settle();
+        const fresh = try h.dumpAlloc(testing.allocator);
+        defer testing.allocator.free(fresh);
+        try testing.expectEqualStrings(fresh, kept);
+    }
+
+    // What stays is not laid out again: a height no layout gives it is still there.
+    try h.move(-10, -10);
+    try h.advance(1000);
+    // Twice: the bars of a scroller come in after its first layout.
+    for ([_]u32{ 2, 3 }) |n| {
+        v.get(app).?.n.set(app, .{ 1, n, 1, 2, 1 });
+        try h.settle();
+    }
+    const root = (try app.rootOf(h.window.root)).?;
+    f.tree.nodes.items(.rect)[root.last.?.first.?.node].h = 77;
+    v.get(app).?.n.set(app, .{ 1, 4, 1, 2, 1 });
+    try h.settle();
+    try testing.expectEqual(77, (try app.rootOf(h.window.root)).?.last.?.first.?.bounds.h);
 }
 
 const Drawer = struct {

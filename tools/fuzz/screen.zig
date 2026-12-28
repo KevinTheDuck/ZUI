@@ -260,5 +260,27 @@ fn drive(app: *zui.App, r: std.Random, v: anytype, steps: usize) !void {
             },
             else => try h.advance(r.intRangeLessThan(i64, 0, 600)),
         }
+        if (r.uintLessThan(u8, 4) == 0) try same(app, &h);
     }
+}
+
+/// The boxes are where a layout that takes nothing from the last one puts them.
+fn same(app: *zui.App, h: *zui.app.Headless) !void {
+    const f = &h.window.frame;
+    const as_is = try h.dumpAlloc(app.gpa);
+    defer app.gpa.free(as_is);
+    f.tree_valid = false;
+    f.laid = null;
+    h.window.dirty = true;
+    try h.settle();
+    const afresh = try h.dumpAlloc(app.gpa);
+    defer app.gpa.free(afresh);
+    if (std.mem.eql(u8, as_is, afresh)) return;
+    var a = std.mem.splitScalar(u8, as_is, '\n');
+    var b = std.mem.splitScalar(u8, afresh, '\n');
+    while (a.next()) |was| {
+        const now = b.next() orelse "nothing";
+        if (!std.mem.eql(u8, was, now)) std.debug.print("was {s}\nnow {s}\n", .{ was, now });
+    }
+    return error.LaidOutOtherwise;
 }

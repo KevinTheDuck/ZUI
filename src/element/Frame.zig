@@ -78,6 +78,10 @@ const Frame = @This();
 
 gpa: std.mem.Allocator,
 tree: layout.Tree,
+/// The tree before the last full pass, for the layouts of the boxes that stay as they were.
+was_tree: layout.Tree,
+/// The last layout, while it is whole: its root, and what else it was made with.
+laid: ?struct { root: layout.NodeId, scale: f32, families: usize } = null,
 /// The painted boxes, in paint order: the last one containing a point is on top.
 hits: std.ArrayList(Hit) = .empty,
 /// The clips with a shape that `hits` are in, and their polygons' points.
@@ -102,7 +106,7 @@ style_arena: std.heap.ArenaAllocator,
 cached_styles: std.AutoHashMapUnmanaged(*const Element, CachedStyle) = .empty,
 /// Computed styles by what they are computed from (see `computeShared`), so boxes rendered
 /// again or alike share one; they live in `style_arena` and go with it.
-shared_styles: std.AutoHashMapUnmanaged(u128, *style.Computed) = .empty,
+shared_styles: std.AutoHashMapUnmanaged(u128, styling.Shared) = .empty,
 /// Each class's deep hash, for this pass: within one, a class's memory holds the same class.
 class_hashes: std.AutoHashMapUnmanaged(*const style.Style, u128) = .empty,
 /// The pass's `Env` while `layoutTree` runs, for the presence hooks.
@@ -357,7 +361,7 @@ pub const States = struct {
 pub fn init(gpa: std.mem.Allocator) Frame {
     var tree: layout.Tree = .init(gpa);
     tree.strut = text_boxes.strut;
-    return .{ .gpa = gpa, .tree = tree, .style_arena = .init(gpa) };
+    return .{ .gpa = gpa, .tree = tree, .was_tree = tree, .style_arena = .init(gpa) };
 }
 
 /// Lets go of the parents of boxes that can leave which went with a view's last tree: the ones
@@ -412,6 +416,7 @@ pub fn deinit(self: *Frame) void {
     self.svg_text.deinit(self.gpa);
     self.style_arena.deinit();
     self.tree.deinit();
+    self.was_tree.deinit();
 }
 
 /// Drops what points into the last tree, whose memory is going: input finds nothing until
@@ -427,6 +432,7 @@ pub fn forgetTree(self: *Frame) void {
     self.moving.clearRetainingCapacity();
     self.moving_sites.clearRetainingCapacity();
     self.tree_valid = false;
+    self.laid = null;
 }
 
 /// Styles and text kept in `style_arena` before a full pass starts it afresh: styles stay
@@ -543,6 +549,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     self.screen = env.screen;
     const was_valid = self.tree_valid;
     self.tree_valid = false;
+    const laid = self.laid;
+    self.laid = null;
     self.class_hashes.clearRetainingCapacity();
     self.animations.epoch = env.theme_version ^ (@as(u64, self.style_resets) << 40);
     self.transitions.epoch = self.animations.epoch;
@@ -595,6 +603,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         }
         self.scrollers.clearRetainingCapacity();
         self.observed.clearRetainingCapacity();
+        std.mem.swap(layout.Tree, &self.tree, &self.was_tree);
         self.tree.reset();
         self.beginMotion();
         self.presence.begin();
@@ -607,6 +616,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         self.presence.prune(self.gpa, self.visit_gen);
         self.viewport_size = env.viewport;
         self.full_nodes = self.tree.nodeCount();
+        if (laid) |l| if (l.scale == env.scale and l.families == env.fonts.families.items.len) try self.tree.keep(&self.was_tree, l.root, root.node);
         try self.runLayoutPasses(root);
     }
 
@@ -667,6 +677,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     const port: scene.Bounds = .{ .x = 0, .y = 0, .w = self.viewport.client[0], .h = self.viewport.client[1] };
     self.place(root, .{ -off[0], -off[1] }, .{ 0, 0 }, .{ .parent = window_box, .inner = window_box, .port = port, .width = port.w }, env);
 
+    self.laid = .{ .root = root.node, .scale = env.scale, .families = env.fonts.families.items.len };
     self.last_root = root;
     self.last_theme = env.theme;
     self.last_theme_version = env.theme_version;

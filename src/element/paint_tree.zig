@@ -97,7 +97,7 @@ fn paintGhost(self: *Frame, root: *Element, g: Frame.Ghost, env: *const Env, sc:
     if (self.cached_styles.get(el)) |slot| {
         var states = slot.states;
         states.dragging = false;
-        el.computed = try styling.computeShared(self, el, parent, states, env, if (parent == null) 16 else self.root_font_size, slot.parent_inh_hash, 0);
+        el.computed = (try styling.computeShared(self, el, parent, states, env, if (parent == null) 16 else self.root_font_size, slot.parent_inh_hash, 0)).computed;
     }
     const overlays = self.overlays.items.len;
     self.ghosting = true;

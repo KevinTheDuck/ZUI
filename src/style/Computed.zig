@@ -7,6 +7,7 @@ const core = @import("core");
 const scene = @import("scene");
 const text = @import("text");
 const v = @import("values.zig");
+const deep_hash = @import("deep_hash.zig");
 const deep_copy = @import("deep_copy.zig");
 const Style = @import("Style.zig");
 const Theme = @import("Theme.zig");
@@ -724,6 +725,24 @@ pub fn layoutEqual(a: *const Computed, b: *const Computed) bool {
         a.line_clamp == b.line_clamp;
 }
 
+/// A hash of what `layoutEqual` compares, but for the gutter, which changes with the bars.
+pub fn layoutHash(c: *const Computed) u128 {
+    var h: deep_hash.Hasher = .init(0);
+    inline for (.{
+        "display",            "field_sizing",   "position",      "box_sizing",     "inset",             "width",
+        "aspect_ratio",       "height",         "min_width",     "min_height",     "max_width",         "max_height",
+        "padding",            "margin",         "border",        "flex_direction", "flex_wrap",         "flex_grow",
+        "flex_shrink",        "flex_basis",     "order",         "align_items",    "align_self",        "align_content",
+        "justify_content",    "justify_items",  "justify_self",  "row_gap",        "column_gap",        "grid_template_columns",
+        "grid_template_rows", "grid_column",    "grid_row",      "grid_auto_flow", "grid_auto_columns", "grid_auto_rows",
+        "overflow_x",         "overflow_y",     "font",          "font_size",      "font_weight",       "font_style",
+        "line_height",        "letter_spacing", "tab_size",      "font_features",  "white_space",       "direction",
+        "writing_mode",       "text_transform", "text_overflow", "line_clamp",
+    }) |name| deep_hash.deep(&h, @field(c, name));
+    deep_hash.deep(&h, .{ c.scrollbar.size, c.scrollbar.overlay, c.transform.isIdentity(), c.backdrop_blur > 0 });
+    return h.final128();
+}
+
 fn featuresEql(a: []const v.FontFeature, b: []const v.FontFeature) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| if (!std.mem.eql(u8, &x.tag, &y.tag) or x.value != y.value) return false;
@@ -929,6 +948,74 @@ test "layoutEqual ignores visual-only changes and detects layout or CB changes" 
     b = a;
     b.font_size = 20;
     try testing.expect(!layoutEqual(&a, &b));
+}
+
+/// `x` with one thing in it another, the one at `at` of them; null past the last.
+fn another(x: anytype, at: *usize) ?@TypeOf(x) {
+    const T = @TypeOf(x);
+    switch (@typeInfo(T)) {
+        .@"struct" => |s| {
+            var y = x;
+            inline for (s.field_names) |name| if (another(@field(x, name), at)) |z| {
+                @field(y, name) = z;
+                return y;
+            };
+            return null;
+        },
+        .optional => |o| if (x) |z| return another(z, at) else {
+            if (@typeInfo(o.child) == .pointer) return null;
+            if (at.* == 0) return @as(o.child, std.mem.zeroes(o.child));
+            at.* -= 1;
+            return null;
+        },
+        else => {
+            if (at.* > 0) {
+                at.* -= 1;
+                return null;
+            }
+            return switch (@typeInfo(T)) {
+                .bool => !x,
+                .int => x +% 1,
+                .float => x + 1,
+                .@"enum" => blk: {
+                    for (std.enums.values(T)) |other| if (other != x) break :blk other;
+                    break :blk null;
+                },
+                else => null,
+            };
+        },
+    }
+}
+
+test "layoutHash differs wherever layoutEqual does" {
+    const a: Computed = .{ .scrollbar = .{ .size = 10 }, .line_height = .{ .px = 20 } };
+    var found: usize = 0;
+    inline for (@typeInfo(Computed).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "gutter")) continue;
+        for (0..64) |i| {
+            var at = i;
+            const other = another(@field(a, name), &at) orelse continue;
+            var b = a;
+            @field(b, name) = other;
+            const equal = layoutEqual(&a, &b);
+            errdefer std.debug.print("{s}, {d}\n", .{ name, i });
+            try testing.expectEqual(equal, layoutHash(&a) == layoutHash(&b));
+            found += @intFromBool(!equal);
+        }
+    }
+    try testing.expect(found > 60);
+    for ([_]Computed{
+        .{ .grid_template_columns = &.{.{ .fr = 1 }} },
+        .{ .grid_template_rows = &.{.auto} },
+        .{ .grid_auto_columns = &.{.{ .fr = 1 }} },
+        .{ .grid_auto_rows = &.{.{ .fr = 1 }} },
+        .{ .font = &.{"Outfit"} },
+        .{ .font_features = &.{.{ .tag = "tnum".* }} },
+        .{ .line_height = .{ .factor = 2 } },
+    }) |b| {
+        try testing.expect(!layoutEqual(&.{}, &b));
+        try testing.expect(layoutHash(&.{}) != layoutHash(&b));
+    }
 }
 
 test "inheritedHash and inheritedEqual track all inherited fields" {

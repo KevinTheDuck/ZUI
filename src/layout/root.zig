@@ -10,4 +10,5 @@ test {
     _ = @import("flex.zig");
     _ = @import("grid.zig");
     _ = @import("absolute.zig");
+    _ = @import("keep.zig");
 }
