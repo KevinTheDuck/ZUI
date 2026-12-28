@@ -56,6 +56,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(run_tests);
         b.step(b.fmt("test-{s}", .{f.name}), b.fmt("Run the {s} feature's tests", .{f.name})).dependOn(run_tests);
     }
+    addLibraries(b.step("libraries", "Build the C libraries, which change less than the rest"), &modules);
     // The public API as an app uses it: examples are kept out of the repository, so this is
     // what catches a change that breaks them.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "zui", .root_module = zui })).step);
@@ -160,6 +161,16 @@ fn sdl(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Op
     return dep.module("sdl3");
 }
 
+/// Has `step` build the libraries that `modules` link, and those they import.
+fn addLibraries(step: *std.Build.Step, modules: []const *std.Build.Module) void {
+    for (modules) |mod| {
+        for (mod.link_objects.items) |object| if (object == .other_step) step.dependOn(&object.other_step.step);
+        for (mod.import_table.values()) |import| for (import.link_objects.items) |object| {
+            if (object == .other_step) step.dependOn(&object.other_step.step);
+        };
+    }
+}
+
 fn isWeb(target: std.Build.ResolvedTarget) bool {
     return target.result.cpu.arch.isWasm();
 }
@@ -170,6 +181,7 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
     const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const zui = b.createModule(.{ .root_source_file = b.path("src/zui.zig"), .target = target, .optimize = optimize });
     const modules = addFeatures(b, zui, .{});
+    addLibraries(b.step("libraries-web", "Build the C libraries for the browser"), &modules);
     const page = addPage(b);
     const step = b.step("web", "Build the examples for the browser, in zig-out/web");
     const test_step = b.step("test-web", "Run the features' tests as WebAssembly and start the examples, with Node");
@@ -226,10 +238,12 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         // What the page calls.
         exe.rdynamic = true;
         all.root_module.addImport(name, exe.root_module);
-        starts.addArtifactArg(exe);
         steps.root_module.addImport(name, exe.root_module);
-        drive.addArtifactArg(exe);
+        // One is built alone too, as apps are, for the page that comes with ZUI.
+        if (std.mem.eql(u8, name, "forms")) drive.addArtifactArg(exe);
     }
+    starts.addArtifactArg(all);
+    drive.addArtifactArg(all);
     test_step.dependOn(&starts.step);
     test_step.dependOn(&page.tests.step);
     for ([_]struct { std.Build.LazyPath, []const u8 }{
@@ -616,7 +630,16 @@ const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "for
 /// The documentation's examples, each built, run and tested as `zig build run-example-tasks`.
 fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
     if (!exists(b, "site/examples")) return;
-    const step = b.step("examples", "Build the documentation's examples");
+    const step = b.step("examples", "Build the documentation's examples and run their tests");
+    const run_tests = &b.addRunArtifact(b.addTest(.{ .name = "examples", .root_module = b.createModule(.{
+        .root_source_file = b.path("site/examples/tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }) })).step;
+    test_step.dependOn(run_tests);
+    step.dependOn(run_tests);
+    b.step("test-examples", "Run the tests of the documentation's examples").dependOn(run_tests);
     for (site_examples) |name| {
         const mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("site/examples/{s}.zig", .{name})),
@@ -624,10 +647,6 @@ fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarg
             .optimize = optimize,
             .imports = &.{.{ .name = "zui", .module = zui }},
         });
-        const tests = b.addTest(.{ .name = b.fmt("example-{s}", .{name}), .root_module = mod });
-        const run_tests = b.addRunArtifact(tests);
-        test_step.dependOn(&run_tests.step);
-        step.dependOn(&run_tests.step);
         if (std.mem.eql(u8, name, "snippets")) continue;
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = mod });
         step.dependOn(&b.addInstallArtifact(exe, .{}).step);

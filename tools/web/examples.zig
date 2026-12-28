@@ -13,6 +13,7 @@ const examples = .{
     .drawing = @import("drawing"),
     .jobs = @import("jobs"),
     .windows = @import("windows"),
+    .title_bar = @import("title_bar"),
     .board = @import("board"),
 };
 

@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+# Each job runs `zig build` with the C libraries and packages from the last run that had the same ones.
+# The rest of the build is not kept: it changes with nearly every push, and piles up.
+
 jobs:
   check:
     name: ${{ matrix.os }}
@@ -16,27 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
-      # Kept apart from the build cache, which is dropped when it outgrows its limit.
-      - uses: actions/cache@v4
-        with:
-          path: .zig-cache/p
-          key: packages-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
-          restore-keys: packages-${{ runner.os }}-
-
-      # Listing the steps fetches what this system needs, which --fetch leaves out. Retried: the
-      # packages come from several hosts, and one of them may drop a connection.
-      - name: Fetch dependencies
-        shell: bash
-        run: |
-          for wait in 5 15 45; do
-            zig build -l > /dev/null && exit 0
-            sleep $wait
-          done
-          zig build -l > /dev/null
+      - uses: ./.github/actions/setup
 
       - name: Check Zig formatting
         if: runner.os == 'Linux'
@@ -45,47 +28,76 @@ jobs:
       - name: Run unit tests
         run: zig build test --summary all
 
-      # As an app that depends on ZUI builds.
+  # As an app that depends on ZUI builds.
+  app:
+    name: Guide's app, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+
       - name: Build and test the guide's app as its own project
         run: zig build test --summary all
         working-directory: site/app
 
-      # Optimized, with safety checks: what only shows without Debug's own.
-      - name: Run unit tests in ReleaseSafe
-        if: runner.os == 'Linux'
-        run: zig build test -Doptimize=ReleaseSafe --summary all
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Optimized, with safety checks: what only shows without Debug's own.
+          - name: ReleaseSafe
+            libraries: libraries -Doptimize=ReleaseSafe
+            run: zig build test -Doptimize=ReleaseSafe --summary all
 
-      - name: Run threaded features' tests with ThreadSanitizer
-        if: runner.os == 'Linux'
-        run: zig build test-app test-text -Dtsan=true --summary all
+          - name: ThreadSanitizer
+            libraries: libraries -Dtsan=true
+            run: zig build test-app test-text -Dtsan=true --summary all
 
-      # With the Node the runner has.
-      - name: Build for the browser and run the tests as WebAssembly
-        if: runner.os == 'Linux'
-        run: zig build web test-web --summary all
+          # Another seed each time; a failure prints the command that repeats it.
+          - name: Fuzzing
+            libraries: libraries -Doptimize=ReleaseSafe
+            run: zig build fuzz -Doptimize=ReleaseSafe -- --seconds 60 --seed ${{ github.run_number }}
 
-      # As apps are shipped: what a page loads stays small and quick, and deep boxes fit on the stack.
-      - name: Check the limits for the browser and run the tests in ReleaseSmall
-        if: runner.os == 'Linux'
-        run: zig build test-limits test-layout test-app test-web -Doptimize=ReleaseSmall --summary all
+          # With the Node the runner has.
+          - name: WebAssembly
+            libraries: libraries-web
+            run: zig build web test-web --summary all
 
-      # Without a GPU, as the runner has none.
-      - name: Run the renderer's tests and use the examples in Chrome
-        if: runner.os == 'Linux'
-        run: zig build test-browser -Dsoftware --summary all
+          # As apps are shipped: what a page loads stays small and quick, and deep boxes fit on the stack.
+          - name: ReleaseSmall and the browser's limits
+            libraries: libraries libraries-web -Doptimize=ReleaseSmall
+            run: zig build test-limits test-layout test-app test-web -Doptimize=ReleaseSmall --summary all
+
+          # Without a GPU, as the runner has none.
+          - name: Chrome with WebGL 2
+            libraries: libraries-web
+            run: zig build test-browser -Dsoftware --summary all
+
+          - name: Chrome with WebGPU
+            libraries: libraries-web
+            run: zig build test-browser -Dsoftware -Dwebgpu --summary all
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+        with:
+          name: ${{ matrix.name }}
+          libraries: ${{ matrix.libraries }}
+
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}
         env:
           BROWSER: google-chrome
-
-      - name: The same with WebGPU
-        if: runner.os == 'Linux'
-        run: zig build test-browser -Dsoftware -Dwebgpu --summary all
-        env:
-          BROWSER: google-chrome
-
-      # Another seed each time; a failure prints the command that repeats it.
-      - name: Fuzz for a minute
-        if: runner.os == 'Linux'
-        run: zig build fuzz -Doptimize=ReleaseSafe -- --seconds 60 --seed ${{ github.run_number }}
 
   safari:
     name: Safari
@@ -97,17 +109,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: mlugg/setup-zig@v2
+      - uses: ./.github/actions/setup
         with:
-          version: 0.17.1
+          name: Safari
+          libraries: libraries-web -Doptimize=ReleaseSmall
 
       - name: Build the examples for the browser
-        run: |
-          for wait in 5 15 45; do
-            zig build -l > /dev/null && break
-            sleep $wait
-          done
-          zig build web -Doptimize=ReleaseSmall --summary all
+        run: zig build web -Doptimize=ReleaseSmall --summary all
 
       - name: Use the examples in Safari
         timeout-minutes: 15

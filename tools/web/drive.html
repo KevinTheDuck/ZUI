@@ -69,7 +69,9 @@ async function run(name) {
   const canvas = apps.get(name)?.canvas ?? document.createElement("canvas");
   canvas.id = name;
   if (!canvas.isConnected) document.querySelector("main").append(canvas);
-  apps.set(name, { canvas, app: await start(`${name}.wasm`, { canvas, graphics: only, files: { "given/hello.txt": "data:,hello", "given/font.ttf": "font.ttf" } }) });
+  // Those that are no examples are files of their own.
+  const file = ["heard", "typed", "parts"].includes(name) ? name : "examples";
+  apps.set(name, { canvas, app: await start(`${file}.wasm`, { canvas, args: [name], graphics: only, files: { "given/hello.txt": "data:,hello", "given/font.ttf": "font.ttf" } }) });
 }
 
 // How a screenshot of the app differs from its picture: null when it does not.

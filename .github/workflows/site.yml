@@ -20,27 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
-      # Kept apart from the build cache, which is dropped when it outgrows its limit.
-      - uses: actions/cache@v4
-        with:
-          path: .zig-cache/p
-          key: packages-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
-          restore-keys: packages-${{ runner.os }}-
-
-      # Listing the steps fetches what this system needs, which --fetch leaves out. Retried: the
-      # packages come from several hosts, and one of them may drop a connection.
-      - name: Fetch dependencies
-        shell: bash
-        run: |
-          for wait in 5 15 45; do
-            zig build -l > /dev/null && exit 0
-            sleep $wait
-          done
-          zig build -l > /dev/null
+      - uses: ./.github/actions/setup
 
       - name: Make the site
         run: zig build site

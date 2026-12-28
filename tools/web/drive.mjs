@@ -26,7 +26,7 @@ const files = {
   "/": [join(here, "drive.html"), "text/html"],
   "/font.ttf": [join(here, "../../assets/fonts/noto-sans/NotoSans[wdth,wght].ttf"), "font/ttf"],
   ...Object.fromEntries((await scripts()).map((p) => [`/${basename(p)}`, [p, "text/javascript"]])),
-  ...Object.fromEntries(programs.map((p) => [`/${basename(p).replace("example-", "")}`, [p, "application/wasm"]])),
+  ...Object.fromEntries(programs.map((p) => [`/${basename(p)}`, [p, "application/wasm"]])),
 };
 // The page apps get, and with what can go wrong for it.
 if (opts.packed) {
