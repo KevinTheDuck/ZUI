@@ -255,3 +255,39 @@ test "a touchpad scrolls at once and goes on when its fingers lift" {
     try h.advance(2000);
     try testing.expect(!page.scroll.moving());
 }
+
+test "what a finger taps shows pressed for a moment, however short the tap, and what it scrolls does not" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Page, .{});
+    var h: Headless = .init(app, view, .{ 800, 600 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expect(!pressedAt(&h, 50, 150));
+    try h.tap(50, 150);
+    try testing.expect(pressedAt(&h, 50, 150));
+    try testing.expect(!pressedAt(&h, 350, 50));
+    try h.advance(200);
+    try testing.expect(!pressedAt(&h, 50, 150));
+    // The next finger ends it at once.
+    try h.tap(50, 150);
+    try h.touch(.start, 350, 50);
+    try testing.expect(!pressedAt(&h, 50, 150));
+    try h.touch(.end, 350, 50);
+    try testing.expect(pressedAt(&h, 350, 50));
+    try h.advance(200);
+    // One that showed for long enough ends with the finger.
+    try h.touch(.start, 50, 150);
+    try h.advance(300);
+    try testing.expect(pressedAt(&h, 50, 150));
+    try h.touch(.end, 50, 150);
+    try testing.expect(!pressedAt(&h, 50, 150));
+    try h.swipe(.{ 50, 180 }, .{ 50, 60 }, 60);
+    try testing.expect(!pressedAt(&h, 50, 100));
+}
+
+fn pressedAt(h: *Headless, x: f32, y: f32) bool {
+    const frame = &h.window.frame;
+    const s = h.window.input.states();
+    return s.f(s.ctx, frame.hits.items[frame.hitTest(x, y).?].el).active;
+}

@@ -23,6 +23,9 @@ from: [2]f32 = .{ 0, 0 },
 since_ms: i64 = 0,
 /// What it is on shows pressed.
 shown: bool = false,
+/// What was tapped, by gid, which shows pressed until then: a tap is over before a frame has shown it.
+tapped: std.ArrayList(u64) = .empty,
+tapped_until: ?i64 = null,
 trail: Gestures.Trail = .{},
 /// How fast what it stopped went.
 stopped: [2]f32 = .{ 0, 0 },
@@ -49,6 +52,8 @@ const State = union(enum) {
 /// How far a finger moves before it is no longer in place: more than a pointer, being wider.
 const slop = 10;
 const show_ms = 100;
+/// The least a tap shows.
+const shown_ms = 150;
 const hold_ms = 500;
 const double_ms = 400;
 /// Flicks shorter than this add up.
@@ -59,13 +64,19 @@ pub fn pressing(self: *const Touch) bool {
     return self.state == .pressing;
 }
 
-pub fn reset(self: *Touch) void {
-    self.fingers = @splat(null);
-    self.state = .none;
+pub fn deinit(self: *Touch, gpa: std.mem.Allocator) void {
+    self.tapped.deinit(gpa);
 }
 
+pub fn reset(input: *Input) void {
+    input.touch.fingers = @splat(null);
+    input.touch.state = .none;
+    _ = endTap(input);
+}
+
+/// When `tick` next has something to do. A finger that waits has ended the tap before it.
 pub fn deadline(self: *const Touch) ?i64 {
-    if (self.state != .waiting) return null;
+    if (self.state != .waiting) return self.tapped_until;
     return self.since_ms + @as(i64, if (self.shown) hold_ms else show_ms);
 }
 
@@ -73,9 +84,10 @@ pub fn due(self: *const Touch, now_ms: i64) bool {
     return now_ms >= self.deadline() orelse return false;
 }
 
-/// Shows what a finger waits on as pressed, then does what holding it there does.
+/// Shows what a finger waits on as pressed, then does what holding it there does; or ends a tap.
 pub fn tick(input: *Input, frame: *Frame, now_ms: i64) Error!Effects {
     const self = &input.touch;
+    if (self.state != .waiting) return .{ .redraw = endTap(input), .cursor = input.cursor(frame) };
     var fx: Effects = .{ .redraw = true, .cursor = input.cursor(frame) };
     if (!self.shown) {
         self.shown = true;
@@ -154,6 +166,7 @@ fn finger(self: *Touch, id: u64) ?*Finger {
 
 fn down(input: *Input, frame: *Frame, t: ev.Touch, now_ms: i64, fx: *Effects) Error!void {
     const self = &input.touch;
+    fx.redraw = endTap(input) or fx.redraw;
     self.from = .{ t.x, t.y };
     self.since_ms = now_ms;
     self.shown = false;
@@ -222,6 +235,11 @@ fn up(input: *Input, frame: *Frame, t: ev.Touch, now_ms: i64, fx: *Effects) Erro
             const again = now_ms - l.ms <= double_ms and std.math.hypot(self.from[0] - l.at[0], self.from[1] - l.at[1]) <= double_slop;
             l.* = .{ .at = self.from, .ms = now_ms, .clicks = if (again) l.clicks +| 1 else 1 };
             try press(input, frame, .left, l.clicks, t.mods, now_ms, fx);
+            const until = shown_ms + if (self.shown) self.since_ms + show_ms else now_ms;
+            if (until > now_ms) {
+                try self.tapped.appendSlice(input.gpa, input.active.items);
+                self.tapped_until = until;
+            }
             try release(input, frame, .left, l.clicks, self.from, t, now_ms, fx);
         },
         .lifted => try secondary(input, frame, t.mods, now_ms, fx),
@@ -377,6 +395,15 @@ fn send(input: *Input, frame: *Frame, e: ev.Event, now_ms: i64, fx: *Effects) Er
 
 fn pointer(t: ev.Touch) ev.Pointer {
     return .{ .window = t.window, .x = t.x, .y = t.y, .mods = t.mods };
+}
+
+/// Whether there was one.
+fn endTap(input: *Input) bool {
+    if (input.touch.tapped_until == null) return false;
+    input.touch.tapped_until = null;
+    input.touch.tapped.clearRetainingCapacity();
+    input.states_version +%= 1;
+    return true;
 }
 
 fn showPressed(input: *Input, frame: *Frame) Error!void {

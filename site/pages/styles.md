@@ -59,7 +59,8 @@ Each of these fields holds the properties to apply in that state:
 
 | Field | Applies when |
 | --- | --- |
-| `hover`, `active` | The pointer is over the box, or pressed on it |
+| `hover` | The pointer is over the box. Fingers on a touch screen do not hover |
+| `active` | The box is pressed. A tap shows it briefly |
 | `focus_visible`, `focus_within` | The box, or an element inside it, has focus |
 | `selected`, `disabled` | The element has the option set |
 | `group_hover` | The nearest ancestor with `.group = true` is hovered |

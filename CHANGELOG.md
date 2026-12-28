@@ -41,6 +41,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Fixed
 
+- On touch screens, what is tapped shows its `.active` style briefly. Short taps did not show it
+- Menu items, list rows, tabs and segments of the component kit react to fingers, with an `.active` style
 - Grid columns are sized again once rows are, for items as wide as their height makes them, such as by `.aspect_ratio`
 - Columns that wrap: boxes were narrower, taller or in more columns than in browsers in some cases, such as with negative margins or a `.max_height`
 - A `.flex_basis` that is a percentage of an unknown height ignored `.aspect_ratio`, and percentages inside such an item were of its own `.height`

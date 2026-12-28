@@ -216,6 +216,7 @@ pub fn deinit(self: *Input) void {
     self.scratch.deinit(self.gpa);
     self.text_items.deinit(self.gpa);
     self.dragging.deinit(self.gpa);
+    self.touch.deinit(self.gpa);
 }
 
 /// What the frame's style pass asks for each element's states.
@@ -228,7 +229,7 @@ fn statesOf(ctx: *anyopaque, el: *const Element) style.Style.States {
     const fk = el.focusKey();
     return .{
         .hover = has(self.hovered.items, el.gid),
-        .active = has(self.active.items, el.gid),
+        .active = has(self.active.items, el.gid) or has(self.touch.tapped.items, el.gid),
         .focus_within = has(self.focus_path.items, el.gid),
         // Inputs show focus however it came, as `:focus-visible` matches them.
         .focus_visible = fk != .none and fk == self.focused and (self.focus_visible or el.kind == .input),
@@ -368,7 +369,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
             fx.redraw = self.pending_len > 0 or (self.caret_gid != 0 and self.caret_drawn);
             self.clearPending();
             fx.redraw = try self.dropPress(frame) or fx.redraw;
-            self.touch.reset();
+            Touch.reset(self);
             if (dismissPopups(frame)) fx.redraw = true;
         },
         .focus_gained => {
