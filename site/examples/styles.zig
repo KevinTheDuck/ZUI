@@ -23,7 +23,7 @@ const card: zui.Style = .{
     .border = .all(.px(1), .border),
     .cursor = .pointer,
     .transition = &.{.{
-        .props = .{ .transform = true, .shadow = true, .border = true },
+        .props = .{ .transform = true, .shadow = true, .border = true, .background = true, .color = true },
         .ms = 180,
     }},
     .hover = &.{
@@ -33,7 +33,7 @@ const card: zui.Style = .{
             .{ .y = .px(10), .blur = .px(24), .color = .rgba8(0, 0, 0, 0.18) },
         } },
     },
-    .active = &.{ .transform = .scale(0.98) },
+    .active = &.{ .transform = .scale(0.95) },
 };
 // [/card]
 
