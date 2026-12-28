@@ -724,6 +724,14 @@ async function phone(load) {
   await expect("a field's buttons bring up no keyboard", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "none" || ${field}.outerHTML`);
   await tap(seats);
   await expect("a tap on it does", `${field}.ariaLabel === "Seats" && ${field}.inputMode === "numeric" || ${field}.outerHTML`);
+  // By a tap outside the app, or the keyboard's own button.
+  await page(`${field}.blur()`);
+  await page("driven.frame()");
+  await steps.touch({ phase: "start", at: seats });
+  await page("driven.frame()");
+  const early = await page(`${field} === document.body`);
+  await steps.touch({ phase: "end", at: seats });
+  say(early && await page(`${field}.ariaLabel === "Seats" && ${field}.inputMode === "numeric"`), "a tap on it after the keyboard was closed gives it the focus as the finger lifts, for the keyboard to come");
 
   // VoiceOver's double tap: a finger that goes down and up at once, then a click on the element.
   const press = (role, name) => page(`{

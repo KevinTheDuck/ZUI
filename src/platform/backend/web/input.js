@@ -54,9 +54,14 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   const { port1: later, port2: now } = new MessageChannel();
   signal.addEventListener("abort", () => later.close());
   let waits = null;
+  // A tap gets the focus as it ends: iPhones show no keyboard for a field that had it before. A finger
+  // that scrolls does not get it.
+  const slack = 10;
+  let from = [0, 0];
+  const taps = (e) => e.isPrimary && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < slack;
   function down(e, at) {
+    if (e.isPrimary) from = [e.clientX, e.clientY];
     text.settle();
-    text.focus();
     touch(start, e, at);
   }
   function went() {
@@ -70,6 +75,7 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
     if (phase === end && waits?.e.pointerId === e.pointerId && e.timeStamp - waits.e.timeStamp < at_once) return void (waits = null);
     went();
     touch(phase, e);
+    return true;
   };
   const moved = (e) => {
     if (e.pointerType !== "touch") tell("zui_moved", ...point(e), mods(e));
@@ -99,9 +105,10 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
   });
   on(canvas, "pointerup", (e) => {
     if (e.pointerType !== "touch") return void point(e);
-    fingers(end)(e);
+    const tapped = fingers(end)(e) && taps(e);
     // A phone shows its keyboard only for a field that gets the focus while it tells of the finger.
     turn();
+    if (tapped) text.focus();
   });
   on(canvas, "pointercancel", fingers(cancel));
   // Comes after the pointer's. A page that scrolls by fingers leaves alone those the app follows.

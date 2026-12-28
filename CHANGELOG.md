@@ -65,6 +65,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - `kit.spinner` turned around the wrong point when a column stretched it
 - The calendar of `kit.dateField` was cut off where the window has no room for it below the field
 - The icon and text of toasts and banners were not level with their buttons
+- In browsers on computers with two GPUs, starting an app could stop all graphics in the browser, so that no app could start again
+- On iPhones, tapping a field after closing its keyboard did not bring the keyboard back
 
 ## 0.1.3 - 2026-12-25
 

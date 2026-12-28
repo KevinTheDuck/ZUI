@@ -28,8 +28,8 @@ function seen(canvas) {
   return new Uint32Array(flat.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
 }
 
-// Whether what `device` draws can be seen: of two GPUs, the one the browser does not draw with itself
-// can leave a canvas black.
+// Whether what `device` draws can be seen: a GPU the browser does not draw with itself can leave a
+// canvas black. Then the other is not tried, as asking for it can take the browser's own graphics down.
 function shows(device) {
   const canvas = new OffscreenCanvas(1, 1);
   const context = canvas.getContext("webgpu");
@@ -41,35 +41,42 @@ function shows(device) {
   return (seen(canvas)[0] & 0xff) > 127;
 }
 
+// Once a device's picture was not seen, no other app of the page tries.
+let unseen = false;
+
 // Done with null where the browser has no WebGPU, or, unless `software` is fine, only a slow one.
 // `gone` is called when the browser takes the graphics away, `restored` when they are back or what
 // was drawn is no longer right. Ends with `signal`.
 export async function webgpu(canvas, memory, { gone, restored, software = false, signal } = {}) {
   let adapter, device, lost;
-  async function find(powerPreference) {
-    adapter = await navigator.gpu?.requestAdapter({ powerPreference }).catch(() => null);
+  let worked = false;
+  async function find() {
+    if (unseen) return null;
+    // Browsers draw with this one as a rule.
+    adapter = await navigator.gpu?.requestAdapter({ powerPreference: "low-power" }).catch(() => null);
     if (!adapter || (adapter.info.isFallbackAdapter && !software)) return null;
     const { maxTextureDimension2D } = adapter.limits;
     const got = await adapter.requestDevice({ requiredLimits: { maxTextureDimension2D } }).catch(() => null);
     if (!got || shows(got)) return got;
+    unseen ||= !worked;
     got.destroy();
     return null;
   }
   async function ask() {
-    // Browsers draw with the first of these as a rule.
-    const got = (await find("low-power")) ?? (await find("high-performance"));
+    const got = await find();
     if (!got) return false;
     got.lost.then(async () => {
       lost = true;
       device = null;
       if (signal?.aborted) return;
       gone?.();
-      while (!(await ask())) await new Promise((done) => setTimeout(done, 1000));
-      if (!signal?.aborted) restored?.();
+      while (!signal?.aborted && !(await ask())) await new Promise((done) => setTimeout(done, 1000));
+      if (signal?.aborted) device?.destroy();
+      else restored?.();
     });
     got.addEventListener("uncapturederror", ({ error }) => console.error("ZUI: WebGPU:", error.message));
     device = got;
-    return true;
+    return (worked = true);
   }
   if (!(await ask())) return null;
   const context = canvas.getContext("webgpu");
