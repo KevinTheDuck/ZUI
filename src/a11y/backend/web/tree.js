@@ -41,7 +41,7 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
     else canvas.ariaHidden = hidden;
   });
 
-  const nodes = new Map([[window_id, { id: window_id, el: root, set: new Map(), pieces: [], kids: [] }]]);
+  const nodes = new Map([[window_id, { id: window_id, el: root, set: new Map(), pieces: [], kids: [], at: [0, 0] }]]);
   const ids = new WeakMap([[root, window_id]]);
   let at = root;
   // The text field that stands for `at` while it has the focus.
@@ -59,13 +59,21 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
   const moved = new Map();
   const scrolled = new Map();
   let placing = 0;
-  function place() {
+  // `told` where the browser has told of all that was scrolled until now.
+  function place(told = false) {
     clearTimeout(placing);
     placing = 0;
+    let wait = false;
     for (const [el, box] of moved) put(el, ...box);
     moved.clear();
     for (const [n, [x, y, most_x, most_y]] of scrolled) {
       const { el } = n;
+      // A reader scrolled it, and to put it back now would hide that from the app.
+      if (!told && (Math.abs(el.scrollLeft - n.at[0]) >= 1 || Math.abs(el.scrollTop - n.at[1]) >= 1)) {
+        wait = true;
+        continue;
+      }
+      scrolled.delete(n);
       if (most_x > 0 || most_y > 0) {
         if (!n.end) {
           n.end = document.createElement("div");
@@ -84,7 +92,8 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
       n.at = [el.scrollLeft, el.scrollTop];
       n.most = [most_x, most_y];
     }
-    scrolled.clear();
+    // Browsers tell of it right before the next frame.
+    if (wait) requestAnimationFrame(() => place(true));
   }
   // Text here is in a font of its own. Where it is longer than what it is for, Safari would have that
   // be as long, and click on the middle of it.
@@ -92,7 +101,7 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
     const words = n.kids.length === 0 && textOf(n).length > 0;
     n.el.style.overflow = n.end ? scrolls : n.set.has("cuts") ? "hidden" : words ? "clip" : "";
   }
-  const soon = () => (placing ||= setTimeout(place, place_ms));
+  const soon = () => (placing ||= setTimeout(() => place(), place_ms));
   signal.addEventListener("abort", () => clearTimeout(placing));
 
   const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len));
@@ -153,7 +162,7 @@ export function tree(canvas, { tell, turn, memory, mac, signal }) {
       // A browser that keeps what shows in place as more comes in would scroll the app.
       el.style.cssText = "position: absolute; outline: none; overflow-anchor: none";
       ids.set(el, id);
-      nodes.set(id, { id, el, set: new Map(), pieces: [], kids: [] });
+      nodes.set(id, { id, el, set: new Map(), pieces: [], kids: [], at: [0, 0] });
     },
     tree_set(id, attribute, ptr, len) {
       const n = nodes.get(id);

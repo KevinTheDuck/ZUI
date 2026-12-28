@@ -591,11 +591,27 @@ async function reading() {
   await until("a slider it goes to takes keys", `Number(${element("parts", "slider", "Volume")}.ariaValueNow) > 30`);
   await page(`${element("parts", "tab", "Lists")}.click()`);
   await until("a tab it clicks", `${element("parts", "option", "File 1")} !== undefined`);
+  const nine = `((row, list) => row !== undefined && row.getBoundingClientRect().top >= list.getBoundingClientRect().top - 1 &&
+    row.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1)(${element("parts", "option", "File 9")}, ${element("parts", "listbox", "Files")})`;
   await page(`${element("parts", "option", "File 9")}.scrollIntoView()`);
-  await until("what it has in view the app scrolls to", `{
-    const row = ${element("parts", "option", "File 9")}.getBoundingClientRect(), list = ${element("parts", "listbox", "Files")}.getBoundingClientRect();
-    row.top >= list.top - 1 && row.bottom <= list.bottom + 1
-  }`);
+  await until("what it has in view the app scrolls to", nine);
+  // As early as can be, and with the browser too slow to tell of it before the elements are put in place.
+  for (const [when, busy] of [["as the list appears", 0], ["and in a slow browser", 200]]) {
+    await page(`${element("parts", "tab", "Controls")}.click()`);
+    await until("another tab", `${element("parts", "option", "File 9")} === undefined`);
+    await page(`{
+      const seen = new MutationObserver(() => {
+        const row = ${element("parts", "option", "File 9")};
+        if (!row) return;
+        seen.disconnect();
+        row.scrollIntoView();
+        for (const to = performance.now() + ${busy}; performance.now() < to; );
+      });
+      seen.observe(driven.apps.get("parts").canvas.nextElementSibling, { childList: true, subtree: true });
+      ${element("parts", "tab", "Lists")}.click();
+    }`);
+    await until(`the same ${when}`, nine);
+  }
   await page("driven.frame()");
   await pages("a reader");
 }
