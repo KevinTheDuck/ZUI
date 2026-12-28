@@ -3,7 +3,7 @@
 > [!WARNING]
 > Browser support is experimental. It is not part of a release yet: use the `main` branch. Its interfaces can change.
 
-An app runs in a web page as WebAssembly. It draws in a `canvas` with WebGPU, or with WebGL 2 in browsers without it, from the same source as on the desktop.
+An app runs in a web page as WebAssembly. It draws in a `canvas` with WebGPU, or with WebGL 2 in browsers without it, from the same source as on the desktop. The examples in this documentation run this way.
 
 ## Build
 
@@ -59,6 +59,24 @@ If the app cannot start, `start` throws a `Failed` error. If it stops later, `en
 - `"app"`: the app failed.
 
 A content security policy must allow `script-src 'wasm-unsafe-eval'`, which WebAssembly requires.
+
+### Appearance
+
+An app is light or dark according to the `color-scheme` property of its canvas. If the property is not set or allows both, the app follows the system. When a page changes its theme with an attribute, class or style of `<html>` or `<body>`, its apps change with it:
+
+```css
+:root[data-theme="dark"] { color-scheme: dark; }
+```
+
+`cx.setScheme` in the app takes precedence.
+
+### Focus and scrolling
+
+- A canvas with the `autofocus` attribute receives keyboard input when the app starts.
+- The mouse wheel scrolls the page when nothing under the pointer in the app can scroll.
+- On touch screens, the app receives all gestures on its canvas. To let vertical swipes scroll the page, set `touch-action: pan-y` on the canvas. Swipes that the app uses, for example in a list or on a slider, still reach it.
+
+Apps do not draw while their canvas is out of view.
 
 ## Differences from the desktop
 

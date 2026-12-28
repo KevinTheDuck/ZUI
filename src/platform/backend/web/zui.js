@@ -42,7 +42,8 @@ const patience = 10;
 //
 // A page can have several, each with its own canvas. `scale` is device pixels per CSS pixel, the
 // display's when left out. A canvas with `autofocus` gets keys from the start, and one whose CSS has
-// a `touch-action` lets the page scroll by the fingers that names. `files` are there for the app from
+// a `touch-action` lets the page scroll by the fingers that names. An app is light or dark as the
+// `color-scheme` of its canvas is, and as the system is where that leaves both. `files` are there for the app from
 // the start: `{ "fonts/arabic.ttf": "/fonts/NotoSansArabic.ttf" }` is one it opens by the first name,
 // fetched from the second. `args` are the app's arguments. `progress` is called with how many bytes
 // of the app have come and how many there are, 0 when the server does not say. An app draws with
@@ -195,6 +196,10 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
   const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len));
   const dark = matchMedia("(prefers-color-scheme: dark)");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
+  function is_dark() {
+    const kinds = getComputedStyle(canvas).colorScheme.split(" ");
+    return kinds.includes("dark") === kinds.includes("light") ? dark.matches : kinds.includes("dark");
+  }
   const zui = {
     ...gpu,
     ...fonts(memory),
@@ -249,7 +254,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
       open(to, "_blank", "noopener");
       return true;
     },
-    prefers_dark: () => dark.matches,
+    prefers_dark: is_dark,
     prefers_less_motion: () => still.matches,
     clock_ahead: (seconds) => -new Date(seconds * 1000).getTimezoneOffset() || 0,
     locale: (to) => new Uint8Array(memory().buffer, to, 4).set(locale()),
@@ -297,7 +302,16 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
     wake();
   });
   on(document, "fullscreenchange", () => tell("zui_event", input.resized));
-  on(dark, "change", () => tell("zui_event", input.theme));
+  let was_dark = is_dark();
+  function scheme() {
+    if (is_dark() === was_dark) return;
+    was_dark = !was_dark;
+    tell("zui_event", input.theme);
+  }
+  on(dark, "change", scheme);
+  // Pages with a theme of their own switch it by an attribute of these.
+  const themes = new MutationObserver(scheme);
+  for (const e of [document.documentElement, document.body]) themes.observe(e, { attributes: true });
   on(still, "change", () => tell("zui_event", input.motion));
   const in_view = new IntersectionObserver((entries) => {
     shown.in_view = entries.at(-1).isIntersecting;
@@ -314,6 +328,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
   });
   sizes.observe(canvas, { box: counts ? "device-pixel-content-box" : "content-box" });
   over.signal.addEventListener("abort", () => {
+    themes.disconnect();
     in_view.disconnect();
     sizes.disconnect();
   });

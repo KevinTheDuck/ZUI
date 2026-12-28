@@ -21,9 +21,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/setup
+        with:
+          name: Site
+          libraries: libraries libraries-site
 
       - name: Make the site
         run: zig build site
+
+      - name: Run the examples on its pages
+        run: zig build test-site -Dsoftware
+        env:
+          BROWSER: google-chrome
 
       - uses: actions/configure-pages@v5
 

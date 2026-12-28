@@ -3,7 +3,7 @@
 <img src="banner.jpg" width="2560" height="640" alt="The ZUI mark, the character 最 in slanted white panels around an amber diamond, on a grainy blue gradient">
 <div class="intro">
 <h1>A GPU-accelerated UI library for Zig</h1>
-<p class="lead">Build native desktop apps for Linux and Windows, and experimentally for macOS, with declarative views, CSS layout and more than forty components.</p>
+<p class="lead">Build native desktop apps for Linux and Windows, and experimentally for macOS and web browsers, with declarative views, CSS layout and more than forty components.</p>
 <div class="go"><a href="getting-started.html">Get started</a><a href="components.html">Components</a></div>
 </div>
 </section>
@@ -14,7 +14,7 @@
 <div>
 <h2>Declarative views</h2>
 <p>A view is a struct that holds state and returns a tree of elements from <code>render</code>. Views that read a signal render again when it changes. <a href="views.html">Views and state</a></p>
-{{picture counter A window that says "Clicked 0 times" above a button}}
+{{live counter A window that says "Clicked 0 times" above a button}}
 </div>
 </section>
 
@@ -23,7 +23,7 @@
 <div>
 <h2>CSS layout and styling</h2>
 <p>Flexbox, grid, transitions, gradients and shadows follow the CSS specifications. Styles are Zig structs, checked at compile time. <a href="styles.html">Styles and layout</a></p>
-{{picture styles Three cards with gradients, the middle one chosen}}
+{{live styles Three cards with gradients, the middle one chosen}}
 </div>
 </section>
 
@@ -32,7 +32,7 @@
 <div>
 <h2>Component library</h2>
 <p>Buttons, forms, menus, dialogs, tables, trees, docks and more. All components support keyboard navigation and light and dark themes. <a href="components.html">Components</a></p>
-{{picture forms A form with a name, an email address, a plan, a number of seats and a switch}}
+{{live forms A form with a name, an email address, a plan, a number of seats and a switch}}
 </div>
 </section>
 
@@ -41,16 +41,17 @@
 <div>
 <h2>Headless testing</h2>
 <p>Test complete apps without a window or a GPU. Controls are located by accessible role and name, and time is simulated. <a href="testing.html">Testing</a></p>
-{{picture tasks A task list with a field to add tasks and three tasks, one of them done}}
+{{live tasks A task list with a field to add tasks and three tasks, one of them done}}
 </div>
 </section>
 
 <section class="facts">
-<div><h3>Efficient rendering</h3><p>Frames are drawn only when something changes. An idle window uses no CPU.</p></div>
+<div><h3>Efficient rendering</h3><p>Views, layout and drawing do only the work that a change requires. An idle window uses no CPU.</p></div>
 <div><h3>Virtualization</h3><p>Lists, tables and trees build only the visible rows.</p></div>
 <div><h3>Text</h3><p>HarfBuzz shaping, system font fallback, color emoji, bidirectional text and IME input.</p></div>
 <div><h3>Desktop integration</h3><p>Multiple windows, native menus, tray icons, notifications, file dialogs, and drag and drop.</p></div>
 <div><h3>Custom graphics</h3><p>Canvases, charts, pixel buffers and fragment shaders.</p></div>
+<div><h3>Web browsers</h3><p>The same source runs in a page as WebAssembly, with WebGPU or WebGL 2. The examples on this site do. <a href="browser.html">Experimental</a></p></div>
 <div><h3>Single executable</h3><p>Dependencies are linked statically. A minimal app is 8 MB on Linux.</p></div>
 </section>
 

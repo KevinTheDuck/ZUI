@@ -45,7 +45,7 @@ views.zig shared
 views.zig parent
 ```
 
-```picture
+```live
 views A clock, three products with Buy buttons, and a count of the cart
 ```
 

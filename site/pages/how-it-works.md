@@ -11,11 +11,11 @@ Elements are lightweight descriptions of the interface. They are allocated for o
 A view renders again when a signal it read changes, or when `cx.notify()` is called. Each frame has four stages:
 
 1. **Render** the views that changed. Other views reuse their previous tree.
-2. **Layout** with the CSS flexbox, grid and block algorithms.
+2. **Layout** with the CSS flexbox, grid and block algorithms. Subtrees that did not change keep their layout.
 3. **Paint** into a list of quads, shadows, glyphs and paths.
 4. **Draw** the list on the GPU in batches.
 
-Frames are produced only when something changes, and presented only when they look different. An idle window uses no CPU.
+Frames are produced only when something changes, and presented only when they look different. With Vulkan, a frame that changes a small part of the window draws only that part. An idle window uses no CPU.
 
 ## Contexts
 

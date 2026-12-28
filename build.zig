@@ -60,7 +60,7 @@ pub fn build(b: *std.Build) void {
     // The public API as an app uses it: examples are kept out of the repository, so this is
     // what catches a change that breaks them.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "zui", .root_module = zui })).step);
-    addWeb(b, zui, optimize);
+    const web = addWeb(b, zui, optimize);
 
     addExample(b, "hello", zui, target, optimize);
     addExample(b, "card", zui, target, optimize);
@@ -81,7 +81,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "bidi", zui, target, optimize);
     addExample(b, "tray", zui, target, optimize);
     addExample(b, "scroll", zui, target, optimize);
-    addSite(b, zui, target, optimize, test_step);
+    addSite(b, zui, target, optimize, test_step, web);
     addProgram(b, "banner", "brand/banner.zig", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
@@ -177,7 +177,10 @@ fn isWeb(target: std.Build.ResolvedTarget) bool {
 
 /// `zig build web`, the examples as WebAssembly, and `zig build test-web`, the tests that need no
 /// window, run by Node.
-fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.OptimizeMode) void {
+/// What the site needs of it.
+const Web = struct { script: std.Build.LazyPath, software: bool };
+
+fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.OptimizeMode) Web {
     const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const zui = b.createModule(.{ .root_source_file = b.path("src/zui.zig"), .target = target, .optimize = optimize });
     const modules = addFeatures(b, zui, .{});
@@ -220,28 +223,13 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         steps.root_module.addImport(name, exe.root_module);
         drive.addArtifactArg(exe);
     }
-    const all = b.addExecutable(.{ .name = "examples", .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/web/examples.zig"),
-        .target = target,
-        .optimize = optimize,
-    }) });
-    all.rdynamic = true;
-    for (site_examples) |name| {
-        const path = b.fmt("site/examples/{s}.zig", .{name});
-        if (std.mem.eql(u8, name, "snippets") or !exists(b, path)) continue;
-        const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{
-            .root_source_file = b.path(path),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "zui", .module = zui }},
-        }) });
-        // What the page calls.
-        exe.rdynamic = true;
-        all.root_module.addImport(name, exe.root_module);
-        steps.root_module.addImport(name, exe.root_module);
-        // One is built alone too, as apps are, for the page that comes with ZUI.
-        if (std.mem.eql(u8, name, "forms")) drive.addArtifactArg(exe);
-    }
+    const all = webExamples(b, zui);
+    const examples = &all.root_module.import_table;
+    for (examples.keys(), examples.values()) |name, mod| steps.root_module.addImport(name, mod);
+    // One is built alone too, as apps are, for the page that comes with ZUI.
+    const alone = b.addExecutable(.{ .name = "example-forms", .root_module = examples.get("forms").? });
+    alone.rdynamic = true;
+    drive.addArtifactArg(alone);
     starts.addArtifactArg(all);
     drive.addArtifactArg(all);
     test_step.dependOn(&starts.step);
@@ -308,6 +296,28 @@ fn addWeb(b: *std.Build, native: *std.Build.Module, optimize: std.builtin.Optimi
         test_step.dependOn(&run.step);
         b.step(b.fmt("test-web-{s}", .{f.name}), b.fmt("Run the {s} feature's tests as WebAssembly", .{f.name})).dependOn(&run.step);
     }
+    return .{ .script = page.script, .software = software };
+}
+
+/// The documentation's examples in one file for the browser.
+fn webExamples(b: *std.Build, zui: *std.Build.Module) *std.Build.Step.Compile {
+    const all = b.addExecutable(.{ .name = "examples", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/web/examples.zig"),
+        .target = zui.resolved_target.?,
+        .optimize = zui.optimize.?,
+    }) });
+    // What the page calls.
+    all.rdynamic = true;
+    for (site_examples ++ .{"counter"}) |name| {
+        if (std.mem.eql(u8, name, "snippets")) continue;
+        all.root_module.addImport(name, b.createModule(.{
+            .root_source_file = b.path(if (std.mem.eql(u8, name, "counter")) "site/app/src/main.zig" else b.fmt("site/examples/{s}.zig", .{name})),
+            .target = zui.resolved_target.?,
+            .optimize = zui.optimize.?,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }));
+    }
+    return all;
 }
 
 /// What a page needs to run an app, for this build and those of apps.
@@ -625,10 +635,10 @@ fn addProgram(
     b.step("run-" ++ name, "Run " ++ name).dependOn(&run.step);
 }
 
-const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "title_bar", "board", "snippets" };
+const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "title_bar", "board", "controls", "snippets" };
 
 /// The documentation's examples, each built, run and tested as `zig build run-example-tasks`.
-fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
+fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step, web: Web) void {
     if (!exists(b, "site/examples")) return;
     const step = b.step("examples", "Build the documentation's examples and run their tests");
     const run_tests = &b.addRunArtifact(b.addTest(.{ .name = "examples", .root_module = b.createModule(.{
@@ -674,7 +684,24 @@ fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarg
     make.addDirectoryArg(b.path("."));
     const made = make.addOutputDirectoryArg("site");
     make.addArg(@import("build.zig.zon").version);
-    b.step("site", "Make the documentation's site in zig-out/site").dependOn(&b.addInstallDirectory(.{ .source_dir = made, .install_dir = .prefix, .install_subdir = "site" }).step);
+    // Its examples run in the page, small whatever the rest is built as.
+    const small = b.createModule(.{ .root_source_file = b.path("src/zui.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }), .optimize = .small });
+    addLibraries(b.step("libraries-site", "Build the C libraries for the site's examples"), &addFeatures(b, small, .{}));
+    const examples = webExamples(b, small);
+    const site_step = b.step("site", "Make the documentation's site in zig-out/site");
+    site_step.dependOn(&b.addInstallDirectory(.{ .source_dir = made, .install_dir = .prefix, .install_subdir = "site" }).step);
+    site_step.dependOn(&b.addInstallFileWithDir(examples.getEmittedBin(), .{ .custom = "site" }, "examples.wasm").step);
+    site_step.dependOn(&b.addInstallFileWithDir(web.script, .{ .custom = "site" }, "zui.js").step);
+
+    const tour = b.addSystemCommand(&.{ "node", "--no-warnings" });
+    tour.setName("run the examples on the site's pages");
+    tour.addFileArg(b.path("tools/web/site.mjs"));
+    if (web.software) tour.addArg("--software");
+    tour.addDirectoryArg(made);
+    tour.addArtifactArg(examples);
+    tour.addFileArg(web.script);
+    tour.has_side_effects = true;
+    b.step("test-site", "Run the examples on the site's pages in Chromium").dependOn(&tour.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "site", .root_module = maker })).step);
 }
 

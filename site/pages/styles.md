@@ -21,7 +21,7 @@ A few names are shorter than in CSS:
 styles.zig classes
 ```
 
-```picture
+```live
 styles Three cards with gradients, the middle one chosen
 ```
 

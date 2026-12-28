@@ -35,11 +35,11 @@ pub const Reference = struct { slug: []const u8, title: []const u8, parts: []con
 pub const references = [_]Reference{
     .{ .slug = "api-ui", .title = "zui.ui", .parts = &.{.{ .file = "src/element/ui.zig", .only = &.{ "div", "row", "col", "spacer", "text", "fmt", "rich", "input", "textArea", "button", "scroll", "image", "icon", "canvas", "surface", "classes", "keep", "none", "Options" } }} },
     .{ .slug = "api-app", .title = "App", .parts = &.{
-        .{ .file = "src/app/App.zig", .name = "App", .only_fields = &.{ "keymap", "on_error" }, .only = &.{ "create", "destroy", "run", "view", "release", "global", "setScheme", "setColors", "setTheme", "appearance", "after", "cancel", "now", "spawn", "watch", "unwatch", "openWindow", "chooseFiles", "openUrl", "clipboardText", "setClipboardText", "setMenus", "setTray", "showNotification", "setReducedMotion", "reveal", "quit", "Options", "FileDialog", "WindowOptions", "DefaultFont", "TextCache", "Scheme", "Appearance", "View" } },
+        .{ .file = "src/app/App.zig", .name = "App", .only_fields = &.{ "keymap", "on_error" }, .only = &.{ "create", "destroy", "run", "view", "release", "global", "setScheme", "setColors", "setTheme", "appearance", "after", "cancel", "now", "spawn", "watch", "unwatch", "openWindow", "chooseFiles", "openUrl", "clipboardText", "setClipboardText", "setMenus", "setTray", "showNotification", "setReducedMotion", "reveal", "dataDir", "quit", "Options", "FileDialog", "WindowOptions", "DefaultFont", "TextCache", "Scheme", "Appearance", "View" } },
         .{ .file = "src/app/run.zig", .of = "Options", .name = "RunOptions" },
         .{ .file = "src/app/run.zig", .of = "wake", .name = "zui.app.wake" },
     } },
-    .{ .slug = "api-render", .title = "RenderCx", .parts = &.{.{ .file = "src/app/RenderCx.zig", .fields = false, .only = &.{ "mount", "state", "image", "windowSize", "dragged", "isMaximized", "isFullScreen" } }} },
+    .{ .slug = "api-render", .title = "RenderCx", .parts = &.{.{ .file = "src/app/RenderCx.zig", .fields = false, .only = &.{ "mount", "state", "image", "pixels", "windowSize", "dragged", "isMaximized", "isFullScreen", "windowActions" } }} },
     .{ .slug = "api-event", .title = "EventCx", .parts = &.{.{ .file = "src/app/EventCx.zig", .fields = false }} },
     .{ .slug = "api-signals", .title = "Signals", .parts = &.{
         .{ .file = "src/reactive/Graph.zig", .of = "Signal", .name = "zui.Signal", .fields = false },
@@ -126,7 +126,7 @@ pub const components = [_]Component{
     .{ .file = "Selection", .title = "Selection" },
     .{ .file = "pager", .title = "Pager" },
     .{ .file = "disclosure", .title = "Disclosure and accordion" },
-    .{ .file = "bars", .title = "Toolbar and breadcrumbs" },
+    .{ .file = "bars", .title = "Toolbar, breadcrumbs and title bar" },
     .{ .file = "feedback", .title = "Progress, badge, banner" },
     .{ .file = "image", .title = "Image and avatar" },
     .{ .file = "code", .title = "Code block" },
@@ -144,6 +144,7 @@ pub const files = [_][2][]const u8{
     .{ "site/search.js", "search.js" },
     .{ "site/theme.js", "theme.js" },
     .{ "site/code.js", "code.js" },
+    .{ "site/live.js", "live.js" },
     .{ "brand/mark-small.svg", "mark.svg" },
     .{ "brand/banner.jpg", "banner.jpg" },
     .{ "assets/fonts/outfit/Outfit[wght].ttf", "outfit.ttf" },

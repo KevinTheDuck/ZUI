@@ -96,11 +96,21 @@ main p, main ul, main ol { margin: 14px 0; }
 main li { margin: 5px 0; }
 main img { max-width: 100%; height: auto; }
 figure { margin: 24px 0; }
-figure img { display: block; border: 1px solid var(--line); border-radius: 10px; }
+figure { position: relative; }
+figure img, figure canvas { display: block; border: 1px solid var(--line); border-radius: 10px; }
+figure canvas { width: min(100%, var(--width)); touch-action: pan-y; }
+figure:not(.runs) canvas { position: absolute; top: 0; left: 0; opacity: 0; pointer-events: none; }
+.runs picture { display: none; }
+figcaption { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--quiet); font-size: 15px; }
+figcaption button { padding: 4px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; }
+figcaption button:hover { border-color: var(--quiet); }
+figcaption button:disabled { color: var(--quiet); cursor: default; }
+@media (scripting: none) { figcaption { display: none; } }
 .wide { overflow-x: auto; margin: 20px 0; }
 table { border-collapse: collapse; width: 100%; font-size: 16px; }
 th, td { text-align: left; vertical-align: top; padding: 9px 16px 9px 0; border-bottom: 1px solid var(--line); }
 thead th { font-weight: 600; }
+td:first-child code { overflow-wrap: normal; }
 thead tr:not(:has(th:not(:empty))) { display: none; }
 aside { margin: 20px 0; padding: 14px 18px; background: var(--panel); border-radius: 8px; }
 aside strong { color: var(--mark); }
@@ -133,7 +143,7 @@ aside p { margin: 4px 0 0; }
 .pair .code { margin: 0; }
 .pair pre { font-size: 13px; }
 .pair figure { margin: 24px 0 0; }
-.pair figure img { width: 100%; }
+.pair figure :is(img, canvas) { width: 100%; }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 40px; margin: 72px 0 0; padding-top: 44px; border-top: 1px solid var(--line); }
 .facts h3 { margin: 0 0 4px; }
 .facts p { margin: 0; color: var(--quiet); }

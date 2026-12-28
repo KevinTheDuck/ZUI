@@ -2,7 +2,7 @@
 
 This tutorial builds a task list. It covers text input, keyed lists, styles, animation and testing. Start from the project created in [Getting started](getting-started.html).
 
-```picture
+```live
 tasks A task list with a field to add tasks and three tasks, one of them done
 ```
 

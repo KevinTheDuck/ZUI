@@ -56,6 +56,7 @@ pub fn main(init: std.process.Init) !void {
 
 - [Zig 0.17.1](https://ziglang.org/download/)
 - Linux with Vulkan, Windows with Direct3D 12, or macOS with Metal (experimental)
+- For web browsers (experimental): WebGPU or WebGL 2
 
 > [!WARNING]
 > macOS support is experimental and at an early stage. Expect bugs and missing features, and do not rely on it in production.
@@ -84,11 +85,12 @@ ZUI is pre-1.0. Minor versions can include breaking changes, which are listed in
 - [Getting started](https://kevintheduck.github.io/ZUI/getting-started.html)
 - [Tutorial](https://kevintheduck.github.io/ZUI/first-app.html)
 - [Components](https://kevintheduck.github.io/ZUI/components.html)
+- [Web browsers](https://kevintheduck.github.io/ZUI/browser.html)
 - [API reference](https://kevintheduck.github.io/ZUI/api-ui.html)
 
 ## Examples
 
-The [`site/examples`](site/examples) directory contains runnable examples:
+The examples in the [documentation](https://kevintheduck.github.io/ZUI/components.html) run in the browser. Their source is in [`site/examples`](site/examples), and they also run as desktop apps:
 
 ```sh
 zig build run-example-tasks

@@ -10,7 +10,7 @@ motion.zig styles
 motion.zig render
 ```
 
-```picture
+```live
 motion A wide panel, a green dot and a note
 ```
 

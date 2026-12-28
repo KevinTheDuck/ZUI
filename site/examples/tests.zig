@@ -5,6 +5,7 @@ const std = @import("std");
 test {
     _ = @import("actions.zig");
     _ = @import("board.zig");
+    _ = @import("controls.zig");
     _ = @import("drawing.zig");
     _ = @import("forms.zig");
     _ = @import("jobs.zig");

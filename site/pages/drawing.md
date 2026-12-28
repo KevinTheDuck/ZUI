@@ -1,6 +1,6 @@
 # Drawing and charts
 
-```picture
+```live
 drawing Three rings and a bar chart of steps by weekday
 ```
 
@@ -39,9 +39,9 @@ Supported formats are PNG, JPEG, WebP, GIF, BMP and TGA, including animated GIF 
 | Source | Description |
 | --- | --- |
 | `.pixels` | A pixel buffer written by the app, such as a video frame |
-| `.shader` | A fragment shader |
-| `.gpu` | A function that records SDL GPU commands, such as a 3D scene |
+| `.shader` | A fragment shader, with up to 16 parameters set by the app |
+| `.gpu` | A function that records SDL GPU commands, such as a 3D scene. Not available in web browsers. |
 
 A `.gpu` function that keeps its own GPU objects must create them again when `gpu.restarts` changes. The previous objects are released with the lost device.
 
-See [Surfaces](api-surface.html) for how to compile shaders for Vulkan, Direct3D and Metal.
+See [Surfaces](api-surface.html) for how to compile shaders for Vulkan, Direct3D, Metal, WebGPU and WebGL 2.

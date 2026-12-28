@@ -3,6 +3,7 @@
 const std = @import("std");
 
 const examples = .{
+    .counter = @import("counter"),
     .tasks = @import("tasks"),
     .views = @import("views"),
     .styles = @import("styles"),
@@ -11,6 +12,7 @@ const examples = .{
     .lists = @import("lists"),
     .motion = @import("motion"),
     .drawing = @import("drawing"),
+    .controls = @import("controls"),
     .jobs = @import("jobs"),
     .windows = @import("windows"),
     .title_bar = @import("title_bar"),

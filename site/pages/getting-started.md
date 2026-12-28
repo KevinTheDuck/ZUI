@@ -68,7 +68,9 @@ zig build test
 
 The first build compiles the C dependencies and takes a minute or two. Subsequent builds compile only the app.
 
-```picture
+Select **Run** to use the app in this page:
+
+```live
 counter A window that says "Clicked 0 times" above a button
 ```
 
@@ -77,3 +79,4 @@ counter A window that says "Clicked 0 times" above a button
 - [Tutorial](first-app.html): build a task list with text input, styles and animation.
 - [Core concepts](how-it-works.html): views, elements, contexts and memory.
 - [Components](components.html): the controls in `zui.kit`.
+- [Web browsers](browser.html): run the app in a page.

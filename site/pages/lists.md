@@ -14,7 +14,7 @@ lists.zig state
 lists.zig render
 ```
 
-```picture
+```live
 lists A table of cities and how many people live in each
 ```
 

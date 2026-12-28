@@ -14,6 +14,7 @@ const shots = .{
     .{ "forms", @import("forms.zig").Account, 440, 460 },
     .{ "lists", @import("lists.zig").Cities, 480, 300 },
     .{ "motion", @import("motion.zig").Motion, 420, 290 },
+    .{ "controls", @import("controls.zig").Controls, 560, 330 },
     .{ "drawing", @import("drawing.zig").Week, 640, 210 },
     .{ "title_bar", @import("title_bar.zig").Editor, 520, 200 },
     .{ "board", @import("board.zig").Board, 520, 240 },

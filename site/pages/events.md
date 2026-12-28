@@ -34,6 +34,10 @@ Bind keys and menu items to actions in `main`:
 actions.zig bind
 ```
 
+```live
+actions A window with a View menu above a sentence about actions
+```
+
 - `primary` is Ctrl on Linux and Windows, and Command on macOS.
 - `"g g"` is a sequence of keys.
 - The last argument is the context in which the binding is active. `""` is global, `"Reader"` matches that key context, and `"Studio > Editor"` matches an `Editor` inside a `Studio`. The innermost matching context takes precedence.

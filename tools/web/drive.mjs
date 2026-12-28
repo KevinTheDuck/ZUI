@@ -260,6 +260,23 @@ async function until(what, expression) {
   await expect(what, expression);
 }
 
+// Whether the page's corner becomes dark or light.
+async function expect_shot(what, scheme, change) {
+  await page(change);
+  let light;
+  for (let i = 0; i < 40; i++) {
+    const { data } = await send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 4, height: 4, scale: 1 } });
+    light = await page(`(async () => {
+      const cx = new OffscreenCanvas(1, 1).getContext("2d");
+      cx.drawImage(await createImageBitmap(new Blob([Uint8Array.from(atob("${data}"), (c) => c.charCodeAt(0))])), 0, 0);
+      return cx.getImageData(0, 0, 1, 1).data[1];
+    })()`);
+    if (scheme === "dark" ? light < 80 : light > 180) return say(true, what);
+    await sleep(50);
+  }
+  say(false, `${what}: its corner is ${light} of 255`);
+}
+
 async function windows() {
   const before = problems.length;
   await page("driven.run('windows')");
@@ -763,6 +780,9 @@ async function started() {
   await open("page");
   await until("the page that comes with ZUI runs an app, under a strict policy", runs);
   say(await page("said.some((s) => /^Loading [0-9]+%$/.test(s))"), "and tells how much has come");
+  const looks = (scheme) => expect_shot(`and is ${scheme} as the page is`, scheme, `document.documentElement.style.colorScheme = "${scheme}"`);
+  await looks("dark");
+  await looks("light");
   await open("typeless");
   await until("a server need not know what a .wasm file is", runs);
   const fails = async (what, at, says, before) => {

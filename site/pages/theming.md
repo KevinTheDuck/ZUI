@@ -2,7 +2,7 @@
 
 ## Light and dark
 
-Apps follow the system's light or dark setting by default. Call `cx.setScheme` with `.light`, `.dark` or `.system` to change it. In `render`, `cx.app.appearance(cx)` returns the current appearance.
+Apps follow the system's light or dark setting by default, or the [color scheme of the page](browser.html#appearance) in a web browser. Call `cx.setScheme` with `.light`, `.dark` or `.system` to change it. In `render`, `cx.app.appearance(cx)` returns the current appearance.
 
 [Theme colors](styles.html#colors) adapt to the appearance automatically.
 
@@ -30,4 +30,4 @@ See [Look](kit-look.html) for all fields.
 
 ## Reduced motion
 
-`app.setReducedMotion(true)` makes transitions and animations complete immediately. The system's reduced-motion setting is not applied automatically.
+`app.setReducedMotion(true)` makes transitions and animations complete immediately. In web browsers, the reduced-motion setting of the system applies unless the app calls this function. On the desktop, it is not applied automatically.

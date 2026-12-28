@@ -12,7 +12,7 @@ An element with `.drops` accepts the types of its drop handlers:
 board.zig handlers
 ```
 
-```picture
+```live
 board A board with two columns of cards
 ```
 

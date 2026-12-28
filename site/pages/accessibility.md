@@ -43,6 +43,7 @@ snippets.zig table
 | Linux | AT-SPI | Supported |
 | Windows | UI Automation | Supported |
 | macOS | NSAccessibility | Not supported |
+| Web browsers | HTML elements with ARIA roles | Supported |
 
 Screen readers can read, focus, activate, select and edit elements. No configuration is required. The accessibility tree is built only while assistive technology is running.
 

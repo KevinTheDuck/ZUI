@@ -125,14 +125,26 @@ const Site = struct {
         return std.mem.trim(u8, out.items, "\n");
     }
 
-    fn picture(s: *Site, w: *std.Io.Writer, name: []const u8, alt: []const u8) !void {
+    /// A picture, with a button to run the example it is of where `live`.
+    fn picture(s: *Site, w: *std.Io.Writer, name: []const u8, alt: []const u8, live: bool) !void {
+        if (live) {
+            const named = try std.fmt.allocPrint(s.arena, "\n    .{s} = ", .{name});
+            if (std.mem.find(u8, try s.read("tools/web/examples.zig"), named) == null) {
+                std.log.err("{s} is not in tools/web/examples.zig", .{name});
+                return error.NotThere;
+            }
+        }
         const png = try s.read(try std.fmt.allocPrint(s.arena, "site/images/{s}-light.png", .{name}));
         const width = std.mem.readInt(u32, png[16..20], .big) / 2;
         const height = std.mem.readInt(u32, png[20..24], .big) / 2;
-        try w.print("<figure><picture><source srcset=\"images/{s}-dark.png\" media=\"(prefers-color-scheme: dark)\"><img src=\"images/{s}-light.png\" width=\"{d}\" height=\"{d}\" alt=\"{s}\"></picture></figure>\n", .{ name, name, width, height, alt });
+        if (live) try w.print("<figure data-example=\"{s}\">", .{name}) else try w.writeAll("<figure>");
+        try w.print("<picture><source srcset=\"images/{s}-dark.png\" media=\"(prefers-color-scheme: dark)\"><img src=\"images/{s}-light.png\" width=\"{d}\" height=\"{d}\" alt=\"{s}\"></picture>", .{ name, name, width, height, alt });
+        if (live) try w.writeAll("<figcaption><button type=\"button\">Run</button><span role=\"status\"></span></figcaption>");
+        try w.writeAll("</figure>\n");
     }
 
-    /// ` ```example ` takes code from an example, and ` ```picture ` shows a picture of one.
+    /// ` ```example ` takes code from an example, ` ```picture ` shows a picture of one, and ` ```live `
+    /// one that can be run in its place.
     fn special(p: *html.Page, lang: []const u8, text: []const u8) anyerror!bool {
         const s: *Site = @ptrCast(@alignCast(p.ctx.?));
         const line = std.mem.trim(u8, text, " \n");
@@ -141,13 +153,13 @@ const Site = struct {
         const rest: ?[]const u8 = if (space) |i| line[i + 1 ..] else null;
         if (std.mem.eql(u8, lang, "example")) {
             try p.codeBlock("zig", try s.example(first, rest));
-        } else if (std.mem.eql(u8, lang, "picture")) {
-            try s.picture(p.w, first, rest orelse return error.NoAltText);
+        } else if (std.mem.eql(u8, lang, "picture") or std.mem.eql(u8, lang, "live")) {
+            try s.picture(p.w, first, rest orelse return error.NoAltText, std.mem.eql(u8, lang, "live"));
         } else return false;
         return true;
     }
 
-    /// The front page, whose `{{example file part}}` and `{{picture name alt}}` are filled in.
+    /// The front page, whose `{{example file part}}` and `{{live name alt}}` are filled in.
     fn front(s: *Site) !void {
         var w: std.Io.Writer.Allocating = .init(s.arena);
         var p: html.Page = .{ .arena = s.arena, .w = &w.writer, .special = special, .ctx = s, .columns = 72 };
@@ -176,13 +188,14 @@ const Site = struct {
             \\<meta charset="utf-8">
             \\<meta name="viewport" content="width=device-width, initial-scale=1">
             \\<meta name="color-scheme" content="light dark">
-            \\<meta name="description" content="A GPU-accelerated, declarative UI library for Zig on Linux, Windows and macOS.">
+            \\<meta name="description" content="A GPU-accelerated, declarative UI library for Zig on Linux, Windows, macOS and the web.">
             \\<title>{s}</title>
             \\<link rel="icon" href="mark.svg" type="image/svg+xml">
             \\<link rel="stylesheet" href="style.css">
             \\<script src="theme.js"></script>
             \\<script src="search.js" defer></script>
             \\<script src="code.js" defer></script>
+            \\<script src="live.js" type="module"></script>
             \\</head>
             \\<body class="{s}">
             \\<header class="bar">

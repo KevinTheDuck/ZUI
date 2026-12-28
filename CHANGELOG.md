@@ -7,7 +7,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 ### Added
 
 - `cx.pixels` returns a length in logical pixels and renders the view again when it changes
-- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it. They draw with WebGPU, or WebGL 2 where it is missing
+- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it. They draw with WebGPU, or WebGL 2 where it is missing, and are light or dark as the page is
 - `Shader.wgsl`: the code of an app's own shader for WebGPU
 - `kit.titleBar` and `kit.windowButtons`: the title bar of a window opened with `.decorated = false`
 - Diagonal resize cursors, `.nwse_resize` and `.nesw_resize`

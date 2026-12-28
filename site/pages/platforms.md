@@ -3,7 +3,7 @@
 > [!WARNING]
 > macOS support is experimental and at an early stage. Expect bugs and missing features, and do not rely on it in production.
 
-The table lists the system interfaces ZUI uses on each platform:
+The table lists the system interfaces ZUI uses on each desktop platform. Apps also run in [web browsers](browser.html), which is experimental.
 
 | | Linux | Windows | macOS (experimental) |
 | --- | --- | --- | --- |

@@ -10,7 +10,7 @@ forms.zig state
 forms.zig render
 ```
 
-```picture
+```live
 forms A form with a name, an email address, a plan, a number of seats and a switch
 ```
 
