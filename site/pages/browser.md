@@ -1,7 +1,7 @@
 # Web browsers
 
 > [!WARNING]
-> Browser support is experimental. It is not part of a release yet: use the `main` branch. Its interfaces can change.
+> Browser support is experimental. It requires the `main` branch of ZUI, and its interfaces can change.
 
 An app runs in a web page as WebAssembly. It draws in a `canvas` with WebGPU, or with WebGL 2 in browsers without it, from the same source as on the desktop. The examples in this documentation run this way.
 
@@ -97,4 +97,9 @@ Apps do not draw while their canvas is out of view.
 
 ## Supported browsers
 
-Chromium, Edge and Firefox are tested. Safari on iOS is tested by hand. Safari on macOS and browsers on Android are not tested yet.
+| Browser | Support |
+| --- | --- |
+| Chrome, Edge and other browsers based on Chromium | Supported |
+| Firefox | Supported |
+| Safari on macOS and iOS | Supported |
+| Browsers on Android | Not officially supported |

@@ -68,7 +68,7 @@ zig build test
 
 The first build compiles the C dependencies and takes a minute or two. Subsequent builds compile only the app.
 
-Select **Run** to use the app in this page:
+The app, running in this page:
 
 ```live
 counter A window that says "Clicked 0 times" above a button
