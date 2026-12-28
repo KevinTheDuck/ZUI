@@ -95,6 +95,8 @@ const plain_page = `<!doctype html><style>body { margin: 0; background: #fff } c
   context?.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
   const cx = flat.getContext("2d");
   const on = gl.getContext("webgl2");
+  window.losses = 0;
+  gl.addEventListener("webglcontextlost", (e) => (losses++, e.preventDefault()));
   requestAnimationFrame(function turn() {
     cx.fillStyle = "#f00";
     cx.fillRect(0, 0, 100, 100);
@@ -208,8 +210,7 @@ try {
   // Pictures may leave canvases out and reading them may fail, as on machines without a real GPU:
   // an app is held only to what works without ZUI.
   await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/plain` });
-  const draws = (await wait("document.title !== ''")) === true;
-  if (!draws) console.log("this machine draws no canvas, even without ZUI: apps are held to all but that");
+  await wait("document.title !== ''");
   await sleep(1000);
   const kind = await page("document.title");
   const shot = await picture("plain");
@@ -219,9 +220,11 @@ try {
   const pictured = { webgl2, webgpu }[kind];
   const reads = await page("reads");
   const readable = reads[kind === "webgpu" ? 2 : 1] === true;
-  console.log(`apps draw with ${kind}; pictures show canvases of 2D: ${flat}, WebGL 2: ${webgl2}, WebGPU: ${webgpu}; read: ${reads.join(", ")}`);
+  console.log(`apps draw with ${kind}; pictures show canvases of 2D: ${flat}, WebGL 2: ${webgl2}, WebGPU: ${webgpu}; read: ${reads.join(", ")}; WebGL 2 was lost ${await page("losses")} times`);
+  const draws = pictured || readable;
+  if (!draws) console.log("no canvas is drawn here, even without ZUI: apps may lose their graphics too");
 
-  const problems = async () => (await page("window.problems ?? []")).filter((p) => draws || !p.includes("rendering failed (GpuDevice)"));
+  const problems = async () => (await page("window.problems ?? []")).filter((p) => draws || p !== "error: rendering failed (GpuDevice); trying again");
   for (const name of ["tasks", "views", "styles", "actions", "lists", "motion", "drawing", "jobs", "windows", "board", "forms"]) {
     await open(name);
     if (readable) await until("and draws itself", `drawn > ${plain} || drawn + " " + unread`);
