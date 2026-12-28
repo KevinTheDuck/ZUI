@@ -21,7 +21,7 @@ pub const Tasks = struct {
     // [/state]
 
     // [styles]
-    const page: zui.Style = .{ .padding = .px(24), .gap = .px(16), .height = .pct(100) };
+    const page: zui.Style = .{ .padding = .px(24), .gap = .px(16), .min_height = .pct(100) };
     const row: zui.Style = .{
         .align_items = .center,
         .gap = .px(8),

@@ -97,7 +97,8 @@ main li { margin: 5px 0; }
 main img { max-width: 100%; height: auto; }
 figure { margin: 24px 0; }
 figure { position: relative; }
-figure img, figure canvas { display: block; border: 1px solid var(--line); border-radius: 10px; }
+/* A border would take from the size the example has. */
+figure img, figure canvas { display: block; box-shadow: 0 0 0 1px var(--line); border-radius: 10px; }
 figure canvas { width: min(100%, var(--width)); touch-action: pan-y; }
 figure:not(.runs) canvas { position: absolute; top: 0; left: 0; opacity: 0; pointer-events: none; }
 .runs picture { display: none; }

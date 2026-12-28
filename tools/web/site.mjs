@@ -42,6 +42,14 @@ async function shot() {
 }
 if (opts.out) await mkdir(opts.out, { recursive: true });
 
+// What an app has more of than its window ends with an element of its own there. What is not in a box
+// that scrolls ends above the window's end.
+const whole = `[...document.querySelectorAll("figure[data-example] canvas")].every((canvas) => {
+  const shown = canvas.nextElementSibling.firstElementChild;
+  const scrolls = (el) => el !== shown && (["auto", "hidden"].includes(el.style.overflow) || scrolls(el.parentElement));
+  const end = shown.getBoundingClientRect().bottom + 1;
+  return !shown.querySelector(":scope > [aria-hidden]:not([id])") && [...shown.querySelectorAll("[id]")].every((el) => el.getBoundingClientRect().bottom <= end || scrolls(el.parentElement));
+})`;
 // Each size with the theme the page is switched to.
 const readers = [{ width: 1280, height: 900, mobile: false, theme: "dark" }, { width: 390, height: 844, mobile: true, theme: "light" }];
 let ran = 0;
@@ -66,9 +74,28 @@ for (const name of (await readdir(site)).filter((f) => f.endsWith(".html")).sort
       }
     }
     say(await page(`document.activeElement === document.body`), `${at}: no example took the focus`);
+    await sleep(400);
+    say(await page(whole), `${at}: all of each example shows without scrolling`);
   }
 }
 say(ran > 0, `${ran} runs`);
+
+// One that gets longer as it is used, in a page that gets narrower.
+await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, mobile: false, deviceScaleFactor: 1 });
+await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/first-app.html` });
+await until("the task list runs", `location.pathname === "/first-app.html" && document.querySelector("figure").classList.contains("runs")`);
+const place = await page(`(() => { const { x, y } = document.querySelector("canvas").getBoundingClientRect(); return { x: x + 100, y: y + 42 }; })()`);
+for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, ...place, button: "left", clickCount: 1 });
+const long = `document.querySelector("canvas").offsetHeight > 400 && ${whole}`;
+await until("a click on its field gives that the focus", `document.activeElement.matches("figure input")`);
+for (let i = 0; i < 6; i++) {
+  await send("Input.insertText", { text: `Task ${i}` });
+  for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
+  await until(`has task ${i + 1}`, `document.querySelectorAll("figure [role=checkbox]").length === ${i + 1}`);
+}
+await until("it is as tall as six tasks are", long);
+await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+await until("and in a narrow page", `document.querySelector("canvas").offsetWidth < 400 && ${long}`);
 
 // Browsers that lack something, as `script` makes this one.
 async function lacking(script, what, then) {

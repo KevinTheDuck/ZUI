@@ -5,7 +5,29 @@ const says = {
   app: "The example has stopped.",
 };
 const near = "300px";
+// An app tells of what does not fit in its window within this.
+const told_ms = 200;
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+// Keeps the canvas as tall as what the app shows, and `least`: fonts differ from one browser to the
+// next, and a narrow page wraps more. What the app has more of than its window is an element at the
+// end of the window's, which is there only then.
+function fit(canvas, least) {
+  const shown = canvas.nextElementSibling.firstElementChild;
+  const end = () => shown.querySelector(":scope > [aria-hidden]:not([id])");
+  const ends = new ResizeObserver(() => {
+    if (end()) canvas.style.height = `${Math.max(least, Math.ceil(end().getBoundingClientRect().height))}px`;
+  });
+  const comes = () => end() && ends.observe(end());
+  new MutationObserver(comes).observe(shown, { childList: true });
+  comes();
+  let width = canvas.offsetWidth;
+  new ResizeObserver(() => {
+    if (canvas.offsetWidth === width) return;
+    width = canvas.offsetWidth;
+    canvas.style.height = `${least}px`;
+  }).observe(canvas);
+}
 
 // Done once it runs, with the app.
 async function run(figure, asked) {
@@ -14,7 +36,8 @@ async function run(figure, asked) {
   const canvas = document.createElement("canvas");
   canvas.autofocus = asked;
   canvas.style.setProperty("--width", `${image.getAttribute("width")}px`);
-  canvas.style.height = `${Math.max(image.getAttribute("height"), image.offsetHeight)}px`;
+  const least = Math.max(image.getAttribute("height"), image.offsetHeight);
+  canvas.style.height = `${least}px`;
   // Under the picture until it has drawn.
   figure.prepend(canvas);
   const stop = () => {
@@ -24,6 +47,8 @@ async function run(figure, asked) {
   try {
     const app = await start("examples.wasm", { canvas, args: [figure.dataset.example] });
     app.ended.catch(() => {}).then(stop);
+    fit(canvas, least);
+    await new Promise((resolve) => setTimeout(resolve, told_ms));
     for (let i = 0; i < 2; i++) await frame();
     figure.classList.add("runs");
     return app;

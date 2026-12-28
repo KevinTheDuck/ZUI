@@ -41,7 +41,7 @@ pub const Board = struct {
     }
 
     pub fn render(self: *Board, cx: *zui.RenderCx) *zui.Element {
-        const board = ui.row(cx, .{ .style = .{ .gap = .px(16), .padding = .px(24), .height = .pct(100) } });
+        const board = ui.row(cx, .{ .style = .{ .gap = .px(16), .padding = .px(24), .min_height = .pct(100) } });
         for (titles, 0..) |title, c| {
             const col: u8 = @intCast(c);
             const list = ui.div(cx, .{
