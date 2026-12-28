@@ -120,3 +120,23 @@ test "a menu opened past the edge of the list it is in does not scroll the list"
     try testing.expect(h.window.frame.hits.items[h.window.frame.overlay_hits.items[0]].bounds.y >= 95);
     try testing.expectEqual(at, h.window.frame.hits.items[1].bounds.y);
 }
+
+const Dated = struct {
+    pub fn render(_: *Dated, cx: *App.RenderCx) *element.Element {
+        return ui.col(cx, .{ .style = .{ .height = .px(340), .justify_content = .center } }).child(kit.dateField(cx, .{ .label = "Start" }));
+    }
+};
+
+test "a calendar with room neither above nor below its field stays in the window" {
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Dated, .{});
+    var h: Headless = .init(app, v, .{ 400, 340 });
+    defer h.deinit();
+    try h.settle();
+    try h.clickOn(.button, "Open calendar");
+    const frame = h.window.frame;
+    const box = for (frame.overlay_hits.items) |i| break frame.hits.items[i].el.bounds else return error.NoCalendar;
+    try testing.expect(box.w > 250 and box.h > 250);
+    try testing.expect(box.y >= 0 and box.y + box.h <= 340);
+}

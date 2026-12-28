@@ -127,7 +127,6 @@ pub fn make(comptime p: Look.Palette) Forms {
         .opener = .{ .margin = .{ .right = .px(-4) }, .width = .px(24), .height = .px(24), .padding = .px(0), .color = p.muted },
         .calendar = .{ .name = "kit-calendar", .display = .flex, .flex_direction = .column, .gap = .px(6), .width = .px(252), .color = p.text, .font_size = .px(13), .user_select = false },
         .calendar_popup = .{
-            .position = .absolute,
             .padding = .px(10),
             .radius = .all(r.plus(.px(2))),
             .background = .color(p.popover),

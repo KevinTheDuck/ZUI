@@ -63,6 +63,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - On iPhones, a field whose keyboard was away did not get it back when tapped
 - In `ReleaseSmall` and `ReleaseFast`, boxes nested over a hundred deep could overflow the stack
 - `kit.spinner` turned around the wrong point when a column stretched it
+- The calendar of `kit.dateField` was cut off where the window has no room for it below the field
 - The icon and text of toasts and banners were not level with their buttons
 
 ## 0.1.3 - 2026-12-25
