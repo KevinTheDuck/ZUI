@@ -125,7 +125,7 @@ const Site = struct {
         return std.mem.trim(u8, out.items, "\n");
     }
 
-    /// A picture, with a button to run the example it is of where `live`.
+    /// A picture, which `live.js` runs the example it is of in the place of where `live`.
     fn picture(s: *Site, w: *std.Io.Writer, name: []const u8, alt: []const u8, live: bool) !void {
         if (live) {
             const named = try std.fmt.allocPrint(s.arena, "\n    .{s} = ", .{name});
@@ -139,12 +139,12 @@ const Site = struct {
         const height = std.mem.readInt(u32, png[20..24], .big) / 2;
         if (live) try w.print("<figure data-example=\"{s}\">", .{name}) else try w.writeAll("<figure>");
         try w.print("<picture><source srcset=\"images/{s}-dark.png\" media=\"(prefers-color-scheme: dark)\"><img src=\"images/{s}-light.png\" width=\"{d}\" height=\"{d}\" alt=\"{s}\"></picture>", .{ name, name, width, height, alt });
-        if (live) try w.writeAll("<figcaption><button type=\"button\">Run</button><span role=\"status\"></span></figcaption>");
+        if (live) try w.writeAll("<figcaption hidden><button type=\"button\">Run</button><span role=\"status\"></span></figcaption>");
         try w.writeAll("</figure>\n");
     }
 
     /// ` ```example ` takes code from an example, ` ```picture ` shows a picture of one, and ` ```live `
-    /// one that can be run in its place.
+    /// one that runs in its place.
     fn special(p: *html.Page, lang: []const u8, text: []const u8) anyerror!bool {
         const s: *Site = @ptrCast(@alignCast(p.ctx.?));
         const line = std.mem.trim(u8, text, " \n");

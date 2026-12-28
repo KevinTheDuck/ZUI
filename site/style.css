@@ -101,11 +101,9 @@ figure img, figure canvas { display: block; border: 1px solid var(--line); borde
 figure canvas { width: min(100%, var(--width)); touch-action: pan-y; }
 figure:not(.runs) canvas { position: absolute; top: 0; left: 0; opacity: 0; pointer-events: none; }
 .runs picture { display: none; }
-figcaption { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--quiet); font-size: 15px; }
+figcaption:not([hidden]) { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--quiet); font-size: 15px; }
 figcaption button { padding: 4px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; }
 figcaption button:hover { border-color: var(--quiet); }
-figcaption button:disabled { color: var(--quiet); cursor: default; }
-@media (scripting: none) { figcaption { display: none; } }
 .wide { overflow-x: auto; margin: 20px 0; }
 table { border-collapse: collapse; width: 100%; font-size: 16px; }
 th, td { text-align: left; vertical-align: top; padding: 9px 16px 9px 0; border-bottom: 1px solid var(--line); }

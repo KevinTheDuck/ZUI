@@ -51,25 +51,66 @@ for (const name of (await readdir(site)).filter((f) => f.endsWith(".html")).sort
     await send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1 });
     await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${name}` });
     const at = `${name}, ${size.width} wide`;
-    await until(`${at}: has its examples`, `location.pathname === "/${name}" && document.querySelectorAll("figure[data-example] button").length > 0 && document.readyState === "complete" && document.querySelector("figcaption button").onclick !== null`);
+    await until(`${at}: has its examples`, `location.pathname === "/${name}" && document.querySelectorAll("figure[data-example]").length > 0 && document.readyState === "complete"`);
     say(await page(`document.documentElement.scrollWidth <= innerWidth`), `${at}: is no wider than the window`);
     if ((await page("document.documentElement.dataset.theme")) !== theme) await page(`document.querySelector(".theme").click()`);
     for (let i = 0; i < await page(`document.querySelectorAll("figure[data-example]").length`); i++) {
       const figure = `document.querySelectorAll("figure[data-example]")[${i}]`;
       const example = await page(`${figure}.dataset.example`);
-      await page(`(${figure}.scrollIntoView({ block: "center" }), ${figure}.querySelector("button").click())`);
-      await until(`${at}: ${example} runs`, `${figure}.classList.contains("runs") && ${figure}.querySelector("canvas").offsetHeight > 100 && ${figure}.querySelector("canvas").parentElement.querySelectorAll("[role]").length > 1`);
+      await page(`${figure}.scrollIntoView({ block: "center" })`);
+      await until(`${at}: ${example} runs`, `${figure}.classList.contains("runs") && ${figure}.querySelector("canvas").offsetHeight > 100 && ${figure}.querySelector("canvas").parentElement.querySelectorAll("[role]").length > 1 && ${figure}.querySelector("figcaption").hidden`);
       ran++;
       if (opts.out) {
         await sleep(400);
         await writeFile(join(opts.out, `${name}-${size.width}-${example}.png`), await shot(), "base64");
       }
-      await page(`${figure}.querySelector("button").click()`);
-      await until(`${at}: ${example} stops, and can run again`, `!${figure}.querySelector("canvas") && ${figure}.querySelector("button").textContent === "Run" && ${figure}.querySelector("img").offsetHeight > 0`);
     }
+    say(await page(`document.activeElement === document.body`), `${at}: no example took the focus`);
   }
 }
 say(ran > 0, `${ran} runs`);
+
+// Browsers that lack something, as `script` makes this one.
+async function lacking(script, what, then) {
+  const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: script });
+  await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/index.html?${encodeURIComponent(what)}` });
+  await until(`${what}: the page is there`, `location.search !== "" && decodeURIComponent(location.search.slice(1)) === ${JSON.stringify(what)} && document.readyState === "complete"`);
+  await then();
+  await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+}
+const figures = `[...document.querySelectorAll("figure[data-example]")]`;
+const first = `${figures}[0]`;
+await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, mobile: false, deviceScaleFactor: 1 });
+await lacking(`Object.defineProperty(navigator, "connection", { value: { saveData: true } })`, "a reader who saves data", async () => {
+  await page(`${first}.scrollIntoView({ block: "center" })`);
+  await sleep(500);
+  say(await page(`!document.querySelector("canvas") && !performance.getEntriesByType("resource").some((r) => r.name.endsWith(".wasm")) && ${first}.querySelector("button").offsetHeight > 0`), "has pictures, with a button");
+  await page(`${first}.querySelector("button").click()`);
+  await until("which runs one", `${first}.classList.contains("runs") && ${first}.contains(document.activeElement)`);
+});
+// The canvas of one of two GPUs stays black.
+await lacking(`{
+  window.asked = [];
+  const device = { destroy() {} };
+  Object.defineProperty(navigator, "gpu", { value: { async requestAdapter(how) {
+    asked.push(how.powerPreference);
+    return { info: {}, limits: {}, requestDevice: async () => device };
+  } } });
+  const get = OffscreenCanvas.prototype.getContext;
+  OffscreenCanvas.prototype.getContext = function (kind, how) { return kind === "webgpu" ? null : get.call(this, kind, how); };
+}`, "a GPU that shows nothing", async () => {
+  for (let i = 0; i < await page(`${figures}.length`); i++) {
+    await page(`${figures}[${i}].scrollIntoView({ block: "center" })`);
+    await until(`example ${i + 1} runs without it`, `${figures}[${i}].classList.contains("runs")`);
+  }
+  const asked = await page("asked.join()");
+  say(asked === "low-power", `and no GPU is asked for again: ${asked}`);
+});
 say(problems.length === 0, `no errors on the console${problems.map((p) => `\n     ${p}`).join("")}`);
+problems.length = 0;
+await lacking(`Object.defineProperty(navigator, "gpu", { value: undefined }); HTMLCanvasElement.prototype.getContext = () => null;`, "a browser without graphics", async () => {
+  await page(`${first}.scrollIntoView({ block: "center" })`);
+  await until("keeps the picture, and says why", `!${first}.querySelector("canvas") && ${first}.querySelector("img").offsetHeight > 0 && ${first}.querySelector("[role=status]").textContent.includes("WebGL 2") && ${first}.querySelector("button").offsetHeight === 0`);
+});
 await close();
 server.close();
