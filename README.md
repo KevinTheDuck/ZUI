@@ -108,6 +108,8 @@ zig fmt --check src tools site build.zig
 zig build test
 ```
 
+`zig build test-desktop` tests ZUI in a real window, with mouse and keyboard input sent through the system. It uses the desktop on macOS and Windows, and a virtual display on Linux. It needs Node.js, and on Linux `sway`, `wtype` and `grim`, or Xvfb, openbox and ImageMagick with `-- --display x11`.
+
 `zig build site` generates the documentation in `zig-out/site`.
 
 ## Acknowledgments

@@ -85,6 +85,7 @@ pub fn build(b: *std.Build) void {
     addProgram(b, "banner", "brand/banner.zig", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
+    addDesktop(b, zui, target, optimize);
     addFuzz(b, zui, target, optimize);
     const csszig = addCsszig(b, zui, target, optimize, test_step);
     addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });
@@ -374,6 +375,23 @@ fn addFuzz(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarg
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("fuzz", "Give ZUI damaged and random input for a while").dependOn(&run.step);
+}
+
+/// `tools/desktop`, which tests ZUI in a real window.
+fn addDesktop(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const exe = b.addExecutable(.{ .name = "desktop", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/desktop/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }) });
+    const run = b.addSystemCommand(&.{"node"});
+    run.setName("run the desktop tests");
+    run.addFileArg(b.path("tools/desktop/run.mjs"));
+    run.addArtifactArg(exe);
+    run.addPassthruArgs();
+    run.has_side_effects = true;
+    b.step("test-desktop", "Test ZUI in a real window: -- [--display wayland|x11]").dependOn(&run.step);
 }
 
 fn addLayouts(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {

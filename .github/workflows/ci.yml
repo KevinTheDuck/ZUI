@@ -99,10 +99,60 @@ jobs:
         env:
           BROWSER: google-chrome
 
+  # ZUI in a real window, with input sent through the system.
+  desktop:
+    name: Desktop, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # Reported without failing the workflow.
+    continue-on-error: true
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+          - name: Linux
+            os: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+
+      - name: Install the displays and a software Vulkan driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            sway wtype grim xvfb openbox imagemagick mesa-vulkan-drivers libvulkan1 \
+            libxcursor1 libxfixes3 libxi6 libxrandr2 libxss1 libxtst6
+
+      - name: Test on macOS or Windows
+        if: runner.os != 'Linux'
+        run: zig build test-desktop
+
+      - name: Test on Wayland
+        if: runner.os == 'Linux'
+        id: wayland
+        run: zig build test-desktop -- --display wayland
+
+      - name: Test on X11
+        if: runner.os == 'Linux' && (success() || steps.wayland.outcome == 'failure')
+        run: zig build test-desktop -- --display x11
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ matrix.name }}
+          path: zig-out/desktop
+
   safari:
     name: Safari
     runs-on: macos-latest
-    # Tells of Safari without holding up the rest, as nobody has it at hand to look into.
+    # Reported without failing the workflow.
     continue-on-error: true
     timeout-minutes: 30
 
