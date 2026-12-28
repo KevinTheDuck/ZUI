@@ -21,6 +21,17 @@ const heard = `<script>
   window.turns = 0;
   if (location.hash === "#webgl2") Object.defineProperty(Navigator.prototype, "gpu", { value: undefined });
   requestAnimationFrame(function turn() { turns++, requestAnimationFrame(turn); });
+  // The most colors the app's canvas had, read as it was drawn: a moment later it may be empty.
+  window.drawn = 0;
+  const next = requestAnimationFrame;
+  window.requestAnimationFrame = (f) => next((now) => {
+    f(now);
+    const canvas = document.querySelector("canvas");
+    if (drawn > 24 || !canvas?.width) return;
+    const flat = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+    flat.drawImage(canvas, 0, 0);
+    drawn = Math.max(drawn, new Set(new Uint32Array(flat.getImageData(0, 0, canvas.width, canvas.height).data.buffer)).size);
+  });
   addEventListener("error", (e) => problems.push(e.message));
   addEventListener("unhandledrejection", (e) => problems.push(String(e.reason)));
   const error = console.error;
@@ -29,6 +40,7 @@ const heard = `<script>
 </script>`;
 const server = createServer(async (request, response) => {
   const name = new URL(request.url, "http://localhost").pathname.slice(1) || "index.html";
+  if (name === "plain") return response.writeHead(200, { "content-type": "text/html" }).end(plain_page);
   const type = types[name.split(".").pop()];
   const data = type && (await readFile(join(folder, name)).catch(() => null));
   if (!data) return response.writeHead(404).end();
@@ -53,10 +65,35 @@ const graphics = `(() => {
   return gl && gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
 })()`;
 
-const state = "JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })";
+const state = "JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, drawn, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })";
 
 // Safari's toolbar casts shadows on the page.
 const plain = 24;
+
+// A canvas of each kind without ZUI, from the left: 2D, WebGL 2 and WebGPU, each in one color.
+const plain_page = `<!doctype html><style>body { margin: 0; background: #fff } canvas { display: block; position: absolute; top: 100px }</style>
+<canvas width=100 height=100></canvas><canvas width=100 height=100 style="left: 100px"></canvas><canvas width=100 height=100 style="left: 200px"></canvas>
+<script type=module>
+  const [flat, gl, gpu] = document.querySelectorAll("canvas");
+  const device = await (await navigator.gpu?.requestAdapter())?.requestDevice();
+  const context = device && gpu.getContext("webgpu");
+  context?.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+  const cx = flat.getContext("2d");
+  const on = gl.getContext("webgl2");
+  requestAnimationFrame(function turn() {
+    cx.fillStyle = "#f00";
+    cx.fillRect(0, 0, 100, 100);
+    on?.clearColor(0, 1, 0, 1);
+    on?.clear(on.COLOR_BUFFER_BIT);
+    if (context) {
+      const encoder = device.createCommandEncoder();
+      encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 1, 1] }] }).end();
+      device.queue.submit([encoder.finish()]);
+    }
+    document.title = context ? "webgpu" : "webgl2";
+    requestAnimationFrame(turn);
+  });
+</script>`;
 
 let failed = false;
 function say(ok, what) {
@@ -78,8 +115,8 @@ async function click(code) {
 async function type(text) {
   await ask("POST", "/actions", { actions: [{ type: "key", id: "keys", actions: [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]) }] });
 }
-// How many colors a PNG has, counted here: a page that hangs could not.
-function count_colors(png) {
+// The pixels of a PNG, a text for each, read here: a page that hangs could not.
+function pixels(png) {
   const [width, height, depth, kind] = [png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]];
   const parts = [];
   for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
@@ -88,7 +125,7 @@ function count_colors(png) {
   const rows = inflateSync(Buffer.concat(parts));
   const size = ({ 0: 1, 2: 3, 4: 2, 6: 4 }[kind] * depth) / 8;
   const stride = width * size;
-  const seen = new Set();
+  const got = [];
   let above = Buffer.alloc(stride);
   for (let y = 0; y < height; y++) {
     const filter = rows[y * (stride + 1)];
@@ -98,22 +135,25 @@ function count_colors(png) {
       const [da, db, dc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
       row[x] += [0, a, b, (a + b) >> 1, da <= db && da <= dc ? a : db <= dc ? b : c][filter];
     }
-    for (let x = 0; x < stride; x += size) seen.add(row.toString("latin1", x, x + size));
+    for (let x = 0; x < stride; x += size) got.push(row.toString("latin1", x, x + size));
     above = row;
   }
-  return seen.size;
+  return { width, at: (x, y) => got[y * width + x], colors: new Set(got).size };
 }
-// How many the browser shows, once there are more than a page without the app has.
-async function colors(name) {
-  let png, count;
-  for (let i = 0; i < 20; i++) {
-    await sleep(300);
-    png = Buffer.from(await ask("GET", "/screenshot"), "base64");
-    if ((count = count_colors(png)) > plain) break;
-  }
+async function picture(name) {
+  const png = Buffer.from(await ask("GET", "/screenshot"), "base64");
   if (opts.out) {
     await mkdir(opts.out, { recursive: true });
     await writeFile(join(opts.out, `${name}.png`), png);
+  }
+  return pixels(png);
+}
+// How many colors the browser shows, once there are more than a page without the app has.
+async function colors(name) {
+  let count;
+  for (let i = 0; i < 20; i++) {
+    await sleep(300);
+    if ((count = (await picture(name)).colors) > plain) break;
   }
   return count;
 }
@@ -139,23 +179,37 @@ try {
     await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/?${name}${how}` });
     await until(`${name} starts`, "document.title !== '' && document.querySelector('[id^=zui-]') !== null || problems.join(', ')");
   };
+  // Pictures may leave out what a GPU draws, as on machines without a real one.
+  await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/plain` });
+  await until("canvases without ZUI are drawn", "document.title !== ''");
+  await sleep(1000);
+  const kind = await page("document.title");
+  const shot = await picture("plain");
+  const scale = shot.width / (await page("innerWidth"));
+  const [white, ...canvases] = [[400, 250], [50, 150], [150, 150], [250, 150]].map((p) => shot.at(...p.map((v) => Math.round(v * scale))));
+  const [flat, webgl2, webgpu] = canvases.map((color) => color !== white);
+  const pictured = { webgl2, webgpu }[kind];
+  console.log(`apps draw with ${kind}; pictures show canvases of 2D: ${flat}, WebGL 2: ${webgl2}, WebGPU: ${webgpu}`);
+
   for (const name of ["tasks", "views", "styles", "actions", "lists", "motion", "drawing", "jobs", "windows", "board", "forms"]) {
     await open(name);
-    const count = await colors(name);
-    say(count > plain, `and shows itself: ${count} colors`);
-    if (count <= plain) {
+    await until("and draws itself", `drawn > ${plain} || drawn`);
+    const count = pictured ? await colors(name) : (await picture(name), plain + 1);
+    if (pictured) say(count > plain, `and shows itself: ${count} colors`);
+    if (count <= plain || !(await page(`drawn > ${plain}`))) {
       console.log(await page(graphics).catch(String), await page(state).catch(String));
       // Whether it is WebGPU's doing.
-      if (await page("navigator.gpu !== undefined").catch(() => false)) {
+      if (kind === "webgpu") {
         await ask("POST", "/url", { url: "about:blank" });
         await open(name, "#webgl2");
-        console.log(`with WebGL 2: ${await colors(`${name} webgl2`)} colors`);
+        console.log(`with WebGL 2: ${await colors(`${name} webgl2`)} colors, ${await page("drawn")} drawn`);
         await ask("POST", "/url", { url: "about:blank" });
       }
-      continue;
     }
-    if (name !== "forms") say((await page("problems")).length === 0, `without a problem: ${await page("problems.join(', ')")}`);
+    if (name !== "forms") say((await page("window.problems ?? []")).length === 0, `without a problem: ${await page("(window.problems ?? []).join(', ')")}`);
   }
+  await ask("POST", "/url", { url: "about:blank" });
+  await open("forms");
   const focused = "document.activeElement";
   await click(element("textbox", "Name"));
   await until("a click puts the caret in a field", `${focused}.ariaLabel === "Name" && ${focused}.nodeName === "INPUT" || ${focused}.outerHTML`);
