@@ -92,6 +92,11 @@ pub fn contentOf(self: *Frame, el: *Element) Error![2]f32 {
     };
 }
 
+/// How far `content` goes past `room`, with half a pixel of slack, as layout rounds.
+pub fn past(content: f32, room: f32) f32 {
+    return if (content > room + 0.5) content - room else 0;
+}
+
 /// The room each of the page's bars takes from its content: none when they lie over it.
 pub fn viewportGutter(self: *const Frame) f32 {
     return if (self.viewport_scrollbar.overlay) 0 else self.viewport_scrollbar.size;
@@ -136,8 +141,8 @@ pub fn updateViewport(self: *Frame, root: *const Element) bool {
             self.viewport_size[1] - if (want[0]) size else 0,
         };
         want = .{
-            c.overflow_x == .visible and far[0] > room[0] + 0.5,
-            c.overflow_y == .visible and far[1] > room[1] + 0.5,
+            c.overflow_x == .visible and past(far[0], room[0]) > 0,
+            c.overflow_y == .visible and past(far[1], room[1]) > 0,
         };
     }
     if (want[0] == self.viewport.bars[0] and want[1] == self.viewport.bars[1]) return false;
@@ -252,8 +257,7 @@ pub fn updateBars(self: *Frame) Error!bool {
         var want: [2]bool = undefined;
         for (0..2) |i| {
             const o = if (i == 0) c.overflow_x else c.overflow_y;
-            // Half a pixel of slack, as layout rounds.
-            want[i] = o == .scroll or (o == .auto and content[i] > client[i] + 0.5);
+            want[i] = o == .scroll or (o == .auto and past(content[i], client[i]) > 0);
         }
         if (want[0] != s.bars[0] or want[1] != s.bars[1]) {
             s.bars = want;

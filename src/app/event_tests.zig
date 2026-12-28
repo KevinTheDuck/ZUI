@@ -872,3 +872,21 @@ test "a window scrolls to what spills from a page as tall as it is, over the pag
     try h.settle();
     try testing.expectEqual([2]bool{ false, false }, port.bars);
 }
+
+test "a box does not scroll by less than layout rounds" {
+    const Page = struct {
+        scroll: element.Scroll = .{},
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .scroll = &self.scroll, .style = .{ .width = .px(100), .height = .px(100), .overflow = .auto } })
+                .child(ui.div(cx, .{ .style = .{ .width = .px(100.3), .height = .px(100.3) } }));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual([2]f32{ 0, 0 }, v.get(app).?.scroll.max);
+}

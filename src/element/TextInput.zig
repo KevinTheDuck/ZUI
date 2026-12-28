@@ -214,8 +214,8 @@ pub fn arrange(frame: *Frame, el: *Element, env: *const Env, s: *Scroll, box: [2
             v.settled = null;
             const c = el.computed;
             s.max = .{
-                if (c.overflow_x.scrolls()) @max(0, size[0] - s.client[0]) else 0,
-                if (c.overflow_y.scrolls()) @max(0, size[1] - s.client[1]) else 0,
+                if (c.overflow_x.scrolls()) scrolling.past(size[0], s.client[0]) else 0,
+                if (c.overflow_y.scrolls()) scrolling.past(size[1], s.client[1]) else 0,
             };
         }
         if (got.y != s.offset[1]) s.shift(1, got.y - s.offset[1]);

@@ -627,7 +627,7 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         const v = &self.viewport;
         const far = self.tree.reachOf(root.node);
         v.client = self.viewportClient();
-        v.max = .{ @max(0, far[0] - v.client[0]), @max(0, far[1] - v.client[1]) };
+        v.max = .{ scrolling.past(far[0], v.client[0]), scrolling.past(far[1], v.client[1]) };
         if (!v.bars[0]) v.max[0] = 0;
         if (!v.bars[1]) v.max[1] = 0;
         v.clamp();
@@ -646,8 +646,8 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
         const content = try scrolling.contentOf(self, el);
         const at_end = [2]bool{ s.offset[0] >= s.max[0] - 0.5, s.offset[1] >= s.max[1] - 0.5 };
         s.max = .{
-            if (c.overflow_x.scrolls()) @max(0, content[0] - s.client[0]) else 0,
-            if (c.overflow_y.scrolls()) @max(0, content[1] - s.client[1]) else 0,
+            if (c.overflow_x.scrolls()) scrolling.past(content[0], s.client[0]) else 0,
+            if (c.overflow_y.scrolls()) scrolling.past(content[1], s.client[1]) else 0,
         };
         if (s.virtual) |v| self.measureRows(el, v, s);
         if (s.stick_end and !s.moving() and s.pressed == null) {
