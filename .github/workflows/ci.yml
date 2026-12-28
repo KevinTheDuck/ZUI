@@ -110,6 +110,7 @@ jobs:
           zig build web -Doptimize=ReleaseSmall --summary all
 
       - name: Use the examples in Safari
+        timeout-minutes: 15
         run: |
           sudo safaridriver --enable
           node tools/web/safari.mjs --out safari zig-out/web

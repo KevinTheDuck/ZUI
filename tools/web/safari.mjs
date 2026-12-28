@@ -16,21 +16,35 @@ const { values: opts, positionals: [folder] } = parseArgs({
   options: { driver: { type: "string", default: "safaridriver" }, out: { type: "string" } },
 });
 const types = { html: "text/html", js: "text/javascript", wasm: "application/wasm" };
+// How many colors a canvas has.
+const read = `function read(canvas) {
+    const flat = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+    flat.drawImage(canvas, 0, 0);
+    return new Set(new Uint32Array(flat.getImageData(0, 0, canvas.width, canvas.height).data.buffer).filter((v) => v !== 0)).size;
+  }`;
 const heard = `<script>
   window.problems = [];
   window.turns = 0;
   if (location.hash === "#webgl2") Object.defineProperty(Navigator.prototype, "gpu", { value: undefined });
   requestAnimationFrame(function turn() { turns++, requestAnimationFrame(turn); });
+  ${read}
   // The most colors the app's canvas had, read as it was drawn: a moment later it may be empty.
+  // Reading takes seconds on some machines, so not for long.
   window.drawn = 0;
+  window.unread = "";
+  let spent = 0;
   const next = requestAnimationFrame;
   window.requestAnimationFrame = (f) => next((now) => {
     f(now);
     const canvas = document.querySelector("canvas");
-    if (drawn > 24 || !canvas?.width) return;
-    const flat = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
-    flat.drawImage(canvas, 0, 0);
-    drawn = Math.max(drawn, new Set(new Uint32Array(flat.getImageData(0, 0, canvas.width, canvas.height).data.buffer)).size);
+    if (drawn > 24 || spent > 2000 || !canvas?.width) return;
+    const start = performance.now();
+    try {
+      drawn = Math.max(drawn, read(canvas));
+    } catch (e) {
+      unread = String(e);
+    }
+    spent += performance.now() - start;
   });
   addEventListener("error", (e) => problems.push(e.message));
   addEventListener("unhandledrejection", (e) => problems.push(String(e.reason)));
@@ -65,7 +79,7 @@ const graphics = `(() => {
   return gl && gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
 })()`;
 
-const state = "JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, drawn, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })";
+const state = "JSON.stringify({ visible: document.visibilityState, focus: document.hasFocus(), turns, drawn, unread, webgpu: !!navigator.gpu, canvas: [...document.querySelectorAll('canvas')].map((c) => [c.width, c.height, c.clientWidth, c.clientHeight]), problems })";
 
 // Safari's toolbar casts shadows on the page.
 const plain = 24;
@@ -74,6 +88,7 @@ const plain = 24;
 const plain_page = `<!doctype html><style>body { margin: 0; background: #fff } canvas { display: block; position: absolute; top: 100px }</style>
 <canvas width=100 height=100></canvas><canvas width=100 height=100 style="left: 100px"></canvas><canvas width=100 height=100 style="left: 200px"></canvas>
 <script type=module>
+  ${read}
   const [flat, gl, gpu] = document.querySelectorAll("canvas");
   const device = await (await navigator.gpu?.requestAdapter())?.requestDevice();
   const context = device && gpu.getContext("webgpu");
@@ -90,6 +105,13 @@ const plain_page = `<!doctype html><style>body { margin: 0; background: #fff } c
       encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 1, 1] }] }).end();
       device.queue.submit([encoder.finish()]);
     }
+    window.reads ??= [flat, gl, gpu].map((canvas) => {
+      try {
+        return read(canvas) === 1;
+      } catch (e) {
+        return String(e);
+      }
+    });
     document.title = context ? "webgpu" : "webgl2";
     requestAnimationFrame(turn);
   });
@@ -102,7 +124,7 @@ function say(ok, what) {
 }
 async function until(what, code) {
   let got;
-  for (let i = 0; i < 100 && (got = await page(code)) !== true; i++) await sleep(100);
+  for (const end = Date.now() + 15_000; (got = await page(code)) !== true && Date.now() < end; ) await sleep(100);
   say(got === true, got === true ? what : `${what}: ${JSON.stringify(got)}`);
 }
 const element = (role, name) => `[...document.querySelectorAll('[role=${role}]')].find((el) => (el.ariaLabel ?? el.textContent) === ${JSON.stringify(name)})`;
@@ -179,7 +201,8 @@ try {
     await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/?${name}${how}` });
     await until(`${name} starts`, "document.title !== '' && document.querySelector('[id^=zui-]') !== null || problems.join(', ')");
   };
-  // Pictures may leave out what a GPU draws, as on machines without a real one.
+  // Pictures may leave canvases out and reading them may fail, as on machines without a real GPU:
+  // an app is held only to what works without ZUI.
   await ask("POST", "/url", { url: `http://127.0.0.1:${server.address().port}/plain` });
   await until("canvases without ZUI are drawn", "document.title !== ''");
   await sleep(1000);
@@ -189,14 +212,16 @@ try {
   const [white, ...canvases] = [[400, 250], [50, 150], [150, 150], [250, 150]].map((p) => shot.at(...p.map((v) => Math.round(v * scale))));
   const [flat, webgl2, webgpu] = canvases.map((color) => color !== white);
   const pictured = { webgl2, webgpu }[kind];
-  console.log(`apps draw with ${kind}; pictures show canvases of 2D: ${flat}, WebGL 2: ${webgl2}, WebGPU: ${webgpu}`);
+  const reads = await page("reads");
+  const readable = reads[kind === "webgpu" ? 2 : 1] === true;
+  console.log(`apps draw with ${kind}; pictures show canvases of 2D: ${flat}, WebGL 2: ${webgl2}, WebGPU: ${webgpu}; read: ${reads.join(", ")}`);
 
   for (const name of ["tasks", "views", "styles", "actions", "lists", "motion", "drawing", "jobs", "windows", "board", "forms"]) {
     await open(name);
-    await until("and draws itself", `drawn > ${plain} || drawn`);
+    if (readable) await until("and draws itself", `drawn > ${plain} || drawn + " " + unread`);
     const count = pictured ? await colors(name) : (await picture(name), plain + 1);
     if (pictured) say(count > plain, `and shows itself: ${count} colors`);
-    if (count <= plain || !(await page(`drawn > ${plain}`))) {
+    if (count <= plain || (readable && !(await page(`drawn > ${plain}`)))) {
       console.log(await page(graphics).catch(String), await page(state).catch(String));
       // Whether it is WebGPU's doing.
       if (kind === "webgpu") {
