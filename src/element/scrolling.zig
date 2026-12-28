@@ -121,10 +121,11 @@ pub fn resolveViewportScrollbar(env: *const Frame.Env, root_comp: *const style.C
     return default_viewport_scrollbar;
 }
 
-/// Which bars the viewport needs for the layout just made; whether that changed. An axis
-/// the root clips does not scroll, as the root's overflow passes to the viewport.
+/// Which bars the viewport needs for the layout just made; whether that changed. It scrolls to
+/// what spills from the root as well. An axis the root clips does not scroll, as the root's
+/// overflow passes to the viewport.
 pub fn updateViewport(self: *Frame, root: *const Element) bool {
-    const r = self.tree.rect(root.node);
+    const far = self.tree.reachOf(root.node);
     const c = root.computed;
     const size = viewportGutter(self);
     var want: [2]bool = .{ false, false };
@@ -135,8 +136,8 @@ pub fn updateViewport(self: *Frame, root: *const Element) bool {
             self.viewport_size[1] - if (want[0]) size else 0,
         };
         want = .{
-            c.overflow_x == .visible and r.w > room[0] + 0.5,
-            c.overflow_y == .visible and r.h > room[1] + 0.5,
+            c.overflow_x == .visible and far[0] > room[0] + 0.5,
+            c.overflow_y == .visible and far[1] > room[1] + 0.5,
         };
     }
     if (want[0] == self.viewport.bars[0] and want[1] == self.viewport.bars[1]) return false;

@@ -1,4 +1,5 @@
-//! Lays out random boxes with ZUI and with a browser, and shows where the two differ:
+//! Lays out random boxes with ZUI and with a browser, and shows where the two differ, or how far
+//! they scroll:
 //!
 //!     zig build layouts -- [--count 600] [--seed 1] [--show 6] [--browser chromium]
 //!
@@ -14,7 +15,10 @@
 //! - A box aligned between insets that leave no room starts at the edge of the box it is in.
 //! - A width that depends on a height through boxes nested several deep may come out another.
 //!
-//! All but the first are rare: about two layouts in a thousand differ by them.
+//! - The margins of inline boxes count for nothing below the last line in how far a box scrolls.
+//! - A box that ends above or left of the one that scrolls still counts across it.
+//!
+//! All but the first are rare: about five layouts in a thousand differ by them.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -23,7 +27,9 @@ const random = @import("random.zig");
 
 const view = [2]f32{ 400, 300 };
 /// What rounding to a 64th of a pixel, as Chromium does, adds up to.
-const slack = 0.6;
+const slack: f32 = 0.6;
+/// How far a box scrolls is in whole pixels.
+const reach_slack: f32 = 1.1;
 
 const Run = struct {
     gpa: std.mem.Allocator,
@@ -53,8 +59,11 @@ const Run = struct {
         var it = (try app.rootOf(h.window.root)).?.iterator();
         for (out) |*o| {
             var w: std.Io.Writer.Allocating = .init(r.arena);
-            var kids = it.next().?.iterator();
+            const room = it.next().?;
+            var kids = room.iterator();
             try writePlaces(kids.next().?, &w.writer);
+            const reach = h.window.frame.tree.contentSize(room.node);
+            try w.writer.print(", {d:.0} {d:.0}", .{ reach[0], reach[1] });
             o.* = w.written();
         }
         return out;
@@ -62,13 +71,13 @@ const Run = struct {
 
     fn browserPlaces(r: *Run, boxes: []const Box) ![]const []const u8 {
         var w: std.Io.Writer.Allocating = .init(r.arena);
-        try w.writer.writeAll("<!doctype html><style>*{box-sizing:border-box;margin:0}div{border:0 solid}section{position:absolute;left:0;top:0;width:400px;height:300px;font-size:0;line-height:0}</style><body>");
+        try w.writer.writeAll("<!doctype html><style>*{box-sizing:border-box;margin:0}div{border:0 solid}section{position:absolute;left:0;top:0;width:400px;height:300px;overflow:hidden;font-size:0;line-height:0}</style><body>");
         for (boxes) |b| {
             try w.writer.writeAll("<section>");
             try b.writeHtml(&w.writer);
             try w.writer.writeAll("</section>\n");
         }
-        try w.writer.writeAll("<script>const o=[];for(const s of document.querySelectorAll('section'))o.push([...s.querySelectorAll('div')].map(d=>{const r=d.getBoundingClientRect();return[r.x,r.y,r.width,r.height].map(v=>v.toFixed(2)).join(' ')}).join(', '));document.body.innerHTML='<pre>'+o.join('\\n')+'</pre>'</script>");
+        try w.writer.writeAll("<script>const o=[];for(const s of document.querySelectorAll('section'))o.push([...s.querySelectorAll('div')].map(d=>{const r=d.getBoundingClientRect();return[r.x,r.y,r.width,r.height].map(v=>v.toFixed(2)).join(' ')}).join(', ')+`, ${s.scrollWidth} ${s.scrollHeight}`);document.body.innerHTML='<pre>'+o.join('\\n')+'</pre>'</script>");
         const cwd = std.Io.Dir.cwd();
         try cwd.createDirPath(r.io, r.dir);
         const page = try std.fs.path.join(r.arena, &.{ try cwd.realPathFileAlloc(r.io, r.dir, r.arena), "page.html" });
@@ -123,6 +132,7 @@ const Page = struct {
             .inset = .{ .left = .px(0), .top = .px(0) },
             .width = .px(view[0]),
             .height = .px(view[1]),
+            .overflow = .hidden,
             .font_size = .px(0),
             .line_height = .{ .len = .px(0) },
         } }).child(b.element(cx)));
@@ -142,10 +152,12 @@ fn writePlaces(e: *const zui.Element, w: *std.Io.Writer) !void {
 fn alike(a: []const u8, b: []const u8) bool {
     var x = std.mem.tokenizeAny(u8, a, ", ");
     var y = std.mem.tokenizeAny(u8, b, ", ");
+    // How far the box around the layout scrolls comes last.
+    const reach = std.mem.lastIndexOfScalar(u8, a, ',') orelse 0;
     while (x.next()) |p| {
         const q = y.next() orelse return false;
         const d = (std.fmt.parseFloat(f32, p) catch return false) - (std.fmt.parseFloat(f32, q) catch return false);
-        if (!(@abs(d) <= slack)) return false;
+        if (!(@abs(d) <= if (p.ptr - a.ptr > reach) reach_slack else slack)) return false;
     }
     return y.next() == null;
 }

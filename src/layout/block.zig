@@ -346,7 +346,8 @@ fn inlineLines(t: *Tree, id: NodeId, kids: []const NodeId, s: *const Computed, p
 }
 
 /// The reach of `id`'s in-flow children from its padding box, padding included, and the margins
-/// after them where it clips or scrolls, so that scrolling ends past the last one's.
+/// after them where it clips or scrolls, so that scrolling ends past the last one's. What spills
+/// from the children counts as well, without the padding.
 pub fn setContent(t: *Tree, id: NodeId, pb: [4]f32, size: [2]f32) void {
     const styles = t.nodes.items(.style);
     const rects = t.nodes.items(.rect);
@@ -354,20 +355,37 @@ pub fn setContent(t: *Tree, id: NodeId, pb: [4]f32, size: [2]f32) void {
     const clips = s.overflow_x != .visible or s.overflow_y != .visible;
     const basis = @max(0, size[0] - along(pb, 0));
     var reach: [2]f32 = .{ 0, 0 };
+    var spilled = Tree.nowhere;
     for (t.childrenOf(id)) |child| {
-        // Absolute boxes add theirs once placed.
+        // Absolute boxes, and children with some in them, add theirs once those are placed.
         if (!inFlow(styles[child])) continue;
         const cr = rects[child];
         const after: [2]f32 = if (clips) .{ margins(styles[child], basis)[right] orelse 0, outerMargin(t, child, bottom, basis).sum() } else .{ 0, 0 };
         reach[0] = @max(reach[0], cr.x + cr.w + @max(0, after[0]) - s.border.left);
         reach[1] = @max(reach[1], cr.y + cr.h + @max(0, after[1]) - s.border.top);
+        const far = if (t.nodes.items(.has_abs)[child]) Tree.nowhere else t.reachOf(child);
+        spilled[0] = @max(spilled[0], cr.x + far[0]);
+        spilled[1] = @max(spilled[1], cr.y + far[1]);
     }
     const end: [2]f32 = .{ s.border.right + s.gutter[0], s.border.bottom + s.gutter[1] };
     const inner: [2]f32 = .{ size[0] - s.border.left - end[0], size[1] - s.border.top - end[1] };
     t.nodes.items(.content)[id] = .{
-        @max(inner[0], reach[0] + pb[right] - end[0]),
-        @max(inner[1], reach[1] + pb[bottom] - end[1]),
+        @max(inner[0], reach[0] + pb[right] - end[0], spilled[0] - s.border.left),
+        @max(inner[1], reach[1] + pb[bottom] - end[1], spilled[1] - s.border.top),
     };
+    t.nodes.items(.reach)[id] = spilled;
+}
+
+/// Has `id` reach as far as `child` does, whose border box starts at `at` in `id`'s.
+pub fn addReach(t: *Tree, id: NodeId, child: NodeId, at: [2]f32) void {
+    const border = t.nodes.items(.style)[id].border;
+    const far = t.reachOf(child);
+    const content = &t.nodes.items(.content)[id];
+    const reach = &t.nodes.items(.reach)[id];
+    for (0..2, [2]f32{ border.left, border.top }) |i, edge| {
+        content[i] = @max(content[i], at[i] + far[i] - edge);
+        reach[i] = @max(reach[i], at[i] + far[i]);
+    }
 }
 
 const testing = std.testing;
@@ -759,4 +777,34 @@ test "a margin passes the bottom of a box whose content is pulled above it" {
         .{ .style = .{ .padding = pad }, .at = .{ 0, 0, 400, 16 }, .kids = &.{.{ .style = pulled, .at = .{ 0, 12, 400, 0 } }} },
         .{ .style = .{ .height = px(10) }, .at = .{ 0, 15, 400, 10 } },
     } });
+}
+
+test "a box scrolls to what spills from the boxes in it, unless they clip it or it has no area" {
+    const tall: Computed = .{ .width = .{ .px = 5 }, .height = .{ .px = 250 } };
+    for ([_]struct { wrap: Computed, inner: Computed = tall, want: f32 }{
+        // Without the padding at the end, which is of the boxes in it alone.
+        .{ .wrap = .{ .height = .{ .px = 40 } }, .want = 260 },
+        .{ .wrap = .{ .height = .{ .px = 40 }, .display = .flex }, .want = 260 },
+        .{ .wrap = .{ .height = .{ .px = 40 }, .display = .grid }, .want = 260 },
+        .{ .wrap = .{ .height = .{ .px = 40 }, .overflow_x = .hidden, .overflow_y = .hidden }, .want = 100 },
+        .{ .wrap = .{ .height = .{ .px = 40 }, .position = .relative }, .inner = .{ .position = .absolute, .width = .{ .px = 5 }, .height = .{ .px = 150 }, .inset = .{ .top = .{ .px = 30 }, .right = .auto_, .bottom = .auto_, .left = .auto_ } }, .want = 190 },
+        .{ .wrap = .{ .height = .{ .px = 40 } }, .inner = .{ .height = .{ .px = 250 }, .width = .zero }, .want = 100 },
+    }) |c| {
+        var t: Tree = .init(testing.allocator);
+        defer t.deinit();
+        const root = try t.add(&.{}, null);
+        const scroll = try t.add(&.{ .height = .{ .px = 100 }, .padding = .all(.{ .px = 10 }), .overflow_y = .auto }, null);
+        const outer = try t.add(&.{ .height = .{ .px = 20 } }, null);
+        const wrap = try t.add(&c.wrap, null);
+        const inner = try t.add(&c.inner, null);
+        try t.setChildren(wrap, &.{inner});
+        try t.setChildren(outer, &.{wrap});
+        try t.setChildren(scroll, &.{outer});
+        try t.setChildren(root, &.{scroll});
+        for (0..2) |_| {
+            try t.compute(root, .{ 100, 100 }, null);
+            try testing.expectEqual(c.want, t.contentSize(scroll)[1]);
+            t.markDirty(inner);
+        }
+    }
 }

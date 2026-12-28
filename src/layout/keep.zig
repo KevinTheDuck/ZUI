@@ -69,7 +69,7 @@ fn take(t: *Tree, from: *const Tree, was: NodeId, now: NodeId) bool {
     if (s == 0 or s != from.nodes.items(.sign)[was] or n != from.nodes.items(.span)[was]) return false;
     const old = from.nodes.slice();
     const new = t.nodes.slice();
-    inline for (.{ .rect, .content, .baseline, .last_baseline, .margins, .static, .cached, .cache_next, .placed, .based, .base_next, .dirty, .has_abs }) |field|
+    inline for (.{ .rect, .content, .reach, .baseline, .last_baseline, .margins, .static, .cached, .cache_next, .placed, .based, .base_next, .dirty, .has_abs }) |field|
         @memcpy(new.items(field)[now..][0..n], old.items(field)[was..][0..n]);
     for (old.items(.cached)[was..][0..n], old.items(.based)[was..][0..n], was.., now..) |cached, based, a, b| {
         @memcpy(new.items(.cache)[b][0..cached], old.items(.cache)[a][0..cached]);

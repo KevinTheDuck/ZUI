@@ -89,6 +89,8 @@ const Node = struct {
     /// The extent of the content from the padding box's origin, padding included, for scrolling;
     /// at least the padding box.
     content: [2]f32 = .{ 0, 0 },
+    /// How far what is in the box goes, from the border box's origin.
+    reach: [2]f32 = nowhere,
     /// The first baseline from the border box's top, once placed; null for a box without one.
     baseline: ?f32 = null,
     last_baseline: ?f32 = null,
@@ -126,6 +128,7 @@ const block = block_mod.block;
 pub const probeBaseline = block_mod.probeBaseline;
 pub const shrinkToFit = block_mod.shrinkToFit;
 pub const setContent = block_mod.setContent;
+pub const addReach = block_mod.addReach;
 const flex = flex_mod.flex;
 const contentAlong = flex_mod.contentAlong;
 pub const takeBaseline = flex_mod.takeBaseline;
@@ -223,6 +226,21 @@ pub fn contentBox(t: *const Tree, id: NodeId) [2]f32 {
 pub fn contentSize(t: *const Tree, id: NodeId) [2]f32 {
     return t.nodes.items(.content)[id];
 }
+
+/// How far `id` and what shows past its edges go, from its border box's origin. What a box
+/// clips or scrolls stays in it, and boxes without an area count for nothing, as in browsers.
+pub fn reachOf(t: *const Tree, id: NodeId) [2]f32 {
+    const s = t.nodes.items(.style)[id];
+    const r = t.rect(id);
+    const far = t.nodes.items(.reach)[id];
+    const own: [2]f32 = if (r.w > 0 and r.h > 0) .{ r.w, r.h } else nowhere;
+    return .{
+        if (s.overflow_x == .visible) @max(own[0], far[0]) else own[0],
+        if (s.overflow_y == .visible) @max(own[1], far[1]) else own[1],
+    };
+}
+
+pub const nowhere: [2]f32 = @splat(-std.math.inf(f32));
 
 /// Lays out the tree from `root` in a viewport whose content area is `size`. Unless its
 /// style sizes it, the root fills the width, and the height or its content's if taller,

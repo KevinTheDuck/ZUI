@@ -816,3 +816,59 @@ test "scroll bars answer where they show, under no overlay; keys bound to nothin
     try h.settle();
     try testing.expectEqual(@as(u64, 0), h.window.input.caret_gid);
 }
+
+test "a window scrolls to what spills from a page as tall as it is, over the page's color" {
+    const Page = struct {
+        clicked: ?usize = null,
+        clips: bool = false,
+        rows: usize = 12,
+
+        fn click(self: *@This(), _: *App.EventCx, i: usize) void {
+            self.clicked = i;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            const rows = ui.div(cx, .{});
+            for (0..self.rows) |i| rows.add(ui.div(cx, .{ .style = .{ .height = .px(50) }, .on_click = .on(cx, self, click, .{i}) }));
+            return ui.div(cx, .{ .style = .{
+                .height = .pct(100),
+                .padding = .px(24),
+                .background = .hex("#ff0000"),
+                .overflow = if (self.clips) .hidden else null,
+            } }).child(ui.div(cx, .{ .style = .{ .height = .pct(100) } }).child(rows));
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    h.window.input.smooth_scroll = false;
+    try h.settle();
+    const port = &h.window.frame.viewport;
+    try testing.expectEqual([2]bool{ false, true }, port.bars);
+    try testing.expectEqual([2]f32{ 0, 24 + 600 - 200 }, port.max);
+
+    try h.wheel(50, 50, 100);
+    try testing.expectEqual(port.max[1], port.offset[1]);
+    try h.click(50, 190);
+    try testing.expectEqual(@as(?usize, 11), p.clicked);
+    var red: f32 = 0;
+    for (h.window.scene.quads.items) |q| if (q.background.r > 0.9 and q.background.g < 0.1 and q.background.a > 0.9 and q.bounds.y + q.bounds.h >= 200) {
+        red = @max(red, q.bounds.h);
+    };
+    try testing.expectEqual(@as(f32, 200), red);
+
+    // What fits again has no bar.
+    p.rows = 3;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual([2]bool{ false, false }, port.bars);
+    try testing.expectEqual([2]f32{ 0, 0 }, port.offset);
+
+    p.rows = 12;
+    p.clips = true;
+    v.notify(app);
+    try h.settle();
+    try testing.expectEqual([2]bool{ false, false }, port.bars);
+}

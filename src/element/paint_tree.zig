@@ -57,6 +57,7 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     self.region_lines.contours.clearRetainingCapacity();
     svg_outlines.trimSvgText(self);
     const top: Place = .{ .cb_width = env.viewport[0], .abs_cb_width = env.viewport[0], .fixed_cb_width = env.viewport[0] };
+    try paintUnderSpill(root, env, sc);
     try paintElement(self, root, env, sc, atlas, top, true);
     // The top layer: overlays over everything, in tree order, those inside one after it.
     var i: usize = 0;
@@ -83,6 +84,27 @@ pub fn paint(self: *Frame, root: *Element, env: *const Env, sc: *Scene, atlas: s
     if (env.ghost) |g| try paintGhost(self, root, g, env, sc, atlas);
     // Motion out of sight waits: time moves it all the same once it shows again.
     if (!self.animating and motionShows(self, env.viewport, env.now_ms)) self.animating = true;
+}
+
+/// Fills the window past the root's edges, which shows where it scrolls to what spills from the
+/// root, with the root's colors, as browsers do.
+fn paintUnderSpill(root: *const Element, env: *const Env, sc: *Scene) Error!void {
+    const b = root.bounds;
+    const right = @max(0, b.x + b.w);
+    const bottom = @max(0, b.y + b.h);
+    const past = [_]scene.Bounds{
+        .{ .x = 0, .y = bottom, .w = env.viewport[0], .h = env.viewport[1] - bottom },
+        .{ .x = right, .y = 0, .w = env.viewport[0] - right, .h = bottom },
+    };
+    var i = root.computed.background.len;
+    while (i > 0) {
+        i -= 1;
+        const color = switch (root.computed.background[i]) {
+            .solid => |color| color,
+            else => continue,
+        };
+        for (past) |p| if (p.w > 0 and p.h > 0) try sc.addQuad(env.gpa, paint_box.snap(p, env.scale), .{ .background = color });
+    }
 }
 
 const ghost_opacity = 0.75;

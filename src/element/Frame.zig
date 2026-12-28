@@ -625,9 +625,9 @@ pub fn layoutTree(self: *Frame, root: *Element, env: *const Env) Error!void {
     if (self.moving_layout or self.presence.leaving > 0) self.animating = true;
     {
         const v = &self.viewport;
-        const r = self.tree.rect(root.node);
+        const far = self.tree.reachOf(root.node);
         v.client = self.viewportClient();
-        v.max = .{ @max(0, r.w - v.client[0]), @max(0, r.h - v.client[1]) };
+        v.max = .{ @max(0, far[0] - v.client[0]), @max(0, far[1] - v.client[1]) };
         if (!v.bars[0]) v.max[0] = 0;
         if (!v.bars[1]) v.max[1] = 0;
         v.clamp();

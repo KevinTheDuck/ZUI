@@ -46,6 +46,8 @@ pub fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Containing, fixed
     const own_fixed_cb = if (is_fixed_cb) own else fixed_cb;
     // Its padding is of the box it was laid out in, not the one its absolute children are.
     const pb = paddingBorder(s, t.nodes.items(.placed)[id].cb[0]);
+    // Without where its absolute boxes were before.
+    t.setContent(id, pb, .{ id_rect.w, id_rect.h });
     for (t.childrenOf(id)) |child| {
         const cs = styles[child];
         if (cs.display == .none) continue;
@@ -57,20 +59,17 @@ pub fn placeAbsolute(t: *Tree, id: NodeId, origin: [2]f32, cb: Containing, fixed
             .viewport => .{ .rect = viewport },
             .room => |r| .{ .rect = .{ .w = r[0], .h = r[1] } },
         };
-        if (is_abs) {
-            const box = if (cs.position == .fixed) child_fixed else own_cb;
-            try absolute(t, child, box.rect, staticPosition(t, id, child, origin, pb, if (box.id == id) padding_box else null), origin);
-            // The box that holds it scrolls to it.
-            if (box.id != no_node) {
-                const r = t.nodes.items(.rect)[child];
-                const reach = &t.nodes.items(.content)[box.id];
-                reach[0] = @max(reach[0], origin[0] + r.x + r.w - box.rect.x);
-                reach[1] = @max(reach[1], origin[1] + r.y + r.h - box.rect.y);
-            }
-        }
+        const box = if (!is_abs) own else if (cs.position == .fixed) child_fixed else own_cb;
+        if (is_abs) try absolute(t, child, box.rect, staticPosition(t, id, child, origin, pb, if (box.id == id) padding_box else null), origin);
         if (t.nodes.items(.count)[child] > 0 and t.nodes.items(.has_abs)[child]) {
             const r = t.nodes.items(.rect)[child];
             try placeAbsolute(t, child, .{ origin[0] + r.x, origin[1] + r.y }, own_cb, child_fixed, viewport, false);
+        }
+        // The box that holds it scrolls to it.
+        if (box.id != no_node) {
+            const r = t.nodes.items(.rect)[child];
+            const border = styles[box.id].border;
+            t.addReach(box.id, child, .{ origin[0] + r.x - box.rect.x + border.left, origin[1] + r.y - box.rect.y + border.top });
         }
     }
 }
