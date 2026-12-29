@@ -28,7 +28,7 @@ pub const shots = .{
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const dir = if (args.len > 1) args[1] else return error.NoFolder;
-    try take(init, dir, .system, null);
+    try take(init, dir, .system, &.{});
     try takeComponents(init, dir);
 }
 
@@ -50,9 +50,9 @@ fn takeComponents(init: std.process.Init, dir: []const u8) !void {
     };
 }
 
-/// Draws all of them into `dir`, but for the one of the example `without`.
-pub fn take(init: std.process.Init, dir: []const u8, font: zui.App.DefaultFont, without: ?[]const u8) !void {
-    inline for (shots) |s| if (without == null or !std.mem.eql(u8, s[0], without.?)) for ([_]zui.App.Scheme{ .light, .dark }) |scheme| {
+/// Draws all of them into `dir`, but for those of the examples `without`.
+pub fn take(init: std.process.Init, dir: []const u8, font: zui.App.DefaultFont, without: []const []const u8) !void {
+    inline for (shots) |s| if (for (without) |w| (if (std.mem.eql(u8, s[0], w)) break false) else true) for ([_]zui.App.Scheme{ .light, .dark }) |scheme| {
         const app = try zui.App.create(init.gpa, .{ .io = init.io, .default_font = font });
         defer app.destroy();
         app.setScheme(scheme);

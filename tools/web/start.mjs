@@ -1,4 +1,4 @@
-// Starts each example in `examples.zig` as a page would, and has it take some steps:
+// Starts each example in `examples.zig`, and those of the components, as a page would, and has it take some steps:
 // node start.mjs <examples.wasm>
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -23,9 +23,14 @@ async function start(name) {
   }
 }
 
-const listed = await readFile(fileURLToPath(new URL("examples.zig", import.meta.url)), "utf8");
-const names = [...listed.matchAll(/^ {4}\.(\w+) = @import/gm)].map(([, name]) => name);
-if (names.length === 0) throw new Error("no examples");
+async function listed(file) {
+  const text = await readFile(fileURLToPath(new URL(file, import.meta.url)), "utf8");
+  const names = [...text.matchAll(/^ {4}\.(\w+) = @import/gm)].map(([, name]) => name);
+  if (names.length === 0) throw new Error(`no examples in ${file}`);
+  return names;
+}
+const names = (await listed("examples.zig")).filter((name) => name !== "components");
+names.push(...(await listed("../../site/examples/components.zig")).map((name) => `kit-${name}`));
 for (const name of names) {
   try {
     await start(name);

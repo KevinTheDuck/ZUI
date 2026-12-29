@@ -16,8 +16,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const dir = if (args.len > 1) args[1] else return error.NoFolder;
     // The same letters on every system.
-    // A page has no window buttons.
-    try @import("examples").take(init, dir, .{ .bytes = .{ .data = @embedFile("font") } }, "title_bar");
+    // A page has no window buttons, and writes other scripts with the fonts of the browser.
+    try @import("examples").take(init, dir, .{ .bytes = .{ .data = @embedFile("font") } }, &.{ "title_bar", "regions" });
 
     const gpa = init.gpa;
     var platform = try zui.platform.Platform.init();
