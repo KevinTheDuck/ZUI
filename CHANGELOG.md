@@ -2,12 +2,23 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
-## Unreleased
+## 0.2.0 - 2026-12-29
+
+### Breaking changes
+
+- All lengths are `zui.Len`, written as `.px(4)` or `.rem(1)`. This changes border and outline widths, shadows, `.backdrop_blur`, scrollbars, media conditions, the `.gap` and `.margin` of overlays, the size of `ui.icon`, the padding of a span's `.box`, gutters, and the sizes in the options of `kit.list`, `kit.table`, `kit.tree`, `kit.splitPane`, `kit.dock` and `kit.spinner`, and the `.radius` of a `kit.Look.Palette`
+- The `.max` of `kit.splitPane` is optional instead of infinite
+- `ui.textf` is removed. Pass `ui.fmt` to `ui.text`, or as a child: `.child(ui.fmt(cx, "{d} items", .{n}))`
+- `kit.select` displays its `.label` above the control, like the other fields. It also has `.description`, `.error_text`, `.check`, `.form` and `.row`, which replace a `kit.formField` around it. Without a label, the accessible name is the `.placeholder`
+- Names in the API no longer need Zig's `@"…"` quotes. `.@"align"` is `.alignment`, `.@"error"` of a field is `.error_text`, `.kind = .@"error"` of a toast or banner is `.danger`, and the role `.@"switch"` is `.toggle_switch`
+- `Style.weight` and `Span.weight` are `font_weight`, as in CSS
+- `kit.Selection.only`, `add` and `toggle` and `kit.Tree.setOpen` take the `App` instead of an allocator, like the other state of components
+- Setting a signal in `render` is a compile error
 
 ### Added
 
 - `cx.pixels` returns a length in logical pixels and renders the view again when it changes
-- Experimental: apps run in web browsers. `installPage` in `build.zig` makes the page, and windows the app opens are shown inside it. They draw with WebGPU, or WebGL 2 where it is missing, and are light or dark as the page is
+- Experimental: apps run in web browsers with WebGPU, or WebGL 2 where it is not available. `installPage` in `build.zig` creates the page
 - `Shader.wgsl`: the code of an app's own shader for WebGPU
 - `kit.titleBar` and `kit.windowButtons`: the title bar of a window opened with `.decorated = false`
 - Diagonal resize cursors, `.nwse_resize` and `.nesw_resize`
@@ -17,17 +28,9 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Changed
 
-- Breaking: all lengths are `zui.Len`, written as `.px(4)` or `.rem(1)`. This changes border and outline widths, shadows, `.backdrop_blur`, scrollbars, media conditions, the `.gap` and `.margin` of overlays, the size of `ui.icon`, the padding of a span's `.box`, gutters, and the sizes in the options of `kit.list`, `kit.table`, `kit.tree`, `kit.splitPane`, `kit.dock` and `kit.spinner`, and the `.radius` of a `kit.Look.Palette`
-- Breaking: the `.max` of `kit.splitPane` is optional instead of infinite
-- Breaking: `ui.textf` is removed. Pass `ui.fmt` to `ui.text`, or as a child: `.child(ui.fmt(cx, "{d} items", .{n}))`
 - The functions of `TextField` take a context or the `App`, like the other state of components: `self.name.set(cx, "")` and `self.name.deinit(app)`. An allocator is accepted as before
-- Breaking: `kit.select` displays its `.label` above the control, like the other fields. It also has `.description`, `.error_text`, `.check`, `.form` and `.row`, which replace a `kit.formField` around it. Without a label, the accessible name is the `.placeholder`
 - Clicking the label of `kit.formField` focuses the control
 - `.on(cx, self, handler, .{})` works in event handlers, as for the "Undo" of a toast
-- Breaking: names in the API no longer need Zig's `@"…"` quotes. `.@"align"` is `.alignment`, `.@"error"` of a field is `.error_text`, `.kind = .@"error"` of a toast or banner is `.danger`, and the role `.@"switch"` is `.toggle_switch`
-- Breaking: `Style.weight` and `Span.weight` are `font_weight`, as in CSS
-- Breaking: `kit.Selection.only`, `add` and `toggle` and `kit.Tree.setOpen` take the `App` instead of an allocator, like the other state of components
-- Breaking: setting a signal in `render` is a compile error
 - Controls for an optional enum offer "None" before its fields. A control without options for any other type panics instead of showing none
 - Clearer compile errors for handlers that do not fit their event and for children of the wrong type
 - Rendering skips what opaque boxes hide and the empty middle of borders and shadows
@@ -58,20 +61,13 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - A click was lost when the press itself moved the button away, such as Save below a field that shows an error as it is left
 - Text fields showed their caret in windows that are not in front
 - The cursor could flicker as a window came back into sight
-- On iPhones, lists let go of by a finger stopped sooner than elsewhere on the system, and quick flicks did not add up
-- In browsers, screen readers could not scroll lists by pages, such as with three fingers in VoiceOver
 - The buttons of `kit.numberField` did nothing when a screen reader clicked them
 - Screen readers were told only the bounds of the text of a field, not of the field
-- With VoiceOver on an iPhone, a double tap could act twice, which left switches as they were, or act beside a small button
-- With VoiceOver on an iPhone, a double tap on `kit.numberField` did not reach it
-- On iPhones, a field whose keyboard was away did not get it back when tapped
-- In browsers, a caret moved by an on-screen keyboard could jump back
 - In `ReleaseSmall` and `ReleaseFast`, boxes nested over a hundred deep could overflow the stack
 - `kit.spinner` turned around the wrong point when a column stretched it
 - The calendar of `kit.dateField` was cut off where the window has no room for it below the field
 - The icon and text of toasts and banners were not level with their buttons
-- In browsers on computers with two GPUs, starting an app could stop all graphics in the browser, so that no app could start again
-- On iPhones, tapping a field after closing its keyboard did not bring the keyboard back
+- `zui.Derived` could not be used by apps, because the type its function takes was not public. It is `zui.Graph`
 - `kit.dateField`, `kit.timeField` and `kit.numberField` kept the old format when `app.locale` changed
 - On X11, a very short click, as a touchpad can make, counted twice with window managers that raise windows by clicks
 
