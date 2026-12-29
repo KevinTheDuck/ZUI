@@ -12,6 +12,8 @@ const DragSource = @import("DragSource.zig");
 const Desktop = @import("Desktop.zig");
 const asked = @import("../../desktop.zig");
 const Platform = @This();
+/// Or another system with Wayland or X11.
+const linux = builtin.os.tag != .windows and builtin.os.tag != .macos;
 pub const FileDialog = asked.FileDialog;
 pub const FileDialogDone = asked.FileDialogDone;
 
@@ -47,6 +49,7 @@ pub fn init() Error!Platform {
     // Text fields draw the word being composed: Windows tells of it only then.
     if (builtin.os.tag == .windows) _ = c.SDL_SetHint(c.SDL_HINT_IME_IMPLEMENTED_UI, "composition");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.PlatformInit;
+    if (linux) @import("x11_presses.zig").listen();
     return .{ .drag_source = .init() };
 }
 

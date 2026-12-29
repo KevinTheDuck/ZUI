@@ -4,6 +4,7 @@
 const std = @import("std");
 const c = @import("sdl3");
 const uris = @import("uris.zig");
+const presses = @import("../x11_presses.zig");
 const DragOut = @import("core").event.DragOut;
 
 const X11 = @This();
@@ -176,7 +177,7 @@ pub fn end(self: *X11) void {
     if (d.timer != 0) _ = c.SDL_RemoveTimer(d.timer);
     self.ungrab(d);
     _ = self.fns.XSetSelectionOwner(self.display, self.atoms.XdndSelection, 0, 0);
-    c.SDL_SetX11EventHook(null, null);
+    presses.listen();
     self.gpa.free(d.uri_list);
     self.gpa.free(d.text);
     self.drag = null;
