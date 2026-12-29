@@ -8,7 +8,7 @@ const zui = @import("zui");
 pub const shots = .{
     .{ "counter", @import("counter").Counter, 480, 220 },
     .{ "tasks", @import("tasks.zig").Tasks, 480, 300 },
-    .{ "views", @import("views.zig").Shop, 400, 310 },
+    .{ "views", @import("views.zig").Shop, 400, 330 },
     .{ "styles", @import("styles.zig").Packs, 560, 180 },
     .{ "actions", @import("actions.zig").Reader, 480, 180 },
     .{ "forms", @import("forms.zig").Account, 440, 460 },
