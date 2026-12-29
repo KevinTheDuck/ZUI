@@ -712,6 +712,15 @@ async function phone(load) {
   const [end, start] = [await caret(16), await caret(6)];
   say(Math.abs(end[0] - start[0]) < 25 && end[1] === start[1] && end[2] > 80 && end[3] > 30, `a field is where its text is, for a finger on the keyboard: ${start}, ${end}`);
   await expect("which moves the caret", `${field}.selectionStart === 6`);
+  // Moved again after the app has heard of 8 and before it draws, and the browser tells of 3 only later.
+  await page(`{
+    const el = ${field};
+    addEventListener("selectionchange", () => requestAnimationFrame(() => el.setSelectionRange(3, 3)), { capture: true, once: true });
+    el.setSelectionRange(8, 8);
+  }`);
+  await page("driven.frame()");
+  await page("driven.frame()");
+  await expect("also right before the app draws", `${field}.selectionStart === 3`);
 
   await show("forms");
   const place = (role, name) => page(`{

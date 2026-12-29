@@ -182,6 +182,7 @@ export function typing(canvas, { tell, tree, mac, signal }) {
     has_focus,
     focus,
     hold,
+    selected,
     moving: () => moving,
     active: () => field !== null,
     // A press elsewhere takes what is composed as it is.

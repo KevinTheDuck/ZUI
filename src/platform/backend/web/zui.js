@@ -133,6 +133,8 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
     // Until the browser gives the graphics back: see `webgl.js`.
     if (!exports || !gpu.present()) return;
     place();
+    // The browser tells of a moved caret later, and the app would put its own back.
+    typed.selected();
     const rest = call("zui_turn");
     typed.hold();
     if (rest === closed) return over.abort();
