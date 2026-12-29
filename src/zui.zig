@@ -107,6 +107,8 @@ pub const Color = core.Color;
 pub const Easing = anim.Easing;
 pub const Signal = reactive.Signal;
 pub const Derived = reactive.Derived;
+/// Passed to the function of a `Derived` value, which reads signals with `get(graph)`.
+pub const Graph = reactive.Graph;
 pub const Style = style.Style;
 pub const Theme = style.Theme;
 pub const Transition = style.Transition;
