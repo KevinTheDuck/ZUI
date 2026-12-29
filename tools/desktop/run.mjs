@@ -6,13 +6,13 @@
 // pass with a warning. The reports and the screenshots of failed steps go to `--out`,
 // `zig-out/desktop` by default.
 // Wayland needs sway, wtype and grim; X11 needs Xvfb, openbox and ImageMagick.
-import { spawn } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 const { values: opts, positionals: [program] } = parseArgs({
   allowPositionals: true,
@@ -20,7 +20,7 @@ const { values: opts, positionals: [program] } = parseArgs({
 });
 const here = dirname(fileURLToPath(import.meta.url));
 const linux = process.platform === "linux";
-const reports = opts.out ?? join("zig-out/desktop", linux ? opts.display : "");
+const reports = resolve(opts.out ?? join("zig-out/desktop", linux ? opts.display : ""));
 const title = linux ? `Desktop tests, ${opts.display}` : "Desktop tests";
 const unusable = 2;
 const attempts = 2;
@@ -90,6 +90,40 @@ const displays = {
   },
 };
 
+const exec = promisify(execFile);
+
+// Takes the screenshots the app asks for, until `done`.
+async function capture(folder, done) {
+  let ended = false;
+  done.catch(() => {}).then(() => (ended = true));
+  while (!ended) {
+    for (const name of (await readdir(folder)).filter((n) => n.endsWith(".wanted"))) {
+      const wanted = join(folder, name);
+      await exec("screencapture", ["-x", wanted.slice(0, -".wanted".length)]).catch((e) => console.log(e.message.trim()));
+      await rm(wanted);
+    }
+    await sleep(50);
+  }
+}
+
+// macOS brings a program to the front only when it is opened as an app, which hides its exit code.
+async function opened(out, folder) {
+  const app = join(folder, "ZUI desktop tests.app");
+  await mkdir(join(app, "Contents/MacOS"), { recursive: true });
+  await copyFile(program, join(app, "Contents/MacOS/desktop"));
+  const keys = { CFBundleExecutable: "desktop", CFBundleIdentifier: "zui.desktop-tests", CFBundleName: "ZUI desktop tests", CFBundlePackageType: "APPL" };
+  await writeFile(join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>${Object.entries(keys).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join("")}<key>NSHighResolutionCapable</key><true/></dict></plist>
+`);
+  const said = join(out, "report.txt");
+  const done = exec("open", ["-n", "-W", "--stderr", said, app, "--args", out]);
+  await Promise.all([done, capture(out, done)]);
+  const report = await readFile(said, "utf8");
+  console.log(report.trim());
+  const code = /^\d+ passed, 0 failed/m.test(report) ? 0 : /^ok /m.test(report) ? 1 : unusable;
+  return { code, report };
+}
+
 async function attempt(out) {
   await mkdir(out, { recursive: true });
   const env = { ...process.env };
@@ -102,6 +136,7 @@ async function attempt(out) {
       env.VK_LOADER_DRIVERS_SELECT = "*lvp_icd*";
       display = await displays[opts.display](env, folder);
     }
+    if (process.platform === "darwin") return await opened(out, folder);
     const child = spawn(program, [out], { env, stdio: ["ignore", "ignore", "pipe"] });
     let report = "";
     child.stderr.on("data", (d) => {

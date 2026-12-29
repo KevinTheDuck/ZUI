@@ -16,7 +16,7 @@ const Event = extern struct {
 extern "user32" fn GetForegroundWindow() callconv(.winapi) ?Handle;
 extern "user32" fn GetWindowThreadProcessId(Handle, *u32) callconv(.winapi) u32;
 extern "user32" fn ClientToScreen(Handle, *Point) callconv(.winapi) i32;
-extern "user32" fn SetCursorPos(i32, i32) callconv(.winapi) i32;
+extern "user32" fn GetSystemMetrics(i32) callconv(.winapi) i32;
 extern "user32" fn SendInput(u32, [*]const Event, i32) callconv(.winapi) u32;
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
 
@@ -45,29 +45,39 @@ fn mouse(flags: u32, data: i32) Event {
     return .{ .kind = .mouse, .of = .{ .mouse = .{ .flags = flags, .data = data } } };
 }
 
+/// Queued before what follows it, as a mouse's own: `SetCursorPos` may take effect after a click.
+fn moved(to: Input.Point) !Event {
+    const move = 0x1;
+    const absolute = 0x8000;
+    const window = front() orelse return error.NoFocus;
+    var at: Point = .{ .x = @intFromFloat(to.x * to.scale), .y = @intFromFloat(to.y * to.scale) };
+    if (ClientToScreen(window, &at) == 0) return error.PointerNotMoved;
+    var event = mouse(move | absolute, 0);
+    event.of.mouse.x = share(at.x, GetSystemMetrics(0));
+    event.of.mouse.y = share(at.y, GetSystemMetrics(1));
+    return event;
+}
+
+/// Of the main screen, which is 65536 wide and high to `SendInput`.
+fn share(at: i32, of: i32) i32 {
+    return @divFloor(at * 65536 + of - 1, of);
+}
+
 fn keyboard(key: u16, up: bool) Event {
     const key_up = 2;
     return .{ .kind = .keyboard, .of = .{ .keyboard = .{ .key = key, .flags = if (up) key_up else 0 } } };
 }
 
-fn move(to: Input.Point) !void {
-    const window = front() orelse return error.NoFocus;
-    var at: Point = .{ .x = @intFromFloat(to.x * to.scale), .y = @intFromFloat(to.y * to.scale) };
-    if (ClientToScreen(window, &at) == 0 or SetCursorPos(at.x, at.y) == 0) return error.PointerNotMoved;
-}
-
 pub fn click(_: *@This(), at: Input.Point) !void {
     const left_down = 0x2;
     const left_up = 0x4;
-    try move(at);
-    try send(&.{ mouse(left_down, 0), mouse(left_up, 0) });
+    try send(&.{ try moved(at), mouse(left_down, 0), mouse(left_up, 0) });
 }
 
 pub fn wheelDown(_: *@This(), at: Input.Point) !void {
     const wheel = 0x800;
     const notch = 120;
-    try move(at);
-    try send(&.{mouse(wheel, -notch)});
+    try send(&.{ try moved(at), mouse(wheel, -notch) });
 }
 
 pub fn press(_: *@This(), key: Input.Key, hold: Input.Hold) !void {

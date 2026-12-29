@@ -1,4 +1,5 @@
-//! Screenshots, taken with a program of the system's.
+//! Screenshots, taken with a program of the system's. On macOS `run.mjs` starts it: an app that was
+//! opened needs a permission of its own to record the screen.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -7,6 +8,7 @@ const System = @import("input.zig").System;
 pub fn capture(gpa: std.mem.Allocator, io: std.Io, system: System, folder: []const u8, name: []const u8) !void {
     const path = try std.fs.path.join(gpa, &.{ folder, name });
     defer gpa.free(path);
+    if (system == .macos) return request(gpa, io, path);
     const script = try std.fmt.allocPrint(gpa,
         \\Add-Type -AssemblyName System.Drawing, System.Windows.Forms
         \\$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -16,7 +18,7 @@ pub fn capture(gpa: std.mem.Allocator, io: std.Io, system: System, folder: []con
     , .{path});
     defer gpa.free(script);
     const result = try std.process.run(gpa, io, .{ .argv = switch (system) {
-        .macos => &.{ "screencapture", "-x", path },
+        .macos => unreachable,
         .windows => &.{ "powershell", "-NoProfile", "-Command", script },
         .x11 => &.{ "import", "-window", "root", path },
         .wayland => &.{ "grim", path },
@@ -24,6 +26,19 @@ pub fn capture(gpa: std.mem.Allocator, io: std.Io, system: System, folder: []con
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
     if (result.term != .exited or result.term.exited != 0) return error.CaptureFailed;
+}
+
+/// Asks for a screenshot with a file beside it, which is removed once the screenshot is there.
+fn request(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const wanted = try std.fmt.allocPrint(gpa, "{s}.wanted", .{path});
+    defer gpa.free(wanted);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.writeFile(io, .{ .sub_path = wanted, .data = "" });
+    for (0..200) |_| {
+        try io.sleep(.fromMilliseconds(50), .awake);
+        cwd.access(io, wanted, .{}) catch return cwd.access(io, path, .{}) catch error.CaptureFailed;
+    }
+    return error.CaptureFailed;
 }
 
 /// How many pixels of the screen have about the color `wanted`; displays shift colors a little.
