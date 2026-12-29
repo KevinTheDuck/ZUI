@@ -43,7 +43,10 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Build and test the guide's app as its own project
-        run: zig build test --summary all
+        shell: bash
+        run: |
+          cp -r ../../zig-pkg zig-pkg
+          zig build test --summary all
         working-directory: site/app
 
   linux:
