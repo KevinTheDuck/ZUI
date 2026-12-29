@@ -178,3 +178,24 @@ jobs:
         with:
           name: safari
           path: safari
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, app, linux, desktop, safari]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish the release with its changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qF ".version = \"$version\"" build.zig.zon
+          awk -v version="$version" '/^## /{found = $2 == version; next} found' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          printf '\n### Installation\n\n```sh\nzig fetch --save git+https://github.com/%s#%s\n```\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "ZUI $version" --notes-file notes.md
