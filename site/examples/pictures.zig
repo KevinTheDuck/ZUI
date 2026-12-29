@@ -5,7 +5,7 @@
 const std = @import("std");
 const zui = @import("zui");
 
-const shots = .{
+pub const shots = .{
     .{ "counter", @import("counter").Counter, 480, 220 },
     .{ "tasks", @import("tasks.zig").Tasks, 480, 300 },
     .{ "views", @import("views.zig").Shop, 400, 310 },
@@ -18,12 +18,36 @@ const shots = .{
     .{ "drawing", @import("drawing.zig").Week, 640, 210 },
     .{ "title_bar", @import("title_bar.zig").Editor, 520, 200 },
     .{ "board", @import("board.zig").Board, 520, 240 },
+    .{ "layout", @import("layout.zig").Layout, 600, 270 },
+    .{ "plots", @import("plots.zig").Plots, 660, 310 },
+    .{ "pixels", @import("pixels.zig").Life, 528, 330 },
+    .{ "saved", @import("saved.zig").Reader, 480, 200 },
+    .{ "regions", @import("regions.zig").Regions, 480, 370 },
 };
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const dir = if (args.len > 1) args[1] else return error.NoFolder;
     try take(init, dir, .system, null);
+    try takeComponents(init, dir);
+}
+
+/// Draws the examples of the components' pages, as `kit-button-light.png`.
+fn takeComponents(init: std.process.Init, dir: []const u8) !void {
+    const all = @import("components.zig").all;
+    inline for (@typeInfo(@TypeOf(all)).@"struct".field_names) |name| for ([_]zui.App.Scheme{ .light, .dark }) |scheme| {
+        const example = @field(all, name);
+        const app = try zui.App.create(init.gpa, .{ .io = init.io });
+        defer app.destroy();
+        app.setScheme(scheme);
+        const view = try app.view(example.Example, .{});
+        var h: zui.app.Headless = .init(app, view, .{ example.size[0], example.size[1] });
+        defer h.deinit();
+        try h.settle();
+        try h.loadImages();
+        try h.advance(700);
+        try h.savePicture(init.io, try std.fmt.allocPrint(init.arena.allocator(), "{s}/kit-{s}-{t}.png", .{ dir, name, scheme }), .{ .scale = 2 });
+    };
 }
 
 /// Draws all of them into `dir`, but for the one of the example `without`.
@@ -33,7 +57,7 @@ pub fn take(init: std.process.Init, dir: []const u8, font: zui.App.DefaultFont, 
         defer app.destroy();
         app.setScheme(scheme);
         if (comptime std.mem.eql(u8, s[0], "actions")) try @import("actions.zig").setUp(app);
-        const view = try app.view(s[1], .{});
+        const view = try app.view(s[1], if (@hasField(s[1], "io")) .{ .io = init.io } else .{});
         var h: zui.app.Headless = .init(app, view, .{ s[2], s[3] });
         defer h.deinit();
         try h.settle();

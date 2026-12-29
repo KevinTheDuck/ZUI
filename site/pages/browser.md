@@ -1,7 +1,7 @@
 # Web browsers
 
 > [!WARNING]
-> Browser support is experimental. It requires the `main` branch of ZUI, and its interfaces can change.
+> Browser support is experimental. Its interfaces can change.
 
 An app runs in a web page as WebAssembly. It draws in a `canvas` with WebGPU, or with WebGL 2 in browsers without it, from the same source as on the desktop. The examples in this documentation run this way.
 

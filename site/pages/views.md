@@ -35,7 +35,7 @@ In this example, several product views and their parent share a cart:
 views.zig shared
 ```
 
-`zui.Derived(T)` is a value computed from other signals. Its subscribers render again only when the computed value changes. See [Signals](api-signals.html).
+`free_shipping` is a `zui.Derived(T)`, a value computed from signals. The views that read it render again only when the computed value changes, not on every change of `items`. See [Signals](api-signals.html).
 
 ## Child views
 

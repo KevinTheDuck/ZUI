@@ -37,14 +37,4 @@ zig build -Dtarget=x86_64-windows
 
 macOS apps must be built on macOS, because the Apple SDK is required.
 
-## Distribution
-
-An app is a single executable. SDL, FreeType and HarfBuzz are linked statically. On Linux, the executable depends only on the C library and loads the display, graphics and font libraries at run time.
-
-```sh
-zig build -Doptimize=ReleaseSmall
-```
-
-Set `.id` in `App.create` to a reverse domain name such as `com.example.notes`. The system uses it to group the windows of the app, and ZUI stores remembered window positions under it.
-
-[THIRD_PARTY.md](https://github.com/KevinTheDuck/ZUI/blob/main/THIRD_PARTY.md) lists the licenses that apply to distributed apps.
+See [Distribution](distribution.html) for how to package an app for each platform.

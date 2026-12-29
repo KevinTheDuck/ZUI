@@ -374,6 +374,16 @@ fn setUp(app: *zui.App) void {
 }
 // [/look]
 
+// [errors]
+fn showError(app: *zui.App, err: anyerror) void {
+    kit.toast(app, .{ .kind = .danger, .text = switch (err) {
+        error.FileNotFound => "The file does not exist.",
+        error.AccessDenied => "You do not have permission to open the file.",
+        else => "Something went wrong.",
+    } });
+}
+// [/errors]
+
 // [square]
 const square: kit.Look = blk: {
     var look = kit.Look.light;
@@ -410,6 +420,7 @@ test "every piece renders" {
     const app = try zui.App.create(std.testing.allocator, .{});
     defer app.destroy();
     setUp(app);
+    app.on_error = showError;
     app.setScheme(.dark);
     const S = Snippets;
     for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {

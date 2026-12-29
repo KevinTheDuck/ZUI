@@ -68,7 +68,7 @@ See [Platforms](https://kevintheduck.github.io/ZUI/platforms.html) for the featu
 Add ZUI to a project:
 
 ```sh
-zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.1.3
+zig fetch --save git+https://github.com/KevinTheDuck/ZUI#v0.2.0
 ```
 
 Import the module in `build.zig`:
@@ -84,19 +84,20 @@ ZUI is pre-1.0. Minor versions can include breaking changes, which are listed in
 
 - [Getting started](https://kevintheduck.github.io/ZUI/getting-started.html)
 - [Tutorial](https://kevintheduck.github.io/ZUI/first-app.html)
-- [Components](https://kevintheduck.github.io/ZUI/components.html)
+- [Components](https://kevintheduck.github.io/ZUI/components.html), each with a running example
+- [Distribution](https://kevintheduck.github.io/ZUI/distribution.html)
 - [Web browsers](https://kevintheduck.github.io/ZUI/browser.html)
 - [API reference](https://kevintheduck.github.io/ZUI/api-ui.html)
 
 ## Examples
 
-The examples in the [documentation](https://kevintheduck.github.io/ZUI/components.html) run in the browser. Their source is in [`site/examples`](site/examples), and they also run as desktop apps:
+The examples in the [documentation](https://kevintheduck.github.io/ZUI/) run in the browser. Their source is in [`site/examples`](site/examples), and they also run as desktop apps:
 
 ```sh
 zig build run-example-tasks
-zig build run-example-styles
-zig build run-example-lists
-zig build run-example-drawing
+zig build run-example-layout
+zig build run-example-plots
+zig build run-example-components -- button
 ```
 
 ## Contributing
@@ -108,7 +109,7 @@ zig fmt --check src tools site build.zig
 zig build test
 ```
 
-`zig build test-desktop` tests ZUI in a real window, with mouse and keyboard input sent through the system. It uses the desktop on macOS and Windows, and a virtual display on Linux. It needs Node.js, and on Linux `sway`, `wtype` and `grim`, or Xvfb, openbox and ImageMagick with `-- --display x11`.
+`zig build test-desktop` tests ZUI in a real window with system input. It requires Node.js and, on Linux, `sway`, `wtype` and `grim`.
 
 `zig build site` generates the documentation in `zig-out/site`.
 

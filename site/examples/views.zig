@@ -30,6 +30,11 @@ const Clock = struct {
 /// State shared by several views.
 const Cart = struct {
     items: zui.Signal(u32) = .init(0),
+    free_shipping: zui.Derived(bool) = .of(Cart, "free_shipping", isFree),
+
+    fn isFree(self: *Cart, graph: *zui.Graph) bool {
+        return self.items.get(graph) >= 3;
+    }
 };
 
 const Product = struct {
@@ -64,7 +69,7 @@ pub const Shop = struct {
         return ui.col(cx, .{ .style = .{ .padding = .px(24), .gap = .px(16) } }).children(.{
             cx.mount(.of("clock"), Clock, .{}),
             products,
-            ui.text(cx, .{ .style = .{ .color = .muted } }, ui.fmt(cx, "{d} in the cart", .{self.cart.items.get(cx)})),
+            ui.text(cx, .{ .style = .{ .color = .muted } }, ui.fmt(cx, "{d} in the cart{s}", .{ self.cart.items.get(cx), if (self.cart.free_shipping.get(cx)) ", free shipping" else "" })),
         });
     }
 };

@@ -1,4 +1,4 @@
-# Styles and layout
+# Styles
 
 `zui.Style` is a struct whose fields correspond to CSS properties. Property names use underscores and keywords are enum literals.
 
@@ -40,18 +40,7 @@ styles.zig use
 
 ## Layout
 
-`ui.row` and `ui.col` create flex containers. `ui.spacer(cx)` fills the remaining space. Set `.display` to `.flex`, `.grid` or `.block` to choose a layout mode for any box. All boxes use `box-sizing: border-box`.
-
-Layout follows the CSS specifications for flexbox, grid, block layout, margin collapsing, positioning (including `sticky`), `aspect_ratio`, `z` and overflow.
-
-### Differences from CSS
-
-The following cases do not match browser layout:
-
-- Grid tracks sized by the content of items with percentage padding
-- Boxes whose width depends on their height through several nested containers
-- Inline blocks with negative margins
-- `.direction = .rtl` applies to text but does not mirror box layout
+`ui.row` and `ui.col` create flex containers. Set `.display` to choose another layout mode for a box. See [Layout](layout.html).
 
 ## States
 
@@ -76,7 +65,7 @@ Other colors are written as `.hex("#4f7fe0")` or by CSS name, such as `.white`. 
 
 ## Responsive layout
 
-`.media` applies properties based on the window size, like `@media` in CSS. The `on_resize` event reports changes to the size of an element.
+`.media` applies properties based on the window size, like `@media` in CSS. See [Layout](layout.html#responsive-layout) for an example.
 
 ## Converting CSS
 

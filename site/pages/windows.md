@@ -40,7 +40,7 @@ Set `.kind` to `.folder` to select a folder or `.save` to select a save location
 
 ## App data
 
-`cx.app.dataDir(gpa)` returns the folder for the app's own files, such as settings. It requires `.id` in `App.create`.
+`cx.app.dataDir(gpa)` returns the folder for the app's own files. See [Files and settings](files.html) for how to store settings in it.
 
 ## Custom title bars
 

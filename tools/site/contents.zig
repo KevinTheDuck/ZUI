@@ -12,7 +12,8 @@ pub const guide = [_][2][]const u8{
 
 pub const topics = [_][2][]const u8{
     .{ "views", "Views and state" },
-    .{ "styles", "Styles and layout" },
+    .{ "styles", "Styles" },
+    .{ "layout", "Layout" },
     .{ "text", "Text and inputs" },
     .{ "components", "Components" },
     .{ "theming", "Theming" },
@@ -23,10 +24,14 @@ pub const topics = [_][2][]const u8{
     .{ "drag-and-drop", "Drag and drop" },
     .{ "drawing", "Drawing and charts" },
     .{ "jobs", "Background work" },
+    .{ "files", "Files and settings" },
     .{ "windows", "Windows, menus and the tray" },
     .{ "accessibility", "Accessibility" },
+    .{ "languages", "Languages and regions" },
     .{ "testing", "Testing" },
+    .{ "debugging", "Debugging and performance" },
     .{ "platforms", "Platforms" },
+    .{ "distribution", "Distribution" },
     .{ "browser", "Web browsers" },
 };
 
@@ -96,7 +101,12 @@ pub const references = [_]Reference{
     .{ .slug = "api-headless", .title = "Headless", .parts = &.{.{ .file = "src/app/Headless.zig", .name = "zui.app.Headless", .fields = false }} },
 };
 
-pub const Component = struct { file: []const u8, title: []const u8 };
+pub const Component = struct {
+    file: []const u8,
+    title: []const u8,
+    /// The example the page shows, with what is in it, when it has none of its own.
+    example: ?[]const u8 = null,
+};
 
 pub const components = [_]Component{
     .{ .file = "button", .title = "Button" },
@@ -109,7 +119,7 @@ pub const components = [_]Component{
     .{ .file = "slider", .title = "Slider" },
     .{ .file = "dates", .title = "Calendar, date and time" },
     .{ .file = "color", .title = "Color picker" },
-    .{ .file = "form", .title = "Form" },
+    .{ .file = "form", .title = "Form", .example = "forms A form with a name, an email address, a plan, a number of seats and a switch" },
     .{ .file = "menu", .title = "Menu" },
     .{ .file = "menu_bar", .title = "Menu bar" },
     .{ .file = "palette", .title = "Command palette" },

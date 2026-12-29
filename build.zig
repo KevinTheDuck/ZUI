@@ -653,7 +653,7 @@ fn addProgram(
     b.step("run-" ++ name, "Run " ++ name).dependOn(&run.step);
 }
 
-const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "title_bar", "board", "controls", "snippets" };
+const site_examples = [_][]const u8{ "tasks", "views", "styles", "actions", "forms", "lists", "motion", "drawing", "jobs", "windows", "title_bar", "board", "controls", "components", "layout", "plots", "pixels", "saved", "regions", "snippets" };
 
 /// The documentation's examples, each built, run and tested as `zig build run-example-tasks`.
 fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step, web: Web) void {
@@ -663,7 +663,10 @@ fn addSite(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarg
         .root_source_file = b.path("site/examples/tests.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "zui", .module = zui }},
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "counter", .module = b.createModule(.{
+            .root_source_file = b.path("site/app/src/main.zig"),
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }) } },
     }) })).step;
     test_step.dependOn(run_tests);
     step.dependOn(run_tests);

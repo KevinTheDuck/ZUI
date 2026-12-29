@@ -49,7 +49,7 @@ const Site = struct {
 
     fn referred(s: *Site, r: contents.Reference, group: []const u8) !void {
         var w: std.Io.Writer.Allocating = .init(s.arena);
-        var p: html.Page = .{ .arena = s.arena, .w = &w.writer, .deeper = 2 };
+        var p: html.Page = .{ .arena = s.arena, .w = &w.writer, .deeper = 2, .special = special, .ctx = s };
         try w.writer.print("<h1>{s}</h1>\n", .{r.title});
         for (r.parts) |part| {
             errdefer std.log.err("in the reference of {s}", .{part.file});
@@ -87,8 +87,20 @@ const Site = struct {
                 // A file that is itself what the root names: `kit.Selection`.
                 .name = if (only.items.len == 0) try std.fmt.allocPrint(s.arena, "kit.{s}", .{from.?}) else null,
                 .fields = only.items.len == 0,
+                .example = try s.exampleOf(c),
             }},
         }, "Components");
+    }
+
+    /// The example of a component's page, running, and its code.
+    fn exampleOf(s: *Site, c: contents.Component) ![]const u8 {
+        if (c.example) |other| return std.fmt.allocPrint(s.arena, "```live\n{s}\n```\n", .{other});
+        const source = s.in.readFileAlloc(s.io, try std.fmt.allocPrint(s.arena, "site/examples/components/{s}.zig", .{c.file}), s.arena, .limited(1 << 20)) catch |err| switch (err) {
+            error.FileNotFound => return "",
+            else => return err,
+        };
+        const says = std.mem.trimStart(u8, source[0..std.mem.findScalar(u8, source, '\n').?], "/! ");
+        return std.fmt.allocPrint(s.arena, "```live\nkit-{s} {s}\n```\n\n```example\ncomponents/{s}.zig example\n```\n", .{ c.file, says, c.file });
     }
 
     /// The part of an example between `// [name]` and `// [/name]`, or all of it.
@@ -128,9 +140,11 @@ const Site = struct {
     /// A picture, which `live.js` runs the example it is of in the place of where `live`.
     fn picture(s: *Site, w: *std.Io.Writer, name: []const u8, alt: []const u8, live: bool) !void {
         if (live) {
-            const named = try std.fmt.allocPrint(s.arena, "\n    .{s} = ", .{name});
-            if (std.mem.find(u8, try s.read("tools/web/examples.zig"), named) == null) {
-                std.log.err("{s} is not in tools/web/examples.zig", .{name});
+            const of_kit = std.mem.startsWith(u8, name, "kit-");
+            const list = if (of_kit) "site/examples/components.zig" else "tools/web/examples.zig";
+            const named = try std.fmt.allocPrint(s.arena, "\n    .{s} = ", .{if (of_kit) name["kit-".len..] else name});
+            if (std.mem.find(u8, try s.read(list), named) == null) {
+                std.log.err("{s} is not in {s}", .{ name, list });
                 return error.NotThere;
             }
         }

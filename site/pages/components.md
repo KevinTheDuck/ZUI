@@ -10,6 +10,8 @@ snippets.zig buttons
 controls Buttons, a menu, choices, fields for a plan and a date, and a slider
 ```
 
+The [page of each component](#all-components) has an example that runs in the browser.
+
 Most components accept `.key`, `.class` and `.style`. Interactive components also accept `.disabled`.
 
 A component that wraps other elements, such as `kit.modal`, `kit.tooltip` or `kit.toolbar`, takes them as its last argument: an element, a string, or a tuple of them.

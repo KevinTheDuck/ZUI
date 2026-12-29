@@ -31,4 +31,4 @@ See [Headless](api-headless.html) for all methods.
 
 ## Inspector
 
-Press F12 in a running app to open the inspector. It shows the bounds and styles of the element under the pointer. `RunOptions.inspector_hotkey` changes or disables the key.
+The inspector shows the bounds and styles of elements in a running app. See [Debugging and performance](debugging.html#inspector).

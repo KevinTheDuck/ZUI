@@ -22,6 +22,8 @@ pub const Part = struct {
     only_fields: []const []const u8 = &.{},
     /// Other names some of its declarations are used by: `Options` as `ButtonOptions`.
     names: []const [2][]const u8 = &.{},
+    /// Put after the first paragraph of the file's comment, such as an example.
+    example: []const u8 = "",
 };
 
 pub const Writing = struct {
@@ -44,7 +46,11 @@ pub const Writing = struct {
             return error.NotThere;
         }
         if (part.name) |name| try self.heading(name, 2);
-        try self.prose(try self.fileComment());
+        const comment = try self.fileComment();
+        const first = if (part.example.len == 0) 0 else std.mem.find(u8, comment, "\n\n") orelse comment.len;
+        try self.prose(comment[0..first]);
+        if (part.example.len > 0) try self.page.write(part.example, false);
+        try self.prose(std.mem.trimStart(u8, comment[first..], "\n"));
         try self.members(tree.rootDecls(), part.name, if (part.name == null) 2 else 3);
     }
 

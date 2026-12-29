@@ -12,7 +12,7 @@ snippets.zig texts
 snippets.zig link
 ```
 
-Text is shaped with HarfBuzz and rasterized with FreeType. Missing glyphs and color emoji are taken from system fonts. Bidirectional text is supported, including Arabic and Hebrew. `.font_features` enables OpenType features, such as `.on("tnum")` for tabular figures.
+Text is shaped with HarfBuzz and rasterized with FreeType. Missing glyphs and color emoji are taken from system fonts. Bidirectional text is supported, including Arabic and Hebrew. See [Languages and regions](languages.html#writing-systems). `.font_features` enables OpenType features, such as `.on("tnum")` for tabular figures.
 
 The default font is the system UI font. To bundle a font, pass it to `App.create`:
 

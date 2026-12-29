@@ -22,7 +22,21 @@ A canvas can fill and stroke paths with colors and gradients, and draw text, ima
 
 ## Charts
 
-`zui.charts` provides line, area, bar and pie charts with tooltips, keyboard navigation and an interactive legend. `charts.table` displays the data of a chart as a table. See [`zui.charts`](api-charts.html).
+`zui.charts` provides line, area, bar and pie charts with tooltips, keyboard navigation and an interactive legend:
+
+```example
+plots.zig data
+```
+
+```example
+plots.zig render
+```
+
+```live
+plots A line chart of downloads by month next to a pie chart of the totals
+```
+
+`charts.table` displays the data of a chart as a table. See [`zui.charts`](api-charts.html).
 
 ## Images and icons
 
@@ -41,6 +55,16 @@ Supported formats are PNG, JPEG, WebP, GIF, BMP and TGA, including animated GIF 
 | `.pixels` | A pixel buffer written by the app, such as a video frame |
 | `.shader` | A fragment shader, with up to 16 parameters set by the app |
 | `.gpu` | A function that records SDL GPU commands, such as a 3D scene. Not available in web browsers. |
+
+This view writes each frame to a pixel buffer. Increasing `.version` uploads the buffer again:
+
+```example
+pixels.zig life
+```
+
+```live
+pixels A grid of living and dead cells in Conway's Game of Life
+```
 
 A `.gpu` function that keeps its own GPU objects must create them again when `gpu.restarts` changes. The previous objects are released with the lost device.
 
