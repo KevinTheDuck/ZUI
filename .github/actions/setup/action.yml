@@ -24,6 +24,13 @@ runs:
           .zig-cache
           zig-pkg
         key: libraries-${{ runner.os }}-${{ inputs.name }}-${{ hashFiles('build.zig', 'build.zig.zon', 'tools/sdl_*.zig', 'src/**/*.c', 'src/**/*.h') }}
+        restore-keys: libraries-${{ runner.os }}-${{ inputs.name }}-
+
+    # Of an earlier run only the packages are of use: they are downloaded again only where they changed.
+    - name: Keep only the packages of an earlier run
+      if: steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      run: rm -rf .zig-cache
 
     # Retried: the packages come from several hosts, and one of them may drop a connection.
     - name: Fetch the packages and build the C libraries
