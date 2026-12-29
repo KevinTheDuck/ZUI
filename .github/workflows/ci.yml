@@ -106,8 +106,6 @@ jobs:
   desktop:
     name: Desktop, ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # Reported without failing the workflow.
-    continue-on-error: true
     timeout-minutes: 30
     strategy:
       fail-fast: false
