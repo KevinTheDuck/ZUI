@@ -1765,3 +1765,38 @@ test "a click counts when what the press changed moves the button from under it"
     try testing.expectEqual(send, h.window.input.focused);
     try testing.expectEqual(0, p.sent);
 }
+
+test "the fields for dates, times and numbers follow a change of the locale" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const core = @import("core");
+    const Fields = struct {
+        day: ?core.Date = .{ .year = 2026, .month = 12, .day = 24 },
+        at: ?core.Time = .{ .hour = 18, .minute = 30 },
+        margin: f32 = 2.5,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return element.ui.col(cx, .{}).children(.{
+                kit.dateField(cx, .{ .label = "Day", .bind = &self.day }),
+                kit.timeField(cx, .{ .label = "Time", .bind = &self.at }),
+                kit.numberField(cx, f32, .{ .label = "Margin", .bind = &self.margin }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Fields, .{});
+    var h: app_mod.Headless = .init(app, view, .{ 300, 300 });
+    defer h.deinit();
+    try h.settle();
+    app.locale.order = .mdy;
+    app.locale.setCountry("US");
+    app.locale.hour24 = false;
+    app.locale.decimal = ',';
+    view.notify(app);
+    try h.settle();
+    const tree = try h.accessText(testing.allocator);
+    defer testing.allocator.free(tree);
+    for ([_][]const u8{ "12/24/2026", "6:30 PM", "2,5" }) |text| try testing.expect(std.mem.find(u8, tree, text) != null);
+}

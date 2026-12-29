@@ -290,6 +290,14 @@ fn Kept(comptime T: type) type {
         shown: ?T = null,
         /// The text is not one of them.
         bad: bool = false,
+        /// How the text was last written.
+        format: Format = undefined,
+
+        const Format = if (T == Date) struct { @FieldType(core.Locale, "order"), u8 } else bool;
+
+        fn formatOf(l: *const core.Locale) Format {
+            return if (T == Date) .{ l.order, l.separator } else l.hour24;
+        }
 
         pub fn deinit(self: *@This(), app: *App) void {
             self.field.deinit(app);
@@ -302,6 +310,7 @@ fn Kept(comptime T: type) type {
             self.field.set(app, w.buffered()) catch {};
             self.shown = v;
             self.bad = false;
+            self.format = formatOf(&app.locale);
         }
     };
 }
@@ -438,7 +447,7 @@ fn typed(cx: *RenderCx, comptime T: type, opts: FieldOptions(T)) error{OutOfMemo
     const h: *const Typed(T) = t;
     const value: ?T = t.state.get(cx) orelse null;
     // Not while a text on its way to one shows: the value is still the one before it.
-    if (!std.meta.eql(value, k.shown)) k.write(cx.app, value);
+    if (!std.meta.eql(value, k.shown) or value != null and !k.bad and !std.meta.eql(k.format, Kept(T).formatOf(&cx.app.locale))) k.write(cx.app, value);
     t.first = p.itemKey(0, if (T == Time) nearest(t, cx.app) else 0);
     const popup = if (!p.open) null else if (T == Date) try month(cx, .{
         .key = .of("calendar"),

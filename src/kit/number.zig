@@ -57,6 +57,8 @@ fn Kept(comptime T: type) type {
         field: text.Field = .{},
         /// What the text was last written from or read as.
         shown: ?T = null,
+        /// The decimal separator it was written with.
+        point: u8 = 0,
 
         pub fn deinit(self: *@This(), app: *App) void {
             self.field.deinit(app);
@@ -86,6 +88,7 @@ fn Number(comptime T: type) type {
         fn write(self: *const Self, app: *App, v: T) void {
             var buf: [400]u8 = undefined;
             self.kept.shown = v;
+            self.kept.point = app.locale.decimal;
             self.kept.field.set(app, print(&buf, v, self.decimals, app.locale.decimal)) catch {};
         }
 
@@ -205,7 +208,7 @@ pub fn numberField(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
         .decimals = opts.decimals,
     };
     const now = n.state.get(cx) orelse k.shown orelse std.math.clamp(@as(T, 0), n.min, n.max);
-    if (k.shown == null or k.shown.? != now) n.write(cx.app, now);
+    if (k.shown == null or k.shown.? != now or k.point != cx.app.locale.decimal) n.write(cx.app, now);
 
     const steps = if (!opts.buttons) null else ui.div(cx, .{ .class = &.{&l.forms.steps} }).children(.{
         stepButton(cx, T, n, 1, opts.disabled or now >= n.max),
