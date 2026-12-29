@@ -1,4 +1,4 @@
-// Runs the examples in the place of their pictures, each once it is near the view.
+// Runs the examples, each once it is near the view. One that cannot run is a picture.
 const says = {
   browser: "This is a picture: the example needs WebGPU or WebGL 2, which this browser does not offer.",
   download: "The example could not be loaded.",
@@ -32,13 +32,12 @@ function fit(canvas, least) {
 // Done once it runs, with the app.
 async function run(figure, asked) {
   const { start } = await import("./zui.js");
-  const image = figure.querySelector("img");
+  const loading = figure.querySelector(".loading");
   const canvas = document.createElement("canvas");
   canvas.autofocus = asked;
-  canvas.style.setProperty("--width", `${image.getAttribute("width")}px`);
-  const least = Math.max(image.getAttribute("height"), image.offsetHeight);
+  const least = loading.offsetHeight;
   canvas.style.height = `${least}px`;
-  // Under the picture until it has drawn.
+  // Unseen until it has drawn.
   figure.prepend(canvas);
   const stop = () => {
     canvas.remove();
@@ -65,6 +64,7 @@ function live(figure) {
   const button = figure.querySelector("button");
   const status = figure.querySelector("[role=status]");
   const offer = (text, what) => {
+    figure.classList.add("pictured");
     caption.hidden = false;
     status.textContent = text;
     button.hidden = !what;
@@ -75,15 +75,13 @@ function live(figure) {
     offer(says[e.reason] ?? says.download, e.reason === "browser" ? "" : "Run again");
   };
   const go = (asked) => {
+    figure.classList.remove("pictured");
+    caption.hidden = true;
     last = last.then(() => run(figure, asked)).then((app) => {
-      caption.hidden = true;
       app.ended.then(() => offer(says.app, "Run again"), failed);
     }).catch(failed);
   };
-  button.onclick = () => {
-    offer("Loading", "");
-    go(true);
-  };
+  button.onclick = () => go(true);
   if (navigator.connection?.saveData) return offer("", "Run");
   const comes = new IntersectionObserver((entries) => {
     if (!entries.at(-1).isIntersecting) return;

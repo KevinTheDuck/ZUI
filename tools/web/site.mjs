@@ -65,6 +65,8 @@ for (const name of (await readdir(site)).filter((f) => f.endsWith(".html")).sort
     for (let i = 0; i < await page(`document.querySelectorAll("figure[data-example]").length`); i++) {
       const figure = `document.querySelectorAll("figure[data-example]")[${i}]`;
       const example = await page(`${figure}.dataset.example`);
+      const seen = (what) => `${figure}.querySelector("${what}").getClientRects().length > 0`;
+      if (!(await page(`!${seen("picture")} && (${figure}.classList.contains("runs") || ${seen(".loading")})`))) say(false, `${at}: ${example} shows that it loads, and no picture`);
       await page(`${figure}.scrollIntoView({ block: "center" })`);
       await until(`${at}: ${example} runs`, `${figure}.classList.contains("runs") && ${figure}.querySelector("canvas").offsetHeight > 100 && ${figure}.querySelector("canvas").parentElement.querySelectorAll("[role]").length > 1 && ${figure}.querySelector("figcaption").hidden`);
       ran++;
@@ -91,9 +93,9 @@ await until("a click on its field gives that the focus", `document.activeElement
 for (let i = 0; i < 6; i++) {
   await send("Input.insertText", { text: `Task ${i}` });
   for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
-  await until(`has task ${i + 1}`, `document.querySelectorAll("figure [role=checkbox]").length === ${i + 1}`);
+  await until(`has task ${i + 4}`, `document.querySelectorAll("figure [role=checkbox]").length === ${i + 4}`);
 }
-await until("it is as tall as six tasks are", long);
+await until("it is as tall as nine tasks are", long);
 await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
 await until("and in a narrow page", `document.querySelector("canvas").offsetWidth < 400 && ${long}`);
 
@@ -107,11 +109,12 @@ async function lacking(script, what, then) {
 }
 const figures = `[...document.querySelectorAll("figure[data-example]")]`;
 const first = `${figures}[0]`;
+const pictured = `(${first}.querySelector("img").offsetHeight > 0 && ${first}.querySelector("img").naturalWidth > 0 && ${first}.querySelector(".loading").offsetHeight === 0)`;
 await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, mobile: false, deviceScaleFactor: 1 });
 await lacking(`Object.defineProperty(navigator, "connection", { value: { saveData: true } })`, "a reader who saves data", async () => {
   await page(`${first}.scrollIntoView({ block: "center" })`);
   await sleep(500);
-  say(await page(`!document.querySelector("canvas") && !performance.getEntriesByType("resource").some((r) => r.name.endsWith(".wasm")) && ${first}.querySelector("button").offsetHeight > 0`), "has pictures, with a button");
+  say(await page(`!document.querySelector("canvas") && !performance.getEntriesByType("resource").some((r) => r.name.endsWith(".wasm")) && ${first}.querySelector("button").offsetHeight > 0 && ${pictured}`), "has pictures, with a button");
   await page(`${first}.querySelector("button").click()`);
   await until("which runs one", `${first}.classList.contains("runs") && ${first}.contains(document.activeElement)`);
 });
@@ -137,7 +140,16 @@ say(problems.length === 0, `no errors on the console${problems.map((p) => `\n   
 problems.length = 0;
 await lacking(`Object.defineProperty(navigator, "gpu", { value: undefined }); HTMLCanvasElement.prototype.getContext = () => null;`, "a browser without graphics", async () => {
   await page(`${first}.scrollIntoView({ block: "center" })`);
-  await until("keeps the picture, and says why", `!${first}.querySelector("canvas") && ${first}.querySelector("img").offsetHeight > 0 && ${first}.querySelector("[role=status]").textContent.includes("WebGL 2") && ${first}.querySelector("button").offsetHeight === 0`);
+  await until("keeps the picture, and says why", `!${first}.querySelector("canvas") && ${pictured} && ${first}.querySelector("[role=status]").textContent.includes("WebGL 2") && ${first}.querySelector("button").offsetHeight === 0`);
+});
+await lacking(`{
+  const get = window.fetch;
+  window.fetch = (url, ...rest) => String(url).includes("examples.wasm") && !window.back ? Promise.reject(new TypeError("Failed to fetch")) : get(url, ...rest);
+}`, "a download that fails", async () => {
+  await page(`${first}.scrollIntoView({ block: "center" })`);
+  await until("shows the picture, with a button", `${pictured} && ${first}.querySelector("button").offsetHeight > 0`);
+  await page(`window.back = true; ${first}.querySelector("button").click()`);
+  await until("which runs it once the download works", `${first}.classList.contains("runs") && !${pictured}`);
 });
 await close();
 server.close();

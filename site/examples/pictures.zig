@@ -40,7 +40,7 @@ fn takeComponents(init: std.process.Init, dir: []const u8) !void {
         const app = try zui.App.create(init.gpa, .{ .io = init.io });
         defer app.destroy();
         app.setScheme(scheme);
-        const view = try app.view(example.Example, .{});
+        const view = try app.view(example.Example, try @import("components.zig").start(example.Example, app));
         var h: zui.app.Headless = .init(app, view, .{ example.size[0], example.size[1] });
         defer h.deinit();
         try h.settle();
@@ -57,15 +57,10 @@ pub fn take(init: std.process.Init, dir: []const u8, font: zui.App.DefaultFont, 
         defer app.destroy();
         app.setScheme(scheme);
         if (comptime std.mem.eql(u8, s[0], "actions")) try @import("actions.zig").setUp(app);
-        const view = try app.view(s[1], if (@hasField(s[1], "io")) .{ .io = init.io } else .{});
+        const view = try app.view(s[1], if (@hasField(s[1], "io")) .{ .io = init.io } else try @import("components.zig").start(s[1], app));
         var h: zui.app.Headless = .init(app, view, .{ s[2], s[3] });
         defer h.deinit();
         try h.settle();
-        if (comptime std.mem.eql(u8, s[0], "tasks")) for ([_][]const u8{ "Water the plants", "Call the bank", "Book a table" }) |t| {
-            try h.fill(.text_input, "What needs doing?", t);
-            try h.press("enter");
-        };
-        if (comptime std.mem.eql(u8, s[0], "tasks")) try h.clickOn(.checkbox, "Water the plants");
         // Off everything, so that nothing is hovered or has the focus ring.
         if (comptime !std.mem.eql(u8, s[0], "lists")) try h.click(4, @floatFromInt(s[3] - 4));
         try h.move(-10, -10);

@@ -277,7 +277,7 @@ pub fn main(init: std.process.Init) !void {
         defer app.destroy();
         zui.platform.Platform.readLocale(&app.locale);
         if (@hasDecl(example, "setUp")) try example.setUp(app);
-        const view = try app.view(@field(example, View), .{});
+        const view = try app.view(@field(example, View), if (@hasDecl(@field(example, View), "sample")) try .sample(app) else .{});
         var s: Script = .{ .gpa = init.gpa, .app = app, .h = .init(app, view, size) };
         defer s.h.deinit();
         s.h.window.input.tab_leaves = true;

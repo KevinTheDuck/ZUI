@@ -99,9 +99,16 @@ figure { margin: 24px 0; }
 figure { position: relative; }
 /* A border would take from the size the example has. */
 figure img, figure canvas { display: block; box-shadow: 0 0 0 1px var(--line); border-radius: 10px; }
-figure canvas { width: min(100%, var(--width)); touch-action: pan-y; }
+figure canvas, .loading { width: min(100%, var(--width) * 1px); }
+figure canvas { touch-action: pan-y; }
 figure:not(.runs) canvas { position: absolute; top: 0; left: 0; opacity: 0; pointer-events: none; }
-.runs picture { display: none; }
+/* In the place of an example until it runs. Its picture is for where it cannot. */
+.loading { display: none; place-items: center; aspect-ratio: var(--width) / var(--height); min-height: calc(var(--height) * 1px); background: var(--panel); border-radius: 10px; box-shadow: 0 0 0 1px var(--line); }
+.loading::after { content: ""; width: 26px; height: 26px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: turn 0.9s linear infinite; }
+@keyframes turn { to { rotate: 1turn; } }
+@media (prefers-reduced-motion: reduce) { .loading::after { animation-duration: 6s; } }
+.live figure[data-example]:not(.pictured, .runs) .loading { display: grid; }
+.live figure[data-example]:not(.pictured) picture { display: none; }
 figcaption:not([hidden]) { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--quiet); font-size: 15px; }
 figcaption button { padding: 4px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; }
 figcaption button:hover { border-color: var(--quiet); }
@@ -142,7 +149,7 @@ aside p { margin: 4px 0 0; }
 .pair .code { margin: 0; }
 .pair pre { font-size: 13px; }
 .pair figure { margin: 24px 0 0; }
-.pair figure :is(img, canvas) { width: 100%; }
+.pair figure :is(img, canvas, .loading) { width: 100%; }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 40px; margin: 72px 0 0; padding-top: 44px; border-top: 1px solid var(--line); }
 .facts h3 { margin: 0 0 4px; }
 .facts p { margin: 0; color: var(--quiet); }

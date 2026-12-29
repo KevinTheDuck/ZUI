@@ -137,7 +137,7 @@ const Site = struct {
         return std.mem.trim(u8, out.items, "\n");
     }
 
-    /// A picture, which `live.js` runs the example it is of in the place of where `live`.
+    /// A picture. Where `live`, `live.js` runs the example in its place, and shows it only if that fails.
     fn picture(s: *Site, w: *std.Io.Writer, name: []const u8, alt: []const u8, live: bool) !void {
         if (live) {
             const of_kit = std.mem.startsWith(u8, name, "kit-");
@@ -151,8 +151,8 @@ const Site = struct {
         const png = try s.read(try std.fmt.allocPrint(s.arena, "site/images/{s}-light.png", .{name}));
         const width = std.mem.readInt(u32, png[16..20], .big) / 2;
         const height = std.mem.readInt(u32, png[20..24], .big) / 2;
-        if (live) try w.print("<figure data-example=\"{s}\">", .{name}) else try w.writeAll("<figure>");
-        try w.print("<picture><source srcset=\"images/{s}-dark.png\" media=\"(prefers-color-scheme: dark)\"><img src=\"images/{s}-light.png\" width=\"{d}\" height=\"{d}\" alt=\"{s}\"></picture>", .{ name, name, width, height, alt });
+        if (live) try w.print("<figure data-example=\"{s}\" style=\"--width: {d}; --height: {d}\"><div class=\"loading\" role=\"progressbar\" aria-label=\"Loading the example\"></div>", .{ name, width, height }) else try w.writeAll("<figure>");
+        try w.print("<picture><source srcset=\"images/{s}-dark.png\" media=\"(prefers-color-scheme: dark)\"><img src=\"images/{s}-light.png\" width=\"{d}\" height=\"{d}\" alt=\"{s}\"{s}></picture>", .{ name, name, width, height, alt, if (live) " loading=\"lazy\"" else "" });
         if (live) try w.writeAll("<figcaption hidden><button type=\"button\">Run</button><span role=\"status\"></span></figcaption>");
         try w.writeAll("</figure>\n");
     }
@@ -206,10 +206,11 @@ const Site = struct {
             \\<title>{s}</title>
             \\<link rel="icon" href="mark.svg" type="image/svg+xml">
             \\<link rel="stylesheet" href="style.css">
+            \\<script>document.documentElement.classList.add("live")</script>
             \\<script src="theme.js"></script>
             \\<script src="search.js" defer></script>
             \\<script src="code.js" defer></script>
-            \\<script src="live.js" type="module"></script>
+            \\<script src="live.js" type="module" onerror="document.documentElement.classList.remove('live')"></script>
             \\</head>
             \\<body class="{s}">
             \\<header class="bar">

@@ -26,6 +26,7 @@ test {
     _ = @import("windows.zig");
 }
 
+const start = @import("components.zig").start;
 /// The width of a window in the page of a phone.
 const narrow = 330;
 /// The font of the site: those of systems differ in size.
@@ -45,11 +46,10 @@ fn expectNoBars(app: *zui.App, name: []const u8, view: anytype, size: [2]f32, bo
 test "every example fits in its window, and in the width of a phone" {
     var failed = false;
     inline for (@import("pictures.zig").shots) |s| {
-        const options: s[1] = if (@hasField(s[1], "io")) .{ .io = std.testing.io } else .{};
         for ([_]f32{ s[2], narrow }) |width| {
             const app = try zui.App.create(std.testing.allocator, .{ .default_font = font });
             defer app.destroy();
-            expectNoBars(app, s[0], try app.view(s[1], options), .{ width, s[3] }, width == s[2]) catch |e| if (e == error.Overflows) {
+            expectNoBars(app, s[0], try app.view(s[1], if (@hasField(s[1], "io")) .{ .io = std.testing.io } else try start(s[1], app)), .{ width, s[3] }, width == s[2]) catch |e| if (e == error.Overflows) {
                 failed = true;
             } else return e;
         }
@@ -60,7 +60,7 @@ test "every example fits in its window, and in the width of a phone" {
         for ([_]f32{ example.size[0], narrow }) |width| {
             const app = try zui.App.create(std.testing.allocator, .{ .default_font = font });
             defer app.destroy();
-            expectNoBars(app, name, try app.view(example.Example, .{}), .{ width, example.size[1] }, width == example.size[0]) catch |e| if (e == error.Overflows) {
+            expectNoBars(app, name, try app.view(example.Example, try start(example.Example, app)), .{ width, example.size[1] }, width == example.size[0]) catch |e| if (e == error.Overflows) {
                 failed = true;
             } else return e;
         }

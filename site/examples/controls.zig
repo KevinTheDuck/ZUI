@@ -11,7 +11,7 @@ pub const Controls = struct {
     sound: bool = false,
     range: Range = .week,
     plan: Plan = .team,
-    day: ?zui.Date = null,
+    day: ?zui.Date = .{ .year = 2026, .month = 6, .day = 18 },
     volume: f32 = 40,
     asking: bool = false,
 

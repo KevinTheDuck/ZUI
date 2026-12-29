@@ -15,6 +15,12 @@ pub const Example = struct {
     country: Country = .japan,
     tags: std.ArrayList(Tag) = .empty,
 
+    pub fn sample(app: *zui.App) !Example {
+        var self: Example = .{};
+        try self.tags.appendSlice(app.gpa, &.{ .docs, .testing });
+        return self;
+    }
+
     pub fn deinit(self: *Example, app: *zui.App) void {
         self.tags.deinit(app.gpa);
     }

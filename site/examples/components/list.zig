@@ -7,7 +7,7 @@ const kit = zui.kit;
 pub const size: [2]u32 = .{ 480, 300 };
 
 // [example]
-const line: zui.Style = .{ .padding = .xy(.px(12), .px(4)), .align_items = .center };
+const line: zui.Style = .{ .height = .pct(100), .padding = .xy(.px(12), .px(4)), .align_items = .center };
 const groups = [_][]const u8{ "Today", "Yesterday", "Earlier" };
 
 pub const Example = struct {

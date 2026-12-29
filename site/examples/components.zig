@@ -40,13 +40,18 @@ pub const all = .{
 };
 const Name = std.meta.FieldEnum(@TypeOf(all));
 
+/// An example as it is shown: with what its `sample` puts in it.
+pub fn start(comptime Example: type, app: *zui.App) !Example {
+    return if (@hasDecl(Example, "sample")) Example.sample(app) else .{};
+}
+
 pub fn run(init: std.process.Init, name: []const u8) !void {
     switch (std.meta.stringToEnum(Name, name) orelse return error.NoSuchExample) {
         inline else => |n| {
             const example = @field(all, @tagName(n));
             const app = try zui.App.create(init.gpa, .{ .io = init.io });
             defer app.destroy();
-            try app.run(try app.view(example.Example, .{}), .{ .title = "ZUI", .size = example.size });
+            try app.run(try app.view(example.Example, try start(example.Example, app)), .{ .title = "ZUI", .size = example.size });
         },
     }
 }
@@ -68,7 +73,7 @@ test "every component's example is here and renders" {
         errdefer std.debug.print("in the example of {t}\n", .{n});
         const app = try zui.App.create(std.testing.allocator, .{});
         defer app.destroy();
-        const view = try app.view(example.Example, .{});
+        const view = try app.view(example.Example, try start(example.Example, app));
         var h: zui.app.Headless = .init(app, view, .{ example.size[0], example.size[1] });
         defer h.deinit();
         try h.settle();

@@ -6,7 +6,7 @@ This tutorial builds a task list. It covers text input, keyed lists, styles, ani
 tasks A task list with a field to add tasks and three tasks, one of them done
 ```
 
-The complete program is [`tasks.zig`](https://github.com/KevinTheDuck/ZUI/blob/main/site/examples/tasks.zig).
+The complete program is [`tasks.zig`](https://github.com/KevinTheDuck/ZUI/blob/main/site/examples/tasks.zig). It starts with three tasks, which its `sample` function adds.
 
 ## State
 

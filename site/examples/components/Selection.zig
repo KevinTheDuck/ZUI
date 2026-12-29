@@ -11,6 +11,13 @@ pub const Example = struct {
     list: kit.List = .{},
     picked: kit.Selection = .{},
 
+    pub fn sample(app: *zui.App) !Example {
+        var self: Example = .{};
+        errdefer self.deinit(app);
+        for ([_]u64{ 1, 2, 4 }) |id| try self.picked.add(app, id);
+        return self;
+    }
+
     pub fn deinit(self: *Example, app: *zui.App) void {
         self.list.deinit(app);
         self.picked.deinit(app);
@@ -32,7 +39,7 @@ pub const Example = struct {
     }
 
     fn row(_: *Example, cx: *zui.RenderCx, r: kit.Row) *zui.Element {
-        return ui.row(cx, .{ .style = .{ .padding = .xy(.px(12), .zero), .align_items = .center } }).child(ui.fmt(cx, "Photo {d}", .{r.index + 1}));
+        return ui.row(cx, .{ .style = .{ .height = .pct(100), .padding = .xy(.px(12), .zero), .align_items = .center } }).child(ui.fmt(cx, "Photo {d}", .{r.index + 1}));
     }
 
     fn changed(_: *Example, cx: *zui.EventCx) void {

@@ -37,6 +37,15 @@ pub const Tasks = struct {
     const grow: zui.Style = .{ .flex_grow = 1 };
     // [/styles]
 
+    /// Tasks to start with.
+    pub fn sample(app: *zui.App) !Tasks {
+        var self: Tasks = .{};
+        errdefer self.deinit(app);
+        for ([_][]const u8{ "Water the plants", "Call the bank", "Book a table" }) |text| try self.append(app.gpa, text);
+        self.list.items[0].done = true;
+        return self;
+    }
+
     // [render]
     pub fn render(self: *Tasks, cx: *zui.RenderCx) *zui.Element {
         const rows = ui.col(cx, .{ .style = .{ .gap = .px(8) } });
@@ -62,14 +71,17 @@ pub const Tasks = struct {
 
     // [handlers]
     fn add(self: *Tasks, cx: *zui.EventCx) !void {
-        const gpa = cx.app.gpa;
         const text = std.mem.trim(u8, self.draft.text(), " ");
         if (text.len == 0) return;
+        try self.append(cx.app.gpa, text);
+        try self.draft.set(cx, "");
+        cx.notify();
+    }
+
+    fn append(self: *Tasks, gpa: std.mem.Allocator, text: []const u8) !void {
         try self.list.ensureUnusedCapacity(gpa, 1);
         self.list.appendAssumeCapacity(.{ .id = self.next_id, .text = try gpa.dupe(u8, text) });
         self.next_id += 1;
-        try self.draft.set(cx, "");
-        cx.notify();
     }
 
     fn setDone(self: *Tasks, cx: *zui.EventCx, e: *kit.Change(bool), id: u32) void {
@@ -94,7 +106,7 @@ pub const Tasks = struct {
 pub fn main(init: std.process.Init) !void {
     const app = try zui.App.create(init.gpa, .{ .io = init.io });
     defer app.destroy();
-    try app.run(try app.view(Tasks, .{}), .{ .title = "Tasks", .size = .{ 480, 560 } });
+    try app.run(try app.view(Tasks, try .sample(app)), .{ .title = "Tasks", .size = .{ 480, 560 } });
 }
 
 // [test]
