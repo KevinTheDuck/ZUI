@@ -12,6 +12,11 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - `App.setThemes`: an app's own tokens can have different values in light and in dark mode
 - The `sdl3` module, for code that draws on a `.gpu` surface without importing all of ZUI
 
+### Fixed
+
+- `Headless.savePicture`: `.gpu` surfaces are drawn in every picture, not only in the first
+- Escape closes an open menu, popover or dialog before it runs an action of the content behind it that is bound to Escape
+
 ## 0.2.0 - 2026-12-29
 
 ### Breaking changes

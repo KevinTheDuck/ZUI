@@ -4,6 +4,8 @@ const std = @import("std");
 const element = @import("element");
 const App = @import("App.zig");
 const Headless = @import("Headless.zig");
+const Renderer = @import("render").Renderer;
+const scene = @import("scene");
 const ui = element.ui;
 const Canvas = element.Canvas;
 const testing = std.testing;
@@ -118,4 +120,35 @@ test "a canvas that animates gets frames until it stops asking" {
     const last = s.drawn;
     for (0..5) |_| try h.advance(16);
     try testing.expectEqual(last, s.drawn);
+}
+
+const Stage = struct {
+    seen: [2]?u32 = .{ null, null },
+
+    pub fn render(self: *Stage, cx: *App.RenderCx) *element.Element {
+        return ui.surface(cx, .{ .style = .{ .width = .px(20), .height = .px(20) } }, .{ .gpu = .on0(cx, self, draw) });
+    }
+    fn draw(self: *Stage, gpu: *scene.Gpu) void {
+        for (&self.seen) |*s| if (s.* == null) {
+            s.* = gpu.restarts;
+            break;
+        };
+    }
+};
+
+test "each picture is drawn on another device, and a surface can tell" {
+    var probe = Renderer.initHeadless(testing.allocator, .{}) catch return error.SkipZigTest;
+    probe.deinit();
+    const app = try App.create(testing.allocator, .{ .io = testing.io });
+    defer app.destroy();
+    const view = try app.view(Stage, .{});
+    var h: Headless = .init(app, view, .{ 40, 40 });
+    defer h.deinit();
+    var dir = testing.tmpDir(.{});
+    defer dir.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/a.png", .{dir.sub_path});
+    defer testing.allocator.free(path);
+    for (0..2) |_| try h.savePicture(testing.io, path, .{});
+    const seen = view.get(app).?.seen;
+    try testing.expect(seen[0] != null and seen[1] != null and seen[0].? != seen[1].?);
 }

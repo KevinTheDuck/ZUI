@@ -15,6 +15,8 @@ const GroupItems = @import("focus.zig").GroupItems;
 const bubble = Input.bubble;
 const capture = Input.capture;
 const dismissTop = @import("dismissing.zig").dismissTop;
+const topOf = @import("dismissing.zig").topOf;
+const isEscape = @import("dismissing.zig").isEscape;
 const groupOf = @import("focus.zig").groupOf;
 const inputOf = @import("fields.zig").inputOf;
 const lineAction = @import("fields.zig").lineAction;
@@ -46,15 +48,27 @@ pub fn dispatchFrom(self: *Input, frame: *const Frame, at: u32, action: element.
             return true;
         }
     }
-    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) {
-        const el = frame.hits.items[i].el;
-        if (el.disabled) continue;
-        for (el.eventsOf().actions) |h| if (h.id == action.id) {
-            h.call(action);
-            return true;
-        };
-    }
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) if (handlerOn(frame, i, action)) |h| {
+        h.call(action);
+        return true;
+    };
     return self.textAction(frame, action);
+}
+
+fn handlerOn(frame: *const Frame, at: u32, action: element.Action) ?element.ActionHandler {
+    const el = frame.hits.items[at].el;
+    if (el.disabled) return null;
+    for (el.eventsOf().actions) |h| if (h.id == action.id) return h;
+    return null;
+}
+
+/// Whether what Escape is bound to belongs to what is under the topmost overlay, which it closes
+/// first.
+fn isUnderOverlay(self: *Input, frame: *const Frame, action: element.Action) bool {
+    const top = topOf(frame) orelse return false;
+    var i = self.focusTarget(frame) orelse return true;
+    while (i != Frame.no_parent) : (i = frame.hits.items[i].parent) if (handlerOn(frame, i, action) != null) return !within(frame, i, top);
+    return true;
 }
 
 /// Whether the key did something; `heard` when a handler only looked at it.
@@ -272,6 +286,7 @@ fn keystroke(self: *Input, frame: *Frame, path: []const []const u8, ks: Keystrok
     if (m.exact) |b| {
         const sequence = self.pending_len > 0;
         clearPending(self);
+        if (!sequence and isEscape(ks.code, ks.mods) and isUnderOverlay(self, frame, b.action)) return false;
         // One key bound to what nothing here handles does what it does unbound.
         if (dispatch(self, frame, b.action) or sequence) return true;
     }

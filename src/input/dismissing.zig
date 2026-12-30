@@ -66,18 +66,27 @@ pub fn dismissPopups(frame: *const Frame) bool {
 
 /// Escape that nothing handled dismisses the topmost overlay that can be.
 pub fn dismissTop(frame: *const Frame, k: ev.Key) bool {
-    if (k.code != .escape or @as(u8, @bitCast(k.mods)) != 0) return false;
+    if (!isEscape(k.code, k.mods)) return false;
+    const top = topOf(frame) orelse return false;
+    var e: element.DismissEvent = .{ .reason = .escape };
+    frame.hits.items[top].el.eventsOf().on_dismiss.?.call(&e);
+    return true;
+}
+
+/// The topmost overlay that can be dismissed, as a hit.
+pub fn topOf(frame: *const Frame) ?u32 {
     var i = frame.overlay_hits.items.len;
     while (i > 0) {
         i -= 1;
         const el = frame.hits.items[frame.overlay_hits.items[i]].el;
         if (el.disabled or el.leaving) continue;
-        const h = el.eventsOf().on_dismiss orelse continue;
-        var e: element.DismissEvent = .{ .reason = .escape };
-        h.call(&e);
-        return true;
+        if (el.eventsOf().on_dismiss != null) return frame.overlay_hits.items[i];
     }
-    return false;
+    return null;
+}
+
+pub fn isEscape(code: ev.KeyCode, mods: ev.Mods) bool {
+    return code == .escape and @as(u8, @bitCast(mods)) == 0;
 }
 
 pub fn within(frame: *const Frame, start: u32, target: u32) bool {

@@ -21,6 +21,8 @@ window: Window,
 now_ms: i64 = 0,
 /// See `access`.
 tree: ?a11y.Tree = null,
+/// Each is drawn on a device of its own.
+pictures: u32 = 0,
 
 pub const Error = Window.Error || error{InvalidKey};
 pub const Role = element.A11y.Role;
@@ -325,6 +327,8 @@ pub fn savePicture(self: *Headless, io: std.Io, path: []const u8, opts: Picture)
     defer platform.deinit();
     var renderer = try Renderer.initHeadless(gpa, .{});
     defer renderer.deinit();
+    renderer.device.restarts = self.pictures;
+    self.pictures += 1;
     const size = self.window.size;
     self.window.resize(size, opts.scale);
     try self.settle();

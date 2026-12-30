@@ -938,3 +938,49 @@ test "a box does not scroll by less than layout rounds" {
     try h.settle();
     try testing.expectEqual([2]f32{ 0, 0 }, v.get(app).?.scroll.max);
 }
+
+test "Escape closes what is open before it runs what is bound to it behind that, but not in it" {
+    const Undo = struct {};
+    const Page = struct {
+        open: bool = true,
+        inside: u32 = 0,
+        behind: u32 = 0,
+
+        fn close(self: *@This(), cx: *EventCx) void {
+            self.open = false;
+            cx.notify();
+        }
+        fn within(self: *@This(), _: *EventCx, _: *const Undo) void {
+            self.inside += 1;
+        }
+        fn back(self: *@This(), _: *EventCx, _: *const Undo) void {
+            self.behind += 1;
+        }
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .width = .pct(100), .height = .pct(100) }, .focus = .of("page"), .actions = &.{.on0(cx, self, back)} }).child(
+                if (self.open) ui.div(cx, .{ .overlay = .{ .anchor = .window }, .style = .{ .width = .px(100), .height = .px(100) }, .on_dismiss = .on0(cx, self, close) }).child(
+                    ui.div(cx, .{ .style = .{ .width = .px(50), .height = .px(50) }, .focus = .of("editor"), .actions = &.{.on0(cx, self, @This().within)} }),
+                ) else null,
+            );
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    try app.keymap.bind("escape", .of(Undo{}), "");
+    const v = try app.view(Page, .{});
+    const p = v.get(app).?;
+    var h: Headless = .init(app, v, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+
+    try h.click(20, 20);
+    try h.press("escape");
+    try testing.expectEqual(1, p.inside);
+    try testing.expect(p.open);
+    h.window.input.focus(.of("page"));
+    try h.press("escape");
+    try testing.expect(!p.open);
+    try testing.expectEqual(0, p.behind);
+    try h.press("escape");
+    try testing.expectEqual(1, p.behind);
+}
