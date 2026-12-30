@@ -253,6 +253,10 @@ pub const Snippets = struct {
     }
     // [/pan]
 
+    fn painted(_: *Snippets, cx: *zui.RenderCx) *zui.Element {
+        return ui.div(cx, .{ .class = &.{&page_style} }).child("Ink on paper");
+    }
+
     fn dial(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         return ui.div(cx, .{ .on_mouse_down = .on0(cx, self, press), .on_mouse_move = .on0(cx, self, turn) }).child("Turn me");
     }
@@ -410,6 +414,19 @@ const square: kit.Look = blk: {
 
 const card_style: zui.Style = .{ .padding = .px(16), .radius = .px(8), .background = .surface };
 
+// [tokens]
+const Paint = enum(u16) { paper, ink };
+
+const day: zui.Theme = .{ .colors = &zui.Theme.enumValues(Paint, zui.Color, .{ .paper = .hex("#fbf6ea"), .ink = .hex("#2b2622") }) };
+const night: zui.Theme = .{ .colors = &zui.Theme.enumValues(Paint, zui.Color, .{ .paper = .hex("#1f1c19"), .ink = .hex("#efe7da") }) };
+
+const page_style: zui.Style = .{ .background = .tok(.from(Paint.paper)), .color = .tok(.from(Paint.ink)) };
+
+fn install(app: *zui.App) void {
+    app.setThemes(&day, &night);
+}
+// [/tokens]
+
 // [card]
 fn card(cx: *zui.RenderCx, title: []const u8, on_click: zui.Handler(zui.MouseEvent)) *zui.Element {
     return ui.div(cx, .{ .class = &.{&card_style}, .on_click = on_click }).child(title);
@@ -466,6 +483,16 @@ test "components have names" {
     defer gpa.free(tree);
     try std.testing.expect(std.mem.find(u8, tree, "Delete") != null);
     // [/access]
+}
+
+test "colors of one's own" {
+    const app = try zui.App.create(std.testing.allocator, .{});
+    defer app.destroy();
+    install(app);
+    app.setScheme(.dark);
+    var h: zui.app.Headless = .init(app, try app.view(Snippets, .{ .page = Snippets.painted }), .{ 480, 320 });
+    defer h.deinit();
+    try h.settle();
 }
 
 test "a held pointer turns past the edge" {

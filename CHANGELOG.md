@@ -8,6 +8,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 - `cx.holdPointer`: hides the pointer and keeps it in place while a button is held, so that dragging continues past the edges of the screen
 - `MouseEvent.delta`: the distance since the previous move
+- `MouseEvent.keepFocus`: a press that leaves the focus where it was, for toolbars in apps with single-key shortcuts
+- `App.setThemes`: an app's own tokens can have different values in light and in dark mode
 - The `sdl3` module, for code that draws on a `.gpu` surface without importing all of ZUI
 
 ## 0.2.0 - 2026-12-29

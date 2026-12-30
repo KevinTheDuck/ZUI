@@ -87,6 +87,8 @@ pub const MouseEvent = struct {
     dismissed: bool = false,
     /// Whether the press preserves the text selection. See `keepSelection`.
     keeps_selection: bool = false,
+    /// Whether the press leaves the focus where it was. See `keepFocus`.
+    keeps_focus: bool = false,
 
     /// Stops propagation to ancestors.
     pub fn stop(self: *MouseEvent) void {
@@ -97,6 +99,13 @@ pub const MouseEvent = struct {
     /// Equivalent to `preventDefault` on `mousedown` in a browser.
     pub fn keepSelection(self: *MouseEvent) void {
         self.keeps_selection = true;
+    }
+
+    /// Leaves the focus where it was before this press. In `on_mouse_down` of a toolbar, it keeps
+    /// single-key shortcuts working after one of its buttons is clicked. The buttons can still be
+    /// focused with Tab.
+    pub fn keepFocus(self: *MouseEvent) void {
+        self.keeps_focus = true;
     }
 };
 

@@ -149,6 +149,54 @@ const Fit = struct {
     }
 };
 
+/// A page with keys of its own under a bar that leaves the focus on it.
+const Tool = struct {
+    clicks: u32 = 0,
+    typed: u32 = 0,
+
+    fn click(self: *Tool) void {
+        self.clicks += 1;
+    }
+    fn key(self: *Tool, _: *element.KeyEvent) void {
+        self.typed += 1;
+    }
+    fn keep(_: *Tool, e: *element.MouseEvent) void {
+        e.keepFocus();
+    }
+
+    pub fn render(self: *Tool, cx: *RenderCx) *Element {
+        const box: style.Style = .{ .width = .px(100), .height = .px(40) };
+        return ui.col(cx, .{}).children(.{
+            ui.div(cx, .{ .on_mouse_down = .on0(cx, self, keep) }).child(ui.button(cx, .{ .style = box, .focus = .of("tool"), .on_click = .on0(cx, self, click) })),
+            ui.button(cx, .{ .style = box, .focus = .of("other"), .on_click = .on0(cx, self, click) }),
+            ui.div(cx, .{ .style = box, .focus = .of("page"), .on_key_down = .on0(cx, self, key) }),
+        });
+    }
+};
+
+test "a button in a bar that keeps the focus is clicked without taking it" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Tool, .{});
+    var h: Headless = .init(app, v, .{ 100, 120 });
+    defer h.deinit();
+    try h.settle();
+    const tool = v.get(app).?;
+    try h.click(10, 100);
+    try h.click(10, 10);
+    try h.press("space");
+    try testing.expectEqual(1, tool.clicks);
+    try testing.expectEqual(1, tool.typed);
+
+    try h.click(10, 50);
+    try h.press("space");
+    try testing.expectEqual(3, tool.clicks);
+    try testing.expectEqual(1, tool.typed);
+    try h.press("shift-tab");
+    try h.press("space");
+    try testing.expectEqual(4, tool.clicks);
+}
+
 test "a box told its content width renders as many cells as fit, and is told again only when it changes" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();

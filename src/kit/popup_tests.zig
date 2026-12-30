@@ -140,3 +140,39 @@ test "a calendar with room neither above nor below its field stays in the window
     try testing.expect(box.w > 250 and box.h > 250);
     try testing.expect(box.y >= 0 and box.y + box.h <= 340);
 }
+
+/// A menu in a bar over a page that has the focus.
+const Bar = struct {
+    keeps: bool = true,
+
+    fn pressed(self: *Bar, e: *element.MouseEvent) void {
+        if (self.keeps) e.keepFocus();
+    }
+    pub fn render(self: *Bar, cx: *App.RenderCx) *element.Element {
+        return ui.col(cx, .{}).children(.{
+            ui.div(cx, .{ .style = .{ .height = .px(40) }, .on_mouse_down = .on0(cx, self, pressed) }).child(kit.menuButton(cx, .{ .button = .{ .text = "Menu" }, .items = &.{ .{ .text = "One" }, .{ .text = "Two" } } })),
+            ui.div(cx, .{ .style = .{ .height = .px(60) }, .focus = .of("page") }),
+        });
+    }
+};
+
+test "a menu in a bar that keeps the focus gives it back to the page" {
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Bar, .{});
+    var h: Headless = .init(app, v, .{ 200, 100 });
+    defer h.deinit();
+    try h.settle();
+    const page: element.Element.Key = .of("page");
+    for ([_]bool{ true, false }) |keeps| {
+        v.get(app).?.keeps = keeps;
+        for ([_][]const u8{ "enter", "escape" }) |key| {
+            try h.click(100, 80);
+            try testing.expectEqual(page, h.window.input.focused);
+            try h.click(10, 10);
+            try testing.expect(h.window.input.focused != page);
+            try h.press(key);
+            try testing.expectEqual(keeps, h.window.input.focused == page);
+        }
+    }
+}

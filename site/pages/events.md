@@ -48,6 +48,8 @@ actions A window with a View menu above a sentence about actions
 
 Tab moves focus between controls. Set `.focus = .of("name")` to make any element focusable, and call `cx.focus(.of("name"))` to focus it. `cx.refocus` does the same without bringing up the on-screen keyboard of a phone, for example when a popup closes. The `focus_visible` style applies when focus was moved with the keyboard, and always to inputs.
 
+Pressing a control focuses it. In a toolbar of an app with single-key shortcuts, call `e.keepFocus()` in `on_mouse_down` of the bar, so that the keys still go to the content after a button is clicked.
+
 ## Gestures
 
 Pan, pinch and long-press events are supported with a mouse, a touchpad and a touch screen:

@@ -24,6 +24,16 @@ snippets.zig square
 
 See [Look](kit-look.html) for all fields.
 
+## Your own colors
+
+For colors with names of your own, declare an enum, a theme with their values for light and one for dark, and install both with `app.setThemes`:
+
+```example
+snippets.zig tokens
+```
+
+The palette of a look can use them too, for example `.accent = .tok(.from(Paint.ink))`.
+
 ## Individual components
 
 `.class` and `.style` override the look for a single component.

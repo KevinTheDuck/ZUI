@@ -28,6 +28,8 @@ pub const Popup = struct {
     button: Element.Key = .none,
     /// What had focus as it opened.
     restore: Element.Key = .none,
+    /// The press on its button left the focus at `restore`, where it goes back to then.
+    kept: bool = false,
     /// It is a menu bar's: left and right go on to the menus beside it, and its items run from
     /// where focus was.
     bar: bool = false,
@@ -63,6 +65,7 @@ pub const Popup = struct {
         self.out_ms = null;
         if (cx.window) |w| {
             self.restore = w.input.focused;
+            self.kept = w.input.kept_focus and self.restore != self.button;
             if (cx.app.global(Around)) |a| a.scope = w.input.scope else |_| {}
         }
         cx.focus(self.itemKey(0, first));
@@ -74,7 +77,7 @@ pub const Popup = struct {
         self.open = false;
         self.depth = 0;
         self.at = null;
-        if (refocus) cx.refocus(if (self.button != .none) self.button else self.restore);
+        if (refocus) cx.refocus(if (self.button != .none and !self.kept) self.button else self.restore);
         cx.notify();
     }
 

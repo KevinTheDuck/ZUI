@@ -49,7 +49,7 @@ texts: text.Cache = .{},
 /// Default family when `Style.font` matches no registered or system family.
 default_family: text.Fonts.FamilyId,
 keymap: input.Keymap,
-theme: *const style.Theme,
+themes: struct { light: *const style.Theme, dark: *const style.Theme },
 /// Counts `setTheme` calls: a theme rewritten in place keeps its pointer.
 theme_version: u64 = 0,
 /// Transitions jump and animations play once instantly; see `setReducedMotion`.
@@ -205,7 +205,7 @@ pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*App {
         .tasks = tasks,
         .own_clipboard = .{ .gpa = gpa },
         .menus = .init(gpa),
-        .theme = opts.theme,
+        .themes = .{ .light = opts.theme, .dark = opts.theme },
         .id = opts.id,
         .texts = .{ .max_entries = opts.text_cache.max, .idle_entries = opts.text_cache.idle },
     };
@@ -293,13 +293,13 @@ fn appearanceOf(scheme: Scheme, system: core.event.SystemTheme) Appearance {
 }
 
 fn recolor(app: *App) void {
-    app.shown = app.theme.*;
-    const colors = switch (appearanceOf(app.scheme.peek(), app.system_theme.peek())) {
-        .light => app.colors.light,
-        .dark => app.colors.dark,
+    const theme, const colors = switch (appearanceOf(app.scheme.peek(), app.system_theme.peek())) {
+        .light => .{ app.themes.light, app.colors.light },
+        .dark => .{ app.themes.dark, app.colors.dark },
     };
+    app.shown = theme.*;
     inline for (comptime std.meta.tags(style.ColorName)) |name| {
-        app.shown.named.set(name, style.Computed.resolveColor(@field(colors, @tagName(name)), .black, app.theme));
+        app.shown.named.set(name, style.Computed.resolveColor(@field(colors, @tagName(name)), .black, theme));
     }
     app.theme_version +%= 1;
     app.wantFrame();
@@ -310,8 +310,15 @@ pub fn run(app: *App, root: anytype, opts: @import("run.zig").Options) !void {
     return @import("run.zig").run(app, root, opts);
 }
 
+/// Sets the values of the app's own tokens. The theme must outlive its use.
 pub fn setTheme(app: *App, theme: *const style.Theme) void {
-    app.theme = theme;
+    app.setThemes(theme, theme);
+}
+
+/// Sets the values of the app's own tokens in light and in dark mode. The themes must outlive
+/// their use.
+pub fn setThemes(app: *App, light: *const style.Theme, dark: *const style.Theme) void {
+    app.themes = .{ .light = light, .dark = dark };
     app.recolor();
 }
 
@@ -1329,6 +1336,23 @@ test "every window draws what the app asks for, and openWindow queues a window f
     try testing.expectEqual(d.id, app.opening.items[0].root);
 }
 
+test "an app's own colors change between light and dark" {
+    const light: style.Theme = .{ .colors = &.{.hex("#111111")} };
+    const dark: style.Theme = .{ .colors = &.{.hex("#eeeeee")} };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    app.setThemes(&light, &dark);
+    var h: Headless = .init(app, try app.view(Swatch, .{}), .{ 100, 100 });
+    defer h.deinit();
+    try h.settle();
+    try testing.expectEqual(core.Color.hex("#111111"), h.window.frame.hits.items[0].el.computed.color);
+    app.setSystemTheme(.dark);
+    try h.settle();
+    try testing.expectEqual(core.Color.hex("#eeeeee"), h.window.frame.hits.items[0].el.computed.color);
+    app.setScheme(.light);
+    try h.settle();
+    try testing.expectEqual(core.Color.hex("#111111"), h.window.frame.hits.items[0].el.computed.color);
+}
 test "EventCx exposes window, IME, theme reveal, and clipboard helpers without storing *App" {
     const MockClip = struct {
         buf: []u8 = &.{},

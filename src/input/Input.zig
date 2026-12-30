@@ -51,6 +51,8 @@ press_spot: ?Spot = null,
 focused: Element.Key = .none,
 /// What had focus before the last press moved it.
 focused_before: Element.Key = .none,
+/// The last press left the focus there. See `MouseEvent.keepFocus`.
+kept_focus: bool = false,
 focus_visible: bool = false,
 /// The focused input for which no on-screen keyboard is to come up.
 keyboard_away: Element.Key = .none,
@@ -457,6 +459,7 @@ fn buttonDown(self: *Input, frame: *Frame, b: ev.Button, now_ms: i64, fx: *Effec
     if (self.dragging.active) return .{ .cursor = self.cursor(frame) };
     self.dragging.press = null;
     self.focused_before = self.focused;
+    self.kept_focus = false;
     _ = self.endPan(frame);
     const dismissed = dismissOutside(frame, frame.hitTest(b.x, b.y));
     _ = Touch.halt(frame, frame.hitTest(b.x, b.y), now_ms);
@@ -480,9 +483,16 @@ fn buttonDown(self: *Input, frame: *Frame, b: ev.Button, now_ms: i64, fx: *Effec
         // As in the DOM: stopping the press ends its propagation, not the click after.
         if (!me.propagate) return fx.*;
     }
+    const was = .{ self.focused, self.focus_visible, self.keyboard_away };
     self.focusAt(frame, hit);
     if (hit) |t| {
+        const given = self.focused;
         _ = bubble(frame, t, "on_mouse_down", &me);
+        if (me.keeps_focus and self.focused == given) {
+            self.focused, self.focus_visible, self.keyboard_away = was;
+            self.kept_focus = true;
+            self.states_version +%= 1;
+        }
         if (b.button == .right) {
             var menu = mouseEvent(b);
             _ = bubble(frame, t, "on_context_menu", &menu);
