@@ -20,6 +20,7 @@ const Functions = struct {
     XQueryPointer: *const fn (*Display, c_ulong, *c_ulong, *c_ulong, *c_int, *c_int, *c_int, *c_int, *c_uint) callconv(.c) c_int,
     XSync: *const fn (*Display, c_int) callconv(.c) c_int,
     XTestFakeMotionEvent: *const fn (*Display, c_int, c_int, c_int, c_ulong) callconv(.c) c_int,
+    XTestFakeRelativeMotionEvent: *const fn (*Display, c_int, c_int, c_ulong) callconv(.c) c_int,
     XTestFakeButtonEvent: *const fn (*Display, c_uint, c_int, c_ulong) callconv(.c) c_int,
     XTestFakeKeyEvent: *const fn (*Display, c_uint, c_int, c_ulong) callconv(.c) c_int,
 };
@@ -74,19 +75,37 @@ fn pointerIsAt(self: *X11, x: c_int, y: c_int) bool {
     return at[0] == x and at[1] == y;
 }
 
-fn button(self: *X11, which: c_uint) void {
-    for ([_]c_int{ 1, 0 }) |down| _ = self.x.XTestFakeButtonEvent(self.display, which, down, 0);
+const left = 1;
+
+fn button(self: *X11, which: c_uint, down: bool) void {
+    _ = self.x.XTestFakeButtonEvent(self.display, which, @intFromBool(down), 0);
     _ = self.x.XSync(self.display, 0);
 }
 
 pub fn click(self: *X11, at: Input.Point) !void {
+    try self.pressDown(at);
+    try self.release();
+}
+
+pub fn pressDown(self: *X11, at: Input.Point) !void {
     try self.move(at);
-    self.button(1);
+    self.button(left, true);
+}
+
+pub fn release(self: *X11) !void {
+    self.button(left, false);
+}
+
+pub fn moveBy(self: *X11, dx: i32) !void {
+    _ = self.x.XTestFakeRelativeMotionEvent(self.display, dx, 0, 0);
+    _ = self.x.XSync(self.display, 0);
 }
 
 pub fn wheelDown(self: *X11, at: Input.Point) !void {
     try self.move(at);
-    self.button(5);
+    const down = 5;
+    self.button(down, true);
+    self.button(down, false);
 }
 
 pub fn press(self: *X11, key: Input.Key, hold: Input.Hold) !void {

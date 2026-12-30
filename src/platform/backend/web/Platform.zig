@@ -17,6 +17,7 @@ const page = struct {
     /// Leaves `main` where it is, with all on its stack, and calls `zui_turn` from then on.
     extern "zui" fn hold() noreturn;
     extern "zui" fn set_cursor(name: [*]const u8, len: usize) void;
+    extern "zui" fn hold_pointer(on: bool) void;
     extern "zui" fn copy(text: [*]const u8, len: usize) bool;
     /// Puts what the user is pasting in `zui_room`; false when they are not.
     extern "zui" fn pasting() bool;
@@ -227,6 +228,14 @@ pub fn setCursor(self: *Platform, to: event.Cursor) void {
             page.set_cursor(&name, name.len);
         },
     }
+}
+
+pub fn holdPointer(_: *Platform, _: event.WindowId) void {
+    page.hold_pointer(true);
+}
+
+pub fn releasePointer(_: *Platform) void {
+    page.hold_pointer(false);
 }
 
 pub fn setClipboardText(_: *Platform, _: std.mem.Allocator, text: []const u8) Error!void {

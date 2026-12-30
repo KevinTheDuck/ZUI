@@ -349,6 +349,19 @@ async function around(names) {
   await page(`window.opened = []; window.open = (...how) => (opened.push(how.join(" ")), null)`);
   await show("heard");
   await page(`${canvas("heard")}.focus()`);
+  // Checked in Chromium alone.
+  if (!opts.firefox) {
+    const locked = `(document.pointerLockElement === ${canvas("heard")})`;
+    await steps.move([240, 100]);
+    await steps.down({ at: [240, 100], button: 1, clicks: 1 });
+    await until("the page holds the pointer in place", locked);
+    await steps.move([200, 90]);
+    await steps.move([120, 100]);
+    await until("and tells the app how far it moved", `document.body.textContent.includes("held by -80, 10 to 120, 100")`);
+    await steps.up({ at: [120, 100], button: 1, clicks: 1 });
+    await until("and lets go of it with the button", `!${locked}`);
+    await steps.move([240, 100]);
+  }
   await strike(keys.tab);
   await strike(keys.enter);
   await until("a link opens in a tab of its own", `opened.join() === "https://example.com/?a=b _blank noopener"`);

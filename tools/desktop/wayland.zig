@@ -95,15 +95,34 @@ fn frame(self: *Wayland) !void {
     try self.send(pointer, 4, &.{});
 }
 
-pub fn click(self: *Wayland, at: Input.Point) !void {
-    const button = 2;
+fn button(self: *Wayland, down: bool) !void {
+    const request = 2;
     const left = 0x110;
+    self.time += 1;
+    try self.send(pointer, request, &.{ self.time, left, @intFromBool(down) });
+    try self.frame();
+}
+
+pub fn click(self: *Wayland, at: Input.Point) !void {
+    try self.pressDown(at);
+    try self.release();
+}
+
+pub fn pressDown(self: *Wayland, at: Input.Point) !void {
     try self.move(at);
-    for ([_]u32{ 1, 0 }) |down| {
-        self.time += 1;
-        try self.send(pointer, button, &.{ self.time, left, down });
-        try self.frame();
-    }
+    try self.button(true);
+}
+
+pub fn release(self: *Wayland) !void {
+    try self.button(false);
+}
+
+pub fn moveBy(self: *Wayland, dx: i32) !void {
+    const motion = 0;
+    // The protocol's numbers have 8 bits for fractions.
+    self.time += 1;
+    try self.send(pointer, motion, &.{ self.time, @bitCast(dx << 8), 0 });
+    try self.frame();
 }
 
 pub fn wheelDown(self: *Wayland, at: Input.Point) !void {

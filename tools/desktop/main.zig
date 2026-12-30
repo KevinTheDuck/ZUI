@@ -29,12 +29,15 @@ const total_limit_s = 120;
 
 const Greet = struct {};
 
+const Except = struct { on: System, why: []const u8 };
+const no_moves: Except = .{ .on = .macos, .why = "relative mouse movement cannot be sent without the Accessibility permission" };
+
 const Step = struct {
     name: []const u8,
     act: *const fn (*Suite, *zui.EventCx) anyerror!void = nothing,
     done: *const fn (*Suite, *zui.EventCx) anyerror!bool,
     /// Where the system has no such thing, and why.
-    except: ?struct { on: System, why: []const u8 } = null,
+    except: ?Except = null,
 
     fn nothing(_: *Suite, _: *zui.EventCx) !void {}
 };
@@ -50,6 +53,10 @@ const steps = [_]Step{
     .{ .name = "pastes over the selected text", .act = Suite.paste, .done = Suite.pasted },
     .{ .name = "opens a menu", .act = Suite.clickMenu, .done = Suite.menuOpen },
     .{ .name = "chooses a menu item with the keyboard", .act = Suite.chooseItem, .done = Suite.itemChosen },
+    .{ .name = "holds the pointer in place", .act = Suite.holdDial, .done = Suite.dialHeld, .except = no_moves },
+    .{ .name = "moves a held pointer past the edge of the screen", .act = Suite.turnDial, .done = Suite.dialTurned, .except = no_moves },
+    .{ .name = "lets go of the pointer", .act = Suite.releaseDial, .done = Suite.dialReleased, .except = no_moves },
+    .{ .name = "returns the pointer to where it was held", .act = Suite.nudge, .done = Suite.pointerBack, .except = no_moves },
     .{ .name = "shows a list", .act = Suite.showList, .done = Suite.listShown },
     .{ .name = "scrolls with the mouse wheel", .act = Suite.turnWheel, .done = Suite.scrolled, .except = .{ .on = .macos, .why = "wheel events cannot be sent without the Accessibility permission" } },
     .{ .name = "resizes the window", .act = Suite.shrink, .done = Suite.isSmaller },
@@ -90,6 +97,7 @@ const Suite = struct {
     clicks: u32 = 0,
     greetings: u32 = 0,
     choices: u32 = 0,
+    turned: f32 = 0,
     second: struct { size: [2]f32 = .{ 0, 0 }, close: bool = false, closed: bool = false } = .{},
 
     const field: zui.Element.Key = .of("field");
@@ -144,9 +152,9 @@ const Suite = struct {
     fn fail(self: *Suite, cx: *zui.EventCx, why: []const u8) !void {
         const w = cx.window.?;
         Report.say("FAIL  {s}: {s}", .{ steps[self.step].name, why });
-        Report.say("      window {d}x{d} at scale {d}, visible {}, maximized {}, full screen {}; field \"{s}\"; {d} clicks, {d} shortcuts, {d} menu choices; list at {d}", .{
-            w.size[0],        w.size[1],   w.scale,        w.visible,    w.maximized.peek(),         w.full_screen.peek(),
-            self.line.text(), self.clicks, self.greetings, self.choices, self.list.scroll.offset[1],
+        Report.say("      window {d}x{d} at scale {d}, visible {}, maximized {}, full screen {}; field \"{s}\"; {d} clicks, {d} shortcuts, {d} menu choices; dial at {d}; list at {d}", .{
+            w.size[0],        w.size[1],   w.scale,        w.visible,    w.maximized.peek(), w.full_screen.peek(),
+            self.line.text(), self.clicks, self.greetings, self.choices, self.turned,        self.list.scroll.offset[1],
         });
         self.report.failed += 1;
         var buf: [64]u8 = undefined;
@@ -249,6 +257,51 @@ const Suite = struct {
         return self.choices == 1;
     }
 
+    const dial: [2]f32 = .{ 430, 160 };
+    const far = 3000;
+
+    fn holdDial(self: *Suite, cx: *zui.EventCx) !void {
+        try self.input.pressDown(at(cx, dial[0], dial[1]));
+    }
+
+    fn dialHeld(_: *Suite, cx: *zui.EventCx) !bool {
+        return cx.window.?.input.holding;
+    }
+
+    fn turnDial(self: *Suite, _: *zui.EventCx) !void {
+        for (0..10) |_| try self.input.moveBy(-far / 10);
+    }
+
+    fn dialTurned(self: *Suite, _: *zui.EventCx) !bool {
+        // The system may speed up or slow down a mouse.
+        return self.turned < -far / 2;
+    }
+
+    fn releaseDial(self: *Suite, _: *zui.EventCx) !void {
+        try self.input.release();
+    }
+
+    fn dialReleased(_: *Suite, cx: *zui.EventCx) !bool {
+        return !cx.window.?.input.holding;
+    }
+
+    fn nudge(self: *Suite, _: *zui.EventCx) !void {
+        try self.input.moveBy(4);
+    }
+
+    fn pointerBack(_: *Suite, cx: *zui.EventCx) !bool {
+        const p = cx.window.?.input.pointer orelse return false;
+        return p[0] > dial[0] and p[0] < dial[0] + 20 and @abs(p[1] - dial[1]) < 2;
+    }
+
+    fn holdPointer(_: *Suite, cx: *zui.EventCx) void {
+        cx.holdPointer();
+    }
+
+    fn turn(self: *Suite, e: *zui.MouseEvent) void {
+        if (e.held != null) self.turned += e.delta[0];
+    }
+
     fn showList(self: *Suite, _: *zui.EventCx) !void {
         self.listing = true;
     }
@@ -341,6 +394,7 @@ const Suite = struct {
                 placed(cx, 24, 84, ui.input(cx, .{ .focus = field, .placeholder = "Field", .style = .{ .width = .px(200), .height = .px(32) } }, &self.line)),
                 placed(cx, 24, 144, kit.menuButton(cx, .{ .button = .{ .text = "Menu" }, .items = &.{.{ .text = "Item", .on_click = .on0(cx, self, chosen) }} })),
                 placed(cx, 400, 24, ui.div(cx, .{ .style = .{ .width = .px(marker_size), .height = .px(marker_size), .background = .hex("#ff00aa") } })),
+                placed(cx, 400, 130, ui.div(cx, .{ .style = .{ .width = .px(60), .height = .px(60), .background = .hex("#3355ff") }, .on_mouse_down = .on0(cx, self, holdPointer), .on_mouse_move = .on0(cx, self, turn) })),
             });
         return ui.div(cx, .{ .actions = &.{.on0(cx, self, greeted)}, .style = .{ .height = .pct(100) } }).child(page);
     }

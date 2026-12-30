@@ -253,6 +253,22 @@ pub const Snippets = struct {
     }
     // [/pan]
 
+    fn dial(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
+        return ui.div(cx, .{ .on_mouse_down = .on0(cx, self, press), .on_mouse_move = .on0(cx, self, turn) }).child("Turn me");
+    }
+
+    // [hold]
+    fn press(_: *Snippets, cx: *zui.EventCx) void {
+        cx.holdPointer();
+    }
+
+    fn turn(self: *Snippets, cx: *zui.EventCx, e: *zui.MouseEvent) void {
+        if (e.held == null) return;
+        self.offset[0] += e.delta[0];
+        cx.notify();
+    }
+    // [/hold]
+
     fn popup(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         // [popup]
         return ui.div(cx, .{}).children(.{
@@ -423,7 +439,7 @@ test "every piece renders" {
     app.on_error = showError;
     app.setScheme(.dark);
     const S = Snippets;
-    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.popup, S.accessible, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
+    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.dial, S.popup, S.accessible, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
         const view = try app.view(S, .{ .page = page });
         defer app.release(view);
         var h: zui.app.Headless = .init(app, view, .{ 480, 320 });
@@ -450,6 +466,19 @@ test "components have names" {
     defer gpa.free(tree);
     try std.testing.expect(std.mem.find(u8, tree, "Delete") != null);
     // [/access]
+}
+
+test "a held pointer turns past the edge" {
+    const app = try zui.App.create(std.testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Snippets, .{ .page = Snippets.dial });
+    var h: zui.app.Headless = .init(app, view, .{ 480, 320 });
+    defer h.deinit();
+    try h.settle();
+    try h.hold(20, 10);
+    try h.move(-900, 10);
+    try h.release(-900, 10);
+    try std.testing.expectEqual(-920, view.get(app).?.offset[0]);
 }
 
 test "a link is followed and a drag moves" {

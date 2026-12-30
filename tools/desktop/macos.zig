@@ -85,6 +85,18 @@ pub fn wheelDown(_: *@This(), _: Input.Point) !void {
     return error.Unsupported;
 }
 
+pub fn pressDown(_: *@This(), _: Input.Point) !void {
+    return error.Unsupported;
+}
+
+pub fn release(_: *@This()) !void {
+    return error.Unsupported;
+}
+
+pub fn moveBy(_: *@This(), _: i32) !void {
+    return error.Unsupported;
+}
+
 const KeyKind = enum(usize) { down = 10, up = 11, modifiers = 12 };
 
 pub fn press(_: *@This(), key: Input.Key, hold: Input.Hold) !void {

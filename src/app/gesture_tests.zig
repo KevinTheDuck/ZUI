@@ -126,6 +126,87 @@ test "a pan follows the pointer past the box's edge, selects no text and does no
     try testing.expectEqual(element.GesturePhase.cancel, m.n.last.?.phase);
 }
 
+const Dial = struct {
+    turned: f32 = 0,
+    last: f32 = 0,
+    ups: u32 = 0,
+    entered: u32 = 0,
+    left: u32 = 0,
+    holds: bool = true,
+
+    fn down(self: *Dial, cx: *App.EventCx) void {
+        if (self.holds) cx.holdPointer();
+    }
+    fn moved(self: *Dial, e: *element.MouseEvent) void {
+        if (e.held == null) return;
+        self.turned += e.delta[0];
+        self.last = e.local[0];
+    }
+    fn up(self: *Dial) void {
+        self.ups += 1;
+    }
+    fn enter(self: *Dial) void {
+        self.entered += 1;
+    }
+    fn leave(self: *Dial) void {
+        self.left += 1;
+    }
+    pub fn render(self: *Dial, cx: *App.RenderCx) *element.Element {
+        return ui.div(cx, .{}).child(ui.div(cx, .{
+            .style = .{ .width = .px(100), .height = .px(100) },
+            .on_mouse_down = .on0(cx, self, down),
+            .on_mouse_move = .on0(cx, self, moved),
+            .on_mouse_up = .on0(cx, self, up),
+            .on_mouse_enter = .on0(cx, self, enter),
+            .on_mouse_leave = .on0(cx, self, leave),
+        }));
+    }
+};
+
+test "a held pointer moves without an edge and is back where it was once the button is up" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Dial, .{});
+    const d = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+
+    const give = struct {
+        fn give(to: *Headless, e: core.event.Event) !bool {
+            _ = try to.window.handle(e, to.now_ms);
+            return to.window.input.holding;
+        }
+    }.give;
+    const move = struct {
+        fn move(x: f32) core.event.Event {
+            return .{ .mouse_moved = .{ .window = 0, .x = x, .y = 50, .mods = .{} } };
+        }
+    }.move;
+    const button: core.event.Button = .{ .window = 0, .x = 50, .y = 50, .button = .middle, .clicks = 1, .mods = .{} };
+    var lifted = button;
+    lifted.x = -900;
+
+    try testing.expect(!try give(&h, move(50)));
+    try testing.expect(try give(&h, .{ .mouse_down = button }));
+    for ([_]f32{ -200, -900 }) |x| try testing.expect(try give(&h, move(x)));
+    try testing.expectEqual([2]f32{ -950, -900 }, [2]f32{ d.turned, d.last });
+    try testing.expect(!try give(&h, .{ .mouse_up = lifted }));
+    try testing.expectEqual([3]u32{ 1, 1, 0 }, [3]u32{ d.ups, d.entered, d.left });
+    // The way back is no move.
+    try testing.expect(!try give(&h, move(52)));
+    try testing.expectEqual(@as(?[2]f32, .{ 52, 50 }), h.window.input.moved_to);
+
+    // Losing the focus lets go of it too.
+    try testing.expect(try give(&h, .{ .mouse_down = button }));
+    try testing.expect(!try give(&h, .{ .focus_lost = 0 }));
+
+    d.holds = false;
+    try testing.expect(!try give(&h, .{ .mouse_down = button }));
+    _ = try give(&h, move(-900));
+    try testing.expectEqual(@as(u32, 1), d.left);
+}
+
 test "a pinch and the wheel with Ctrl zoom the box that asks, which does not scroll" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();

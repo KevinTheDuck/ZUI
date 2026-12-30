@@ -37,6 +37,10 @@ smooth_scroll: bool = true,
 pointer: ?[2]f32 = null,
 /// Where the pointer last was, for the leave events of it going away.
 last_pointer: [2]f32 = .{ 0, 0 },
+/// Where the last event had the pointer, which goes on past `pointer` while that is held.
+moved_to: ?[2]f32 = null,
+/// The pointer is hidden and stays where it is until the button comes up: see `holdPointer`.
+holding: bool = false,
 /// Global ids of the box under the pointer and its ancestors, innermost first.
 hovered: std.ArrayList(u64) = .empty,
 /// The hovered path when a button went down, until it comes up.
@@ -244,6 +248,22 @@ fn has(list: []const u64, gid: u64) bool {
 }
 
 pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effects {
+    const fx = try self.handled(frame, e, now_ms);
+    if (self.pressed == null and self.holding) {
+        self.holding = false;
+        self.moved_to = self.pointer;
+    }
+    return fx;
+}
+
+/// Keeps the pointer in place, hidden, until the button that is down comes up. What is dragged
+/// hears of positions that go on as if the window and the screen had no edges.
+pub fn holdPointer(self: *Input) void {
+    // A finger is where it is.
+    if (self.pressed != null and !self.touch.pressing()) self.holding = true;
+}
+
+fn handled(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effects {
     var fx: Effects = .{};
     self.now_ms = now_ms;
     // Those that return effects end the event there.
@@ -251,6 +271,7 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
         .mouse_moved => |p| if (try self.pointerMoved(frame, p, now_ms, &fx)) |done| return done,
         .mouse_left => {
             self.pointer = null;
+            self.moved_to = null;
             // Edge-scrolling a selection needs the pointer: it stops with it.
             self.text_scrolled_ms = 0;
             if (self.held != null) _ = self.glideHeld(frame, now_ms);
@@ -388,6 +409,8 @@ pub fn handle(self: *Input, frame: *Frame, e: ev.Event, now_ms: i64) Error!Effec
 
 /// The pointer moved: a drag, a pan or a selection goes on, or what is under it changes.
 fn pointerMoved(self: *Input, frame: *Frame, p: ev.Pointer, now_ms: i64, fx: *Effects) Error!?Effects {
+    const from = self.moved_to orelse .{ p.x, p.y };
+    self.moved_to = .{ p.x, p.y };
     self.point(p.x, p.y);
     if (self.dragging.isOut()) return .{ .cursor = .grabbing };
     if (self.dragging.active and !self.dragging.external or try self.beginDrag(frame, p)) {
@@ -421,13 +444,14 @@ fn pointerMoved(self: *Input, frame: *Frame, p: ev.Pointer, now_ms: i64, fx: *Ef
     fx.redraw = try self.rehover(frame) or fx.redraw;
     if (wakeBars(frame, p.x, p.y, now_ms)) fx.redraw = true;
     const target = if (self.pressed != null) self.find(frame, self.active.items) else frame.hitTest(p.x, p.y);
-    var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .mods = p.mods, .held = self.pressed };
+    var me: element.MouseEvent = .{ .x = p.x, .y = p.y, .delta = .{ p.x - from[0], p.y - from[1] }, .mods = p.mods, .held = self.pressed };
     if (target) |t| fx.redraw = bubble(frame, t, "on_mouse_move", &me) or fx.redraw;
     return null;
 }
 
 /// A button went down: overlays close, focus moves, and a press, a selection or a drag may start.
 fn buttonDown(self: *Input, frame: *Frame, b: ev.Button, now_ms: i64, fx: *Effects) Error!?Effects {
+    self.moved_to = .{ b.x, b.y };
     self.point(b.x, b.y);
     // Another button pressed in a drag is not a press on what is under it.
     if (self.dragging.active) return .{ .cursor = self.cursor(frame) };
@@ -504,7 +528,8 @@ fn buttonUp(self: *Input, frame: *Frame, b: ev.Button, now_ms: i64, fx: *Effects
     const panned = self.gestures.panning();
     const lifted = if (b.button == .left) self.gestures.released(.{ b.x, b.y }, now_ms) else Gestures.Release{};
     if (lifted.pan) |pan| _ = tellPan(frame, panned, pan, b.mods);
-    if (frame.hitTest(b.x, b.y)) |hit| {
+    const under = self.pointer.?;
+    if (frame.hitTest(under[0], under[1])) |hit| {
         var me = mouseEvent(b);
         _ = bubble(frame, hit, "on_mouse_up", &me);
     }
@@ -625,6 +650,7 @@ const Spot = struct {
 };
 
 fn point(self: *Input, x: f32, y: f32) void {
+    if (self.holding) return;
     self.pointer = .{ x, y };
     self.last_pointer = .{ x, y };
 }

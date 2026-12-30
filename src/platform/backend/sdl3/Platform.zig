@@ -28,6 +28,9 @@ drop_text: std.ArrayList(u8) = .empty,
 drag_source: DragSource = .{},
 /// The tray icon, menu bar and notifications.
 desktop: Desktop = .{},
+/// The pointer while it is kept in place: over which window, where in its points, and where its
+/// moves would have taken it, in logical pixels.
+held: ?struct { window: event.WindowId, from: [2]f32, at: [2]f32 } = null,
 /// When fingers on a touchpad last scrolled, where the system does not tell them from a wheel.
 touchpad_ns: u64 = 0,
 
@@ -44,6 +47,8 @@ pub fn init() Error!Platform {
     _ = c.SDL_SetHint(c.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     // Fingers are told as fingers, not as a mouse too.
     _ = c.SDL_SetHint(c.SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    // A pointer held in place moves as far as one that is not.
+    _ = c.SDL_SetHint(c.SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "1");
     // The click that brings a window to the front is a click on what is under it, but on macOS.
     if (builtin.os.tag != .macos) _ = c.SDL_SetHint(c.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     // Text fields draw the word being composed: Windows tells of it only then.
@@ -120,6 +125,25 @@ pub fn setCursor(self: *Platform, cursor: event.Cursor) void {
     const h = slot.* orelse return;
     _ = c.SDL_SetCursor(h);
     self.cursor = cursor;
+}
+
+/// Hides the pointer and keeps it in place. Until `releasePointer`, its moves over the window go on
+/// from there with no edge to stop them.
+pub fn holdPointer(self: *Platform, id: event.WindowId) void {
+    const window = c.SDL_GetWindowFromID(id) orelse return;
+    var from: [2]f32 = undefined;
+    _ = c.SDL_GetMouseState(&from[0], &from[1]);
+    if (!c.SDL_SetWindowRelativeMouseMode(window, true)) return;
+    self.held = .{ .window = id, .from = from, .at = logical(id, from[0], from[1]) };
+}
+
+pub fn releasePointer(self: *Platform) void {
+    const held = self.held orelse return;
+    self.held = null;
+    const window = c.SDL_GetWindowFromID(held.window) orelse return;
+    // SDL puts the pointer where it has it last.
+    c.SDL_WarpMouseInWindow(window, held.from[0], held.from[1]);
+    _ = c.SDL_SetWindowRelativeMouseMode(window, false);
 }
 
 pub fn setClipboardText(_: *Platform, gpa: std.mem.Allocator, text: []const u8) Error!void {
@@ -355,9 +379,10 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_WINDOW_MINIMIZED => .{ .minimized = e.window.windowID },
         c.SDL_EVENT_WINDOW_RESTORED => .{ .restored = e.window.windowID },
         c.SDL_EVENT_WINDOW_OCCLUDED => .{ .occluded = e.window.windowID },
-        c.SDL_EVENT_WINDOW_MOUSE_LEAVE => .{ .mouse_left = e.window.windowID },
+        c.SDL_EVENT_WINDOW_MOUSE_LEAVE => if (self.held != null) null else .{ .mouse_left = e.window.windowID },
         // Where the pointer came in, which may be all there is until it moves.
         c.SDL_EVENT_WINDOW_MOUSE_ENTER => blk: {
+            if (self.held != null) break :blk null;
             var x: f32 = 0;
             var y: f32 = 0;
             _ = c.SDL_GetMouseState(&x, &y);
@@ -369,12 +394,18 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
         c.SDL_EVENT_WINDOW_FOCUS_LOST => .{ .focus_lost = e.window.windowID },
         c.SDL_EVENT_WINDOW_FOCUS_GAINED => .{ .focus_gained = e.window.windowID },
         c.SDL_EVENT_MOUSE_MOTION => blk: {
-            const p = logical(e.motion.windowID, e.motion.x, e.motion.y);
+            const m = e.motion;
+            var p = logical(m.windowID, m.x, m.y);
+            if (self.held) |*held| if (held.window == m.windowID) {
+                const by = logical(m.windowID, m.xrel, m.yrel);
+                held.at = .{ held.at[0] + by[0], held.at[1] + by[1] };
+                p = held.at;
+            };
             break :blk .{ .mouse_moved = .{ .window = e.motion.windowID, .x = p[0], .y = p[1], .mods = mods(c.SDL_GetModState()) } };
         },
         c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP => blk: {
             const b = e.button;
-            const p = logical(b.windowID, b.x, b.y);
+            const p = if (self.held) |held| held.at else logical(b.windowID, b.x, b.y);
             const ev: event.Button = .{
                 .window = b.windowID,
                 .x = p[0],
@@ -392,7 +423,8 @@ fn translate(self: *Platform, e: *const c.SDL_Event) ?Event {
         },
         c.SDL_EVENT_MOUSE_WHEEL => blk: {
             const w = e.wheel;
-            const p = logical(w.windowID, w.mouse_x, w.mouse_y);
+            const at = if (self.held) |held| held.from else .{ w.mouse_x, w.mouse_y };
+            const p = logical(w.windowID, at[0], at[1]);
             // With natural scrolling SDL gives what the system wants scrolled, flipped already:
             // `w.direction` only tells which way the fingers went.
             // A notch scrolls 120 px, and a touchpad by as much of it, as in Chromium on Linux
@@ -579,6 +611,21 @@ test "a drop's files come as one event, and one that leaves drops nothing" {
     try std.testing.expectEqualStrings("one\ntwo", give(&p, c.SDL_EVENT_DROP_COMPLETE, null).?.dropped.text);
     _ = give(&p, c.SDL_EVENT_DROP_BEGIN, null);
     try std.testing.expectEqual(@as(event.WindowId, 7), give(&p, c.SDL_EVENT_DROP_COMPLETE, null).?.drop_left);
+}
+
+test "a pointer held in place goes on moving from where it was, past any edge" {
+    var p: Platform = .{ .held = .{ .window = 7, .from = .{ 10, 20 }, .at = .{ 10, 20 } } };
+    var e: c.SDL_Event = undefined;
+    for ([_][2]f32{ .{ -30, 21 }, .{ -70, 22 } }) |want| {
+        // SDL keeps the place it tells inside the window.
+        e.motion = .{ .type = c.SDL_EVENT_MOUSE_MOTION, .windowID = 7, .x = 0, .y = 20, .xrel = -40, .yrel = 1 };
+        const at = p.translate(&e).?.mouse_moved;
+        try std.testing.expectEqual(want, [2]f32{ at.x, at.y });
+    }
+    e.window = .{ .type = c.SDL_EVENT_WINDOW_MOUSE_LEAVE, .windowID = 7 };
+    try std.testing.expectEqual(null, p.translate(&e));
+    e.wheel = .{ .type = c.SDL_EVENT_MOUSE_WHEEL, .windowID = 7, .y = 1, .mouse_x = 0, .mouse_y = 20 };
+    try std.testing.expectEqual(@as(f32, 10), p.translate(&e).?.mouse_wheel.x);
 }
 
 test "remainingMs tracks deadline and clamps to i32" {

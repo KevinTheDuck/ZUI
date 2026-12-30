@@ -18,7 +18,12 @@ pub const Heard = struct {
     }
 
     fn pressed(self: *Heard, cx: *zui.EventCx, e: *zui.MouseEvent) void {
+        if (e.button == .middle) cx.holdPointer();
         self.say(cx, "press {t} {d} at {d}, {d}", .{ e.button, e.clicks, e.x, e.y });
+    }
+
+    fn moved(self: *Heard, cx: *zui.EventCx, e: *zui.MouseEvent) void {
+        if (e.held == .middle) self.say(cx, "held by {d}, {d} to {d}, {d}", .{ e.delta[0], e.delta[1], e.x, e.y });
     }
 
     fn turned(self: *Heard, cx: *zui.EventCx, e: *zui.WheelEvent) void {
@@ -39,6 +44,7 @@ pub const Heard = struct {
             .focus = .of("all"),
             .on_key_down = .on(cx, self, key, .{}),
             .on_mouse_down = .on(cx, self, pressed, .{}),
+            .on_mouse_move = .on(cx, self, moved, .{}),
             .on_wheel = .on(cx, self, turned, .{}),
             .on_pinch = .on(cx, self, pinched, .{}),
             .style = .{ .height = .pct(100), .padding = .px(16), .gap = .px(16), .align_items = .start },

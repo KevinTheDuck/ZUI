@@ -71,6 +71,8 @@ pub const MouseEvent = struct {
     local: [2]f32 = .{ 0, 0 },
     /// The size of the element.
     size: [2]f32 = .{ 0, 0 },
+    /// The distance a move covered since the previous one.
+    delta: [2]f32 = .{ 0, 0 },
     /// The canvas region under the pointer. See `Canvas.region`.
     region: ?usize = null,
     /// The button held during a move. While a button is held, moves are sent to the element that

@@ -56,6 +56,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(run_tests);
         b.step(b.fmt("test-{s}", .{f.name}), b.fmt("Run the {s} feature's tests", .{f.name})).dependOn(run_tests);
     }
+    // What an app's own drawing on a surface needs, without the rest.
+    if (!isWeb(target)) b.modules.put(b.graph.arena, "sdl3", sdl(b, target, optimize)) catch @panic("OOM");
     addLibraries(b.step("libraries", "Build the C libraries, which change less than the rest"), &modules);
     // The public API as an app uses it: examples are kept out of the repository, so this is
     // what catches a change that breaks them.

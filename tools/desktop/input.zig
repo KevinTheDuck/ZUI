@@ -65,6 +65,26 @@ pub const Input = union(System) {
         }
     }
 
+    /// Presses the primary button and keeps it down.
+    pub fn pressDown(self: *Input, at: Point) !void {
+        switch (self.*) {
+            inline else => |*b| if (@TypeOf(b.*) != void) try b.pressDown(at) else unreachable,
+        }
+    }
+
+    pub fn release(self: *Input) !void {
+        switch (self.*) {
+            inline else => |*b| if (@TypeOf(b.*) != void) try b.release() else unreachable,
+        }
+    }
+
+    /// Moves the mouse sideways from where the pointer is, in the system's units.
+    pub fn moveBy(self: *Input, dx: i32) !void {
+        switch (self.*) {
+            inline else => |*b| if (@TypeOf(b.*) != void) try b.moveBy(dx) else unreachable,
+        }
+    }
+
     pub fn wheelDown(self: *Input, at: Point) !void {
         switch (self.*) {
             inline else => |*b| if (@TypeOf(b.*) != void) try b.wheelDown(at) else unreachable,

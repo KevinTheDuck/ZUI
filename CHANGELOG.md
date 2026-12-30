@@ -2,6 +2,14 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Added
+
+- `cx.holdPointer`: hides the pointer and keeps it in place while a button is held, so that dragging continues past the edges of the screen
+- `MouseEvent.delta`: the distance since the previous move
+- The `sdl3` module, for code that draws on a `.gpu` surface without importing all of ZUI
+
 ## 0.2.0 - 2026-12-29
 
 ### Breaking changes

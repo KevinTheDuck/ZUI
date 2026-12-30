@@ -40,7 +40,9 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
 
   // Presses come as mouse events, which count clicks, and moves as pointer events, which are finer.
   let at = [0, 0];
-  const point = (e) => (at = place(e));
+  // Held in place, the pointer only tells how far it would have moved.
+  const kept = () => document.pointerLockElement === canvas;
+  const point = (e) => (at = kept() ? [at[0] + e.movementX, at[1] + e.movementY] : place(e));
   // Whether the app does something with where the finger went.
   let follows = false;
   const touch = (phase, e, at = place(e)) => {
@@ -78,7 +80,9 @@ export function listen(canvas, { tell, turn, origin, text, tree, clipboard, sign
     return true;
   };
   const moved = (e) => {
-    if (e.pointerType !== "touch") tell("zui_moved", ...point(e), mods(e));
+    // Let go of, it comes back to where it was held.
+    if (e.pointerType === "touch" || (kept() && !e.buttons)) return;
+    tell("zui_moved", ...point(e), mods(e));
   };
   on(canvas, "pointerenter", moved);
   on(canvas, "pointermove", moved);

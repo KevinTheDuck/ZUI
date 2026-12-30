@@ -198,6 +198,11 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
   const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory().buffer, ptr, len));
   const dark = matchMedia("(prefers-color-scheme: dark)");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
+  // The browser takes a moment to hold the pointer, and may be asked to let go before it does.
+  let holds = false;
+  function let_go() {
+    if (!holds && document.pointerLockElement === canvas) document.exitPointerLock();
+  }
   function is_dark() {
     const kinds = getComputedStyle(canvas).colorScheme.split(" ");
     return kinds.includes("dark") === kinds.includes("light") ? dark.matches : kinds.includes("dark");
@@ -248,6 +253,11 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
     save_as: (ptr, len) => void put([given.save(text(ptr, len))]),
     set_cursor(ptr, len) {
       canvas.style.cursor = text(ptr, len);
+    },
+    hold_pointer(on) {
+      holds = on !== 0;
+      if (holds) canvas.requestPointerLock?.()?.catch((e) => console.warn(`ZUI: the pointer is not held (${e.message})`));
+      else let_go();
     },
     open_url(ptr, len) {
       const to = URL.parse(text(ptr, len), location.href);
@@ -303,6 +313,7 @@ export async function start(url, { canvas, scale, files = {}, args = [], progres
     look();
     wake();
   });
+  on(document, "pointerlockchange", let_go);
   on(document, "fullscreenchange", () => tell("zui_event", input.resized));
   let was_dark = is_dark();
   function scheme() {

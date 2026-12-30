@@ -45,6 +45,14 @@ pub fn refocus(self: *const EventCx, key: Element.Key) void {
     }
 }
 
+/// Hides the pointer and keeps it in place until the pressed button is released. Moves continue
+/// past the edges of the window and the screen, for dragging without limits such as turning a 3D
+/// view or changing a number: `MouseEvent.delta` and `PanEvent.delta` have the distance. Call it in
+/// `on_mouse_down` or when a pan starts. Has no effect on touch.
+pub fn holdPointer(self: *const EventCx) void {
+    if (self.window) |w| w.input.holdPointer();
+}
+
 pub fn blur(self: *const EventCx) void {
     self.focus(.none);
 }

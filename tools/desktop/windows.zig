@@ -68,9 +68,24 @@ fn keyboard(key: u16, up: bool) Event {
     return .{ .kind = .keyboard, .of = .{ .keyboard = .{ .key = key, .flags = if (up) key_up else 0 } } };
 }
 
+const left_down = 0x2;
+const left_up = 0x4;
+
+pub fn pressDown(_: *@This(), at: Input.Point) !void {
+    try send(&.{ try moved(at), mouse(left_down, 0) });
+}
+
+pub fn release(_: *@This()) !void {
+    try send(&.{mouse(left_up, 0)});
+}
+
+pub fn moveBy(_: *@This(), dx: i32) !void {
+    var event = mouse(0x1, 0);
+    event.of.mouse.x = dx;
+    try send(&.{event});
+}
+
 pub fn click(_: *@This(), at: Input.Point) !void {
-    const left_down = 0x2;
-    const left_up = 0x4;
     try send(&.{ try moved(at), mouse(left_down, 0), mouse(left_up, 0) });
 }
 

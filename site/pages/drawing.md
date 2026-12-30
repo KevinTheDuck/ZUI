@@ -66,6 +66,12 @@ pixels.zig life
 pixels A grid of living and dead cells in Conway's Game of Life
 ```
 
-A `.gpu` function that keeps its own GPU objects must create them again when `gpu.restarts` changes. The previous objects are released with the lost device.
+A `.gpu` function that keeps its own GPU objects must create them again when `gpu.restarts` changes. The previous objects are released with the lost device. The texture keeps its content between draws, so the function can return early when nothing changed.
+
+`zui.render.sdl` declares the SDL functions. A module that draws without importing all of ZUI can import only SDL, in `build.zig`:
+
+```zig
+scene.addImport("sdl3", zui.module("sdl3"));
+```
 
 See [Surfaces](api-surface.html) for how to compile shaders for Vulkan, Direct3D, Metal, WebGPU and WebGL 2.

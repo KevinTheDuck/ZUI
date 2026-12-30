@@ -62,6 +62,16 @@ snippets.zig pan
 
 The final pan event contains the release `velocity`. `.touch_action` specifies which touch gestures an element leaves to scrolling.
 
+## Dragging without limits
+
+`cx.holdPointer()` hides the pointer and keeps it in place until the button is released. Movement continues past the edges of the screen, for example to turn a 3D view or change a number. The pointer reappears where it was:
+
+```example
+snippets.zig hold
+```
+
+`MouseEvent.delta` and `PanEvent.delta` contain the distance since the previous event.
+
 ## Clipboard
 
 `cx.setClipboardText(text)` writes text to the clipboard and `cx.clipboardText(gpa)` reads it. Inputs and selected text support the system's copy and paste shortcuts.

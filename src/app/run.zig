@@ -523,6 +523,8 @@ const Host = struct {
     popups: PopupWindows = .{},
     /// The last event did something here: see `Input.Effects`.
     taken: bool = false,
+    /// It has the pointer kept in place.
+    holds: bool = false,
     /// The pointer left the window or a popup of it, and has not come to another yet.
     left: bool = false,
     /// The scale its size in pixels was chosen at.
@@ -733,6 +735,10 @@ const Host = struct {
         };
         h.taken = fx.taken;
         p.setCursor(fx.cursor);
+        if (w.input.holding != h.holds) {
+            h.holds = w.input.holding;
+            if (h.holds) p.holdPointer(e.window() orelse h.pw.id()) else p.releasePointer();
+        }
         const dragging = &w.input.dragging;
         if (fx.drag_out) |out| {
             if (!p.startDragOut(h.pw, out)) dragging.trip = .refused;
