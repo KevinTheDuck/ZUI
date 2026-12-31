@@ -433,15 +433,15 @@ fn list(cx: *RenderCx, comptime T: type, opts: anytype, c: *Core(T), options: []
         const on = if (picked) |v| state.same(r.option.value, v) else c.picks(r.option.value);
         box.add(ui.div(cx, .{
             .key = k.key(i),
-            .class = &.{&l.option},
+            .class = if (r.option.description == null) &.{&l.option} else &.{ &l.option, &all.option_described },
             .selected = i == c.active,
             .disabled = r.option.disabled,
-            .a11y = .{ .role = .option, .label = r.option.text, .toggled = if (on) .on else .off, .active = i == c.active, .focusable = false },
+            .a11y = .{ .role = .option, .label = r.option.text, .description = r.option.description, .toggled = if (on) .on else .off, .active = i == c.active, .focusable = false },
             .on_click = .on(cx, h, C.clicked, .{i}),
             .on_mouse_move = .on(cx, h, C.hovered, .{i}),
         }).children(.{
-            ui.div(cx, .{ .class = &.{&all.menu_lead} }).child(if (on) ui.icon(cx, .{}, all.check_icon, .px(14)) else null),
-            r.option.text,
+            ui.div(cx, .{ .class = if (r.option.description == null) &.{&all.menu_lead} else &.{ &all.menu_lead, &choice.on_first_line } }).child(if (on) ui.icon(cx, .{}, all.check_icon, .px(14)) else null),
+            choice.words(cx, r.option),
         }));
     }
     if (c.adds) {

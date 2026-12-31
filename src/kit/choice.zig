@@ -20,6 +20,8 @@ pub fn Option(comptime T: type) type {
     return struct {
         value: T,
         text: []const u8,
+        /// A second line in a radio group and in the list of a select or combo box. Used as the accessible description.
+        description: ?[]const u8 = null,
         disabled: bool = false,
     };
 }
@@ -75,13 +77,13 @@ pub fn radioGroup(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
     for (optionsOf(T, opts.options)) |o| {
         const on = if (picked) |p| state.same(p, o.value) else false;
         group.add(ui.div(cx, .{
-            .class = &.{&l.check},
+            .class = if (o.description == null) &.{&l.check} else &.{ &l.check, &described },
             .disabled = opts.disabled or o.disabled,
-            .a11y = .{ .role = .radio, .toggled = if (on) .on else .off },
+            .a11y = .{ .role = .radio, .label = o.text, .description = o.description, .toggled = if (on) .on else .off },
             .on_click = if (on) null else s.setTo(cx, o.value),
         }).children(.{
-            ui.div(cx, .{ .class = &.{ &l.check_box, &round }, .selected = on }).child(ui.div(cx, .{ .class = &.{&l.radio_dot}, .selected = on })),
-            o.text,
+            ui.div(cx, .{ .class = if (o.description == null) &.{ &l.check_box, &round } else &.{ &l.check_box, &round, &on_first_line }, .selected = on }).child(ui.div(cx, .{ .class = &.{&l.radio_dot}, .selected = on })),
+            words(cx, o),
         }));
     }
     return group;
@@ -90,6 +92,19 @@ pub fn radioGroup(cx: *RenderCx, comptime T: type, opts: Options(T)) *Element {
 const radio_group: style.Style = .{ .display = .flex, .flex_direction = .column, .row_gap = .px(8) };
 const radio_row: style.Style = .{ .display = .flex, .flex_wrap = .wrap, .column_gap = .px(16), .row_gap = .px(8) };
 const round: style.Style = .{ .radius = .px(8) };
+
+/// Added to the row of an option with a description, and to the mark at its start.
+pub const described: style.Style = .{ .align_items = .start };
+pub const on_first_line: style.Style = .{ .margin = .{ .top = .px(3) } };
+
+/// The text of an option, above its description if it has one.
+pub fn words(cx: *RenderCx, o: anytype) *Element {
+    const text = ui.text(cx, .{}, o.text);
+    const description = o.description orelse return text;
+    return ui.div(cx, .{ .class = &.{&lines} }).children(.{ text, ui.text(cx, .{ .class = &.{&kit.look(cx).option_description} }, description) });
+}
+
+const lines: style.Style = .{ .display = .flex, .flex_direction = .column, .min_width = .px(0) };
 
 /// Returns `given`, or if it is null the fields of the enum, after "None" for an optional one.
 pub fn optionsOf(comptime T: type, given: ?[]const Option(T)) []const Option(T) {

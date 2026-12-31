@@ -6,6 +6,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Added
 
+- The `.description` of a `kit.Option`: a second line in a radio group and in the list of a select or combo box
 - `kit.popover`: a button that opens a panel with any content beside it
 - The `.end` of a `kit.button`: an element after its text, such as a count
 - `cx.holdPointer`: hides the pointer and keeps it in place while a button is held, so that dragging continues past the edges of the screen

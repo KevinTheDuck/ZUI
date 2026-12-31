@@ -129,14 +129,14 @@ fn listOf(cx: *RenderCx, comptime T: type, l: *const Look, p: *Popup, s: state.S
         const on = at == i;
         list.add(ui.div(cx, .{
             .focus = p.itemKey(0, i),
-            .class = &.{&l.menu_item},
+            .class = if (o.description == null) &.{&l.menu_item} else &.{ &l.menu_item, &l.option_described },
             .disabled = o.disabled,
-            .a11y = .{ .role = .option, .toggled = if (on) .on else .off },
+            .a11y = .{ .role = .option, .label = o.text, .description = o.description, .toggled = if (on) .on else .off },
             .on_click = popup_mod.closing(cx, p, s.setTo(cx, o.value)),
             .on_mouse_enter = .on(cx, p, hovered, .{i}),
         }).children(.{
-            ui.div(cx, .{ .class = &.{&l.menu_lead} }).child(if (on) ui.icon(cx, .{}, l.check_icon, .px(14)) else null),
-            o.text,
+            ui.div(cx, .{ .class = if (o.description == null) &.{&l.menu_lead} else &.{ &l.menu_lead, &choice.on_first_line } }).child(if (on) ui.icon(cx, .{}, l.check_icon, .px(14)) else null),
+            choice.words(cx, o),
         }));
     }
     return list;

@@ -114,6 +114,51 @@ test "kit controls: bind, signal and on_change; Space toggles; arrows pick in a 
     try testing.expect((try app.global(@import("theme.zig").Installed)).light.peek() == &Look.light);
 }
 
+test "an option has its description on a second line, and is still told apart by its text" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const ui = @import("element").ui;
+    const Element = @import("element").Element;
+    const Plan = enum { solo, team };
+    const Doc = struct {
+        plan: Plan = .solo,
+        described: bool = false,
+
+        pub fn render(self: *@This(), cx: *App.RenderCx) *Element {
+            const options: []const kit.Option(Plan) = if (self.described)
+                &.{ .{ .value = .solo, .text = "Solo", .description = "For yourself" }, .{ .value = .team, .text = "Team", .description = "Shared with others" } }
+            else
+                &.{ .{ .value = .solo, .text = "Solo" }, .{ .value = .team, .text = "Team" } };
+            return ui.div(cx, .{ .style = .{ .display = .flex, .gap = .px(8), .align_items = .start } }).children(.{
+                select(cx, Plan, .{ .placeholder = "Plan", .bind = &self.plan, .options = options }),
+                radioGroup(cx, Plan, .{ .bind = &self.plan, .options = options }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const v = try app.view(Doc, .{});
+    const d = v.get(app).?;
+    var h: app_mod.Headless = .init(app, v, .{ 600, 400 });
+    defer h.deinit();
+    var heights: [2][2]f32 = undefined;
+    for (&heights, [_]bool{ false, true }) |*to, described| {
+        d.described = described;
+        v.notify(app);
+        try h.settle();
+        try h.clickOn(.combo_box, "Plan");
+        for (to, [_]@import("element").A11y.Role{ .option, .radio }) |*tall, role| {
+            const node = (try h.access()).find(role, "Team") orelse return error.NotThere;
+            tall.* = node.bounds.h;
+            try testing.expectEqualStrings(if (described) "Shared with others" else "", node.description);
+        }
+        try h.press("down enter");
+        try testing.expectEqual(.team, d.plan);
+        d.plan = .solo;
+    }
+    for (heights[0], heights[1]) |plain, tall| try testing.expect(tall > plain + 10);
+}
+
 test "menus and selects: open by keys, move, pick, submenus, Escape and focus back" {
     const testing = std.testing;
     const app_mod = @import("app");

@@ -4,7 +4,7 @@ const zui = @import("zui");
 const ui = zui.ui;
 const kit = zui.kit;
 
-pub const size: [2]u32 = .{ 480, 170 };
+pub const size: [2]u32 = .{ 480, 200 };
 
 // [example]
 const Range = enum { day, week, month };
@@ -18,8 +18,8 @@ pub const Example = struct {
         return ui.col(cx, .{ .style = .{ .padding = .px(24), .gap = .px(20), .align_items = .start } }).children(.{
             kit.segmented(cx, Range, .{ .label = "Range", .bind = &self.range }),
             kit.radioGroup(cx, Size, .{ .label = "Size", .bind = &self.size, .options = &.{
-                .{ .value = .small, .text = "Small, up to 2 GB" },
-                .{ .value = .large, .text = "Large, up to 50 GB" },
+                .{ .value = .small, .text = "Small", .description = "Up to 2 GB" },
+                .{ .value = .large, .text = "Large", .description = "Up to 50 GB" },
             } }),
         });
     }

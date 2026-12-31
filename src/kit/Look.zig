@@ -52,6 +52,10 @@ select: Style,
 placeholder: Style,
 /// Added to `menu` for the list of a select.
 select_list: Style,
+/// Added to an option in a list that has a description.
+option_described: Style,
+/// The second line of an option.
+option_description: Style,
 popover: Style,
 tooltip: Style,
 /// The shortcut in a tooltip.
@@ -740,6 +744,8 @@ pub fn make(comptime p: Palette) Look {
         .select = .{ .position = .relative, .justify_content = .space_between, .min_width = .px(140), .padding = .{ .left = .px(10), .right = .px(10) } },
         .placeholder = .{ .color = p.muted },
         .select_list = .{ .position = .absolute, .min_width = Len.pct(100).plus(.px(2)) },
+        .option_described = .{ .align_items = .start, .padding = .{ .left = .px(8), .right = .px(12), .top = .px(5), .bottom = .px(6) } },
+        .option_description = .{ .color = p.muted, .font_size = .px(12) },
         .popover = .{
             .name = "kit-popover",
             .display = .flex,
