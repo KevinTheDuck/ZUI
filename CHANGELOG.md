@@ -17,6 +17,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Fixed
 
+- `.on_mouse_up` runs on the element that was pressed wherever the button is released, as `.on_mouse_move` does, so that a drag that ends over another element is not left open
 - `Headless.savePicture`: `.gpu` surfaces are drawn in every picture, not only in the first
 - A menu is as tall as the window has room for, instead of at most 360 pixels, and keeps its separators when it scrolls
 - Escape closes an open menu, popover or dialog before it runs an action of the content behind it that is bound to Escape

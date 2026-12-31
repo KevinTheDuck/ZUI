@@ -163,6 +163,29 @@ const Dial = struct {
     }
 };
 
+test "what was pressed gets the moves and the release, wherever they are" {
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const view = try app.view(Dial, .{ .holds = false });
+    const d = view.get(app).?;
+    var h: Headless = .init(app, view, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    try h.hold(50, 50);
+    try h.move(250, 150);
+    try h.release(250, 150);
+    try testing.expectEqual(200, d.turned);
+    try testing.expectEqual(1, d.ups);
+
+    // Pressed elsewhere, what it is released over is told.
+    try h.hold(250, 150);
+    try h.release(50, 50);
+    try testing.expectEqual(2, d.ups);
+    // Once is enough for both.
+    try h.click(50, 50);
+    try testing.expectEqual(3, d.ups);
+}
+
 test "a held pointer moves without an edge and is back where it was once the button is up" {
     const app = try App.create(testing.allocator, .{});
     defer app.destroy();

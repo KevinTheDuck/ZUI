@@ -32,6 +32,7 @@ pub const Handlers = struct {
     /// A secondary-button press: where a context menu opens.
     on_context_menu: ?events.Handler(events.MouseEvent) = null,
     on_mouse_down: ?events.Handler(events.MouseEvent) = null,
+    /// A button is released over the element, or anywhere if it was pressed on it.
     on_mouse_up: ?events.Handler(events.MouseEvent) = null,
     /// Pointer moves over the element, and anywhere while a button pressed on it is held.
     on_mouse_move: ?events.Handler(events.MouseEvent) = null,

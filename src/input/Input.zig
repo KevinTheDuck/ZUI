@@ -539,10 +539,18 @@ fn buttonUp(self: *Input, frame: *Frame, b: ev.Button, now_ms: i64, fx: *Effects
     const lifted = if (b.button == .left) self.gestures.released(.{ b.x, b.y }, now_ms) else Gestures.Release{};
     if (lifted.pan) |pan| _ = tellPan(frame, panned, pan, b.mods);
     const under = self.pointer.?;
-    if (frame.hitTest(under[0], under[1])) |hit| {
+    const over = frame.hitTest(under[0], under[1]);
+    if (over) |hit| {
         var me = mouseEvent(b);
         _ = bubble(frame, hit, "on_mouse_up", &me);
     }
+    // What was pressed got the moves, so it is told as well.
+    if (self.pressed != null) if (self.find(frame, self.active.items)) |held| {
+        var shared = held;
+        while (shared != Frame.no_parent and !isWithin(frame, over, shared)) shared = frame.pointerParent(shared);
+        var me = mouseEvent(b);
+        _ = bubbleUpTo(frame, held, shared, "on_mouse_up", &me);
+    };
     // A click is the primary button's, and goes to the innermost box both the press and
     // the release were in.
     const at = if (self.press_spot) |s| s.follow(frame, b.x, b.y) else .{ b.x, b.y };
@@ -863,10 +871,21 @@ fn bubbleFocused(frame: *const Frame, start: u32, comptime field: []const u8, e:
     return ran;
 }
 
+fn isWithin(frame: *const Frame, start: ?u32, box: u32) bool {
+    var i = start orelse return false;
+    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) if (i == box) return true;
+    return false;
+}
+
 pub fn bubble(frame: *const Frame, start: u32, comptime field: []const u8, e: anytype) bool {
+    return bubbleUpTo(frame, start, Frame.no_parent, field, e);
+}
+
+/// `end` itself is left out.
+fn bubbleUpTo(frame: *const Frame, start: u32, end: u32, comptime field: []const u8, e: anytype) bool {
     var ran = false;
     var i = start;
-    while (i != Frame.no_parent) : (i = frame.pointerParent(i)) {
+    while (i != end) : (i = frame.pointerParent(i)) {
         const h = frame.hits.items[i];
         if (h.el.disabled) continue;
         if (@field(h.el.eventsOf(), field)) |handler| {
