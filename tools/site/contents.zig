@@ -123,6 +123,7 @@ pub const components = [_]Component{
     .{ .file = "menu", .title = "Menu" },
     .{ .file = "menu_bar", .title = "Menu bar" },
     .{ .file = "palette", .title = "Command palette" },
+    .{ .file = "popover", .title = "Popover" },
     .{ .file = "tooltip", .title = "Tooltip" },
     .{ .file = "modal", .title = "Modal and sheet" },
     .{ .file = "toast", .title = "Toast" },

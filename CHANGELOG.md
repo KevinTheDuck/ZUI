@@ -6,6 +6,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ### Added
 
+- `kit.popover`: a button that opens a panel with any content beside it
 - `cx.holdPointer`: hides the pointer and keeps it in place while a button is held, so that dragging continues past the edges of the screen
 - `MouseEvent.delta`: the distance since the previous move
 - `MouseEvent.keepFocus`: a press that leaves the focus where it was, for toolbars in apps with single-key shortcuts

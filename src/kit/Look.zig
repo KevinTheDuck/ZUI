@@ -52,6 +52,7 @@ select: Style,
 placeholder: Style,
 /// Added to `menu` for the list of a select.
 select_list: Style,
+popover: Style,
 tooltip: Style,
 /// The shortcut in a tooltip.
 tooltip_end: Style,
@@ -739,6 +740,20 @@ pub fn make(comptime p: Palette) Look {
         .select = .{ .position = .relative, .justify_content = .space_between, .min_width = .px(140), .padding = .{ .left = .px(10), .right = .px(10) } },
         .placeholder = .{ .color = p.muted },
         .select_list = .{ .position = .absolute, .min_width = Len.pct(100).plus(.px(2)) },
+        .popover = .{
+            .name = "kit-popover",
+            .display = .flex,
+            .flex_direction = .column,
+            .gap = .px(8),
+            .overflow_y = .auto,
+            .padding = .px(12),
+            .radius = .all(r.plus(.px(2))),
+            .background = .color(p.popover),
+            .border = .all(.px(1), p.border),
+            .color = p.text,
+            .font_size = .px(14),
+            .shadow = .{ .list = &.{.{ .y = .px(8), .blur = .px(24), .color = p.shadow }} },
+        },
         .tooltip = .{
             .name = "kit-tooltip",
             .display = .flex,

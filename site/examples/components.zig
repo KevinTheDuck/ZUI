@@ -17,6 +17,7 @@ pub const all = .{
     .menu = @import("components/menu.zig"),
     .menu_bar = @import("components/menu_bar.zig"),
     .palette = @import("components/palette.zig"),
+    .popover = @import("components/popover.zig"),
     .tooltip = @import("components/tooltip.zig"),
     .modal = @import("components/modal.zig"),
     .toast = @import("components/toast.zig"),

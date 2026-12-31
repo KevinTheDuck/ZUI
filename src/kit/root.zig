@@ -1,4 +1,4 @@
-//! Components built on `ui`: controls, menus, tooltips, dialogs and toasts with their roles, keys, states and a look an app can
+//! Components built on `ui`: controls, menus, popovers, tooltips, dialogs and toasts with their roles, keys, states and a look an app can
 //! theme. Each returns its `*Element`, takes `class` and `style` on top of its look, and keeps
 //! its value where the app says (see `State`):
 //!
@@ -16,6 +16,7 @@ const choice_mod = @import("choice.zig");
 const menu_mod = @import("menu.zig");
 const menu_bar_mod = @import("menu_bar.zig");
 const select_mod = @import("select.zig");
+const popover_mod = @import("popover.zig");
 const tooltip_mod = @import("tooltip.zig");
 const modal_mod = @import("modal.zig");
 const toast_mod = @import("toast.zig");
@@ -73,6 +74,8 @@ pub const MenuBarOptions = menu_bar_mod.Options;
 pub const menuBar = menu_bar_mod.menuBar;
 pub const SelectOptions = select_mod.Options;
 pub const select = select_mod.select;
+pub const PopoverOptions = popover_mod.Options;
+pub const popover = popover_mod.popover;
 pub const TooltipOptions = tooltip_mod.Options;
 pub const tooltip = tooltip_mod.tooltip;
 pub const ModalOptions = modal_mod.Options;
@@ -212,6 +215,8 @@ test {
     _ = menu_bar_mod;
     _ = @import("menu_tests.zig");
     _ = select_mod;
+    _ = popover_mod;
+    _ = @import("popover_tests.zig");
     _ = tooltip_mod;
     _ = modal_mod;
     _ = toast_mod;

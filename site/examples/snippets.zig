@@ -82,6 +82,15 @@ pub const Snippets = struct {
         // [/menus]
     }
 
+    fn popover(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
+        // [popover]
+        return kit.popover(cx, .{ .button = .{ .text = "View" } }, .{
+            kit.checkbox(cx, .{ .text = "Wrap lines", .bind = &self.wrap }),
+            kit.toggleSwitch(cx, .{ .text = "Sound", .signal = &self.sound }),
+        });
+        // [/popover]
+    }
+
     fn dialog(self: *Snippets, cx: *zui.RenderCx) *zui.Element {
         // [dialog]
         return ui.div(cx, .{}).children(.{
@@ -456,7 +465,7 @@ test "every piece renders" {
     app.on_error = showError;
     app.setScheme(.dark);
     const S = Snippets;
-    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.dial, S.popup, S.accessible, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
+    for ([_]@FieldType(S, "page"){ S.buttons, S.values, S.menus, S.popover, S.dialog, S.structure, S.colors, S.commands, S.texts, S.markdown, S.inputs, S.editor, S.gestures, S.dial, S.popup, S.accessible, S.listed, S.images, S.named, S.spoken, S.shortcuts, S.cards }) |page| {
         const view = try app.view(S, .{ .page = page });
         defer app.release(view);
         var h: zui.app.Headless = .init(app, view, .{ 480, 320 });

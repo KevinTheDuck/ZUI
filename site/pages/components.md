@@ -44,7 +44,13 @@ Controls that offer a choice between enum values derive the options from the enu
 snippets.zig menus
 ```
 
-Menus, selects and tooltips can extend beyond the window on platforms that support popup windows.
+A popover contains any elements, and content behind it remains usable:
+
+```example
+snippets.zig popover
+```
+
+Menus, popovers, selects and tooltips can extend beyond the window on platforms that support popup windows.
 
 ## Dialogs and toasts
 
@@ -93,5 +99,5 @@ snippets.zig popup
 | Input | [Text field](kit-field.html), [Number field](kit-number.html), [Slider](kit-slider.html), [Dates and times](kit-dates.html), [Color picker](kit-color.html), [Form](kit-form.html) |
 | Data | [List](kit-list.html), [Table](kit-table.html), [Tree](kit-tree.html), [Pager](kit-pager.html), [Selection](kit-selection.html) |
 | Layout | [Tabs](kit-tabs.html), [Split pane](kit-split.html), [Dock](kit-dock.html), [Scroll view](kit-scroll.html), [Disclosure and accordion](kit-disclosure.html) |
-| Overlays | [Modal and sheet](kit-modal.html), [Tooltip](kit-tooltip.html), [Toast](kit-toast.html) |
+| Overlays | [Modal and sheet](kit-modal.html), [Popover](kit-popover.html), [Tooltip](kit-tooltip.html), [Toast](kit-toast.html) |
 | Content | [Image and avatar](kit-image.html), [Code block](kit-code.html), [Markdown](kit-markdown.html), [SVG view](kit-svg_view.html), [Progress, badge, banner](kit-feedback.html), [Icons](kit-icons.html) |
