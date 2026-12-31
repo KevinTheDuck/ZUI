@@ -17,6 +17,8 @@ const RenderCx = App.RenderCx;
 pub const Options = struct {
     text: []const u8 = "",
     icon: ?*const scene.Icon = null,
+    /// An element after the text, such as a count.
+    end: ?*Element = null,
     /// The accessible name. Required if `text` is empty. Copied.
     label: ?[]const u8 = null,
     variant: Look.Variant = .secondary,
@@ -66,6 +68,7 @@ pub fn button(cx: *RenderCx, opts: Options) *Element {
         .lg => .px(18),
     }));
     if (opts.text.len > 0) b.add(ui.text(cx, .{}, opts.text));
+    if (opts.end) |e| b.add(e);
     return b;
 }
 

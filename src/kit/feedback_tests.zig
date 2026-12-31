@@ -233,3 +233,21 @@ test "a spinner in a column is no wider than its icon, and what a toast says is 
     try testing.expectApproxEqAbs(close.?, icon.?, 0.5);
     try testing.expectApproxEqAbs(close.?, words.?, 0.5);
 }
+
+test "a button shows what is at its end after its text" {
+    const Inbox = struct {
+        pub fn render(_: *@This(), cx: *App.RenderCx) *element.Element {
+            return kit.button(cx, .{ .text = "Inbox", .end = kit.badge(cx, .{ .text = "12" }) });
+        }
+    };
+    const app: *App = try .create(testing.allocator, .{});
+    defer app.destroy();
+    var h: Headless = .init(app, try app.view(Inbox, .{}), .{ 300, 100 });
+    defer h.deinit();
+    try h.settle();
+    const dump = try h.dumpAlloc(testing.allocator);
+    defer testing.allocator.free(dump);
+    const text = std.mem.find(u8, dump, "Inbox").?;
+    try testing.expect(std.mem.findPos(u8, dump, text, "12") != null);
+    try testing.expect((try h.access()).find(.button, "Inbox 12") != null);
+}
