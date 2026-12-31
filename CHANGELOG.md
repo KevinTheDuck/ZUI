@@ -15,6 +15,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 ### Fixed
 
 - `Headless.savePicture`: `.gpu` surfaces are drawn in every picture, not only in the first
+- A menu is as tall as the window has room for, instead of at most 360 pixels, and keeps its separators when it scrolls
 - Escape closes an open menu, popover or dialog before it runs an action of the content behind it that is bound to Escape
 
 ## 0.2.0 - 2026-12-29

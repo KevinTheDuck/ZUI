@@ -115,9 +115,15 @@ pub fn firstLast(items: []const Item) [2]usize {
 
 pub fn list(cx: *RenderCx, p: *Popup, items: []const Item, depth: u8, overlay: element.Overlay) *Element {
     const l = kit.look(cx);
+    // In a small window it can open past the edge.
+    const room = cx.build.arena.create(style.Style) catch {
+        cx.build.failed = true;
+        return @constCast(ui.none);
+    };
+    room.* = .{ .max_height = .px(@max(360, cx.windowSize()[1] - 16)) };
     const box = ui.div(cx, .{
         .overlay = overlay,
-        .class = &.{&l.menu},
+        .class = &.{ room, &l.menu },
         .a11y = .{ .role = .menu },
         .on_dismiss = .on(cx, p, popup_mod.dismissed, .{depth}),
         .on_key_down = .on(cx, p, menuKeys, .{depth}),

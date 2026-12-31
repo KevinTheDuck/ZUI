@@ -690,7 +690,6 @@ pub fn make(comptime p: Palette) Look {
             .display = .flex,
             .flex_direction = .column,
             .min_width = .px(160),
-            .max_height = .px(360),
             .overflow_y = .auto,
             .padding = .px(4),
             .radius = .all(r.plus(.px(2))),
@@ -721,7 +720,7 @@ pub fn make(comptime p: Palette) Look {
         .menu_item_open = item_on.*,
         .menu_lead = .{ .display = .flex, .align_items = .center, .justify_content = .center, .flex_shrink = 0, .width = .px(16), .height = .px(16) },
         .menu_end = .{ .display = .flex, .align_items = .center, .margin = .{ .left = .px(16) }, .color = p.muted, .font_size = .px(12) },
-        .menu_separator = .{ .height = .px(1), .margin = .{ .top = .px(4), .bottom = .px(4), .left = .px(-4), .right = .px(-4) }, .background = .color(p.border) },
+        .menu_separator = .{ .flex_shrink = 0, .height = .px(1), .margin = .{ .top = .px(4), .bottom = .px(4), .left = .px(-4), .right = .px(-4) }, .background = .color(p.border) },
         .menu_heading = .{ .padding = .{ .left = .px(8), .right = .px(8), .top = .px(6), .bottom = .px(4) }, .color = p.muted, .font_size = .px(12), .font_weight = 500 },
         .menu_bar = .{ .name = "kit-menu-bar", .display = .flex, .align_items = .center, .gap = .px(2), .color = p.text, .font_size = .px(13) },
         .menu_title = .{

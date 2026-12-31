@@ -165,3 +165,36 @@ test "a finger opens a menu and its submenu by tapping, and picks from it" {
     }
     try testing.expectEqual(2, doc.shown);
 }
+
+test "a long menu shows all of its items where there is room, and keeps its separators where there isn't" {
+    const Long = struct {
+        const items = blk: {
+            var all: [29]kit.MenuItem = undefined;
+            for (&all, 0..) |*it, i| it.* = if (i % 2 == 1) .separator else .{ .text = if (i == 28) "Last" else "Another" };
+            break :blk all;
+        };
+
+        pub fn render(_: *@This(), cx: *App.RenderCx) *element.Element {
+            return kit.menuButton(cx, .{ .button = .{ .text = "More" }, .items = &items });
+        }
+    };
+    for ([_]f32{ 800, 300 }) |height| {
+        const app = try App.create(testing.allocator, .{});
+        defer app.destroy();
+        const view = try app.view(Long, .{});
+        var h: Headless = .init(app, view, .{ 400, height });
+        defer h.deinit();
+        try h.settle();
+        try h.clickOn(.button, "More");
+        try h.settle();
+        const tree = try h.access();
+        var separators: usize = 0;
+        for (tree.nodes.items) |n| if (n.is(.separator)) {
+            separators += 1;
+            try testing.expectEqual(1, n.bounds.h);
+        };
+        try testing.expectEqual(14, separators);
+        const last = tree.find(.menu_item, "Last").?.bounds;
+        try testing.expectEqual(height == 800, last.y >= 0 and last.y + last.h <= height);
+    }
+}
