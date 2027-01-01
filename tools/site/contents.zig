@@ -23,6 +23,7 @@ pub const topics = [_][2][]const u8{
     .{ "motion", "Animation" },
     .{ "drag-and-drop", "Drag and drop" },
     .{ "drawing", "Drawing and charts" },
+    .{ "extensions", "Extensions" },
     .{ "jobs", "Background work" },
     .{ "files", "Files and settings" },
     .{ "windows", "Windows, menus and the tray" },
