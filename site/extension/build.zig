@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // An app gives the module its own ZUI. The rest is for working on the extension.
+    // Apps import their own ZUI into the module.
     if (!b.isRoot()) return;
     const dep = b.lazyDependency("zui", .{ .target = target, .optimize = optimize }) orelse return;
     template.addImport("zui", dep.module("zui"));

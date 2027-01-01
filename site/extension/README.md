@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-4f7fe0)](LICENSE)
 [![Zig 0.17.1](https://img.shields.io/badge/zig-0.17.1-e0a34f)](https://ziglang.org/download/)
 
-What Template is, in a sentence. It is an extension for [ZUI](https://github.com/KevinTheDuck/ZUI), a UI library for Zig.
+Template is an extension for [ZUI](https://github.com/KevinTheDuck/ZUI), the GPU-accelerated UI library for Zig.
 
 ```zig
 template.view(cx, .{ .text = "Hello" })
@@ -12,7 +12,7 @@ template.view(cx, .{ .text = "Hello" })
 
 ## Features
 
-- **First.** What it does.
+- **Feature.** Description.
 
 ## Installation
 
