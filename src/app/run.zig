@@ -128,6 +128,8 @@ const Loop = struct {
     /// The last event did something in its window: see `Input.Effects`.
     taken: bool = false,
     ended: bool = false,
+    /// What failed in `meanwhile`, for the next step to end the app with.
+    failed: ?anyerror = null,
     /// The app's clipboard before the system's took its place.
     own_clipboard: @FieldType(App, "clipboard"),
 
@@ -153,6 +155,8 @@ const Loop = struct {
         try self.hosts.ensureUnusedCapacity(app.gpa, 1);
         errdefer self.hosts.deinit(app.gpa);
         self.hosts.appendAssumeCapacity(try Host.open(app, &self.p, self.gpu.device.?, &self.readers, root, opts, opts.title, false));
+        errdefer self.hosts.items[0].close();
+        if (!platform.web) try self.p.setMeanwhile(.{ .ctx = self, .f = meanwhile });
         return self;
     }
 
@@ -303,10 +307,11 @@ const Loop = struct {
             p.waitEventTimeout(@intCast(std.math.clamp(d - p.now(), 0, 1000)))
         else
             p.waitEvent();
+        if (self.failed) |err| return err;
         while (next) |e| : (next = p.pollEvent()) if (!try self.take(e)) return false;
         var hi: usize = 0;
         while (hi < hosts.items.len) {
-            if (!try hosts.items[hi].frame(p)) {
+            if (hosts.items[hi].closing or !try hosts.items[hi].frame(p)) {
                 hosts.orderedRemove(hi).close();
             } else {
                 hi += 1;
@@ -315,6 +320,28 @@ const Loop = struct {
         if (self.readers.on()) for (hosts.items) |h| try h.read();
         app.workHere();
         return hosts.items.len > 0;
+    }
+
+    /// Draws while the system keeps the wait for events. What closes or opens a window is left for
+    /// after it.
+    fn meanwhile(ctx: *anyopaque) void {
+        const self: *Loop = @ptrCast(@alignCast(ctx));
+        if (self.failed != null) return;
+        self.drawMeanwhile() catch |err| {
+            self.failed = err;
+        };
+    }
+
+    fn drawMeanwhile(self: *Loop) !void {
+        const app = self.app;
+        _ = app.landImages(false);
+        app.advanceClock(self.p.now());
+        _ = app.landTasks(false);
+        for (self.hosts.items) |h| {
+            if (h.closing or h.renderer == null or h.failures.wants_gpu) continue;
+            h.window.resize(logicalSize(h.pw), h.pw.scale());
+            if (!try h.frame(&self.p)) h.closing = true;
+        }
     }
 
     /// Handles an event; false when it ends the app.
@@ -527,6 +554,8 @@ const Host = struct {
     holds: bool = false,
     /// The pointer left the window or a popup of it, and has not come to another yet.
     left: bool = false,
+    /// It closes at the end of this step.
+    closing: bool = false,
     /// The scale its size in pixels was chosen at.
     sized_at: f32,
     opts: Options,

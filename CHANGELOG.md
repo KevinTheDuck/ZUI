@@ -7,6 +7,7 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 ### Fixed
 
 - Windows: a window with the system's title bar can be moved and resized with the mouse, and its buttons work
+- Windows and macOS: a window is drawn while the user resizes or moves it, instead of only once the mouse button is released
 
 ## 0.2.1 - 2027-01-01
 

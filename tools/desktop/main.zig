@@ -32,12 +32,16 @@ const Greet = struct {};
 const Except = struct { on: System, why: []const u8 };
 const no_moves: Except = .{ .on = .macos, .why = "relative mouse movement cannot be sent without the Accessibility permission" };
 
+const windows_keeps: Except = .{ .on = .windows, .why = "only Windows handles events itself meanwhile, in a place the test can reach" };
+
 const Step = struct {
     name: []const u8,
     act: *const fn (*Suite, *zui.EventCx) anyerror!void = nothing,
     done: *const fn (*Suite, *zui.EventCx) anyerror!bool,
     /// Where the system has no such thing, and why.
     except: ?Except = null,
+    /// The one system it is for, and why.
+    only: ?Except = null,
 
     fn nothing(_: *Suite, _: *zui.EventCx) !void {}
 };
@@ -60,6 +64,8 @@ const steps = [_]Step{
     .{ .name = "shows a list", .act = Suite.showList, .done = Suite.listShown },
     .{ .name = "scrolls with the mouse wheel", .act = Suite.turnWheel, .done = Suite.scrolled, .except = .{ .on = .macos, .why = "wheel events cannot be sent without the Accessibility permission" } },
     .{ .name = "resizes the window", .act = Suite.shrink, .done = Suite.isSmaller },
+    .{ .name = "draws while an edge of the window is dragged", .act = Suite.dragEdge, .done = Suite.drawnDuring, .only = windows_keeps },
+    .{ .name = "returns to the previous size", .act = Suite.shrink, .done = Suite.isSmaller, .only = windows_keeps },
     .{ .name = "enters full screen", .act = Suite.enterFullScreen, .done = Suite.isFullScreen },
     .{ .name = "returns from full screen to the previous size", .act = Suite.leaveFullScreen, .done = Suite.isSmaller },
     .{ .name = "maximizes the window", .act = Suite.toggleMaximize, .done = Suite.isMaximized, .except = .{ .on = .wayland, .why = "Sway does not maximize windows" } },
@@ -98,6 +104,7 @@ const Suite = struct {
     greetings: u32 = 0,
     choices: u32 = 0,
     turned: f32 = 0,
+    edge: struct { held: std.atomic.Value(bool) = .init(false), width: f32 = 0, widths: u32 = 0 } = .{},
     second: struct { size: [2]f32 = .{ 0, 0 }, close: bool = false, closed: bool = false } = .{},
 
     const field: zui.Element.Key = .of("field");
@@ -115,6 +122,11 @@ const Suite = struct {
         if (self.step == steps.len) return cx.quit();
         const s = steps[self.step];
         if (s.except) |x| if (x.on == self.input.system()) {
+            Report.say("skip  {s}: {s}", .{ s.name, x.why });
+            self.report.skipped += 1;
+            return self.next(cx);
+        };
+        if (s.only) |x| if (x.on != self.input.system()) {
             Report.say("skip  {s}: {s}", .{ s.name, x.why });
             self.report.skipped += 1;
             return self.next(cx);
@@ -152,9 +164,10 @@ const Suite = struct {
     fn fail(self: *Suite, cx: *zui.EventCx, why: []const u8) !void {
         const w = cx.window.?;
         Report.say("FAIL  {s}: {s}", .{ steps[self.step].name, why });
-        Report.say("      window {d}x{d} at scale {d}, visible {}, maximized {}, full screen {}; field \"{s}\"; {d} clicks, {d} shortcuts, {d} menu choices; dial at {d}; list at {d}", .{
+        Report.say("      window {d}x{d} at scale {d}, visible {}, maximized {}, full screen {}; field \"{s}\"; {d} clicks, {d} shortcuts, {d} menu choices; dial at {d}; list at {d}; {d} sizes drawn in a drag", .{
             w.size[0],        w.size[1],   w.scale,        w.visible,    w.maximized.peek(), w.full_screen.peek(),
             self.line.text(), self.clicks, self.greetings, self.choices, self.turned,        self.list.scroll.offset[1],
+            self.edge.widths,
         });
         self.report.failed += 1;
         var buf: [64]u8 = undefined;
@@ -327,6 +340,30 @@ const Suite = struct {
         return sizeIs(cx, smaller) and w.visible and !w.full_screen.peek() and !w.maximized.peek();
     }
 
+    const pulls = 40;
+
+    fn dragEdge(self: *Suite, cx: *zui.EventCx) !void {
+        const size = cx.window.?.size;
+        self.edge.width = size[0];
+        self.edge.held.store(true, .release);
+        try self.input.pressDown(at(cx, size[0] + 3, size[1] / 2));
+        // The main thread is the system's until the button is released.
+        (try std.Thread.spawn(.{}, pullEdge, .{self})).detach();
+    }
+
+    fn pullEdge(self: *Suite) void {
+        for (0..pulls) |_| {
+            self.io.sleep(.fromMilliseconds(20), .awake) catch {};
+            self.input.moveBy(4) catch {};
+        }
+        self.edge.held.store(false, .release);
+        self.input.release() catch {};
+    }
+
+    fn drawnDuring(self: *Suite, _: *zui.EventCx) !bool {
+        return !self.edge.held.load(.acquire) and self.edge.widths >= pulls / 4;
+    }
+
     fn enterFullScreen(_: *Suite, cx: *zui.EventCx) !void {
         cx.setFullScreen(true);
     }
@@ -386,6 +423,11 @@ const Suite = struct {
     }
 
     pub fn render(self: *Suite, cx: *zui.RenderCx) *zui.Element {
+        const width = cx.windowSize()[0];
+        if (self.edge.held.load(.acquire) and width != self.edge.width) {
+            self.edge.width = width;
+            self.edge.widths += 1;
+        }
         const page = if (self.listing)
             kit.list(cx, .{ .count = 1000, .row_height = .px(30), .list = &self.list, .label = "Rows", .style = .{ .height = .pct(100) } }, self, row)
         else

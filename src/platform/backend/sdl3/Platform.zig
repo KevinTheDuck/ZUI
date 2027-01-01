@@ -33,6 +33,13 @@ desktop: Desktop = .{},
 held: ?struct { window: event.WindowId, from: [2]f32, at: [2]f32 } = null,
 /// When fingers on a touchpad last scrolled, where the system does not tell them from a wheel.
 touchpad_ns: u64 = 0,
+meanwhile: ?Meanwhile = null,
+/// It is in a wait for events, which the system may keep.
+waiting: bool = false,
+
+/// Called to draw while the system keeps a wait for events to itself, as Windows and macOS do while
+/// the user moves or resizes a window. It must not wait for events or close a window.
+pub const Meanwhile = struct { ctx: *anyopaque, f: *const fn (*anyopaque) void };
 
 pub const Error = error{ PlatformInit, Clipboard, OutOfMemory };
 
@@ -59,11 +66,39 @@ pub fn init() Error!Platform {
 }
 
 pub fn deinit(self: *Platform) void {
+    if (self.meanwhile != null) c.SDL_RemoveEventWatch(exposed, self);
     self.desktop.deinit();
     self.drag_source.deinit();
     self.drop_arena.deinit();
     for (self.cursors) |cur| if (cur) |h| c.SDL_DestroyCursor(h);
     c.SDL_Quit();
+}
+
+/// `self` stays where it is from now on.
+pub fn setMeanwhile(self: *Platform, to: Meanwhile) error{OutOfMemory}!void {
+    std.debug.assert(self.meanwhile == null);
+    if (!c.SDL_AddEventWatch(exposed, self)) return error.OutOfMemory;
+    self.meanwhile = to;
+}
+
+/// SDL tells of events as they happen, also of those that wait for the system to be done.
+fn exposed(userdata: ?*anyopaque, e: [*c]c.SDL_Event) callconv(.c) bool {
+    if (e.*.type != c.SDL_EVENT_WINDOW_EXPOSED) return true;
+    const self: *Platform = @ptrCast(@alignCast(userdata));
+    if (!self.waiting) return true;
+    self.waiting = false;
+    defer self.waiting = true;
+    const to = self.meanwhile.?;
+    to.f(to.ctx);
+    return true;
+}
+
+/// The next event within `ms` milliseconds, or whenever it comes when null.
+fn next(self: *Platform, e: *c.SDL_Event, ms: ?i32) bool {
+    self.waiting = true;
+    defer self.waiting = false;
+    const within = ms orelse return c.SDL_WaitEvent(e);
+    return if (within > 0) c.SDL_WaitEventTimeout(e, within) else c.SDL_PollEvent(e);
 }
 
 /// Tells the system which app this is, before `init`: `id`, as `com.example.notes`, groups its
@@ -178,7 +213,7 @@ pub fn clipboardText(_: *Platform, gpa: std.mem.Allocator) Error![]u8 {
 
 pub fn pollEvent(self: *Platform) ?Event {
     var e: c.SDL_Event = undefined;
-    while (c.SDL_PollEvent(&e)) {
+    while (self.next(&e, 0)) {
         if (self.translate(&e)) |ev| return ev;
     }
     return null;
@@ -196,7 +231,7 @@ pub fn waitEventTimeout(self: *Platform, ms: i32) ?Event {
     var e: c.SDL_Event = undefined;
     while (true) {
         const left = remainingMs(deadline, self.now()) orelse return self.pollEvent();
-        if (!c.SDL_WaitEventTimeout(&e, left)) return null;
+        if (!self.next(&e, left)) return null;
         if (self.translate(&e)) |ev| return ev;
     }
 }
@@ -332,7 +367,7 @@ pub fn wake() void {
 /// Sleeps until an event arrives.
 pub fn waitEvent(self: *Platform) ?Event {
     var e: c.SDL_Event = undefined;
-    while (c.SDL_WaitEvent(&e)) {
+    while (self.next(&e, null)) {
         if (self.translate(&e)) |ev| return ev;
     }
     return null;
