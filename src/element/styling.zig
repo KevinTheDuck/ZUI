@@ -169,6 +169,23 @@ pub fn syncRetained(
     return if (try syncChildren(self, el, env, child_inh_hash, layout_dirty) == .rebuild) .rebuild else .ok;
 }
 
+const ViewTree = struct { root: *Element, view: u64 };
+
+/// The tree view `id` shows, and the view it is from: another one when its whole tree is that
+/// view. Inside a leaving box, the last tree.
+fn treeOf(self: *Frame, env: *const Env, id: u64) Error!?ViewTree {
+    const v = env.views orelse return null;
+    const view_was = self.view_now;
+    defer self.view_now = view_was;
+    var at = id;
+    while (true) {
+        const root = (if (!self.in_leaver) try v.f(v.ctx, at) else if (v.left) |f| f(v.ctx, at) else null) orelse return null;
+        if (root.kind != .view) return .{ .root = root, .view = at };
+        self.view_now = at;
+        at = root.data.view.id;
+    }
+}
+
 /// Syncs `el`'s children in place against `inh_hash`, its inherited values. `.replaced` when
 /// some were styled afresh, whose new nodes it has linked.
 pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash: u64, layout_dirty: *bool) Error!SyncResult {
@@ -180,17 +197,18 @@ pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash:
     var replaced = false;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
-            const r = if (env.views) |v| try v.f(v.ctx, c.data.view.id) else null;
+            const tree = try treeOf(self, env, c.data.view.id);
+            const r = if (tree) |t| t.root else null;
             // A view that rendered again may reuse its old root's memory: unstyled, it is new.
             if (r != c.data.view.resolved or (r != null and !r.?.styled)) {
-                if (!try restyleView(self, el, c, r, i, env, child_inh_hash)) return .rebuild;
+                if (!try restyleView(self, el, c, tree, i, env, child_inh_hash)) return .rebuild;
                 replaced = true;
                 i += 1;
                 continue;
             }
             const rr = r orelse continue;
             const view_was = self.view_now;
-            self.view_now = c.data.view.id;
+            self.view_now = tree.?.view;
             defer self.view_now = view_was;
             switch (try syncRetained(self, rr, el, i, env, c.key, child_inh_hash, layout_dirty)) {
                 .ok => {},
@@ -224,9 +242,10 @@ pub fn syncChildren(self: *Frame, el: *Element, env: *const Env, child_inh_hash:
 /// Styles a view that rendered again in place of its old tree, leaving the rest as it is.
 /// False when only a full pass will do: the view's box appears, goes or changes key, which
 /// presence may have to play out, or its parent's children are arranged for presence.
-pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, index: u32, env: *const Env, inh_hash: u64) Error!bool {
+pub fn restyleView(self: *Frame, parent: *Element, c: *Element, tree: ?ViewTree, index: u32, env: *const Env, inh_hash: u64) Error!bool {
     const old = c.data.view.resolved orelse return false;
-    const new = r orelse return false;
+    const t = tree orelse return false;
+    const new = t.root;
     // The old root's memory may be the new root's, so its key is read from what was styled.
     const was = self.cached_styles.get(old) orelse return false;
     const new_key = if (c.key != .none) c.key else new.key;
@@ -236,7 +255,7 @@ pub fn restyleView(self: *Frame, parent: *Element, c: *Element, r: ?*Element, in
     self.restyled_view = true;
     const view_was = self.view_now;
     defer self.view_now = view_was;
-    self.view_now = c.data.view.id;
+    self.view_now = t.view;
     const now = try styleTree(self, new, parent, index, env, c.key, inh_hash, false);
     try self.tree.keep(&self.tree, was.node, now);
     return true;
@@ -446,10 +465,11 @@ pub fn styleTree(self: *Frame, el: *Element, parent: ?*const Element, index: u32
     var i: u32 = 0;
     while (raw) |c| : (raw = c.next) {
         if (c.kind == .view) {
-            c.data.view.resolved = if (env.views) |v| (if (!self.in_leaver) try v.f(v.ctx, c.data.view.id) else if (v.left) |f| f(v.ctx, c.data.view.id) else null) else null;
+            const tree = try treeOf(self, env, c.data.view.id);
+            c.data.view.resolved = if (tree) |t| t.root else null;
             const r = c.data.view.resolved orelse continue;
             const k = if (c.key != .none) c.key else r.key;
-            try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = c.data.view.id, .gid = Element.idOf(gid, k, i) });
+            try list.append(env.arena, .{ .el = r, .key = c.key, .index = i, .view = tree.?.view, .gid = Element.idOf(gid, k, i) });
         } else {
             try list.append(env.arena, .{ .el = c, .index = i, .view = self.view_now, .gid = Element.idOf(gid, c.key, i) });
         }

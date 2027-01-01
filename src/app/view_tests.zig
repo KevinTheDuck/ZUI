@@ -587,3 +587,52 @@ test "lengths in rem follow the root's font size, in styles, options and code" {
     try h.settle();
     try testing.expectEqual(was, card.get(app).?.rendered);
 }
+
+test "a view inside another one may have a view as its whole tree" {
+    const Inner = struct {
+        n: reactive.Signal(u32) = .init(0),
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.div(cx, .{ .style = .{ .width = .px(40 + @as(f32, @floatFromInt(self.n.get(cx)))), .height = .px(20) } });
+        }
+    };
+    const Middle = struct {
+        on: reactive.Signal(bool) = .init(true),
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return if (self.on.get(cx)) cx.mount(.of("inner"), Inner, .{}) else ui.div(cx, .{ .style = .{ .width = .px(8), .height = .px(8) } });
+        }
+    };
+    const Outer = struct {
+        middle: View(Middle),
+
+        pub fn render(self: *@This(), cx: *RenderCx) *Element {
+            return ui.row(cx, .{}).children(.{ self.middle.element(cx), ui.div(cx, .{ .style = .{ .width = .px(10), .height = .px(10) } }) });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    const middle = try app.view(Middle, .{});
+    defer app.release(middle);
+    const outer = try app.view(Outer, .{ .middle = middle });
+    var h: Headless = .init(app, outer, .{ 300, 200 });
+    defer h.deinit();
+    try h.settle();
+    const last = struct {
+        fn x(a: *App, v: View(Outer)) !f32 {
+            return (try a.rootOf(v.id)).?.first.?.next.?.bounds.x;
+        }
+    }.x;
+    try testing.expectEqual(40, try last(app, outer));
+    // The innermost renders again on its own.
+    const inner = app.views.get(middle.id).?.*.root.?.data.view.id;
+    const ptr: *Inner = @ptrCast(@alignCast(app.views.get(@fromBackingInt(inner)).?.*.ptr));
+    ptr.n.set(app, 5);
+    try h.settle();
+    try testing.expectEqual(45, try last(app, outer));
+    for ([_]bool{ false, true }) |on| {
+        middle.get(app).?.on.set(app, on);
+        try h.settle();
+        try testing.expectEqual(@as(f32, if (on) 40 else 8), try last(app, outer));
+    }
+}

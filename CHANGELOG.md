@@ -2,6 +2,12 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Fixed
+
+- A view whose `render` returns only another view is displayed inside other views, and not just as the root of a window
+
 ## 0.2.2 - 2027-01-01
 
 ### Added
