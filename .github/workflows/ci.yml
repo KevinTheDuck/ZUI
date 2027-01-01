@@ -49,6 +49,15 @@ jobs:
           zig build test --summary all
         working-directory: site/app
 
+      # As an app that uses an extension builds, and an extension alone.
+      - name: Build and test an extension and an app that uses it
+        shell: bash
+        run: |
+          for folder in extended extension; do
+            cp -r zig-pkg site/$folder/zig-pkg
+            (cd site/$folder && zig build install test --summary all)
+          done
+
   linux:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest

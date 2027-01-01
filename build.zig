@@ -84,6 +84,7 @@ pub fn build(b: *std.Build) void {
     addExample(b, "tray", zui, target, optimize);
     addExample(b, "scroll", zui, target, optimize);
     addSite(b, zui, target, optimize, test_step, web);
+    addExtensionMaker(b, test_step);
     addProgram(b, "banner", "brand/banner.zig", zui, target, optimize);
     addShaderStep(b);
     addLayouts(b, zui, target, optimize);
@@ -91,6 +92,39 @@ pub fn build(b: *std.Build) void {
     addFuzz(b, zui, target, optimize);
     const csszig = addCsszig(b, zui, target, optimize, test_step);
     addStyledExample(b, "shell", zui, target, optimize, csszig, &.{ "tokens", "layout", "primitives", "views", "agent", "theme-pack-menu" });
+}
+
+/// Adds extensions to `app`, a module that imports `zui`, for the `build.zig` of an app:
+///
+///   @import("zui").addExtensions(app, &.{"candles"});
+///
+/// "candles" is the module of that name in the package `zui_candles`. It uses the ZUI of `app`.
+pub fn addExtensions(app: *std.Build.Module, names: []const []const u8) void {
+    const b = app.owner;
+    const zui = app.import_table.get("zui") orelse @panic("add the import \"zui\" before the extensions that use it");
+    for (names) |name| {
+        const dep = b.dependency(b.fmt("zui_{s}", .{name}), .{
+            .target = app.resolved_target orelse b.graph.host,
+            .optimize = app.optimize orelse .debug,
+        });
+        const extension = dep.module(name);
+        extension.addImport("zui", zui);
+        app.addImport(name, extension);
+    }
+}
+
+/// `zig build extension -- maps ../zui-maps` starts an extension from `site/extension`.
+fn addExtensionMaker(b: *std.Build, test_step: *std.Build.Step) void {
+    if (!exists(b, "site/extension")) return;
+    const mod = b.createModule(.{ .root_source_file = b.path("tools/extension.zig"), .target = b.graph.host });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "extension", .root_module = mod })).step);
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = "extension", .root_module = mod }));
+    run.has_side_effects = true;
+    run.addArg(b.graph.zig_exe);
+    run.addDirectoryArg(b.path("."));
+    run.addArg(@import("build.zig.zon").version);
+    run.addPassthruArgs();
+    b.step("extension", "Start an extension: zig build extension -- maps ../zui-maps").dependOn(&run.step);
 }
 
 /// Gives `zui` the features it is made of, built for its target.

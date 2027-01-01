@@ -1,0 +1,11 @@
+.{
+    .name = .extended,
+    .version = "0.0.0",
+    .fingerprint = 0x25bd817f730125ed,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zui = .{ .path = "../.." },
+        .zui_template = .{ .path = "../extension" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

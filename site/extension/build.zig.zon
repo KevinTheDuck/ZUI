@@ -1,0 +1,10 @@
+.{
+    .name = .zui_template,
+    .version = "0.1.0",
+    .fingerprint = 0x488630bc3b10ec84,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zui = .{ .path = "../..", .lazy = true },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE", "README.md", "CHANGELOG.md" },
+}

@@ -9,6 +9,8 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 - The `.density` of a theme scales the padding, gaps and heights of components, and can change while the app runs
 - `kit.Look.Palette.light` and `.dark`: the palettes of the default looks, to change some values of
 - `.padding = .d(8)`: the same scaled length on all sides
+- `addExtensions` for the `build.zig` of an app: adds packages with more components, which use the app's ZUI
+- `zig build extension` starts a package with components of its own
 
 ### Fixed
 
