@@ -82,13 +82,7 @@ ZUI is pre-1.0. Minor versions can include breaking changes, which are listed in
 
 ## Extensions
 
-Extensions add components to ZUI:
-
-| Extension | Provides |
-| --- | --- |
-| [Candles](https://github.com/KevinTheDuck/zui-candles) | Interactive candlestick charts with zones, levels, lines and points |
-
-See [Extensions](https://kevintheduck.github.io/ZUI/extensions.html) for installing and writing extensions.
+Extensions add components to ZUI. Each extension is a Zig package. See [Extensions](https://kevintheduck.github.io/ZUI/extensions.html) for how to add and write them.
 
 ## Documentation
 

@@ -1,44 +1,34 @@
 # Extensions
 
-Extensions add components to ZUI, such as candlestick charts. Each extension is a Zig package.
-
-## Available extensions
-
-| Extension | Provides |
-| --- | --- |
-| [Candles](https://github.com/KevinTheDuck/zui-candles) | Interactive candlestick charts with zones, levels, lines and points |
-
-```picture
-candles A candlestick chart with an average, a zone, a target, a stop and a point
-```
+Extensions add components to ZUI. Each extension is a Zig package.
 
 ## Add an extension
 
 Add the package to a project:
 
 ```sh
-zig fetch --save git+https://github.com/KevinTheDuck/zui-candles#v0.1.0
+zig fetch --save <url>
 ```
 
-Add the extension in `build.zig`, after the import of ZUI:
+Add the extension by name in `build.zig`, after the import of ZUI:
 
 ```zig
 const zui = b.dependency("zui", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("zui", zui.module("zui"));
-@import("zui").addExtensions(exe.root_module, &.{"candles"});
+@import("zui").addExtensions(exe.root_module, &.{"name"});
 ```
 
 Import it in the app:
 
 ```zig
-const candles = @import("candles");
+const name = @import("name");
 ```
 
 `addExtensions` accepts any number of names. Extensions use the same ZUI module, target and optimization mode as the app.
 
 ### Versions
 
-`build.zig.zon` stores the version of each extension. To update an extension, run `zig fetch --save` with the new version. To remove it, delete its entry in `build.zig.zon` and its name in `build.zig`.
+`build.zig.zon` stores the version of each extension. To update an extension, run `zig fetch --save` with the URL of the new version. To remove it, delete its entry in `build.zig.zon` and its name in `build.zig`.
 
 The readme of an extension lists the versions of ZUI it supports.
 
@@ -47,21 +37,20 @@ The readme of an extension lists the versions of ZUI it supports.
 To use a local copy of an extension, replace its `.url` and `.hash` in `build.zig.zon` with a path:
 
 ```zig
-.zui_candles = .{ .path = "../zui-candles" },
+.zui_name = .{ .path = "../zui-name" },
 ```
 
 ## Write an extension
 
-`zig build extension` creates a project for an extension. Run it in the ZUI repository with a name, a folder and a GitHub account:
+`zig build extension` creates a project for an extension. Run it in the ZUI repository:
 
 ```sh
-zig build extension -- maps ../zui-maps your-github-name
+zig build extension -- <name> <folder> <github-account>
 ```
 
-The project contains a component, an example, tests, a readme, a changelog, a license and a GitHub Actions workflow:
+The project contains a component, an example, tests, a readme, a changelog, a license and a GitHub Actions workflow. Run the example and the tests in its folder:
 
 ```sh
-cd ../zui-maps
 zig build run
 zig build test
 ```
@@ -72,21 +61,14 @@ A component is a function that takes a `*zui.RenderCx` and returns an element:
 extension/src/root.zig
 ```
 
-`build.zig` declares the module, the example and the tests:
-
-```example
-extension/build.zig
-```
-
 ### Names
+
+`addExtensions` finds an extension by the names of its package and its module:
 
 | Item | Name |
 | --- | --- |
-| Module, as in `@import("maps")` | `maps` |
-| Package, in `build.zig.zon` | `zui_maps` |
-| Repository | `zui-maps` |
-
-`addExtensions` requires these names for the module and the package.
+| Module | `name` |
+| Package, in `build.zig.zon` | `zui_name` |
 
 ### Guidelines
 
@@ -98,4 +80,10 @@ extension/build.zig
 
 ### Publish
 
-Push the project to a Git repository and create a tag for each version, such as `v0.1.0`.
+Push the project to a Git repository and create a tag for each version.
+
+## Examples
+
+| Extension | Description |
+| --- | --- |
+| [Candles](https://github.com/KevinTheDuck/zui-candles) | Interactive candlestick charts |

@@ -36,7 +36,7 @@ The palette of a look can use them too, for example `.accent = .tok(.from(Paint.
 
 ## Corners and spacing
 
-The corners and the spacing of components can change while the app runs, for example from its settings:
+The corners and the spacing of components can change while the app runs:
 
 ```example
 snippets.zig sizes

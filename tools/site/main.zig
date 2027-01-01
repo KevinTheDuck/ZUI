@@ -121,9 +121,6 @@ const Site = struct {
             }
             if (inside) try lines.append(s.arena, line);
         }
-        if (std.mem.startsWith(u8, file, "extension/")) for (lines.items) |*l| {
-            l.* = try std.mem.replaceOwned(u8, s.arena, l.*, "template", "maps");
-        };
         if (lines.items.len == 0) {
             std.log.err("{s} has no [{s}]", .{ file, name orelse "" });
             return error.NotThere;

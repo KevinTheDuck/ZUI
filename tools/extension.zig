@@ -1,6 +1,6 @@
 //! Starts an extension: `site/extension` with a name of its own.
 //!
-//!   zig build extension -- maps ../zui-maps [GitHub account]
+//!   zig build extension -- <name> <folder> [GitHub account]
 
 const std = @import("std");
 
@@ -8,9 +8,9 @@ const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 
 const Names = struct {
-    /// `maps`, the module, in the package `zui_maps` and the repository `zui-maps`.
+    /// `name`, the module, in the package `zui_name` and the repository `zui-name`.
     lower: []const u8,
-    /// `Maps`, in sentences.
+    /// `Name`, in sentences.
     title: []const u8,
     owner: []const u8,
     version: []const u8,
@@ -121,7 +121,7 @@ test "an extension has its own name everywhere" {
     const a = arena.allocator();
     const names: Names = try .of(a, "date_grid", "you", "1.2.3");
     try testing.expectEqualStrings("you/zui-date-grid .zui_date_grid Date grid date_grid 1.2.3", try names.fill(a, "OWNER/zui-template .zui_template Template template 0.0.0"));
-    for ([_][]const u8{ "", "Maps", "my-maps", "2d" }) |bad| try testing.expectError(error.BadName, Names.of(a, bad, "", ""));
+    for ([_][]const u8{ "", "Name", "a-name", "2d" }) |bad| try testing.expectError(error.BadName, Names.of(a, bad, "", ""));
 }
 
 test "a manifest has its own fingerprint, which Zig checks the name with" {

@@ -1,7 +1,3 @@
-//! An extension for ZUI.
-//!
-//!   template.view(cx, .{ .text = "Hello" })
-
 const zui = @import("zui");
 
 pub const Options = struct {

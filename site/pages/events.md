@@ -52,7 +52,7 @@ Escape closes the topmost menu, popover or dialog before a binding of the conten
 
 Tab moves focus between controls. Set `.focus = .of("name")` to make any element focusable, and call `cx.focus(.of("name"))` to focus it. `cx.refocus` does the same without bringing up the on-screen keyboard of a phone, for example when a popup closes. The `focus_visible` style applies when focus was moved with the keyboard, and always to inputs.
 
-Pressing a control focuses it. In a toolbar of an app with single-key shortcuts, call `e.keepFocus()` in `on_mouse_down` of the bar, so that the keys still go to the content after a button is clicked.
+Pressing a control focuses it. Call `e.keepFocus()` in `on_mouse_down` to leave the focus where it is, for example in a toolbar.
 
 ## Gestures
 

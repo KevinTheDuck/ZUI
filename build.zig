@@ -96,9 +96,9 @@ pub fn build(b: *std.Build) void {
 
 /// Adds extensions to `app`, a module that imports `zui`, for the `build.zig` of an app:
 ///
-///   @import("zui").addExtensions(app, &.{"candles"});
+///   @import("zui").addExtensions(app, &.{"name"});
 ///
-/// "candles" is the module of that name in the package `zui_candles`. It uses the ZUI of `app`.
+/// "name" is the module of that name in the package `zui_name`. It uses the ZUI of `app`.
 pub fn addExtensions(app: *std.Build.Module, names: []const []const u8) void {
     const b = app.owner;
     const zui = app.import_table.get("zui") orelse @panic("add the import \"zui\" before the extensions that use it");
@@ -113,7 +113,7 @@ pub fn addExtensions(app: *std.Build.Module, names: []const []const u8) void {
     }
 }
 
-/// `zig build extension -- maps ../zui-maps` starts an extension from `site/extension`.
+/// Creates an extension from `site/extension`.
 fn addExtensionMaker(b: *std.Build, test_step: *std.Build.Step) void {
     if (!exists(b, "site/extension")) return;
     const mod = b.createModule(.{ .root_source_file = b.path("tools/extension.zig"), .target = b.graph.host });
@@ -124,7 +124,7 @@ fn addExtensionMaker(b: *std.Build, test_step: *std.Build.Step) void {
     run.addDirectoryArg(b.path("."));
     run.addArg(@import("build.zig.zon").version);
     run.addPassthruArgs();
-    b.step("extension", "Start an extension: zig build extension -- maps ../zui-maps").dependOn(&run.step);
+    b.step("extension", "Create an extension: -- <name> <folder> [GitHub account]").dependOn(&run.step);
 }
 
 /// Gives `zui` the features it is made of, built for its target.
