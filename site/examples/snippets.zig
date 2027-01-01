@@ -421,6 +421,28 @@ const square: kit.Look = blk: {
 };
 // [/square]
 
+// [sizes]
+const Size = enum(u16) { radius };
+
+const adjustable: kit.Look = .make(blk: {
+    var palette: kit.Look.Palette = .dark;
+    palette.radius = .token(.from(Size.radius));
+    break :blk palette;
+});
+
+/// In a global or a view, since the app keeps a pointer to the theme.
+const Preferences = struct {
+    lengths: [1]f32 = .{6},
+    theme: zui.Theme = .{},
+
+    fn apply(self: *Preferences, app: *zui.App, radius: f32, compact: bool) void {
+        self.lengths = zui.Theme.enumValues(Size, f32, .{ .radius = radius });
+        self.theme = .{ .lengths = &self.lengths, .density = if (compact) 0.8 else 1 };
+        app.setTheme(&self.theme);
+    }
+};
+// [/sizes]
+
 const card_style: zui.Style = .{ .padding = .px(16), .radius = .px(8), .background = .surface };
 
 // [tokens]
@@ -528,4 +550,18 @@ test "a link is followed and a drag moves" {
     try h.move(60, 40);
     try h.release(60, 40);
     try std.testing.expect(view.get(app).?.offset[0] > 0);
+}
+
+test "corners and spacing from the settings" {
+    const app = try zui.App.create(std.testing.allocator, .{});
+    defer app.destroy();
+    kit.use(app, &adjustable);
+    var preferences: Preferences = .{};
+    preferences.apply(app, 6, false);
+    var h: zui.app.Headless = .init(app, try app.view(Snippets, .{ .page = Snippets.inputs }), .{ 480, 320 });
+    defer h.deinit();
+    try h.settle();
+    preferences.apply(app, 0, true);
+    try h.settle();
+    try std.testing.expectEqual(0.8, app.shown.density);
 }

@@ -34,6 +34,19 @@ snippets.zig tokens
 
 The palette of a look can use them too, for example `.accent = .tok(.from(Paint.ink))`.
 
+## Corners and spacing
+
+The corners and the spacing of components can change while the app runs, for example from its settings:
+
+```example
+snippets.zig sizes
+```
+
+- The `.radius` of a palette can be a length token. The popups and dialogs of the look stay a few pixels rounder than its controls.
+- `.density` scales the padding, gaps and heights of components, and the lengths of an app's own styles that are written as `.d(8)` instead of `.px(8)`. Text, icons and borders keep their size.
+
+`app.setTheme` takes the same theme again after its values have changed.
+
 ## Individual components
 
 `.class` and `.style` override the look for a single component.
