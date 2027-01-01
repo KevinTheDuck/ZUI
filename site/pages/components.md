@@ -12,6 +12,8 @@ controls Buttons, a menu, choices, fields for a plan and a date, and a slider
 
 The [page of each component](#all-components) has an example that runs in the browser.
 
+The `.icon` of a button is displayed before its text, and the `.end` after it. `.end` is an element, such as a badge with a count.
+
 Most components accept `.key`, `.class` and `.style`. Interactive components also accept `.disabled`.
 
 A component that wraps other elements, such as `kit.modal`, `kit.tooltip` or `kit.toolbar`, takes them as its last argument: an element, a string, or a tuple of them.
@@ -36,7 +38,7 @@ The handler receives a `kit.Change` of the value's type:
 snippets.zig change
 ```
 
-Controls that offer a choice between enum values derive the options from the enum's fields. The field `day` is displayed as "Day", and an optional enum adds "None". Set `.options` to provide them explicitly.
+Controls that offer a choice between enum values derive the options from the enum's fields. The field `day` is displayed as "Day", and an optional enum adds "None". Set `.options` to provide them explicitly. The `.description` of an option is a second line, displayed in radio groups and in the lists of selects and combo boxes.
 
 ## Menus and tooltips
 
@@ -44,7 +46,7 @@ Controls that offer a choice between enum values derive the options from the enu
 snippets.zig menus
 ```
 
-A popover contains any elements, and content behind it remains usable:
+A popover contains any elements, and content behind it remains usable. It closes with Escape, a press outside it or a second press on its button:
 
 ```example
 snippets.zig popover

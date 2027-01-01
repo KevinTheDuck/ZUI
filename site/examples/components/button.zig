@@ -1,11 +1,11 @@
-//! Buttons of each variant, with an icon, and one that toggles.
+//! Buttons of each variant, with an icon or a count, and one that toggles.
 
 const zui = @import("zui");
 const ui = zui.ui;
 const kit = zui.kit;
 const icons = kit.icons;
 
-pub const size: [2]u32 = .{ 480, 150 };
+pub const size: [2]u32 = .{ 480, 190 };
 
 // [example]
 pub const Example = struct {
@@ -17,6 +17,7 @@ pub const Example = struct {
             ui.row(cx, .{ .style = .{ .gap = .px(8), .flex_wrap = .wrap } }).children(.{
                 kit.button(cx, .{ .text = "Save", .variant = .primary, .on_click = .on0(cx, self, save) }),
                 kit.button(cx, .{ .text = "Copy", .icon = &icons.copy }),
+                kit.button(cx, .{ .text = "Inbox", .end = kit.badge(cx, .{ .text = "3", .kind = .info }) }),
                 kit.button(cx, .{ .text = "Cancel", .variant = .ghost }),
                 kit.button(cx, .{ .text = "Delete", .variant = .danger }),
                 kit.button(cx, .{ .text = "Send", .disabled = true }),

@@ -1,5 +1,5 @@
-//! A button with text, an icon or both. A button with only an icon requires `label`. Set `pressed`
-//! to create a toggle button.
+//! A button with text, an icon or both, and optionally an element after the text. A button with only an
+//! icon requires `label`. Set `pressed` to create a toggle button.
 
 const std = @import("std");
 const scene = @import("scene");

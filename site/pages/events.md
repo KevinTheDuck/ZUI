@@ -12,6 +12,8 @@ fn clicked(self: *View, cx: *zui.EventCx, e: *zui.MouseEvent, id: u32) !void
 
 Events propagate from the innermost element outward. Call `e.stop()` to stop propagation. `on_key_down_capture` and `on_mouse_down_capture` are called before, from the outermost element inward.
 
+While a button is held, `on_mouse_move` and `on_mouse_up` are also called on the element it was pressed on, wherever the pointer is.
+
 See [Element options](api-ui.html#Options) for all events and [Events](api-events.html) for their fields.
 
 ## Actions and keys
@@ -43,6 +45,8 @@ actions A window with a View menu above a sentence about actions
 - The last argument is the context in which the binding is active. `""` is global, `"Reader"` matches that key context, and `"Studio > Editor"` matches an `Editor` inside a `Studio`. The innermost matching context takes precedence.
 
 `cx.dispatch(.of(Zoom{ .by = 2 }))` dispatches an action from code. Actions are delivered to the focused element and propagate outward to the first handler.
+
+Escape closes the topmost menu, popover or dialog before a binding of the content behind it is used.
 
 ## Focus
 

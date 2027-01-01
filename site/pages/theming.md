@@ -24,9 +24,9 @@ snippets.zig square
 
 See [Look](kit-look.html) for all fields.
 
-## Your own colors
+## Custom colors
 
-For colors with names of your own, declare an enum, a theme with their values for light and one for dark, and install both with `app.setThemes`:
+To define additional named colors, declare an enum and two themes with their values in light and in dark mode, and install both with `app.setThemes`:
 
 ```example
 snippets.zig tokens
