@@ -159,7 +159,8 @@ async function attempt(out) {
   }
 }
 
-const failures = ({ report }) => report.split("\n").filter((l) => l.startsWith("FAIL")).map((l) => l.slice(6)).join("; ") || "the process ended early";
+// Each with the line after it, which has the state of the window.
+const failures = ({ report }) => [...report.matchAll(/^FAIL  (.*)(?:\r?\n {6}(.*))?/gm)].map(([, what, state]) => (state ? `${what} (${state})` : what)).join("; ") || "the process ended early";
 
 async function tell(kind, text) {
   if (!process.env.GITHUB_ACTIONS) return console.log(`${kind}: ${text}`);

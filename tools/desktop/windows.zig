@@ -17,14 +17,30 @@ extern "user32" fn GetForegroundWindow() callconv(.winapi) ?Handle;
 extern "user32" fn GetWindowThreadProcessId(Handle, *u32) callconv(.winapi) u32;
 extern "user32" fn ClientToScreen(Handle, *Point) callconv(.winapi) i32;
 extern "user32" fn GetSystemMetrics(i32) callconv(.winapi) i32;
+extern "user32" fn SystemParametersInfoW(u32, u32, ?*anyopaque, u32) callconv(.winapi) i32;
 extern "user32" fn SendInput(u32, [*]const Event, i32) callconv(.winapi) u32;
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
 
+/// Whether the system showed only the outline of a window while it was dragged, as some servers do.
+outlines: bool,
+
 pub fn init(_: std.mem.Allocator, _: std.Io, _: *const std.process.Environ.Map) !@This() {
-    return .{};
+    const get_drag_full_windows = 0x26;
+    var full: i32 = 1;
+    _ = SystemParametersInfoW(get_drag_full_windows, 0, &full, 0);
+    if (full == 0) dragFullWindows(true);
+    return .{ .outlines = full == 0 };
 }
 
-pub fn deinit(_: *@This()) void {}
+pub fn deinit(self: *@This()) void {
+    if (self.outlines) dragFullWindows(false);
+}
+
+/// Until the user signs out.
+fn dragFullWindows(on: bool) void {
+    const set_drag_full_windows = 0x25;
+    _ = SystemParametersInfoW(set_drag_full_windows, @intFromBool(on), null, 0);
+}
 
 fn front() ?Handle {
     const window = GetForegroundWindow() orelse return null;

@@ -340,7 +340,9 @@ const Suite = struct {
         return sizeIs(cx, smaller) and w.visible and !w.full_screen.peek() and !w.maximized.peek();
     }
 
-    const pulls = 40;
+    /// How many sizes are to be drawn, and how long the edge is dragged for them at most.
+    const sizes = 10;
+    const pulls = 250;
 
     fn dragEdge(self: *Suite, cx: *zui.EventCx) !void {
         const size = cx.window.?.size;
@@ -352,16 +354,17 @@ const Suite = struct {
     }
 
     fn pullEdge(self: *Suite) void {
-        for (0..pulls) |_| {
+        for (0..pulls) |i| {
+            if (@atomicLoad(u32, &self.edge.widths, .monotonic) >= sizes) break;
             self.io.sleep(.fromMilliseconds(20), .awake) catch {};
-            self.input.moveBy(4) catch {};
+            self.input.moveBy(if (i / 40 % 2 == 0) 4 else -4) catch {};
         }
         self.edge.held.store(false, .release);
         self.input.release() catch {};
     }
 
     fn drawnDuring(self: *Suite, _: *zui.EventCx) !bool {
-        return !self.edge.held.load(.acquire) and self.edge.widths >= pulls / 4;
+        return !self.edge.held.load(.acquire) and self.edge.widths >= sizes;
     }
 
     fn enterFullScreen(_: *Suite, cx: *zui.EventCx) !void {
@@ -426,7 +429,7 @@ const Suite = struct {
         const width = cx.windowSize()[0];
         if (self.edge.held.load(.acquire) and width != self.edge.width) {
             self.edge.width = width;
-            self.edge.widths += 1;
+            @atomicStore(u32, &self.edge.widths, self.edge.widths + 1, .monotonic);
         }
         const page = if (self.listing)
             kit.list(cx, .{ .count = 1000, .row_height = .px(30), .list = &self.list, .label = "Rows", .style = .{ .height = .pct(100) } }, self, row)
