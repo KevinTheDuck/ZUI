@@ -1,6 +1,7 @@
 //! A window of SDL's.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("sdl3");
 const WindowId = @import("core").event.WindowId;
 const window = @import("../../window.zig");
@@ -318,8 +319,17 @@ pub fn setHitTest(self: Window, hit: ?*const HitTest) void {
     }
 }
 
+fn outside(win: ?*c.SDL_Window, at: c.SDL_Point) bool {
+    var w: c_int = 0;
+    var h: c_int = 0;
+    _ = c.SDL_GetWindowSize(win, &w, &h);
+    return at.x < 0 or at.y < 0 or at.x >= w or at.y >= h;
+}
+
 fn hitTest(win: ?*c.SDL_Window, area: [*c]const c.SDL_Point, data: ?*anyopaque) callconv(.c) c.SDL_HitTestResult {
     const h: *const HitTest = @ptrCast(@alignCast(data orelse return c.SDL_HITTEST_NORMAL));
+    // Windows also asks for the title bar and the borders. SDL leaves to the system what it does not know.
+    if (builtin.os.tag == .windows and outside(win, area.*)) return std.math.maxInt(c.SDL_HitTestResult);
     // SDL gives the point in window points; layout works in logical pixels.
     const k = logicalPerPoint(win);
     const region = h.f(h.ctx, @as(f32, @floatFromInt(area.*.x)) * k, @as(f32, @floatFromInt(area.*.y)) * k);

@@ -2,6 +2,12 @@
 
 ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor versions can include breaking changes.
 
+## Unreleased
+
+### Fixed
+
+- Windows: a window with the system's title bar can be moved and resized with the mouse, and its buttons work
+
 ## 0.2.1 - 2027-01-01
 
 ### Added
