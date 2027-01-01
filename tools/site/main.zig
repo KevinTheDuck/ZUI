@@ -105,7 +105,7 @@ const Site = struct {
 
     /// The part of an example between `// [name]` and `// [/name]`, or all of it.
     fn example(s: *Site, file: []const u8, name: ?[]const u8) ![]const u8 {
-        const source = try s.read(if (std.mem.startsWith(u8, file, "app/")) try std.fmt.allocPrint(s.arena, "site/{s}", .{file}) else try std.fmt.allocPrint(s.arena, "site/examples/{s}", .{file}));
+        const source = try s.read(if (std.mem.startsWith(u8, file, "app/") or std.mem.startsWith(u8, file, "extension/")) try std.fmt.allocPrint(s.arena, "site/{s}", .{file}) else try std.fmt.allocPrint(s.arena, "site/examples/{s}", .{file}));
         var lines: std.ArrayList([]const u8) = .empty;
         var inside = name == null;
         var it = std.mem.splitScalar(u8, source, '\n');

@@ -80,11 +80,22 @@ exe.root_module.addImport("zui", zui.module("zui"));
 
 ZUI is pre-1.0. Minor versions can include breaking changes, which are listed in the [changelog](CHANGELOG.md).
 
+## Extensions
+
+Extensions are packages with components for a special purpose. An app adds the ones it needs:
+
+| Extension | Provides |
+| --- | --- |
+| [Candles](https://github.com/KevinTheDuck/zui-candles) | A candlestick chart that can be moved and zoomed, with zones, levels, lines and points |
+
+See [Extensions](https://kevintheduck.github.io/ZUI/extensions.html) to add one or to write your own.
+
 ## Documentation
 
 - [Getting started](https://kevintheduck.github.io/ZUI/getting-started.html)
 - [Tutorial](https://kevintheduck.github.io/ZUI/first-app.html)
 - [Components](https://kevintheduck.github.io/ZUI/components.html), each with a running example
+- [Extensions](https://kevintheduck.github.io/ZUI/extensions.html)
 - [Distribution](https://kevintheduck.github.io/ZUI/distribution.html)
 - [Web browsers](https://kevintheduck.github.io/ZUI/browser.html)
 - [API reference](https://kevintheduck.github.io/ZUI/api-ui.html)
