@@ -28,8 +28,8 @@ const Banner = struct {
     pub fn render(self: *Banner, cx: *zui.RenderCx) *zui.Element {
         const over: zui.Style = .{ .position = .absolute, .inset = .{ .top = .zero, .left = .zero }, .color = .hex("#e8b061") };
         const logo = ui.div(cx, .{ .style = .{ .position = .relative } }).children(.{
-            ui.icon(cx, .{ .a11y = .{ .role = .image, .label = "ZUI" } }, &mark, 190),
-            ui.icon(cx, .{ .style = over }, &diamond, 190),
+            ui.icon(cx, .{ .a11y = .{ .role = .image, .label = "ZUI" } }, &mark, .px(190)),
+            ui.icon(cx, .{ .style = over }, &diamond, .px(190)),
         });
         return ui.surface(cx, .{ .class = &.{&fill} }, .{ .shader = &sweep, .params = &.{1.6}, .animate = self.animate }).child(logo);
     }
