@@ -1845,3 +1845,61 @@ test "the fields for dates, times and numbers follow a change of the locale" {
     defer testing.allocator.free(tree);
     for ([_][]const u8{ "12/24/2026", "6:30 PM", "2,5" }) |text| try testing.expect(std.mem.find(u8, tree, text) != null);
 }
+
+test "corners and spacing change while the app runs" {
+    const testing = std.testing;
+    const app_mod = @import("app");
+    const element = @import("element");
+    const style = @import("style");
+    const Size = enum(u16) { radius };
+    const S = struct {
+        const look: Look = .make(blk: {
+            var p: Look.Palette = .dark;
+            p.radius = .token(.from(Size.radius));
+            break :blk p;
+        });
+    };
+    const Page = struct {
+        rows: kit.Table = .{},
+
+        fn cell(_: *@This(), cx: *App.RenderCx, c: kit.Cell) *element.Element {
+            return element.ui.text(cx, .{}, element.ui.fmt(cx, "row {d}", .{c.row}));
+        }
+        pub fn deinit(self: *@This(), app: *App) void {
+            self.rows.deinit(app);
+        }
+        pub fn render(self: *@This(), cx: *App.RenderCx) *element.Element {
+            return element.ui.col(cx, .{}).children(.{
+                button(cx, .{ .text = "Save" }),
+                kit.table(cx, .{ .count = 100, .table = &self.rows, .columns = &.{.{ .text = "N" }}, .style = .{ .height = .px(200) } }, self, .{ .cell = cell }),
+            });
+        }
+    };
+    const app = try App.create(testing.allocator, .{});
+    defer app.destroy();
+    use(app, &S.look);
+    var theme: style.Theme = .{ .lengths = &.{6} };
+    app.setTheme(&theme);
+    var h: app_mod.Headless = .init(app, try app.view(Page, .{}), .{ 400, 300 });
+    defer h.deinit();
+    for ([_]struct { f32, f32, f32, f32 }{ .{ 6, 1, 32, 32 }, .{ 0, 0.75, 24, 24 }, .{ 12, 1.25, 40, 40 } }) |t| {
+        theme = .{ .lengths = &.{t[0]}, .density = t[1] };
+        app.setTheme(&theme);
+        try h.settle();
+        var tops: [2]f32 = undefined;
+        for (h.window.frame.hits.items) |hit| {
+            if (hit.el.kind == .text or hit.el.computed.cursor != .pointer) continue;
+            try testing.expectEqual(t[2], hit.bounds.h);
+            try testing.expectEqual(t[0], hit.el.computed.radius[0].px);
+            break;
+        } else return error.NoButton;
+        const shown = try h.dumpAlloc(testing.allocator);
+        defer testing.allocator.free(shown);
+        for (&tops, [_][]const u8{ "text \"row 1\" ", "text \"row 2\" " }) |*top, name| {
+            var words = std.mem.tokenizeScalar(u8, shown[std.mem.find(u8, shown, name).? + name.len ..], ' ');
+            _ = words.next();
+            top.* = try std.fmt.parseFloat(f32, words.next().?);
+        }
+        try testing.expectEqual(t[3], tops[1] - tops[0]);
+    }
+}

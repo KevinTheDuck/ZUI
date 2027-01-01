@@ -120,7 +120,7 @@ pub const Options = struct {
     /// The number of rows.
     count: usize,
     table: ?*Table = null,
-    row_height: style.Len = .px(32),
+    row_height: style.Len = .d(32),
     /// Enables the selection of multiple rows and stores the selected ids.
     selection: ?*Selection = null,
     /// Provides row ids for `selection`. Required to preserve the selection when rows are sorted.

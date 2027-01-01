@@ -61,6 +61,8 @@ motion_chosen: bool = false,
 system_theme: reactive.Signal(core.event.SystemTheme) = .init(.unknown),
 /// Whether the app follows the system's light or dark, or has its own: see `setScheme`.
 scheme: reactive.Signal(Scheme) = .init(.system),
+/// Counts the changes of the theme, for `RenderCx.pixels`.
+themed: reactive.Signal(u64) = .init(0),
 /// The colors styles take by name, in light and in dark: see `setColors`.
 colors: struct { light: style.Colors, dark: style.Colors } = .{ .light = style.Theme.light, .dark = style.Theme.dark },
 /// `theme` with those colors, as they are now.
@@ -302,6 +304,7 @@ fn recolor(app: *App) void {
         app.shown.named.set(name, style.Computed.resolveColor(@field(colors, @tagName(name)), .black, theme));
     }
     app.theme_version +%= 1;
+    app.themed.set(app, app.theme_version);
     app.wantFrame();
 }
 

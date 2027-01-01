@@ -88,7 +88,7 @@ pub const Tree = struct {
 
 pub const Options = struct {
     tree: ?*Tree = null,
-    row_height: style.Len = .px(28),
+    row_height: style.Len = .d(28),
     /// The indentation of each level.
     indent: style.Len = .px(14),
     /// Displays indentation guides.

@@ -477,6 +477,10 @@ pub fn Edges(comptime T: type) type {
         pub fn px(v: f32) Self {
             return .all(.px(v));
         }
+        /// The same length on all sides, scaled by the density of the theme.
+        pub fn d(v: f32) Self {
+            return .all(.d(v));
+        }
         pub fn xy(x: T, y: T) Self {
             return .{ .top = y, .right = x, .bottom = y, .left = x };
         }

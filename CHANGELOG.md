@@ -4,8 +4,15 @@ ZUI follows [Semantic Versioning](https://semver.org). Before 1.0, minor version
 
 ## Unreleased
 
+### Added
+
+- The `.density` of a theme scales the padding, gaps and heights of components, and can change while the app runs
+- `kit.Look.Palette.light` and `.dark`: the palettes of the default looks, to change some values of
+- `.padding = .d(8)`: the same scaled length on all sides
+
 ### Fixed
 
+- `cx.pixels` renders the view again when a length depends on the theme, so that the rows of a list or table follow it
 - Windows: a window with the system's title bar can be moved and resized with the mouse, and its buttons work
 - Windows and macOS: a window is drawn while the user resizes or moves it, instead of only once the mouse button is released
 

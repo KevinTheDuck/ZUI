@@ -207,6 +207,7 @@ pub fn pixels(cx: *RenderCx, len: style.Len) f32 {
         .calc => |c| c,
         else => return 0,
     };
+    if (c.d != 0 or c.token != null) _ = cx.app.themed.get(cx);
     const rem = if (c.em == 0 and c.rem == 0) 16 else if (cx.app.active_window) |w| w.rem_signal.get(cx) else 16;
     return style.Computed.pixels(len, rem, .{
         .theme = &cx.app.shown,
